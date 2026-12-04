@@ -1,34 +1,8 @@
-import Decompiler.DSL
-import EvmSemantics.Data.Hex
+import Decompiler.RegionRender
 
 namespace Decompiler
 
 open EvmSemantics
-
-private def hex (bs : List UInt8) := "0x" ++ Hex.bytesToHex ⟨bs.toArray⟩
-
-def instrName (i : Instr) : String :=
-  let shortName (s : String) := (s.splitOn ".").getLast!
-  match EVM.Decode.opcodeOf i.opcode with
-  | none => "INVALID(" ++ hex [i.opcode] ++ ")"
-  | some o => if !o.availableInFork .Osaka then "INVALID(" ++ hex [i.opcode] ++ ")" else
-    match o with
-    | .StopArith a => shortName (reprStr a)
-    | .CompBit a => shortName (reprStr a)
-    | .Keccak _ => "KECCAK256"
-    | .Env a => shortName (reprStr a)
-    | .Block a => shortName (reprStr a)
-    | .StackMemFlow a => shortName (reprStr a)
-    | .System a => shortName (reprStr a)
-    | .Push p => s!"PUSH{p.width.val}" ++
-        (if p.width.val == 0 then "" else if i.immediate.length < p.width.val then
-          " " ++ hex (i.immediate ++ List.replicate (p.width.val-i.immediate.length) 0) ++
-            " /* physical immediate " ++ hex i.immediate ++ " */"
-         else " " ++ hex i.immediate)
-    | .Dup d => s!"DUP{d.idx.val + 1}"
-    | .Swap d => s!"SWAP{d.idx.val + 1}"
-    | .Log l => s!"LOG{l.topics.val}"
-    | .DupN _ | .SwapN _ | .Exchange _ => "INVALID(" ++ hex [i.opcode] ++ ")"
 
 private def refName : SSA.Ref → String
   | .word pc => s!"v{pc}"
@@ -53,6 +27,8 @@ private def renderNode (s : Stmt) : List String := Id.run do
   let some first := rows[0]? | return []
   let some last := rows.back? | return []
   match s.form with
+  | .verbatim _ => return ["evm {"] ++ rows.toList.map (fun l => "    " ++ primitiveText l) ++ ["}"]
+  | .control r => return (renderRegion r rows).splitOn "\n"
   | .evm _ => return ["    " ++ primitiveText first]
   | .transfer _ targets =>
     let note := if targets.isEmpty then "" else
@@ -99,5 +75,9 @@ def render (program : Program) : String := Id.run do
   if inEvm then rows := rows.push "}"
   if rows.isEmpty then return "stop  // implicit end of code"
   return String.intercalate "\n" rows.toList
+
+/-- Expand every checked physical instruction and its original SSA operands. -/
+def renderSSA (program : Program) : String :=
+  String.intercalate "\n" (program.flatMap fun st => st.bindings.toList.map primitiveText)
 
 end Decompiler

@@ -1,4 +1,5 @@
 import Decompiler
+import Regression.Analysis
 
 open Decompiler EvmSemantics EvmSemantics.EVM
 
@@ -46,7 +47,7 @@ private def machineFor (code : ByteArray) : IO (Program × Machine) := do
   assertThat "physical runtime changed on lowering" (m.runtime == code)
   return (p, m)
 
-private def execute (step : State → State) (s : State) (fuel : Nat := 256) : IO (List State) :=
+private def execute (step : State → State) (s : State) (fuel : Nat := 2048) : IO (List State) :=
   if s.isDone then pure [s] else match fuel with
     | 0 => throw (IO.userError s!"fixture exceeded its step budget at PC {s.pc.toNat}")
     | n+1 => return s :: (← execute step (step s) n)
@@ -66,11 +67,8 @@ private def expectRun (name : String) (m : Machine) (s : State) (halt : HaltKind
   assertThat (name ++ " wrong returned bytes: " ++ Hex.bytesToHex last.hReturn) (last.hReturn == data)
   return path
 
-private def hasGuard (p : Program) := p.any fun s => match s.form with
-  | .require_ .. => true | _ => false
-
-private def hasDiamond (p : Program) := p.any fun s => match s.form with
-  | .ifElse .. => true | _ => false
+private def hasGuard (p : Program) := (counts p).guards != 0
+private def hasDiamond (p : Program) := (counts p).diamond != 0
 
 private def testBranches : IO Unit := do
   let guardCode := bytes "5f35600d5760425f5360015ffd5b00"
@@ -84,7 +82,7 @@ private def testBranches : IO Unit := do
   assertThat "gas fixture never entered the failure arm" (failed.any fun s => s.pc.toNat == 8)
   let emptyGuard := bytes "34156008575f5ffd5b00"
   let (p, m) ← machineFor emptyGuard
-  assertThat "inverted guard" ((render p).contains "require(v0 == 0, failure_data = empty)")
+  assertThat "inverted guard" ((render p).contains "require(msg.value == 0, failure_data = empty)")
   let _ ← expectRun "no CALLVALUE" m (initial emptyGuard) .Success
   let _ ← expectRun "with CALLVALUE" m (initial emptyGuard 1) .Reverted
   let diamond := bytes "346009576001600c565b60025b5f5260205ff3"
@@ -103,13 +101,13 @@ private def testBranches : IO Unit := do
 private def testLoopAndTransfers : IO Unit := do
   let loop := bytes "60035b8015600f57600190036002565b5000"
   let (p, m) ← machineFor loop
-  assertThat "loop missing" ((render p).contains "for (; in@2[0] != 0; )")
+  assertThat "loop missing" ((counts p).preLoop == 1 && (render p).contains "for (;;) {")
   let path ← expectRun "loop" m (initial loop) .Success
   let values := (path.filter fun s => s.pc.toNat == 2).filterMap fun s => s.stack.head?.map UInt256.toNat
   assertThat "loop failed to rebind the header stack" (values == [3, 2, 1, 0])
   let raw := bytes "5f35565b005b5f5ffd"
   let (p, m) ← machineFor raw
-  assertThat "dynamic operand omitted" ((render p).contains "@2 JUMP v1")
+  assertThat "dynamic operand omitted" ((render p).contains "jump(v1)" && (renderSSA p).contains "@2 JUMP v1")
   let _ ← expectRun "unlisted destination reaches STOP" m (initial raw (arg := 3)) .Success
   let _ ← expectRun "unlisted destination reaches REVERT" m (initial raw (arg := 5)) .Reverted
   let _ ← expectRun "bad operand" m (initial raw (arg := 4)) (.Exception .BadJumpDestination)
@@ -119,11 +117,11 @@ private def testLoopAndTransfers : IO Unit := do
   let _ ← expectRun "taken invalid destination" m (initial conditional 1) (.Exception .BadJumpDestination)
   let merge := bytes "5f35600a57600f600d565b60115b565b005b00"
   let (_, m) ← machineFor merge
-  assertThat "joint CFG/SSA missed incoming values" (m.table.getD 14 [] == [15, 17])
+  assertThat "joint CFG/SSA missed incoming values" ((m.table.getD 14 {}).targets == [15, 17])
   for (arg, pc) in [(0, 15), (1, 17)] do
     let path ← expectRun "merged stack argument" m (initial merge (arg := arg)) .Success
     assertThat "transfer chose a different label" (path.any fun s => s.pc.toNat == pc)
-  let misleading := {m with table := m.table.insert 14 [99]}
+  let misleading := {m with table := m.table.insert 14 ⟨[99],[]⟩}
   let _ ← expectRun "bad hint cannot hide a real destination" misleading (initial merge (arg := 1)) .Success
   assertThat "selector changed an unlisted operand" (Control.select [15,17] 23 == .residual 23)
 
@@ -189,10 +187,171 @@ private def testPhysicalCode : IO Unit := do
     let _ ← machineFor ⟨#[i.toUInt8]⟩
   pure ()
 
+private def testGraphExecution : IO Unit := do
+  let switches := bytes "5f3580600114601f57806001146028578060021460285760035f5260205ff35b60015f5260205ff35b60025f5260205ff3"
+  let (p,m) ← machineFor switches
+  assertThat "missed ordered word cases" ((counts p).switches == 1 && (counts p).switchArms == 3)
+  for (arg,value) in [(0,3),(1,1),(2,2)] do
+    let _ ← expectRun "ordered selector and default" m (initial switches (arg := arg)) .Returned (wordBytes value)
+  let computed := bytes "3460056006015760075f555b005b5f5ffd"
+  let (p,m) ← machineFor computed
+  assertThat "missing open alternative on a computed single arm" ((render p).contains "stack@6[0]")
+  let arbitrary (dest cond : Nat) :=
+    {initial computed with pc := 6, stack := [UInt256.ofNat dest,UInt256.ofNat cond]}
+  let _ ← expectRun "unlisted target inside a structured branch" m (arbitrary 13 1) .Reverted
+  let _ ← expectRun "bad structured operand" m (arbitrary 18 1) (.Exception .BadJumpDestination)
+  let _ ← expectRun "untaken structured operand" m (arbitrary 18 0) .Success
+  let multi := bytes "3460145736600b575f80fd5b60425f5360015ffd5b00"
+  let (p,m) ← machineFor multi
+  assertThat "multi-block failure body" ((render p).contains "on_fail {")
+  let noInput := initial multi
+  let noInput := {noInput with executionEnv := {noInput.executionEnv with calldata := .empty}}
+  let _ ← expectRun "nested empty failure" m noInput .Reverted
+  let _ ← expectRun "nested literal failure" m (initial multi) .Reverted (bytes "42")
+  let _ ← expectRun "nested successful pass" m (initial multi 1) .Success
+  let shared := bytes "34600557005b60425f5360015ffd"
+  let (p,m) ← machineFor shared
+  assertThat "taken shared revert guard" ((render p).contains "require(msg.value == 0, failure_data = 0x42)")
+  let _ ← expectRun "shared fail" m (initial shared 1) .Reverted (bytes "42")
+  let _ ← expectRun "shared pass" m (initial shared) .Success
+  let clone := bytes "346007576007565b60015f5260205ff3"
+  let (p,m) ← machineFor clone
+  assertThat "no checked tail copy" ((counts p).copies > 0)
+  for n in [0,1] do
+    let _ ← expectRun "copied RETURN" m (initial clone n) .Returned (wordBytes 1)
+  let irreducible := bytes "34600c575b36600c576011565b346004575b00"
+  let (p,m) ← machineFor irreducible
+  assertThat "no local multi-entry dispatcher" ((counts p).dispatchers == 1 && (render p).contains "dispatch source_pc")
+  let _ ← expectRun "dispatcher B to exit" m (initial irreducible) .Success
+  let _ ← expectRun "dispatcher cycle charges gas" m (initial irreducible 1 (gas := 100)) (.Exception .OutOfGas)
+  let split := decompile fullTrace irreducible (strategy := .split)
+  let some splitMachine := prepare split | throw (IO.userError "invalid node split")
+  assertThat "multi-entry loop was not split" ((counts split).splitCycles == 1 && (render split).contains "split entries")
+  let _ ← expectRun "split terminates" splitMachine (initial irreducible) .Success
+  let _ ← expectRun "split preserves gas on the backedge" splitMachine (initial irreducible 1 (gas := 100)) (.Exception .OutOfGas)
+  let head := bytes "5f5f5f5f5f61432161fffff1"
+  let forward := head ++ bytes "6016573d5f5f3e3d5ffd5b00"
+  let (p,m) ← machineFor forward
+  assertThat "return buffer provenance missing" ((render p).contains "failure_data = returndata[0, length=evm.returndatasize()]")
+  let child := {Account.empty with code := bytes "60425f5360015ffd"}
+  let s := {initial forward with accountMap := AccountMap.empty.set 0x4321 child}
+  let _ ← expectRun "forward original child revert bytes" m s .Reverted (bytes "42")
+  let _ ← expectRun "skip lazy copy on success" m (initial forward) .Success
+  let large := bytes "34156031577f4e487b71000000000000000000000000000000000000000000000000000000005f52601160045260245ffd5b00"
+  let expected := bytes ("4e487b71" ++ String.ofList (List.replicate 62 '0') ++ "11")
+  let (p,m) ← machineFor large
+  assertThat "panic payload was not decoded" ((render p).contains "Panic(17)")
+  let _ ← expectRun "panic guard passes" m (initial large) .Success
+  let _ ← expectRun "36-byte panic payload" m (initial large 1) .Reverted expected
+  pure ()
+
+private def testWETH : IO Unit := do
+  let text ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
+  let code := bytes text.trimAscii.toString
+  let (_,m) ← machineFor code
+  let call (data : ByteArray) (value : Nat) :=
+    let s := initial code value
+    {s with executionEnv := {s.executionEnv with calldata := data}}
+  let amount := wordBytes 0
+  let balance := (bytes "70a08231") ++ amount
+  let _ ← expectRun "WETH balanceOf with empty storage" m (call balance 0) .Returned amount
+  let _ ← expectRun "WETH nonpayable balanceOf" m (call balance 1) .Reverted
+  let _ ← expectRun "WETH withdraw without balance" m (call ((bytes "2e1a7d4d") ++ wordBytes 1) 0) .Reverted
+  let _ ← expectRun "WETH explicit deposit" m (call (bytes "d0e30db0") 1) .Success
+  let getKey (addr slot : UInt8) := keccak256 (wordBytes addr ++ wordBytes slot)
+  for (src,spendAllowance) in [(0x80,false),(0x81,true)] do
+    let target : UInt8 := 0x82
+    let data := bytes "23b872dd" ++ wordBytes src ++ wordBytes target ++ wordBytes 1
+    let allowance := keccak256 (wordBytes 0x80 ++ ⟨(List.range 32).toArray.map fun i =>
+      UInt8.ofNat ((getKey src 4).toNat >>> (8*(31-i)))⟩)
+    let store := (Account.empty.storage.set (getKey src 3) 5).set allowance 9
+    let acct := {Account.empty with code,storage := store}
+    let state := {call data 0 with accountMap := AccountMap.empty.set 0x1234 acct}
+    let path ← expectRun "WETH transferFrom" m state .Returned (wordBytes 1)
+    let some last := path.getLast? | throw (IO.userError "missing WETH return")
+    let stored := (last.accountMap.get 0x1234).storage
+    assertThat "WETH balances" (stored.get (getKey src 3) == 4 && stored.get (getKey target 3) == 1)
+    assertThat "WETH short-circuit allowance" (stored.get allowance == (if spendAllowance then 8 else 9))
+  pure ()
+
+private def testRevertBuffers : IO Unit := do
+  for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
+      ("router-codecopy-liquidity-guard","UniswapV2Library: INSUFFICIENT_LIQUIDITY",0),
+      ("router-codecopy-liquidity-dirty","UniswapV2Library: INSUFFICIENT_LIQUIDITY",255)] do
+    let raw ← IO.FS.readFile ("Tests/Fixtures/" ++ name ++ ".hex")
+    let code := bytes raw.trimAscii.toString
+    let (p,m) ← machineFor code
+    let data := msg.toUTF8
+    let padding := (32-data.size%32)%32
+    let output := bytes "08c379a0" ++ wordBytes 32 ++ wordBytes data.size.toUInt8 ++ data ++
+      ⟨Array.replicate padding pad⟩
+    let path ← expectRun name m (initial code) .Reverted output
+    let some before := path.find? (fun s => s.isRunning && s.decodedOp == some .REVERT) |
+      throw (IO.userError "missing source REVERT")
+    assertThat "actual bytes did not match recovered case" (m.revertView before output == .known output.toList)
+    assertThat "unexpected bytes lost" (m.revertView before (bytes "42") == .original [0x42])
+    assertThat "unrelated code consumed a payload case" (m.revertView (initial .empty) output == .original output.toList)
+    assertThat "dirty padding incorrectly described as a canonical ABI string"
+      ((render p).contains "/* Error(" == (pad == 0))
+    if name == "router-codecopy-liquidity-guard" then
+      let s := initial code
+      let dirty := {s with memory := ⟨(Array.replicate 288 0).set! 236 0xa5⟩, activeWords := 9}
+      let changed := ⟨output.data.set! 108 0xa5⟩
+      let _ ← expectRun "pre-existing padding is observable" m dirty .Reverted changed
+      assertThat "fresh-memory proposal concealed dirty input" (m.revertView before changed == .original changed.toList)
+
+private def testNumericTransfer : IO Unit := do
+  let inputs := [0,1,2,31,255,256,2^255,UInt256.size-1]
+  for op in [0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x10,0x11,0x12,0x13,
+      0x14,0x15,0x16,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e] do
+    for (x,i) in inputs.zipIdx do
+      let y := inputs[(i+3)%inputs.length]!
+      let raw := if (Word.unary op).isSome then [x] else if (Word.binary op).isSome then [x,y] else [x,y,i]
+      let args := raw.map UInt256.ofNat
+      let s := {initial ⟨#[op]⟩ with stack := args}
+      let state := Osaka.next s
+      let some result := state.stack.head? | throw (IO.userError s!"missing result for opcode {op}")
+      assertThat "fold disagrees with Osaka" (state.isRunning && Word.eval op args == some result)
+      for facts in [raw.map Graph.Words.one, raw.map (fun a => .interval 0 a),
+          raw.map (fun a => .bits ((UInt256.size-1) ^^^ a) 0), raw.map (fun a => .congruent 32 (a%32))] do
+        assertThat s!"numeric transfer excluded a concrete result for {op}"
+          ((Graph.Words.transfer op facts).accepts result.toNat)
+
+private def testGenerated : IO Unit := do
+  let pool : Array UInt8 := #[0x00,0x01,0x03,0x10,0x14,0x15,0x16,0x34,0x50,0x54,0x56,0x57,0x5b,0x5f,0x60,0x80,0x90,0xfe]
+  for seed in [:128] do
+    let mut n := seed+1
+    let mut raw := #[]
+    for _ in [:3+seed%28] do
+      n := (n*1664525+1013904223)%4294967296
+      let byte := pool[n%pool.size]!
+      raw := raw.push byte
+      if byte == 0x60 then raw := raw.push (UInt8.ofNat ((n/256)%48))
+    let code : ByteArray := ⟨raw⟩
+    for strategy in [Structure.Strategy.dispatcher, .split] do
+      let p := decompile fullTrace code (strategy := strategy)
+      let some m := prepare p | throw (IO.userError s!"generated program {seed} failed admission")
+      assertThat "generated image differed" (m.runtime == code && (counts p).admittedGraph)
+      let s := {initial code (gas := 150) with stack := [UInt256.ofNat (seed%32),1]}
+      let mut reference := s
+      let mut actual := s
+      for _ in [:16] do
+        if reference.isDone then break
+        reference := Osaka.next reference
+        actual := m.step actual
+        assertThat s!"generated trace diverged at seed {seed}" (sameAtStep reference actual)
+
 def main : IO Unit := do
+  testRevertBuffers
+  testNumericTransfer
+  testGenerated
+  Regression.analysis
+  testGraphExecution
   testBranches
   testLoopAndTransfers
   testSSAAndEffects
   testChildRollback
   testPhysicalCode
+  testWETH
+  Regression.corpus
   IO.println "Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests."

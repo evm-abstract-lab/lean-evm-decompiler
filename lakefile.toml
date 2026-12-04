@@ -22,3 +22,7 @@ root = "Main"
 [[lean_exe]]
 name = "decompiler_tests"
 root = "Tests"
+
+[[lean_lib]]
+name = "Regression"
+roots = ["Regression.Analysis"]

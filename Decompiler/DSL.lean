@@ -1,4 +1,4 @@
-import Decompiler.SSA
+import Decompiler.Region
 
 namespace Decompiler
 
@@ -32,10 +32,11 @@ def LoopTest.code : LoopTest → Instr
   | .callvalue => op 0x34
   | .calldataSize => op 0x36
 
-/-- A function-free, source-addressed language. Structured nodes own their
-    control transfers. Their widths select an encoding, not an arbitrary target.
-    Arm and loop bodies in this first fragment are straight-line EVM operations. -/
+/-- Function-free DSL. The graph pipeline emits a recursive control region.
+    The compact straight-line constructors remain available for authored programs. -/
 inductive Form where
+  | verbatim (code : List Instr)
+  | control (region : Region)
   | evm (instruction : Instr)
   | stop | return_ | revert_
   | transfer (conditional : Bool) (candidates : List Nat)
@@ -53,6 +54,8 @@ private def address (width target : Nat) : Option Instr := do
     Structured nodes include their landing JUMPDEST, with its gas and source PC.
     Re-entry at a legal label uses that label's original machine state. -/
 def Form.lower (pc : Nat) : Form → Option (List Instr)
+  | .verbatim ops => some ops
+  | .control r => r.lower pc
   | .evm i => some [i]
   | .transfer cond _ => some [op (if cond then 0x57 else 0x56)]
   | .stop => some [op 0x00]

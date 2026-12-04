@@ -1,0 +1,114 @@
+import Decompiler
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
+
+open Decompiler EvmSemantics
+
+namespace Regression
+
+open Lean Elab Command in
+run_cmd do
+  let allowed := [`propext,`Classical.choice,`Quot.sound]
+  for name in [``decompile_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
+      ``TailCopy.matches_source, ``Expr.reduceBinary, ``Expr.reduceUnary, ``Expr.predicate_sound,
+      ``SSA.Stack.argument_live, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound] do
+    let deps ← collectAxioms name
+    unless deps.all allowed.contains do throwError "unexpected axioms in {name}: {deps}"
+
+/-- Dropping a subtraction by 1 cannot enter the verified pure expression pass. -/
+example : ¬∃ r : Expr.Rewrite (.binary 0x03 (.ref (.word 0)) (.lit 1)), r.val = .ref (.word 0) := by
+  rintro ⟨⟨e,proof⟩,h⟩
+  change e = .ref (.word 0) at h
+  subst e
+  have wrong := proof (fun _ => (5 : UInt256))
+  exact (by decide : (some (5 : UInt256)) ≠ some (UInt256.sub 5 1)) wrong
+
+private def check (s : String) (b : Bool) : IO Unit := unless b do throw (IO.userError s)
+
+private def analysisOf (s : String) : Graph.Analysis :=
+  let b := Hex.hexToBytes s
+  Graph.analyze (Graph.index b (decode b.toList))
+
+def analysis : IO Unit := do
+  for (code,pc,target) in [
+      ("60075f525f51565b00",6,7), ("600c5f52600e601f535f51565b005b5f5ffd",11,14),
+      ("60075f555f54565b00",6,7), ("600733553354565b00",6,7), ("60075f5d5f5c565b00",6,7),
+      ("5f5f526001600f601f395f51565b000d",12,13)] do
+    let a := analysisOf code
+    check s!"word/byte/slot/copy facts at {pc}" (a.hints.getD pc [] == [target])
+  let unknown := Graph.Words.any
+  let masked := Graph.Words.transfer 0x16 [unknown, .one 0x0f]
+  check "known-zero bits" (masked.accepts 7 && !masked.accepts 16)
+  let stride := Graph.Words.transfer 0x02 [unknown, .one 32]
+  let offset := Graph.Words.transfer 0x01 [stride, .one 3]
+  check "modular offset" (offset.accepts 35 && !offset.accepts 34)
+  let mut heap : Graph.Heap := {}
+  heap := heap.step 0x55 [.one 1,.one 7] .empty
+  check "persistent and transient planes alias" ((heap.read 0x5c [.one 1]) == .any)
+  check "external call invalidation" (((heap.step 0xf1 [] .empty).read 0x54 [.one 1]) == .any)
+  check "unknown write failed to invalidate slots" (((heap.step 0x55 [.any,.one 9] .empty).read 0x54 [.one 1]) == .any)
+  let symbolic := analysisOf "600c33556007565b335456005b00"
+  check "cross-block symbolic slot" (symbolic.hints.getD 10 [] == [12])
+  let clobber := analysisOf "601033556001345533545600000000005b00"
+  check "possibly aliasing symbolic write" ((clobber.hints.getD 10 []).isEmpty)
+  let a := analysisOf "3460056006015760075f555b005b5f5ffd"
+  let cold := Graph.analyzeWithFuel a.image 0
+  let tree := Structure.recover a
+  let rawTree := Structure.recover cold
+  let summarize (r : Region) := counts [⟨.control r,#[]⟩]
+  check "budgeted structuring dropped physical input"
+    ((Structure.recoverWithBudget a .dispatcher 0).lower 0 == some a.image.ops.toList)
+  check "budget left stale closure" (!cold.worklistDrained && cold.hints.isEmpty)
+  check "structurer did not consume computed-target facts"
+    ((summarize tree).single == 1 && (summarize rawTree).single == 0)
+  check "missing local producer proof" ((summarize tree).checkedProducers == 1)
+  let recipe := #[⟨0x60,[5]⟩,⟨0x60,[6]⟩,op 1]
+  check "wrong target accepted for pure producer" ((BranchOperand.computed recipe).push 13).isNone
+  check "incoming stack used as a constant" (Target.result #[op 1]).isNone
+  check "cold and warm layouts differ" (rawTree.lower 0 == tree.lower 0 && tree.lower 0 == some a.image.ops.toList)
+  let key := ⟨0x60,[1]⟩
+  let cases : List WordCase := [⟨key,1,7⟩,⟨key,1,19⟩]
+  check "later selector shadowed its first occurrence" (selectWord cases 1 == some 7 && selectWord cases 2 == none)
+  let label := op 0x5b
+  let forged : Region := .seq (.cloneJump false 1 ⟨3,#[label,op 0xfd]⟩) (.ops #[label,op 0x00])
+  check "forged copy accepted" (forged.lower 0).isNone
+  let fallthrough : Region := .seq (.failPath (.literal 1) (.ops #[op 0x00])) (.ops #[label])
+  check "normal termination accepted inside a failure certificate" (fallthrough.lower 0).isNone
+  let badLabel : Region := .seq (.jump true 1 4) (.ops #[⟨0x60,[0x5b]⟩])
+  check "PUSH immediate accepted as a region label" (badLabel.lower 0).isNone
+  let wrongSite := Region.payloadCases [(0,[[0x42]])] (.ops #[op 0x00])
+  check "payload attached to STOP" (wrongSite.lower 0).isNone
+  let badHints : Region := .indirect false ⟨[99],[]⟩
+  check "named nonexistent label in a dispatcher" (badHints.lower 0).isNone
+  let forgedCases : Region := .dispatcher #[⟨1,#[label,op 0x00],{}⟩]
+  check "forged dispatcher source PC" (forgedCases.lower 0).isNone
+  check "payload used uninitialized bytes" (Payload.bytes #[⟨0x60,[1]⟩,op 0x5f]).isNone
+  let a := analysisOf "5f35600a57600f600d565b60115b565b005b00"
+  let cases := a.dispatch 14
+  check "lost separate branch-entry contexts" (cases.targets == [15,17] && cases.arms.length == 2)
+  check "runtime context reads the site stack"
+    (cases.select [UInt256.ofNat 15] == [15] && cases.select [UInt256.ofNat 17] == [17] &&
+     cases.select [UInt256.ofNat 999] == [15,17])
+
+def corpus : IO Unit := do
+  for (name,minimumGuards,digest) in [
+      ("weth9",14,"d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"),
+      ("router02",126,"a324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2")] do
+    let text ← IO.FS.readFile ("Tests/Fixtures/" ++ name ++ ".hex")
+    let code := Hex.hexToBytes text.trimAscii.toString
+    check (name ++ " fixture code hash") ((keccak256Impl code).toNat == Hex.hexToNat digest)
+    let p := decompile fullTrace code
+    let [⟨.control _,_⟩] := p | throw (IO.userError (name ++ " used the global fallback"))
+    check (name ++ " runtime round trip") (assemble p == some code)
+    let n := counts p
+    check (name ++ " structured branches and loops") (n.single ≥ 2 && n.diamond ≥ 1 && n.preLoop+n.postLoop ≥ 1)
+    check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)
+    if name == "weth9" then
+      check "WETH four physical loops" (n.preLoop == 2 && n.postLoop == 2 && n.guards == 14 && n.switches == 1 && n.switchArms == 11)
+      let a := Graph.analyze (Graph.index code (decode code.toList))
+      let c := a.dispatch 1244
+      check "WETH return continuations" (c.targets == [183,978] && c.arms.any (·.targets == [183]) &&
+        c.arms.any (·.targets == [978]))
+    IO.println s!"{name}: {code.size} bytes, {n.single} single arms, {n.diamond} diamonds, {n.preLoop+n.postLoop} loops, {n.guards} guards"
+
+end Regression

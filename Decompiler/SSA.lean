@@ -7,7 +7,7 @@ namespace Decompiler.SSA
 inductive Ref where
   | entry (block depth : Nat)
   | word (pc : Nat)
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Hashable, Inhabited
 
 structure Stack where
   block : Nat

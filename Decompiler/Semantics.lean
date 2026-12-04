@@ -1,5 +1,6 @@
 import Decompiler.Control
 import Decompiler.Osaka
+import Decompiler.Payload
 
 namespace Decompiler
 
@@ -34,23 +35,44 @@ def runs {α : Type} (stepRel : State → State → Prop) (runtime : ByteArray) 
 
 abbrev Behaves {α : Type} := @runs α Osaka.Step
 
-private def dispatchTable (program : Program) : Std.HashMap Nat (List Nat) := Id.run do
+private def dispatchTable (program : Program) : Std.HashMap Nat DispatchInfo := Id.run do
   let mut table := {}
   for stmt in program do
-    if let .transfer _ targets := stmt.form then
-      if let some first := stmt.bindings[0]? then table := table.insert first.pc targets
+    match stmt.form with
+    | .transfer _ targets =>
+      if let some first := stmt.bindings[0]? then table := table.insert first.pc ⟨targets,[]⟩
+    | .control tree =>
+      if let some encoded := tree.encode (stmt.bindings[0]?.map (·.pc) |>.getD 0) then
+        for (pc,targets) in encoded.dispatch do table := table.insert pc targets
+    | _ => pure ()
   return table
 
 /-- A lowered DSL program with its dispatch cases indexed once. -/
 structure Machine where
   runtime : ByteArray
-  table : Std.HashMap Nat (List Nat)
+  table : Std.HashMap Nat DispatchInfo
+  payloads : Std.HashMap Nat (List (List UInt8)) := {}
+
+private def machine (program : Program) (image : ByteArray) : Machine :=
+  let sites := program.flatMap fun st => match st.form with
+    | .control r => r.payloads
+    | _ => []
+  ⟨image,dispatchTable program,Std.HashMap.ofList sites⟩
+
+/-- Query a recovered REVERT annotation with the actual pre-step code/PC and
+    returned buffer. Another code image or an unmatched input keeps the bytes. -/
+def Machine.revertView (m : Machine) (s : State) (returned : ByteArray) : Payload.Matched :=
+  let cases := if s.executionEnv.code == m.runtime then m.payloads.getD s.pc.toNat [] else []
+  Payload.matchBytes cases returned.toList
+
+theorem Machine.revertView_bytes (m : Machine) (s : State) (returned : ByteArray) :
+    (m.revertView s returned).bytes = returned.toList := Payload.matchBytes_exact _ _
 
 def prepare (program : Program) : Option Machine := do
-  return ⟨← assemble program, dispatchTable program⟩
+  return machine program (← assemble program)
 
 def Machine.cases (m : Machine) (s : State) : List Nat :=
-  if s.executionEnv.code = m.runtime then m.table.getD s.pc.toNat [] else []
+  if s.executionEnv.code = m.runtime then (m.table.getD s.pc.toNat {}).select s.stack else []
 
 /-- An executable step of the DSL, including the residual source semantics. -/
 def Machine.step (m : Machine) (s : State) : State :=
@@ -76,7 +98,7 @@ theorem allows_of_assembly {α : Type} {program : Program} {image : ByteArray}
     (encoded : assemble program = some image) : ∀ initial (observe : List State → Option α) out,
     Behaves image initial observe out → Allows program initial observe out := by
   rintro initial observe out ⟨fork, tail, path, result⟩
-  refine ⟨⟨image, dispatchTable program⟩, by simp [prepare, encoded], fork, tail, ?_, result⟩
+  refine ⟨machine program image, by simp [prepare, encoded], fork, tail, ?_, result⟩
   apply path.mapSteps
   rintro s t ⟨original, edge, ht⟩
   exact ⟨original, Control.covers _ edge, ht⟩
