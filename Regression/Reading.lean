@@ -117,7 +117,11 @@ private def checkArguments (src : Source) (states : Array State) : IO Unit := do
 def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
   let states := path.toArray
   let follows := l.followOrigins src
-  let known := l.provenTargets src
+  let evidence := l.operandEvidence src
+  let known := evidence.targets
+  let mut scanned := 0
+  let mut previous : Option Nat := none
+  let mut producers : Std.HashMap Nat UInt256 := {}
   check "empty EVM trace" (!states.isEmpty)
   checkArguments src states
   let mut i := 0
@@ -132,6 +136,22 @@ def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
       return 0
     let .placed id := r | throw (IO.userError "invalid materialized arm")
     let p := l.nodes[id]!
+    -- Snapshot only the caller. A reentrant invocation of the same bytecode
+    -- must not replace what the suspended caller produced.
+    for j in [scanned:i+1] do
+      let now := states[j]!
+      if now.callStack.length == states[0]!.callStack.length && now.isRunning then
+        if let some pc := previous then producers := producers.insert pc (now.stack.head?.getD 0)
+        previous := some now.pc.toNat
+    scanned := i+1
+    if let some args := evidence.entries[id]? then
+      for (origin,depth) in args.toList.zipIdx do
+        if let some r := origin then
+          let expected := match r with
+            | .literal w => some w
+            | .producer pc => producers[pc]?
+          check s!"incorrect source for occurrence {id} at PC {p.pc}, input {depth}"
+            (expected.isSome && expected == states[i]!.stack[depth]?)
     let some piece := src.pieces[p.pc]? | throw (IO.userError "missing source fragment")
     check s!"listing entered @{p.pc} but EVM is at @{states[i]!.pc.toNat}" (states[i]!.pc.toNat == p.pc)
     match ← transfer piece states i with

@@ -310,7 +310,7 @@ private def testGraphExecution : IO Unit := do
     let _ ← expectRun "ordered selector and default" m (initial switches (arg := arg)) .Returned (wordBytes value)
   let computed := bytes "3460056006015760075f555b005b5f5ffd"
   let (p,m) ← machineFor computed
-  assertThat "missing open alternative on a computed single arm" ((render p).contains "stack@6[0]")
+  assertThat "missing open alternative on a computed single arm" ((render p).contains "instruction @6(operand" && (render p).contains "evm.jump(operand")
   let arbitrary (dest cond : Nat) :=
     {initial computed with pc := 6, stack := [UInt256.ofNat dest,UInt256.ofNat cond]}
   let _ ← expectRun "unlisted target inside a structured branch" m (arbitrary 13 1) .Reverted
@@ -435,11 +435,70 @@ private def testWETH : IO Unit := do
     assertThat "WETH short-circuit allowance" (stored.get allowance == (if spendAllowance then 8 else 9))
   pure ()
 
+private def testSSAFormals : IO Unit := do
+  let p : BlockArguments.Parameter := ⟨.block 8,2⟩
+  let other : BlockArguments.Parameter := ⟨.instruction 8,0⟩
+  let s := p.mark ++ " + " ++ other.mark ++ " + " ++ p.mark ++ " /* in@8[2] */"
+  let doc := BlockArguments.fragments s
+  assertThat "source parameter got conflated with an opcode operand or changed comment data"
+    (BlockArguments.finish doc == "arg1 + operand2 + arg1 /* in@8[2] */\n\nsource parameters {\n    block @8(skip(2), arg1)\n    instruction @8(operand2)\n}")
+  assertThat "SSA parameter projection manufactured an absent operand"
+    ((BlockArguments.bind [p] p.point ([] : List Nat)).lookup p == some none &&
+     (BlockArguments.bind [p] p.point [17,18,19]).lookup p == some (some 19))
+  let words : Reading.Operand.WordSources := #[some (.producer 7),some (.literal 42)]
+  let rebound := Reading.Operand.transferWords 7 (.shift 0 1) true words
+  assertThat "reusing a source PC revived an old loop value"
+    (Reading.Operand.lookup rebound 0 == some (.producer 7) && (Reading.Operand.lookup rebound 1).isNone &&
+     Reading.Operand.lookup rebound 2 == some (.literal 42))
+
 private def testRouterReading : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/router02.hex"
   let code := bytes text.trimAscii.toString
   let (p,m) ← machineFor code
   let (source,layout) ← Regression.Reading.prepareLayout p
+  let evidence := layout.operandEvidence source
+  let weth := Hex.hexToUInt256 "c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+  let tokenInputs : List (Reading.Operand.WordSource × Reading.Operand.WordSource) :=
+    [(.literal weth,.producer 535),(.producer 1165,.producer 1157),(.literal weth,.producer 1626),
+     (.literal weth,.producer 2565),(.producer 2816,.producer 2808),(.literal weth,.producer 3119)]
+  let pairs := layout.nodes.toList.zipIdx.filterMap fun (n,id) => do
+    guard (n.pc == 16597)
+    let s ← evidence.entries[id]?
+    return (← Reading.Operand.lookup s 18,← Reading.Operand.lookup s 19)
+  assertThat "lost a caller-specific pair of original token addresses" (tokenInputs.all pairs.contains)
+  let mut masked := 0
+  let mut shared := 0
+  for (n,id) in layout.nodes.toList.zipIdx do
+    if let some piece := source.pieces[n.pc]? then
+      if let .openJump pc .. := piece.exit then
+        let goal := evidence.targets[id]?
+        assertThat s!"unproved Router02 jump at @{pc}" (goal.isSome && n.targets == goal.toList)
+        if pc == 16142 && goal == some 20979 then masked := masked+1
+        if pc == 5017 then shared := shared+1
+  assertThat "skipped the multiply used masked and shared jumps" (masked ≥ 2 && shared ≥ 2)
+  -- Execute the burn and both visits to sortTokens. Distinct non-address return
+  -- values make confusing CALL output with the saved token arguments observable.
+  for (sig,second) in [("baa2abde",some (0xb2 : UInt8)),("02751cec",none)] do
+    let tokenA := wordBytes 0xa1
+    let tokenB := second.map wordBytes |>.getD ByteArray.empty
+    let arguments := bytes sig ++ tokenA ++ tokenB ++ wordBytes 1 ++ wordBytes 0 ++ wordBytes 0 ++ wordBytes 0x81 ++ wordBytes 255
+    let init := initial code (gas := 1000000)
+    let state := {init with executionEnv := {init.executionEnv with calldata := arguments}}
+    let probe ← execute Osaka.next state
+    let some before := probe.find? (fun s => s.pc.toNat == 11898) | throw (IO.userError "missing pair code lookup")
+    let pair := AccountAddress.ofUInt256 before.stack.head!
+    let mock := bytes "60035f52600560205260405ff3"
+    let prepared := {state with accountMap := state.accountMap.set pair {Account.empty with code := mock}}
+    let path ← execute Osaka.next prepared
+    let tokenBWord := second.map (fun x => UInt256.ofNat x.toNat) |>.getD weth
+    let atPool := path.filter (fun s => s.pc.toNat == 16597 && s.callStack.isEmpty)
+    assertThat "deep pair inputs differ from calldata at the original entry"
+      (atPool.any fun s => s.stack[18]? == some tokenBWord && s.stack[19]? == some 0xa1)
+    let afterBurn := path.dropWhile (fun s => s.pc.toNat != 12118)
+    let some sort := afterBurn.find? (fun s => s.pc.toNat == 19871 && s.callStack.isEmpty) |
+      throw (IO.userError "did not reach second sort after burn")
+    assertThat "burn results used as token addresses" (sort.stack[0]? == some tokenBWord && sort.stack[1]? == some 0xa1)
+    let _ ← Regression.Reading.trace source layout path
   for (selector,address) in [("ad5c4648","c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"),
       ("c45a0155","5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f")] do
     let s := initial code
@@ -586,6 +645,7 @@ def main : IO Unit := do
   testCheckedReturnTargets
   testNonlocalOrder
   testWETH
+  testSSAFormals
   testRouterReading
   Regression.corpus
   IO.println "Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests."

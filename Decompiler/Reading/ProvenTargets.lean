@@ -1,5 +1,5 @@
 import Decompiler.Reading.Layout
-import Decompiler.Reading.CallFrames
+import Decompiler.Reading.WordSources
 
 namespace Decompiler.Reading
 
@@ -17,35 +17,54 @@ theorem certified_choice {image : ByteArray} {pcs : List Nat} {s t : EvmSemantic
   subst w
   exact Exit.singleton_hit _ _ _ _ _ _
 
+theorem certified_source_choice {sources : WordSources} {env : Nat → EvmSemantics.UInt256}
+    {stack : List EvmSemantics.UInt256} (h : Accurate sources env stack) {w actual : EvmSemantics.UInt256}
+    (known : lookup sources 0 = some (.literal w)) (top : stack[0]? = some actual)
+    (site fall : Nat) (conditional test : Bool) (info : DispatchInfo) :
+    (Exit.openJump site conditional fall info).choose [w.toNat] test actual.toNat =
+      (if conditional && !test then .arm 1 else .arm 0) := by
+  have eq : actual = w := Option.some.inj (top.symm.trans (h 0 _ known))
+  subst actual
+  exact Exit.singleton_hit _ _ _ _ _ _
+
 private structure Transfers where
   src : Source
   effects : Array Effect
+  offsets : Array Nat
+  heads : Std.HashSet Nat
 
 private def Transfers.ofSource (src : Source) : Transfers := Id.run do
   let mut pc := src.start
   let mut effects := #[]
+  let mut offsets := #[]
+  let mut heads := {}
+  let mut begins := true
   for i in src.ops do
+    offsets := offsets.push pc
+    if begins || i.opcode == 0x5b then heads := heads.insert pc
+    begins := SSA.boundaryAfter i
     effects := effects.push (callerAtPC src.bytes pc)
     pc := pc+i.size
-  return ⟨src,effects⟩
+  return ⟨src,effects,offsets,heads⟩
 
 /-- Replay a contiguous source interval. An interior transfer cannot establish
     facts about instructions that it could have skipped. -/
-private def Transfers.span (t : Transfers) (from_ stop : Nat) (f : Facts) : Facts := Id.run do
+private def Transfers.span (t : Transfers) (from_ stop : Nat) (f : WordSources)
+    (visible := false) : WordSources := Id.run do
   let some lo := t.src.index[from_]? | return #[]
   let some hi := t.src.index[stop]? | return #[]
   if hi < lo then return #[]
   let mut f := f
   for i in [lo:hi] do
     if i+1 < hi && SSA.boundaryAfter t.src.ops[i]! then return #[]
-    f := advance t.effects[i]! f
+    f := transferWords t.offsets[i]! t.effects[i]! visible f
   return f
 
 /-- Bounded search proposes an invariant. Admission checks both the first
     entry and a complete backedge. A missed invariant only costs precision. -/
-private def invariant (entry : Facts) (back : Facts → Facts) :
-    {f : Facts // covers entry f = true ∧ covers (back f) f = true} := Id.run do
-  let empty : {f : Facts // covers entry f = true ∧ covers (back f) f = true} := ⟨#[],covers_empty _,covers_empty _⟩
+private def invariant (entry : WordSources) (back : WordSources → WordSources) :
+    {f : WordSources // covers entry f = true ∧ covers (back f) f = true} := Id.run do
+  let empty : {f : WordSources // covers entry f = true ∧ covers (back f) f = true} := ⟨#[],covers_empty _,covers_empty _⟩
   let mut guess := entry
   for _ in [:4] do
     if guess.isEmpty then return empty
@@ -54,69 +73,115 @@ private def invariant (entry : Facts) (back : Facts → Facts) :
     guess := meet guess next
   return empty
 
-private def Transfers.after (t : Transfers) (loops : Nat) (pc : Nat) (f : Facts) : Region → Facts
+/-- An exceptional or halting arm contributes no state to a normal join.
+    An open arm can continue with arbitrary values and must still participate. -/
+private def normalJoin : Option WordSources → Option WordSources → Option WordSources
+  | none,other | other,none => other
+  | some a,some b => some (meet a b)
+
+private def Transfers.branchKnown (t : Transfers) (pc j target : Nat) (s : WordSources) (k : BranchOperand) :=
+  (k matches .literal _) ||
+    lookup (t.span pc j s) 0 == some (.literal (EvmSemantics.UInt256.ofNat target))
+
+private def Transfers.after (t : Transfers) (loops : Nat) (pc : Nat) (f : WordSources) : Region → Option WordSources
   | .payloadCases _ b => t.after loops pc f b
-  | .seq a b => t.after loops (pc+a.size) (t.after loops pc f a) b
-  | .ops ops => t.span pc (pc+instrBytes ops) f
-  | .require_ k _ | .failPath k _ =>
-    if k matches .literal _ then t.span pc (pc+k.bytes+1) f else #[]
-  | .sharedGuard w _ => t.span pc (pc+w+2) f
+  | .seq a b => (t.after loops pc f a).bind (fun s => t.after loops (pc+a.size) s b)
+  | .ops ops => Id.run do
+    let mut next := pc
+    for i in ops do
+      if SSA.boundaryAfter i then
+        return if terminalAt t.src.bytes next then none else some #[]
+      next := next+i.size
+    return some (t.span pc next f true)
+  | .require_ k fail =>
+    let j := pc+k.bytes
+    if t.branchKnown pc j (j+instrBytes fail+2) f k then some (t.span pc (j+1) f) else some #[]
+  | .failPath k body =>
+    let j := pc+k.bytes
+    if t.branchKnown pc j (j+1+body.size) f k then some (t.span pc (j+1) f) else some #[]
+  | .sharedGuard w _ => some (t.span pc (pc+w+2) f)
   | .single k b => Id.run do
-    unless k matches .literal _ do return #[]
     let start := pc+k.bytes+1
+    unless t.branchKnown pc (start-1) (start+b.size) f k do return some #[]
     let entered := t.span pc start f
-    return meet entered (t.after loops start entered b)
+    return normalJoin (some entered) (t.after loops start entered b)
   | .diamond k w no yes => Id.run do
-    unless k matches .literal _ do return #[]
     let start := pc+k.bytes+1
-    let entered := t.span pc start f
     let noEnd := start+no.size
     let yesPC := noEnd+w+2
-    let skipped := t.span noEnd yesPC (t.after loops start entered no)
-    return meet skipped (t.after loops (yesPC+1) (t.span yesPC (yesPC+1) entered) yes)
+    unless t.branchKnown pc (start-1) yesPC f k do return some #[]
+    let entered := t.span pc start f
+    let noExit := (t.after loops start entered no).map (fun s => t.span noEnd yesPC s)
+    return normalJoin noExit (t.after loops (yesPC+1) (t.span yesPC (yesPC+1) entered) yes)
   | .preLoop test k w body => Id.run do
-    if loops == 0 || !(k matches .literal _) then return #[]
+    if loops == 0 || !(k matches .literal _) then return some #[]
     let bodyPC := pc+1+instrBytes test+k.bytes+1
-    let testExit := t.span pc bodyPC
-    let back := fun head => t.span (bodyPC+body.size) (bodyPC+body.size+w+2)
-      (t.after (loops-1) bodyPC (testExit head) body)
-    return testExit (invariant f back).val
+    let testExit := fun head => t.span pc bodyPC head
+    let back := fun head => ((t.after (loops-1) bodyPC (testExit head) body).map fun s =>
+      t.span (bodyPC+body.size) (bodyPC+body.size+w+2) s).getD head
+    return some (testExit (invariant f back).val)
   | .postLoop k body => Id.run do
-    if loops == 0 || !(k matches .literal _) then return #[]
+    if loops == 0 || !(k matches .literal _) then return some #[]
     let jump := pc+1+body.size
-    let round := fun head => t.span jump (jump+k.bytes+1)
-      (t.after (loops-1) (pc+1) (t.span pc (pc+1) head) body)
-    return round (invariant f round).val
-  | _ => #[]
+    let round := fun head => (t.after (loops-1) (pc+1) (t.span pc (pc+1) head) body).map
+      (fun s => t.span jump (jump+k.bytes+1) s)
+    return round (invariant f (fun head => (round head).getD head)).val
+  | _ => some #[]
 
-private structure PendingFacts where
-  joins : Std.HashMap Nat Facts := {}
+structure OperandEvidence where
   targets : Std.HashMap Nat Nat := {}
+  entries : Std.HashMap Nat WordSources := {}
+  operands : Std.HashMap Nat WordSource := {}
+  arms : Std.HashMap (Nat × Nat) WordSources := {}
+  follows : Std.HashMap Nat WordSources := {}
 
-private def record (owner : Option Nat) (f : Facts) : StateM PendingFacts Unit := do
+private structure PendingFacts extends OperandEvidence where
+  joins : Std.HashMap Nat WordSources := {}
+  firstEntries : Std.HashMap Nat WordSources := {}
+  backedges : Std.HashMap Nat WordSources := {}
+  assumed : Std.HashMap Nat WordSources := {}
+
+private def mergeInto (table : Std.HashMap Nat WordSources) (id : Nat) (s : WordSources) :=
+  table.insert id ((table[id]?.map (meet s)).getD s)
+
+private def record (owner : Option Nat) (f : WordSources) : StateM PendingFacts Unit := do
   if let some i := owner then
-    modify fun s => {s with joins := s.joins.insert i ((s.joins[i]?.map (meet f)).getD f)}
+    modify fun s => {s with joins := mergeInto s.joins i f}
 
 private structure TargetContext where
   t : Transfers
   l : Layout
   publicIds : Std.HashSet Nat
   binders : Std.HashMap Nat Nat
+  loops : Std.HashMap Nat WordSources := {}
+  propose : Bool := false
 
-private def visit (c : TargetContext) (route : Route) (entry : Facts) (pending : Option Nat) :
+private def visit (c : TargetContext) (route : Route) (entry : WordSources) (pending : Option Nat) :
     Nat → StateM PendingFacts Unit
   | 0 => pure ()
   | fuel+1 => do
     match route with
     | .joined => record pending entry
     | .leave binder _ => record c.binders[binder]? entry
-    | .back .. | .eof | .label .. => pure ()
+    | .back binder _ => modify fun s => {s with backedges := mergeInto s.backedges binder entry}
+    | .eof | .label .. => pure ()
     | .placed id =>
       let some p := c.l.nodes[id]? | return
       let some piece := c.t.src.pieces[p.pc]? | return
-      let f := if c.publicIds.contains id || p.binder.isSome then #[] else entry
+      let initial := if c.publicIds.contains id then #[] else entry
+      let mut f := initial
+      if let some binder := p.binder then
+        f := c.loops.getD binder (if c.propose then initial else #[])
+        modify fun st => {st with
+          firstEntries := mergeInto st.firstEntries binder initial
+          assumed := st.assumed.insert binder f}
+      if c.t.heads.contains p.pc && !f.isEmpty then
+        modify fun st => {st with entries := st.entries.insert id f}
       let scope := if p.scope.isSome then some id else pending
-      let walk (r : Route) (f : Facts) := visit c r f scope fuel
+      let walk (i : Nat) (r : Route) (f : WordSources) := do
+        if !f.isEmpty && (r matches .joined | .back .. | .leave ..) then
+          modify fun st => {st with arms := st.arms.insert (id,i) f}
+        visit c r f scope fuel
       match piece.exit with
       | .halt | .island .. => pure ()
       | .table cs _ =>
@@ -125,47 +190,59 @@ private def visit (c : TargetContext) (route : Route) (entry : Facts) (pending :
         let arms := p.arms.toArray
         for (key,i) in cs.toList.zipIdx do
           stack := c.t.span pc (pc+key.size) stack
-          if let some arm := arms[i]? then walk arm stack
+          if let some arm := arms[i]? then walk i arm stack
           pc := pc+key.size
-        if let some arm := arms[cs.size]? then walk arm stack
+        if let some arm := arms[cs.size]? then walk cs.size arm stack
       | .fall _ =>
-        let out := c.t.after 2 p.pc f piece.body
-        for arm in p.arms do walk arm out
+        if let some out := c.t.after 2 p.pc f piece.body then
+          for (arm,i) in p.arms.zipIdx do walk i arm out
       | e =>
         let site := match e with
           | .openJump j .. | .guard_ j .. | .branch j .. => j
           | _ => piece.endPC-1
         let pre := c.t.span p.pc site f
-        if let some dest := target? pre then
-          if e matches .openJump .. | .guard_ .. then modify fun s => {s with targets := s.targets.insert id dest}
+        if e matches .openJump .. | .guard_ .. then
+          if let some origin := lookup pre 0 then
+            modify fun s => {s with operands := s.operands.insert id origin}
+            if let .literal word := origin then
+              modify fun s => {s with targets := s.targets.insert id word.toNat}
         let out := c.t.span site (site+1) pre
-        for arm in p.arms do walk arm out
+        for (arm,i) in p.arms.zipIdx do walk i arm out
       if let some (_,r) := p.follow then
-        visit c r ((← get).joins.getD id #[]) pending fuel
+        let joined := (← get).joins.getD id #[]
+        if !joined.isEmpty && (r matches .joined | .back .. | .leave ..) then
+          modify fun st => {st with follows := st.follows.insert id joined}
+        visit c r joined pending fuel
 
-/-- Operand certificates are occurrence-specific. Public anchors, general loop
-    headers, and additional roots accept arbitrary entry stacks. Discovery
-    hints never supply a constant, even when they list only one destination. -/
-def Layout.provenTargets (l : Layout) (src : Source) : Std.HashMap Nat Nat := Id.run do
-  let roots := l.entries.map Prod.snd
+private def run (c : TargetContext) : PendingFacts :=
+  let walk : StateM PendingFacts Unit := do
+    let fuel := c.l.nodes.size+2
+    visit c c.l.root #[] none fuel
+    for (_,root) in c.l.entries do visit c root #[] none fuel
+  (walk.run {}).2
+
+/-- Check the first entrance and every backedge for each loop occurrence.
+    A binder is unique in an admitted layout. A public source entry supplies
+    an arbitrary stack even when an inline caller carried additional facts. -/
+private def loopChecks (s : PendingFacts) : Bool :=
+  s.assumed.toList.all fun (id,guess) =>
+    covers (s.firstEntries.getD id #[]) guess && covers (s.backedges.getD id #[]) guess
+
+def Layout.operandEvidence (l : Layout) (src : Source) : OperandEvidence := Id.run do
   let publicIds := l.anchors.foldl (fun ids (_,i) => ids.insert i) ({} : Std.HashSet Nat)
   let binders := Std.HashMap.ofList (l.nodes.toList.zipIdx.filterMap fun (p,i) => p.joinBinder.map (·,i))
-  let c : TargetContext := ⟨.ofSource src,l,publicIds,binders⟩
-  let walk : StateM PendingFacts Unit := do
-    visit c l.root #[] none (l.nodes.size+2)
-    for root in roots do visit c root #[] none (l.nodes.size+2)
-  return ((walk.run {}).2).targets
+  let c : TargetContext := {t := .ofSource src,l,publicIds,binders}
+  let mut pass := run {c with propose := true}
+  for _ in [:8] do
+    if loopChecks pass then return pass.toOperandEvidence
+    let next := pass.assumed.fold (fun (m : Std.HashMap Nat WordSources) id guess =>
+      m.insert id (meet (meet guess (pass.firstEntries.getD id #[])) (pass.backedges.getD id #[]))) {}
+    pass := run {c with loops := next}
+  -- No unvalidated hypothesis survives budget exhaustion.
+  return (run c).toOperandEvidence
 
-/-- Extra stack-relay parameters are useful only across a closed reading
-    graph. Open candidate edges otherwise join unrelated stacks and expand
-    the printed argument lists. This choice affects naming and liveness only. -/
-def Layout.closedTransfers (l : Layout) (src : Source) (known : Std.HashMap Nat Nat) : Bool :=
-  l.nodes.toList.zipIdx.all fun (p,i) => (src.pieces[p.pc]?).any fun s =>
-    match s.exit with
-    | .openJump .. => (known[i]?).any p.targets.contains
-    | .guard_ _ pass _ k => (k matches .literal _) || known[i]? == some pass
-    | .island .. => false
-    | _ => true
+def Layout.provenTargets (l : Layout) (src : Source) : Std.HashMap Nat Nat :=
+  (l.operandEvidence src).targets
 
 /-- A target consumed only by discharged occurrences need not be materialized
     as a display variable. Protect every jump printed in overlapping regions,

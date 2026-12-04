@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop enter block dispatch split entries".split(" "));
+const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop enter block dispatch split entries receive source parameters instruction".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
@@ -12,6 +12,7 @@ let address = firstAddress;
 let data = null;
 let controller;
 let renderVersion = 0;
+let inputOrigins = new Map();
 let visibleChunks;
 let copyTimer;
 
@@ -54,7 +55,7 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:v\d+$|(?:in|stack)@)/.test(word) || roleName(word)) return "reg";
+  if (/^(?:v\d+$|(?:in|stack)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
@@ -70,13 +71,38 @@ const roles = {
   memoryOffset: "内存读写指令使用的字节偏移。",
   storageKey: "持久存储指令使用的槽键。",
   jumpTarget: "跳转指令从操作数栈取得的目标字节偏移。",
-  local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。"
+  local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。",
+  value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
 };
 function roleName(word) {
   const name = word.replace(/\d+$/, "");
   return Object.hasOwn(roles, name) ? roles[name] : "";
 }
+// Read the sparse SSA signatures printed alongside this very listing.
+// This index supplies help text only; the program remains available verbatim.
+function declaredInputs(listing) {
+  const inputs = new Map();
+  const header = "\nsource parameters {\n";
+  const start = listing.lastIndexOf(header);
+  if (start < 0) return inputs;
+  for (const line of listing.slice(start + header.length).split("\n")) {
+    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(line);
+    if (!site) continue;
+    let position = 0;
+    for (const column of site[3].split(", ")) {
+      const skip = /^skip\((\d+)\)$/.exec(column);
+      if (skip) { position += Number(skip[1]); continue; }
+      ++position;
+      if (column === "_") continue;
+      const point = site[1] === "block" ? "进入该代码块时传入的第 " : "这条指令执行前取得的第 ";
+      inputs.set(column, "PC " + site[2] + " · " + point + position + " 个操作数。");
+    }
+  }
+  return inputs;
+}
+
 function symbolHelp(word) {
+  if (inputOrigins.has(word)) return inputOrigins.get(word);
   const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
   if (ref) {
     const position = ref[3] === "0" ? "它是操作数栈的栈顶值" : "它是从操作数栈顶往下数的第 " + (Number(ref[3]) + 1) + " 项";
@@ -124,6 +150,7 @@ function showListing() {
   if (!data) return;
   const id = ++renderVersion;
   $("symbol-help").hidden = true;
+  inputOrigins = declaredInputs(data.listing[view]);
   const rows = data.listing[view].split("\n");
   const host = $("lines");
   const pane = $("listing");

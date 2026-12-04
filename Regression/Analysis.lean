@@ -11,7 +11,8 @@ run_cmd do
   let allowed := [`propext,`Classical.choice,`Quot.sound]
   for name in [``decompile_sound, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
       ``Reading.Operand.call_suffix, ``Reading.Operand.caller_effect_sound, ``Reading.Operand.prefix_sound,
-      ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
+      ``Reading.Operand.frame_sources_sound, ``Reading.Operand.source_trace_sound, ``Reading.certified_source_choice, ``Reading.Operand.source_meet_sound, ``Reading.Operand.source_covers_sound,
+      ``Reading.Operand.terminal_no_continuation, ``BlockArguments.bind_exact, ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
       ``TailCopy.matches_source, ``Expr.reduceBinary, ``Expr.reduceUnary, ``Expr.predicate_sound,
       ``SSA.Stack.argument_live, ``SSA.Stack.parallel_argument, ``SSA.Origins.join_covers, ``SSA.common?,
       ``Reading.detached_barrier, ``Reading.detached_no_target, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound] do
@@ -112,7 +113,7 @@ private def definedWords (listing : String) : Bool := Id.run do
 private def definedLocals (listing : String) : Bool := Id.run do
   let names (s : String) := ((s.map fun c => if c.isAlphanum then c else ' ').splitOn " ").filter fun word =>
     let stem := String.ofList (word.toList.reverse.dropWhile Char.isDigit).reverse
-    ["local","returnEnd","revertEnd","returnOffset","revertOffset","returnSize","revertSize",
+    ["local","value","returnEnd","revertEnd","returnOffset","revertOffset","returnSize","revertSize",
      "memoryOffset","storageKey","jumpTarget"].contains stem
   let mut live : Std.HashSet String := {}
   let mut defined : Std.HashSet String := {}
@@ -149,7 +150,9 @@ def corpus : IO Unit := do
       check "WETH still exposes a redundant return guard or raw stack slot"
         (visible.checkedOrResidualJumps == 0 && !listing.contains "in@" && !listing.contains "stack@")
     else
-      check "Router lost real open alternatives" (visible.checkedOrResidualJumps > 0 && visible.checkedOrResidualJumps < 406)
+      check "Router02 still exposes a proved return as an open dispatcher" (visible.checkedOrResidualJumps == 0)
+      check "Router02 still prints indexed operand reads in the structured view"
+        (!listing.contains "in@" && !listing.contains "stack@" && !listing.contains "stack[")
     check (name ++ " printed an undefined source word") (definedWords listing && definedLocals listing)
     check (name ++ " block arguments or metadata did not use the intended view") (sourceListing.printedPhis > 0 && visible.printedPhis == 0 && visible.metadataRanges == 1)
     check (name ++ " unbounded display expansion") (visible.lines ≤ 4*sourceListing.lines)

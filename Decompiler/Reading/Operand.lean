@@ -10,6 +10,7 @@ inductive Effect where
   | literal (word : UInt256)
   | dup (slot : Nat)
   | swap (slot : Nat)
+  | binary (apply : UInt256 → UInt256 → UInt256)
   | shift (pops pushes : Nat)
   | unknown
   deriving Inhabited
@@ -17,6 +18,14 @@ inductive Effect where
 def effectOf (op : Operation) (imm : Option (UInt256 × Nat)) : Effect :=
   match op with
   | .Push p => if p.width.val == 0 then .literal 0 else (imm.map fun i => .literal i.1).getD .unknown
+  | .StopArith .ADD => .binary UInt256.add
+  | .StopArith .SUB => .binary UInt256.sub
+  | .StopArith .MUL => .binary UInt256.mul
+  | .CompBit .AND => .binary UInt256.land
+  | .CompBit .OR => .binary UInt256.lor
+  | .CompBit .XOR => .binary UInt256.xor
+  | .CompBit .SHL => .binary fun k v => UInt256.shiftLeft v k
+  | .CompBit .SHR => .binary fun k v => UInt256.shiftRight v k
   | .Dup d => .dup d.idx.val
   | .Swap d => .swap (d.idx.val+1)
   | .System _ | .DupN _ | .SwapN _ | .Exchange _ => .unknown
@@ -26,6 +35,8 @@ def Effect.Describes (before after : List UInt256) : Effect → Prop
   | .literal w => after = w :: before
   | .dup d => ∃ w, before[d]? = some w ∧ after = w :: before
   | .swap d => before.exchange 0 d = some after
+  | .binary f => after.drop 1 = before.drop 2 ∧ 1 ≤ after.length ∧
+      ∀ a b, before[0]? = some a → before[1]? = some b → after[0]? = some (f a b)
   | .shift p q => after.drop q = before.drop p ∧ q ≤ after.length
   | .unknown => True
 
@@ -43,6 +54,9 @@ private theorem running_effect {s t : State} (step : StepRunning s t) (next : t.
   all_goals unfold stateEffect
   all_goals simp only [*]
   all_goals try simp [effectOf, Effect.Describes, Operation.popArity, Operation.pushArity]
+  case add => rfl
+  case mul => rfl
+  case sub => rfl
   case push0 => rfl
   case dup => assumption
   case swap => assumption

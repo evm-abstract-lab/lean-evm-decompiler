@@ -34,9 +34,11 @@ def SSA.Ref.sourceName : SSA.Ref → String
   | .word pc => s!"v{pc}"
   | .entry block depth => s!"in@{block}[{depth}]"
 
-def SSA.Line.sourceText (line : SSA.Line) : String :=
-  let lhs := line.output.map (fun r => r.sourceName ++ " = ") |>.getD ""
-  let rhs := String.intercalate ", " (line.inputs.map (·.sourceName))
+def SSA.Line.sourceTextWith (line : SSA.Line) (name : SSA.Ref → String) : String :=
+  let lhs := line.output.map (fun r => name r ++ " = ") |>.getD ""
+  let rhs := String.intercalate ", " (line.inputs.map name)
   s!"@{line.pc} {lhs}{instrName line.instruction}" ++ (if rhs.isEmpty then "" else " " ++ rhs)
+
+def SSA.Line.sourceText (line : SSA.Line) : String := line.sourceTextWith SSA.Ref.sourceName
 
 end Decompiler

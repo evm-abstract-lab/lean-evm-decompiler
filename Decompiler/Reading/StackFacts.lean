@@ -6,49 +6,51 @@ open EvmSemantics EVM
 
 abbrev Facts := Array (Option UInt256)
 
-def lookup (a : Facts) (d : Nat) := a[d]?.join
+def lookup {α : Type} (a : Array (Option α)) (d : Nat) := a[d]?.join
 
 def Models (a : Facts) (stack : List UInt256) : Prop :=
   ∀ d w, lookup a d = some w → stack[d]? = some w
 
 theorem models_empty (s : List UInt256) : Models #[] s := by simp [Models, lookup]
 
-private def read (e : Effect) (get : Nat → Option UInt256) (d : Nat) : Option UInt256 :=
+def relay {α : Type} (literal : UInt256 → α) (e : Effect) (get : Nat → Option α) (d : Nat) : Option α :=
   match e with
-  | .literal w => if d == 0 then some w else get (d-1)
+  | .literal w => if d == 0 then some (literal w) else get (d-1)
   | .dup n => get (if d == 0 then n else d-1)
   | .swap n => get (if d == 0 then n else if d == n then 0 else d)
+  | .binary _ => if d == 0 then none else get (d+1)
   | .shift p q => if d < q then none else get (p+(d-q))
   | .unknown => none
 
-private def width (e : Effect) (n : Nat) : Nat :=
-  min 32 (match e with
+def width (limit : Nat) (e : Effect) (n : Nat) : Nat :=
+  min limit (match e with
     | .literal _ => n+1
     | .dup _ => if n == 0 then 0 else n+1
     | .swap k => if n == 0 then 0 else max n (k+1)
+    | .binary _ => n-1
     | .shift p q => if p < n then n-p+q else 0
     | .unknown => 0)
 
 def advance (e : Effect) (a : Facts) : Facts :=
-  (Array.range (width e a.size)).map (read e (lookup a))
+  (Array.range (width 32 e a.size)).map (relay id e (lookup a))
 
-private theorem read_sound {s t : List UInt256} {a : Facts} {e : Effect} (ok : e.Describes s t)
-    (h : Models a s) (d : Nat) (w : UInt256) (k : read e (lookup a) d = some w) : t[d]? = some w := by
+theorem read_sound {s t : List UInt256} {get : Nat → Option UInt256} {e : Effect} (ok : e.Describes s t)
+    (h : ∀ d w, get d = some w → s[d]? = some w) (d : Nat) (w : UInt256) (k : relay id e get d = some w) : t[d]? = some w := by
   cases e with
-  | unknown => simp [read] at k
+  | unknown => simp [relay] at k
   | literal v =>
     change t = v :: s at ok
     subst t
     cases d with
-    | zero => simpa [read] using k
-    | succ n => exact h n w (by simpa [read] using k)
+    | zero => simpa [relay] using k
+    | succ n => exact h n w (by simpa [relay] using k)
   | dup n =>
     obtain ⟨v,atDepth,rfl⟩ := ok
     cases d with
     | zero =>
-      have vEq := h n w (by simpa [read] using k)
+      have vEq := h n w (by simpa [relay] using k)
       simpa using atDepth.symm.trans vEq
-    | succ d => exact h d w (by simpa [read] using k)
+    | succ d => exact h d w (by simpa [relay] using k)
   | swap n =>
     change s.exchange 0 n = some t at ok
     cases top : s[0]? with
@@ -64,23 +66,33 @@ private theorem read_sound {s t : List UInt256} {a : Facts} {e : Effect} (ok : e
         · subst d
           by_cases same : n = 0
           · subst n
-            simpa [List.getElem?_set_self,nz,top,read] using top.symm.trans (h 0 w (by simpa [read] using k))
+            simpa [List.getElem?_set_self,nz,top,relay] using top.symm.trans (h 0 w (by simpa [relay] using k))
           · rw [List.getElem?_set_ne same,List.getElem?_set_self nz]
-            exact atN.symm.trans (h n w (by simpa [read] using k))
+            exact atN.symm.trans (h n w (by simpa [relay] using k))
         · by_cases same : n = d
           · subst n
             rw [List.getElem?_set_self (by simpa using nn)]
-            exact top.symm.trans (h 0 w (by simpa [read,z] using k))
+            exact top.symm.trans (h 0 w (by simpa [relay,z] using k))
           · rw [List.getElem?_set_ne same,List.getElem?_set_ne (Ne.symm z)]
-            exact h d w (by simpa [read,z,Ne.symm same] using k)
+            exact h d w (by simpa [relay,z,Ne.symm same] using k)
+  | binary f =>
+    cases d with
+    | zero => simp [relay] at k
+    | succ n =>
+      have same := congrArg (fun (xs : List UInt256) => xs[n]?) ok.1
+      simp only [List.getElem?_drop] at same
+      have wanted : get (2+n) = some w := by
+        rw [show 2+n = n.succ+1 by omega]
+        simpa [relay] using k
+      simpa only [Nat.one_add] using same.trans (h _ _ wanted)
   | shift p q =>
     change t.drop q = s.drop p ∧ _ at ok
     by_cases before : d < q
-    · simp [read,before] at k
+    · simp [relay,before] at k
     · have x := congrArg (fun (xs : List UInt256) => xs[d-q]?) ok.1
       simp only [List.getElem?_drop] at x
       rw [show q+(d-q) = d by omega] at x
-      exact x.trans (h _ w (by simpa [read,before] using k))
+      exact x.trans (h _ w (by simpa [relay,before] using k))
 
 theorem advance_sound {a : Facts} {s t : List UInt256} {e : Effect}
     (h : Models a s) (ok : e.Describes s t) : Models (advance e a) t := by
@@ -88,7 +100,7 @@ theorem advance_sound {a : Facts} {s t : List UInt256} {e : Effect}
   simp only [lookup,advance,Array.getElem?_map,Array.getElem?_range] at v
   split at v <;> simp_all [read_sound ok h]
 
-def meet (a b : Facts) : Facts := (Array.range (min a.size b.size)).map fun d =>
+def meet {α : Type} [BEq α] (a b : Array (Option α)) : Array (Option α) := (Array.range (min a.size b.size)).map fun d =>
   let x := lookup a d
   if x == lookup b d then x else none
 
@@ -104,10 +116,10 @@ theorem meet_sound {a b : Facts} {s : List UInt256} (h : Models a s ∨ Models b
     · simp [eq] at value
   · simp [lookup,meet,bound] at v
 
-def covers (strong weak : Facts) : Bool :=
+def covers {α : Type} [BEq α] (strong weak : Array (Option α)) : Bool :=
   (Array.range weak.size).all fun d => (lookup weak d).all fun w => lookup strong d == some w
 
-theorem covers_empty (a : Facts) : covers a #[] = true := by
+theorem covers_empty {α : Type} [BEq α] (a : Array (Option α)) : covers a #[] = true := by
   apply Array.all_eq_true_iff_forall_mem.mpr
   intro d mem
   exact False.elim (Nat.not_lt_zero d (Array.mem_range.mp mem))

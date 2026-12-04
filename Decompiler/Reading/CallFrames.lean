@@ -4,7 +4,7 @@ namespace Decompiler.Reading.Operand
 
 open EvmSemantics EVM
 
-private def callPops : Option Operation → Option Nat
+def callPops : Option Operation → Option Nat
   | some (.System .CALL) | some (.System .CALLCODE) => some 7
   | some (.System .STATICCALL) | some (.System .DELEGATECALL) => some 6
   | _ => none
@@ -90,7 +90,7 @@ private theorem return_suffix {s t : State} {f : Frame} {rest : List Frame} (h :
     State.resumeCreateSuccess,State.resumeCreateRevert,State.resumeCreateException,State.resumeWith]
   repeat' first | exact ⟨_,rfl⟩ | split
 
-private theorem pad_halt (s t : State) : (Osaka.padFinalPush s t).halt = t.halt := by
+theorem pad_halt (s t : State) : (Osaka.padFinalPush s t).halt = t.halt := by
   simp only [Osaka.padFinalPush,Id.run]
   repeat' first | rfl | split
 
@@ -141,7 +141,7 @@ def callerAtPC (image : ByteArray) (pc : Nat) : Effect :=
   | some n => .shift n 1
   | none => atPC image pc
 
-private theorem callAt_state (s : State) (fork : s.fork = .Osaka) :
+theorem callAt_state (s : State) (fork : s.fork = .Osaka) :
     callAt s.executionEnv.code s.pc.toNat = callPops s.decodedOp := by
   cases dec : Decode.decodeAt s.executionEnv.code s.pc.toNat with
   | none => simp [callAt,State.decodedOp,State.decoded,dec,callPops]

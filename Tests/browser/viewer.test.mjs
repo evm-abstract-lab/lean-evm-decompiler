@@ -10,11 +10,13 @@ import { chromium } from "playwright-core";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+const router = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
 const header = "0x" + "b5".repeat(32);
 const fixture = "Tests/Fixtures/weth9.hex";
 
 test("query a pinned address, read the three highlighted listings and recover from an empty address", {timeout: 60000}, async (t) => {
   const code = (await readFile(root + fixture, "utf8")).trim();
+  const routerCode = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
   let codeReads = 0;
   const rpc = createServer(async (req, res) => {
     let body = "";
@@ -29,7 +31,7 @@ test("query a pinned address, read the three highlighted listings and recover fr
           res.writeHead(400).end(); return;
         }
         codeReads++;
-        result = params[0] === weth ? "0x" + code : "0x";
+        result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode : "0x";
         break;
       default: res.writeHead(400).end(); return;
     }
@@ -97,5 +99,20 @@ test("query a pinned address, read the three highlighted listings and recover fr
   assert.ok(await page.locator("#copy").isDisabled());
   await page.getByRole("button", {name:"WETH9"}).click();
   await expectListing("structured", []);
+  await page.getByRole("button", {name: "Uniswap V2 Router02"}).click();
+  await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
+    document.querySelector("#meta-address").textContent === "0x7a250d5630b4cf539739df2c5dacb4c659f2488d" &&
+    document.querySelector("#editor").getAttribute("aria-busy") === "false");
+  const routerOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  assert.doesNotMatch(routerOutput, /(?:stack|in)@\d+\[/);
+  assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & v533\)/);
+  assert.match(routerOutput, /v12118 = [^\n]+\n\s+\(local\d+, local\d+\) = \(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, v535\)/);
+  const formal = /    block @(\d+)\([^\n]*?\b(arg\d+)\b/.exec(routerOutput);
+  if (formal) {
+    const signature = page.locator(".line").filter({hasText: "block @" + formal[1] + "("}).last();
+    await signature.scrollIntoViewIfNeeded();
+    await signature.getByText(formal[2], {exact: true}).click();
+    assert.ok((await page.locator("#symbol-help").textContent()).includes("PC " + formal[1]));
+  }
   assert.deepEqual(errors, []);
 });

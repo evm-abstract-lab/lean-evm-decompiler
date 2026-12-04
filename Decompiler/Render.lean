@@ -4,34 +4,41 @@ namespace Decompiler
 
 open EvmSemantics
 
-private def operand (line : SSA.Line) (idx : Nat) : String :=
-  (line.inputs[idx]?).map SSA.Ref.sourceName |>.getD "?"
+private def wordName (formals : Bool) (ref : SSA.Ref) : String :=
+  match ref with
+  | .entry pc d => if formals then (BlockArguments.Parameter.mk (.block pc) d).mark else ref.sourceName
+  | .word _ => ref.sourceName
+
+private def operand (formals : Bool) (line : SSA.Line) (idx : Nat) : String :=
+  (line.inputs[idx]?).map (wordName formals) |>.getD "?"
 
 private def label (n : Nat) := s!"L{n}:"
 
-private def renderBody (rows : Array SSA.Line) : List String :=
+private def renderBody (formals : Bool) (rows : Array SSA.Line) : List String :=
   if rows.isEmpty then [] else
-    ["    evm {"] ++ rows.toList.map (fun line => "        " ++ line.sourceText) ++ ["    }"]
+    ["    evm {"] ++ rows.toList.map (fun line => "        " ++ line.sourceTextWith (wordName formals)) ++ ["    }"]
 
-private def renderNode (s : Stmt) : List String := Id.run do
+private def renderNode (formals : Bool) (s : Stmt) : List String := Id.run do
   let rows := s.bindings
   let some first := rows[0]? | return []
   let some last := rows.back? | return []
   match s.form with
-  | .verbatim _ => return ["evm {"] ++ rows.toList.map (fun l => "    " ++ l.sourceText) ++ ["}"]
-  | .control r => return (renderSourceRegion r rows).splitOn "\n"
-  | .evm _ => return ["    " ++ first.sourceText]
+  | .verbatim _ => return ["evm {"] ++ rows.toList.map (fun l => "    " ++ l.sourceTextWith (wordName formals)) ++ ["}"]
+  | .control r =>
+    let view := {Projection.build r rows with formalInputs := formals}
+    return (sourceRegionText r rows view).splitOn "\n"
+  | .evm _ => return ["    " ++ first.sourceTextWith (wordName formals)]
   | .transfer _ targets =>
     let note := if targets.isEmpty then "" else
       "  // discovered labels: " ++ String.intercalate ", " (targets.map (fun n => s!"L{n}"))
-    return ["    " ++ first.sourceText ++ note]
+    return ["    " ++ first.sourceTextWith (wordName formals) ++ note]
   | .stop => return ["stop"]
-  | .return_ => return [s!"return_bytes(memory[{operand first 0}, length={operand first 1}])"]
-  | .revert_ => return [s!"revert_bytes(memory[{operand first 0}, length={operand first 1}])"]
+  | .return_ => return [s!"return_bytes(memory[{operand formals first 0}, length={operand formals first 1}])"]
+  | .revert_ => return [s!"revert_bytes(memory[{operand formals first 0}, length={operand formals first 1}])"]
   | .require_ sense _ data =>
     let cond := match sense with
-      | .nonzero => operand (rows[1]?.getD first) 1 ++ " != 0"
-      | .zero => operand first 0 ++ " == 0"
+      | .nonzero => operand formals (rows[1]?.getD first) 1 ++ " != 0"
+      | .zero => operand formals first 0 ++ " == 0"
     let bytes := match data with
       | .byte b => hex [b]
       | _ => "empty"
@@ -42,19 +49,19 @@ private def renderNode (s : Stmt) : List String := Id.run do
     let thenLabel := rows[thenStart-1]?.getD first
     let yesRows := rows.extract thenStart (thenStart + yes.length)
     let noRows := rows.extract 2 (2+no.length)
-    return ["if " ++ operand branch 1 ++ " != 0 {", "    " ++ label thenLabel.pc] ++
-      renderBody yesRows ++ ["} else {"] ++ renderBody noRows ++ ["}", label last.pc]
+    return ["if " ++ operand formals branch 1 ++ " != 0 {", "    " ++ label thenLabel.pc] ++
+      renderBody formals yesRows ++ ["} else {"] ++ renderBody formals noRows ++ ["}", label last.pc]
   | .forWhile test _ _ body =>
     let cond := match test with
-      | .top => SSA.Ref.sourceName (.entry first.pc 0)
+      | .top => wordName formals (.entry first.pc 0)
       | .calldataSize => "evm.calldatasize"
       | .callvalue => "evm.callvalue"
     return [label first.pc, "for (; " ++ cond ++ " != 0; ) {"] ++
-      renderBody (rows.extract 5 (5+body.length)) ++ ["}", label last.pc]
+      renderBody formals (rows.extract 5 (5+body.length)) ++ ["}", label last.pc]
 
 /-- Source-PC value names are stable across presentation order. Only consecutive
     residual instructions share braces; braces impose no fallthrough after JUMP. -/
-def renderSourceOrder (program : Program) : String := Id.run do
+private def orderedText (program : Program) (formals : Bool) : String := Id.run do
   let mut rows := #[]
   let mut inEvm := false
   for s in program do
@@ -62,17 +69,19 @@ def renderSourceOrder (program : Program) : String := Id.run do
     if inEvm && !residual then rows := rows.push "}"
     if !inEvm && residual then rows := rows.push "evm {"
     inEvm := residual
-    for row in renderNode s do rows := rows.push row
+    for row in renderNode formals s do rows := rows.push row
   if inEvm then rows := rows.push "}"
   if rows.isEmpty then return "stop  // implicit end of code"
   return String.intercalate "\n" rows.toList
+
+def renderSourceOrder (program : Program) : String := orderedText program false
 
 /-- Only a whole standalone region may schedule through the end of the image.
     A region embedded in another program still falls into the next statement. -/
 def render (program : Program) : String :=
   match program with
   | [⟨.control tree,lines⟩] => renderRegion tree lines
-  | _ => renderSourceOrder program
+  | _ => BlockArguments.finish (BlockArguments.fragments (orderedText program true))
 
 structure ListingCounts where
   lines : Nat := 0

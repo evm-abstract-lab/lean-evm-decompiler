@@ -31,12 +31,12 @@ private def jumpWord (v : View) (pc : Nat) := formatExpr v (operand v pc 0)
 
 /-- This alternative is executed only on the taken path. An unlisted word still
     transfers (or faults) with the source stack after the JUMP/JUMPI pops. -/
-private def otherTarget (_v : View) (pc dest depth : Nat) (kind : BranchOperand)
+private def otherTarget (v : View) (pc dest depth : Nat) (kind : BranchOperand)
     (out : Array String) : Array String :=
   match kind with
   | .literal _ => out
   | .computed _ | .stack =>
-    let d := s!"stack@{pc}[0]"
+    let d := opcodeParam v pc 0
     emit out depth ("if " ++ d ++ s!" != {dest} " ++ "{ evm.jump(" ++ d ++ ") }")
 
 private def failureLiteral (ops : Array Instr) : Option String :=
@@ -135,19 +135,28 @@ def normalPredecessor (pc : Nat) : Region → Option Nat
   | .postLoop k b => some (pc+1+b.size+k.bytes)
   | _ => none
 
+/-- A terminator before any internal transfer has no normal fallthrough in
+    this frame. Open transfers remain conservative. -/
+def fallsNormally : Region → Bool
+  | .ops xs => !(xs.find? SSA.boundaryAfter).any (fun i => ![0x56,0x57].contains i.opcode)
+  | .seq a b => fallsNormally a && fallsNormally b
+  | .diamond _ _ a b => fallsNormally a || fallsNormally b
+  | .postLoop _ b | .payloadCases _ b => fallsNormally b
+  | _ => true
+
 /-- Last source instructions on normal exit. A diamond's untaken arm jumps
     over its taken arm. Empty arms still execute the original branch or label. -/
 def normalOrigins (pc : Nat) : Region → SSA.Origins
   | .payloadCases _ b => normalOrigins pc b
-  | .seq a b => if b.size == 0 then normalOrigins pc a else normalOrigins (pc+a.size) b
+  | .seq a b => if !fallsNormally a then .known [] else if b.size == 0 then normalOrigins pc a else normalOrigins (pc+a.size) b
   | .single k body =>
     let j := pc+k.bytes
     if body.size == 0 then .known [j] else (SSA.Origins.known [j]).join (normalOrigins (j+1) body)
   | .diamond k w no yes =>
     let label := pc+k.bytes+1+no.size+w+2
     let taken := if yes.size == 0 then .known [label] else normalOrigins (label+1) yes
-    (SSA.Origins.known [label-1]).join taken
-  | r => ((normalPredecessor pc r).map fun p => .known [p]).getD .unknown
+    if fallsNormally no then (SSA.Origins.known [label-1]).join taken else taken
+  | r => if fallsNormally r then ((normalPredecessor pc r).map fun p => .known [p]).getD .unknown else .known []
 
 def assignsJoin : Region → Bool
   | .single .. | .diamond .. => true
@@ -264,7 +273,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let entered := edgeView v (j+1) (some j)
     out := renderAt entered (j+1) (depth+1) out body
     let provided := if v.edgeMoves then (v.afterMoves join (normalOrigins pc (.single k body))).bindings else {}
-    if v.edgeMoves && !assignsJoin body then
+    if v.edgeMoves && fallsNormally body && !assignsJoin body then
       let last := if body.size == 0 then some j else normalPredecessor (j+1) body
       let origin := if last.any (fun p => v.owners[p]? == v.owners[j+1]?) then entered else v.generic
       out := moveAt origin last join (depth+1) out (provided := provided)
@@ -285,7 +294,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let join := yesPC+1+yes.size
     let provided := if v.edgeMoves then (v.afterMoves join (normalOrigins pc (.diamond k w no yes))).bindings else {}
     if v.edgeMoves then
-      unless assignsJoin yes do
+      if fallsNormally yes && !assignsJoin yes then
         let last := if yes.size == 0 then some yesPC else normalPredecessor (yesPC+1) yes
         let origin := if last.any (fun p => v.owners[p]? == v.owners[yesPC]?) then taken else v.generic
         out := moveAt origin last join (depth+1) out (provided := provided)
@@ -295,7 +304,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let skipped := edgeView v (j+1) (some j)
     out := renderAt skipped (j+1) (depth+1) out no
     let origin := if v.owners[j+1]? == v.owners[yesPC-1]? then skipped else v.generic
-    out := if v.edgeMoves then moveAt origin (some (yesPC-1)) join (depth+1) out (provided := provided)
+    out := if v.edgeMoves then (if fallsNormally no then moveAt origin (some (yesPC-1)) join (depth+1) out (provided := provided) else out)
       else edgeArgs v (yesPC-1) join (depth+1) out
     return emit out depth "}"
   | .preLoop test k w body => Id.run do
@@ -333,14 +342,18 @@ end Decompiler.RegionText
 
 namespace Decompiler
 
-def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) : String :=
+def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection.View) : String :=
   let start := (lines[0]?.map (·.pc)).getD 0
-  let view := Projection.build tree lines
-  let view := if edgeMoves then view.withReadingNames lines else view
-  let result := RegionText.renderAt {view with edgeMoves} start 0 #[] tree
+  let result := RegionText.renderAt view start 0 #[] tree
   if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
     String.intercalate "\n" (["evm {"] ++ lines.toList.map (fun l => s!"    @{l.pc} {instrName l.instruction}") ++ ["}"])
   else String.intercalate "\n" result.toList
+
+def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) : String := Id.run do
+  let view := Projection.build tree lines
+  if !edgeMoves then return sourceRegionText tree lines view
+  let view := {view.withReadingNames lines with edgeMoves := true}
+  return view.emitArguments (fun v => BlockArguments.fragments (sourceRegionText tree lines v))
 
 end Decompiler
