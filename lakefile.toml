@@ -1,0 +1,24 @@
+name = "lean_evm_decompiler"
+version = "0.1.0"
+defaultTargets = ["Decompiler", "decompile", "decompiler_tests"]
+testDriver = "decompiler_tests"
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[require]]
+name = "evm_semantics"
+git = "https://github.com/powdr-labs/evm-semantics"
+rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+
+[[lean_lib]]
+name = "Decompiler"
+
+[[lean_exe]]
+name = "decompile"
+root = "Main"
+
+[[lean_exe]]
+name = "decompiler_tests"
+root = "Tests"
