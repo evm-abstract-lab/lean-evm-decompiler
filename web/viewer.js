@@ -70,7 +70,7 @@ const roles = {
   memoryOffset: "内存读写指令使用的字节偏移。",
   storageKey: "持久存储指令使用的槽键。",
   jumpTarget: "跳转指令从操作数栈取得的目标字节偏移。",
-  local: "不同路径传入同一段代码的临时变量。取值由实际经过的分支或循环回边决定。"
+  local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。"
 };
 function roleName(word) {
   const name = word.replace(/\d+$/, "");
@@ -79,9 +79,9 @@ function roleName(word) {
 function symbolHelp(word) {
   const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
   if (ref) {
-    const position = ref[3] === "0" ? "栈顶" : "从栈顶数第 " + (Number(ref[3]) + 1) + " 项";
+    const position = ref[3] === "0" ? "它是操作数栈的栈顶值" : "它是从操作数栈顶往下数的第 " + (Number(ref[3]) + 1) + " 项";
     return (ref[1] === "in" ? "进入 PC " + ref[2] + " 的代码块时" : "执行 PC " + ref[2] + " 的指令前") +
-      "，EVM 操作数栈的" + position + "。";
+      "，" + position + "。";
   }
   if (/^v\d+$/.test(word)) return "PC " + word.slice(1) + " 的源指令产生的值。";
   return roleName(word);
