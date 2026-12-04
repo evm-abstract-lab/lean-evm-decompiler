@@ -1,4 +1,5 @@
 import Decompiler.Graph.Flow
+import Decompiler.Reading.Auxdata
 
 /-! A reading occurrence executes a checked fragment at its original byte address.
 Physical successors and legal entry points are independent of listing order. -/
@@ -72,6 +73,10 @@ structure Source where
   labels : Std.HashSet Nat
   stackJumps : Std.HashSet Nat
   ops : Array Instr
+  bytes : ByteArray
+  auxdata : Option Auxdata
+  physicalBytes : bytes.data = (ops.toList.flatMap Instr.encode).toArray
+  parsedTrailer : auxdata = Auxdata.parse bytes
   located : pieces.toList.all (matchesImage ops index) = true
 
 theorem Source.fragment_image (s : Source) {base : Nat} {p : Piece} (h : s.pieces[base]? = some p) :
@@ -147,13 +152,15 @@ def source? (tree : Region) (lines : Array SSA.Line) : Option Source := do
   let start := (lines[0]?.map (·.pc)).getD 0
   guard (start == 0)
   let (_,m) := (collect start tree).run {}
-  guard (m.nonlocalEdges > 0)
   let ops := lines.map (·.instruction)
+  guard (m.nonlocalEdges > 0 || hasDetachedStart ops)
+  let bytes : ByteArray := ⟨(ops.toList.flatMap Instr.encode).toArray⟩
+  let aux := Auxdata.parse bytes
   let enc ← tree.encode start
   let checked ← enc.checkedCode start
   guard (checked = ops.toList)
   guard ((SSA.fragment start ⟨start,0,[]⟩ checked).lines = lines)
-  let img := Graph.indexAt start ⟨(ops.toList.flatMap Instr.encode).toArray⟩ ops.toList
+  let img := Graph.indexAt start bytes ops.toList
   let dispatch := Std.HashMap.ofList enc.dispatch.toList
   let hints := Std.HashMap.ofList (enc.dispatch.toList.map fun (p,d) => (p,d.targets))
   let flow := Graph.flow {image := img, hints}
@@ -194,7 +201,7 @@ def source? (tree : Region) (lines : Array SSA.Line) : Option Source := do
       | _ => none
     pieces := pieces.insert p ⟨p,endPC,r,join⟩
   if h : pieces.toList.all (matchesImage ops img.index) then
-    return ⟨start,finish,pieces,starts.pop,img.index,img.labels,stackJumps,ops,h⟩
+    return ⟨start,finish,pieces,starts.pop,img.index,img.labels,stackJumps,ops,bytes,aux,rfl,rfl,h⟩
   else none
 
 end Decompiler.Reading

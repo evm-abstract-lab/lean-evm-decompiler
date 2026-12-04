@@ -135,8 +135,37 @@ def normalPredecessor (pc : Nat) : Region → Option Nat
   | .postLoop k b => some (pc+1+b.size+k.bytes)
   | _ => none
 
+/-- Last source instructions on normal exit. A diamond's untaken arm jumps
+    over its taken arm. Empty arms still execute the original branch or label. -/
+def normalOrigins (pc : Nat) : Region → SSA.Origins
+  | .payloadCases _ b => normalOrigins pc b
+  | .seq a b => if b.size == 0 then normalOrigins pc a else normalOrigins (pc+a.size) b
+  | .single k body =>
+    let j := pc+k.bytes
+    if body.size == 0 then .known [j] else (SSA.Origins.known [j]).join (normalOrigins (j+1) body)
+  | .diamond k w no yes =>
+    let label := pc+k.bytes+1+no.size+w+2
+    let taken := if yes.size == 0 then .known [label] else normalOrigins (label+1) yes
+    (SSA.Origins.known [label-1]).join taken
+  | r => ((normalPredecessor pc r).map fun p => .known [p]).getD .unknown
+
+def assignsJoin : Region → Bool
+  | .single .. | .diamond .. => true
+  | .payloadCases _ b => assignsJoin b
+  | .seq a b => if b.size == 0 then assignsJoin a else assignsJoin b
+  | _ => false
+
+private def moveAt (v : View) (src : Option Nat) (dest depth : Nat) (out : Array String)
+    (initial := false) (provided : Std.HashMap SSA.Ref Expr := {}) : Array String :=
+  (moves v dest src initial provided).map (emit out depth) |>.getD out
+
+private def loopEntry (v : View) (pc depth : Nat) (out : Array String) : Array String :=
+  if v.edgeMoves && v.assigned != some pc then
+    moveAt v ((v.arrival.filter (·.2 == pc)).map Prod.fst) pc depth out true
+  else out
+
 private def edgeView (v : View) (pc : Nat) (pred : Option Nat) : View :=
-  if v.sourceLabels then v else v.atEdge pc pred
+  if v.edgeMoves then v.atEdge pc pred else v
 
 def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array String
   | .payloadCases _ body => renderAt v pc depth out body
@@ -146,7 +175,9 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let boundary := match a with
       | .preLoop .. | .postLoop .. | .single .. | .diamond .. => v.generic
       | _ => v
-    renderAt (edgeView boundary next (normalPredecessor pc a)) next depth (renderAt v pc depth out a) b
+    let entry := if !v.edgeMoves then v else if assignsJoin a then v.afterMoves next (normalOrigins pc a)
+      else boundary.atOrigins next (normalOrigins pc a)
+    renderAt entry next depth (renderAt v pc depth out a) b
   | .switchWord _ cases => Id.run do
     let selector := formatExpr v (operand v pc 0)
     let mut out := emit (argsAt v pc depth out) depth ("match " ++ selector ++ " {")
@@ -167,8 +198,9 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     if cond then out := emit out depth ("if " ++ condition v (pc+w+1) true ++ " {")
     let d := if cond then depth+1 else depth
     out := emit out d ("enter " ++ s!"L{copy.target}" ++ " {")
-    out := argsAt v copy.target (d+1) out
-    out := bodyRows v (copy.target+1) (d+1) (copy.code.extract 1 copy.code.size) out
+    let entry := edgeView v copy.target (some (pc+w+1))
+    out := argsAt entry copy.target (d+1) out
+    out := bodyRows entry (copy.target+1) (d+1) (copy.code.extract 1 copy.code.size) out
     out := emit out d "}"
     return if cond then emit out depth "}" else out
   | .computedJump cond code dest => Id.run do
@@ -205,7 +237,8 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       return emit out depth s!"require({cond}, failure_data = {literal})"
     if v.sourceLabels then return emit out depth s!"require({cond}, on_fail = enter L{copy.target})"
     let out := emit out depth ("require(" ++ cond ++ ", on_fail {")
-    return emit (bodyRows v copy.target (depth+1) copy.code out) depth "})"
+    let entry := edgeView v copy.target (some (pc+w+1))
+    return emit (bodyRows entry copy.target (depth+1) copy.code out) depth "})"
   | .failPath k fail => Id.run do
     let j := pc+k.bytes
     let mut out := emit (argsAt v pc depth out) depth ("require(" ++ condition v j true ++ ", on_fail {")
@@ -221,16 +254,25 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       out := emit out depth s!"require({cond}, failure_data = {literal})"
     else
       out := emit out depth ("require(" ++ cond ++ ", on_fail {")
-      out := bodyRows v failPC (depth+1) (fail.push (op 0xfd)) out
+      out := bodyRows (edgeView v failPC (some j)) failPC (depth+1) (fail.push (op 0xfd)) out
       out := emit out depth "})"
     return otherTarget v j (failPC+instrBytes fail+1) depth k out
   | .single k body => Id.run do
     let j := pc+k.bytes
+    let join := j+1+body.size
     let mut out := emit (argsAt v pc depth out) depth ("if " ++ condition v j false ++ " {")
-    out := renderAt (edgeView v (j+1) (some j)) (j+1) (depth+1) out body
-    if !(k matches .literal _) then
+    let entered := edgeView v (j+1) (some j)
+    out := renderAt entered (j+1) (depth+1) out body
+    let provided := if v.edgeMoves then (v.afterMoves join (normalOrigins pc (.single k body))).bindings else {}
+    if v.edgeMoves && !assignsJoin body then
+      let last := if body.size == 0 then some j else normalPredecessor (j+1) body
+      let origin := if last.any (fun p => v.owners[p]? == v.owners[j+1]?) then entered else v.generic
+      out := moveAt origin last join (depth+1) out (provided := provided)
+    let skipped := if v.edgeMoves then moves v join (some j) (provided := provided) else none
+    if !(k matches .literal _) || skipped.isSome then
       out := emit out depth "} else {"
-      out := otherTarget v j (j+1+body.size) (depth+1) k out
+      out := otherTarget v j join (depth+1) k out
+      if let some line := skipped then out := emit out (depth+1) line
     return emit out depth "}"
   | .diamond k w no yes => Id.run do
     let j := pc+k.bytes
@@ -241,42 +283,59 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     out := bodyRows taken yesPC (depth+1) #[op 0x5b] out
     out := renderAt taken (yesPC+1) (depth+1) out yes
     let join := yesPC+1+yes.size
-    if let some edge := (v.incoming.getD join #[]).find? (fun e => (v.rows[e.source]?).any (fun l => e.source+l.instruction.size == join)) then
+    let provided := if v.edgeMoves then (v.afterMoves join (normalOrigins pc (.diamond k w no yes))).bindings else {}
+    if v.edgeMoves then
+      unless assignsJoin yes do
+        let last := if yes.size == 0 then some yesPC else normalPredecessor (yesPC+1) yes
+        let origin := if last.any (fun p => v.owners[p]? == v.owners[yesPC]?) then taken else v.generic
+        out := moveAt origin last join (depth+1) out (provided := provided)
+    else if let some edge := (v.incoming.getD join #[]).find? (fun e => (v.rows[e.source]?).any (fun l => e.source+l.instruction.size == join)) then
       out := edgeArgs v edge.source join (depth+1) out
     out := emit out depth "} else {"
-    out := renderAt (edgeView v (j+1) (some j)) (j+1) (depth+1) out no
-    out := edgeArgs v (yesPC-1) join (depth+1) out
+    let skipped := edgeView v (j+1) (some j)
+    out := renderAt skipped (j+1) (depth+1) out no
+    let origin := if v.owners[j+1]? == v.owners[yesPC-1]? then skipped else v.generic
+    out := if v.edgeMoves then moveAt origin (some (yesPC-1)) join (depth+1) out (provided := provided)
+      else edgeArgs v (yesPC-1) join (depth+1) out
     return emit out depth "}"
   | .preLoop test k w body => Id.run do
+    let out := loopEntry v pc depth out
     let v := v.generic
     let j := pc+1+instrBytes test+k.bytes
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
     out := emit out depth "for (;;) {"
-    out := argsAt {v with arrival := none} pc (depth+1) out
+    if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := bodyRows v (pc+1) (depth+1) test out
     out := emit out (depth+1) ("if " ++ condition v j true ++ " {")
     out := otherTarget v j (j+1+body.size+w+2) (depth+2) k out
     out := emit (emit out (depth+2) "break") (depth+1) "}"
-    out := renderAt (edgeView v (j+1) (some j)) (j+1) (depth+1) out body
+    let entered := edgeView v (j+1) (some j)
+    out := renderAt entered (j+1) (depth+1) out body
+    if v.edgeMoves then
+      let back := j+1+body.size+w+1
+      let atBack := if v.owners[j+1]? == v.owners[back]? then entered else v
+      out := moveAt atBack (some back) pc (depth+1) out
     return emit out depth "}"
   | .postLoop k body => Id.run do
+    let out := loopEntry v pc depth out
     let v := v.generic
     let j := pc+1+body.size+k.bytes
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
     out := emit out depth "for (;;) {"
-    out := argsAt {v with arrival := none} pc (depth+1) out
+    if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := renderAt v (pc+1) (depth+1) out body
     out := emit out (depth+1) ("if " ++ condition v j false ++ " { break }")
     out := otherTarget v j pc (depth+1) k out
+    if v.edgeMoves then out := moveAt v (some j) pc (depth+1) out
     return emit out depth "}"
 
 end Decompiler.RegionText
 
 namespace Decompiler
 
-def renderSourceRegion (tree : Region) (lines : Array SSA.Line) : String :=
+def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) : String :=
   let start := (lines[0]?.map (·.pc)).getD 0
-  let result := RegionText.renderAt (Projection.build tree lines) start 0 #[] tree
+  let result := RegionText.renderAt {Projection.build tree lines with edgeMoves} start 0 #[] tree
   if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
     String.intercalate "\n" (["evm {"] ++ lines.toList.map (fun l => s!"    @{l.pc} {instrName l.instruction}") ++ ["}"])

@@ -16,6 +16,57 @@ theorem Stack.argument_live (s : Stack) {d : Nat} {ds : List Nat} (h : d ∈ ds)
     · simpa only [arguments, List.map_cons, List.lookup, beq_eq_false_iff_ne.mpr same] using
         ih (List.mem_cons.mp h |>.resolve_left same)
 
+/-- Physical predecessors of one printed continuation. Unknown includes every
+    predecessor. When a union grows too large it stays open. -/
+inductive Origins where
+  | known (pcs : List Nat)
+  | unknown
+  deriving BEq, Inhabited, Repr
+
+def Origins.admits (pc : Nat) : Origins → Prop
+  | .known pcs => pc ∈ pcs
+  | .unknown => True
+
+def Origins.join : Origins → Origins → Origins
+  | .known a, .known b =>
+    let pcs := (a ++ b).eraseDups
+    if pcs.length ≤ 16 then .known pcs else .unknown
+  | _, _ => .unknown
+
+theorem Origins.join_covers {a b : Origins} {pc : Nat}
+    (h : a.admits pc ∨ b.admits pc) : (a.join b).admits pc := by
+  cases a with
+  | unknown => trivial
+  | known xs =>
+    cases b with
+    | unknown => trivial
+    | known ys =>
+      change (if (xs ++ ys).eraseDups.length ≤ 16
+        then Origins.known (xs ++ ys).eraseDups else .unknown).admits pc
+      split
+      · exact List.mem_eraseDups.mpr (List.mem_append.mpr h)
+      · trivial
+
+/-- A replacement for a join parameter must equal the expression on every
+    admitted predecessor. The proof is erased from the executable. -/
+def common? {α : Type} [DecidableEq α] (values : List α) :
+    Option {value : α // ∀ x ∈ values, x = value} :=
+  match values with
+  | [] => none
+  | first::rest =>
+    if h : ∀ x ∈ rest, x = first then
+      some ⟨first, by
+        intro x mem
+        exact (List.mem_cons.mp mem).elim id (h x)⟩
+    else none
+
+/-- Projecting several arguments is a simultaneous read in the predecessor's
+    valuation, even when two loop-carried variables exchange slots. -/
+theorem Stack.parallel_argument {α : Type} (s : Stack) (read : Ref → α)
+    {d : Nat} {ds : List Nat} (h : d ∈ ds) :
+    ((s.arguments ds).lookup d).map read = some (read (s.peek d)) := by
+  rw [s.argument_live h, Option.map_some]
+
 abbrev PhiGroup := List Nat × Ref
 
 def choose : List PhiGroup → Nat → Option Ref

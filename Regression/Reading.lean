@@ -11,10 +11,14 @@ private structure Frame where
   loopId : Option Nat
   joinId : Option Nat
   next : Route
+  origins : SSA.Origins := .unknown
 
 /-- Resolve lexical transfers exactly as in the listing, including the follow
     *outside* a named block or the next round of the correct enclosing loop. -/
-private def resolve (l : Layout) (route : Route) (frames : List Frame) : Option (Route × List Frame) := Id.run do
+private def resolve (l : Layout) (route : Route) (frames : List Frame) (pred : Option Nat) : Option (Route × List Frame) := Id.run do
+  let admitted (f : Frame) := match f.origins with
+    | .known pcs => pred.any pcs.contains
+    | .unknown => true
   let mut r := route
   let mut k := frames
   for _ in [:frames.length+2] do
@@ -28,10 +32,12 @@ private def resolve (l : Layout) (route : Route) (frames : List Frame) : Option 
         | .back .. => f.loopId == some id
         | _ => f.joinId == some id
       let f::rest := k.dropWhile (!stop ·) | return none
+      if !admitted f then return none
       r := f.next
       k := rest
     | .joined =>
       let f::rest := k.dropWhile (·.loopId.isSome) | return none
+      if !admitted f then return none
       r := f.next
       k := rest
   return none
@@ -78,17 +84,48 @@ private def transfer (piece : Piece) (states : Array State) (first : Nat) : IO E
     | .halt => pure ()
   throw (IO.userError s!"source trace truncated inside @{piece.pc}")
 
+/-- Sample the predecessor valuation before rebinding its successor's slots.
+    This also checks shared definitions, DUP, SWAP and CALL results on real runs. -/
+private def checkArguments (src : Source) (states : Array State) : IO Unit := do
+  let image := Graph.index src.bytes src.ops.toList
+  let mut exits : Std.HashMap Nat SSA.Stack := {}
+  let mut rows : Std.HashMap Nat SSA.Line := {}
+  for b in image.blocks do
+    if let some last := b.lines.back? then exits := exits.insert last.pc b.exitStack
+    for row in b.lines do rows := rows.insert row.pc row
+  let root := states.filter (fun s => s.callStack.length == states[0]!.callStack.length && s.isRunning)
+  let mut entries : Std.HashMap Nat (Array UInt256) := {}
+  let mut values : Std.HashMap Nat UInt256 := {}
+  for i in [:root.size-1] do
+    let s := root[i]!
+    let next := root[i+1]!
+    let pc := s.pc.toNat
+    if image.blockIndex.contains pc then entries := entries.insert pc s.stack.toArray
+    if (rows[pc]?).any (·.output.isSome) then
+      if let some produced := next.stack.head? then values := values.insert pc produced
+    let some args := exits[pc]? | continue
+    let actual := next.stack.toArray
+    for (depth,ref) in args.arguments (List.range actual.size) do
+      let expected := match ref with
+        | .word producer => values[producer]?
+        | .entry block slot => (entries[block]?).bind (·[slot]?)
+      check s!"wrong argument to @{next.pc.toNat}[{depth}] from @{pc}" (expected == actual[depth]?)
+
 /-- Walk actual Osaka states through the *individual displayed occurrences*.
     Replaying the linear source alone would not exercise join, case or backedge
     ownership. Returns the number of explicit original-machine escapes taken. -/
 def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
   let states := path.toArray
+  let follows := l.followOrigins src
   check "empty EVM trace" (!states.isEmpty)
+  checkArguments src states
   let mut i := 0
   let mut route := l.root
   let mut frames := []
   for _ in [:states.size+1] do
-    let some (r,outer) := resolve l route frames | throw (IO.userError "unbound lexical transfer")
+    let pred := if i == 0 then none else (states[i-1]?).map (·.pc.toNat)
+    let some (r,outer) := resolve l route frames pred |
+      throw (IO.userError s!"unbound transfer or missing concrete predecessor {pred} at state {i}")
     if r == .eof then
       check "implicit end at wrong PC" (states[i]!.pc.toNat == src.endPC)
       return 0
@@ -110,8 +147,8 @@ def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
       | .arm n =>
         let some arm := p.arms[n]? | throw (IO.userError "missing chosen case")
         frames := outer
-        if let some b := p.binder then frames := ⟨some b,none,.placed id⟩ :: frames
-        if let some (_,follow) := p.follow then frames := ⟨none,p.joinBinder,follow⟩ :: frames
+        if let some b := p.binder then frames := ⟨some b,none,.placed id,.unknown⟩ :: frames
+        if let some (_,follow) := p.follow then frames := ⟨none,p.joinBinder,follow,follows[id]?.getD .unknown⟩ :: frames
         route := arm
         i := next
   throw (IO.userError "listing failed to finish the source trace")

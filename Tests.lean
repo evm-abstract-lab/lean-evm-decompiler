@@ -192,6 +192,90 @@ private def testPhysicalCode : IO Unit := do
     let _ ← machineFor ⟨#[i.toUInt8]⟩
   pure ()
 
+private def testEdgeArguments : IO Unit := do
+  let diamond := bytes "346009576001600c565b60025b5f5260205ff3"
+  let (p,_) ← machineFor diamond
+  let show_ := render p
+  assertThat "distinct incoming values lost their respective arms"
+    (show_.contains "in@12[0] = 2" && show_.contains "in@12[0] = 1" &&
+     show_.contains "evm.mstore(0, in@12[0])" && !show_.contains " = phi(")
+  let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
+  let (p,m) ← machineFor fail
+  let args := render p
+  assertThat "guard failure arm lost the stack values supplied by its JUMPI"
+    (args.contains "evm.mstore(0x44, v8)" && args.contains "evm.mstore(0x24, v5)" &&
+     args.contains "evm.mstore(4, v2)" && !args.contains " = phi(")
+  let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
+    (bytes "deadbeef" ++ ⟨Array.replicate 96 0⟩)
+  let equal := bytes "346009576007600c565b60075b5f5260205ff3"
+  let (p,m) ← machineFor equal
+  assertThat "different PUSH sites producing the same value did not coalesce"
+    ((render p).contains "evm.mstore(0, 7)" && !(render p).contains "in@12[0] =")
+  for x in [0,1] do
+    let _ ← expectRun "equal arguments from both arms" m (initial equal x) .Returned (wordBytes 7)
+  let swap := bytes "6002600160035b8183528015601957919091600190036006565b505f5260205ff3"
+  let (p,m) ← machineFor swap
+  let path ← expectRun "two loop variables swap simultaneously" m (initial swap) .Returned (wordBytes 2)
+  let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
+  assertThat "loop assigned an argument before sampling its neighbor"
+    (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]] &&
+     (render p).contains "(in@6[0], in@6[1], in@6[2]) = ((in@6[0] - 1), in@6[2], in@6[1])")
+  let dynamic := bytes "346009576001600f565b60025f35565b5f5260205ff3"
+  let (p,m) ← machineFor dynamic
+  let (src,layout) ← Regression.Reading.prepareLayout p
+  let normal ← expectRun "known predecessor supplies 1" m (initial dynamic) .Returned (wordBytes 1)
+  let other ← expectRun "open predecessor supplies its own stack" m (initial dynamic 1 (arg := 15)) .Returned (wordBytes 2)
+  assertThat "specialized an unknown source transfer"
+    ((← Regression.Reading.trace src layout normal) == 0 && (← Regression.Reading.trace src layout other) == 1 &&
+     (render p).contains "evm { jump(v13) }" && (renderSSA p).contains "@15 JUMPDEST")
+  let direct ← expectRun "arbitrary entry uses its incoming stack" m
+    {initial dynamic with pc := 15,stack := [77]} .Returned (wordBytes 77)
+  assertThat "incorrect entry stack" (direct.head!.stack == [77])
+  let call := bytes "5f5f5f5f5f601160fff1805f5560015500"
+  assertThat "duplicated a CALL expression" (((render (decompile fullTrace call)).splitOn "evm.call(").length == 2)
+
+private def testAuxdata : IO Unit := do
+  let sized (body : ByteArray) := body ++ ⟨#[(body.size/256).toUInt8,body.size.toUInt8]⟩
+  let digest : ByteArray := ⟨Array.replicate 32 0⟩
+  let bzz := sized (bytes "a165627a7a72305820" ++ digest)
+  let parse := Reading.Auxdata.parse
+  let tagged (p : Program) := (listingCounts (render p)).metadataRanges == 1
+  for (body,accepted) in [
+      (bytes "a164736f6c6343000801",true),
+      (bytes "a164736f6c6366302e382e312b",true),
+      (bytes "a265627a7a72315820" ++ digest ++ bytes "6c6578706572696d656e74616cf5",true),
+      (bytes "a1646970667358221220" ++ digest,true),
+      (bytes "a1646970667358221320" ++ digest,false),
+      (bytes "a264736f6c634300080164736f6c6343000801",false),
+      (bytes "a1647465737443000801",false),
+      (bytes "a164736f6c634300080100",false),
+      (bytes "a165627a7a7230581f" ++ digest,false),
+      (bytes "a16c6578706572696d656e74616cf5",false)] do
+    assertThat "incorrect CBOR map admission" ((parse (sized body)).isSome == accepted)
+  assertThat "length mismatch accepted" (parse (bzz ++ bytes "00ff")).isNone
+  let copy := bytes "600260335f3960025ff3" ++ bzz
+  let (p,m) ← machineFor copy
+  assertThat "valid detached trailer absent" (tagged p && (renderSSA p).contains "@10 LOG1")
+  let _ ← expectRun "CODECOPY sees trailer length bytes" m (initial copy) .Returned (bytes "0029")
+  let sizeCode := bytes "385f5260205ff3" ++ bzz
+  let (p,m) ← machineFor sizeCode
+  assertThat "lost metadata after RETURN" (tagged p)
+  let _ ← expectRun "CODESIZE includes all metadata" m (initial sizeCode) .Returned (wordBytes sizeCode.size.toUInt8)
+  for prefix_ in ["5f", "345f57"] do
+    let code := bytes prefix_ ++ bzz
+    let (p,m) ← machineFor code
+    assertThat "reachable CBOR map was hidden" (!tagged p && (render p).contains "evm.log1(")
+    let _ ← expectRun "fallthrough executes CBOR header as an opcode" m (initial code) (.Exception .StackUnderflow)
+  let code := bytes "600c56" ++ sized (bytes "a165627a7a723058205b" ++ ⟨Array.replicate 31 0⟩)
+  let (p,m) ← machineFor code
+  let path ← expectRun "jump into an instruction in the hash" m (initial code) .Success
+  assertThat "addressable hash was hidden" (!tagged p && path.any (fun s => s.pc.toNat == 12))
+  let (p,_) ← machineFor (bytes "00aabbcc")
+  assertThat "detached ordinary data acquired an opcode or a metadata label"
+    ((render p).contains "data [1, 4) = 0xaabbcc" && !(tagged p) && (renderSSA p).contains "@1 INVALID")
+  let (p,_) ← machineFor (bytes "0060" ++ bzz)
+  assertThat "metadata started inside a PUSH immediate" (!tagged p)
+
 private def testGraphExecution : IO Unit := do
   let switches := bytes "5f3580600114601f57806001146028578060021460285760035f5260205ff35b60015f5260205ff35b60025f5260205ff3"
   let (p,m) ← machineFor switches
@@ -342,6 +426,8 @@ private def testNonlocalOrder : IO Unit := do
   let (src,l) ← Regression.Reading.prepareLayout p
   let text := render p
   assertThat "noncontiguous cycle lost its backedge" (text.contains "continue loop_" && text.contains "for (;;) {")
+  assertThat "nonlocal loop lost its initial value or its updating edge"
+    (text.contains "in@16[0] = 3" && text.contains "in@16[0] = (in@16[0] - 1)" && !(text.contains " = phi("))
   let path ← execute Osaka.next (initial loop)
   assertThat "test loop never iterated" ((path.countP fun s => s.pc.toNat == 8) == 3)
   assertThat "loop occurrence skipped the exit" ((← Regression.Reading.trace src l path) == 0)
@@ -350,6 +436,8 @@ where
     let s := render p
     assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
     assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
+    assertThat "diamond lost the assignments on its two incoming edges"
+      (s.contains "] = 1" && s.contains "] = 2" && s.contains "evm.mstore(0, in@" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -430,6 +518,8 @@ def main : IO Unit := do
   testSSAAndEffects
   testChildRollback
   testPhysicalCode
+  testAuxdata
+  testEdgeArguments
   testNonlocalOrder
   testWETH
   testRouterReading

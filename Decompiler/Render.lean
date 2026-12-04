@@ -81,6 +81,8 @@ structure ListingCounts where
   rawJumpOpcodes : Nat := 0
   outerBlockBreaks : Nat := 0
   loopContinues : Nat := 0
+  printedPhis : Nat := 0
+  metadataRanges : Nat := 0
   deriving Repr
 
 /-- Count emitted control syntax, excluding ABI comments and source annotations.
@@ -95,7 +97,8 @@ def listingCounts (output : String) : ListingCounts := Id.run do
     let dynamic := code.contains "evm { jump(" || code.contains "evm.jump(" || code.contains "evm { jumpi("
     let raw := code.startsWith "@" && (code.contains " JUMP " || code.contains " JUMPI ")
     n := ⟨n.lines+1,n.printedGotos+named.toNat,n.checkedOrResidualJumps+dynamic.toNat,n.rawJumpOpcodes+raw.toNat,
-      n.outerBlockBreaks+(code.startsWith "break join_").toNat, n.loopContinues+(code.startsWith "continue loop_").toNat⟩
+      n.outerBlockBreaks+(code.startsWith "break join_").toNat, n.loopContinues+(code.startsWith "continue loop_").toNat,
+      n.printedPhis+(code.contains " = phi(").toNat,n.metadataRanges+(code.startsWith "metadata [").toNat⟩
   return n
 
 /-- Expand every checked physical instruction and its original SSA operands. -/
