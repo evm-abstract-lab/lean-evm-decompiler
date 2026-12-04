@@ -12,20 +12,24 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--ssa|--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)"
+private def usage := "decompile [--source-order|--ssa] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)"
 
-private def options (view : String) (strategy : Structure.Strategy) :
-    List String → Except String (String × Structure.Strategy × List String)
-  | "--ssa" :: rest => options "ssa" strategy rest
-  | "--stats" :: rest => options "stats" strategy rest
-  | "--strategy" :: "dispatcher" :: rest => options view .dispatcher rest
-  | "--strategy" :: "code-duplication" :: rest => options view .split rest
+private structure Options where
+  view : String := "structured"
+  stats : Bool := false
+  strategy : Structure.Strategy := .dispatcher
+
+private def options (o : Options) : List String → Except String (Options × List String)
+  | "--ssa" :: rest => options {o with view := "ssa"} rest
+  | "--source-order" :: rest => options {o with view := "source"} rest
+  | "--stats" :: rest => options {o with stats := true} rest
+  | "--strategy" :: "dispatcher" :: rest => options {o with strategy := .dispatcher} rest
+  | "--strategy" :: "code-duplication" :: rest => options {o with strategy := .split} rest
   | "--strategy" :: _ => .error usage
-  | rest => .ok (view,strategy,rest)
+  | rest => .ok (o,rest)
 
 def main (args : List String) : IO UInt32 := do
-  let .ok (view,strategy,input) := options "structured" .dispatcher args |
-    IO.eprintln usage; return 2
+  let .ok (o,input) := options {} args | IO.eprintln usage; return 2
   let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0
     | ["--stdin"] => (← IO.getStdin).readToEnd
@@ -35,6 +39,10 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
-    let p := decompile fullTrace runtime (strategy := strategy)
-    IO.println (if view == "ssa" then renderSSA p else if view == "stats" then reprStr (counts p) else render p)
+    let p := decompile fullTrace runtime (strategy := o.strategy)
+    let text := if o.view == "ssa" then renderSSA p else if o.view == "source" then renderSourceOrder p else render p
+    if o.stats then
+      IO.println (reprStr (counts p))
+      IO.println (reprStr (listingCounts text))
+    else IO.println text
     return 0

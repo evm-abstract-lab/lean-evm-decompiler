@@ -1,5 +1,6 @@
 import Decompiler
 import Regression.Analysis
+import Regression.Reading
 
 open Decompiler EvmSemantics EvmSemantics.EVM
 
@@ -108,8 +109,12 @@ private def testLoopAndTransfers : IO Unit := do
   let raw := bytes "5f35565b005b5f5ffd"
   let (p, m) ← machineFor raw
   assertThat "dynamic operand omitted" ((render p).contains "jump(v1)" && (renderSSA p).contains "@2 JUMP v1")
-  let _ ← expectRun "unlisted destination reaches STOP" m (initial raw (arg := 3)) .Success
-  let _ ← expectRun "unlisted destination reaches REVERT" m (initial raw (arg := 5)) .Reverted
+  let (src,layout) ← Regression.Reading.prepareLayout p
+  let path ← expectRun "unlisted destination reaches STOP" m (initial raw (arg := 3)) .Success
+  assertThat "unlisted STOP lost its raw transfer" ((← Regression.Reading.trace src layout path) == 1)
+  let path ← expectRun "unlisted destination reaches REVERT" m (initial raw (arg := 5)) .Reverted
+  assertThat "unlisted REVERT lost its raw transfer" ((← Regression.Reading.trace src layout path) == 1)
+  assertThat "alternate source bodies missing" ((render p).contains "L3:" && (render p).contains "L5:")
   let _ ← expectRun "bad operand" m (initial raw (arg := 4)) (.Exception .BadJumpDestination)
   let conditional := bytes "345f5700"
   let (_, m) ← machineFor conditional
@@ -248,16 +253,28 @@ private def testGraphExecution : IO Unit := do
 private def testWETH : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
   let code := bytes text.trimAscii.toString
-  let (_,m) ← machineFor code
+  let (p,m) ← machineFor code
+  let (source,layout) ← Regression.Reading.prepareLayout p
   let call (data : ByteArray) (value : Nat) :=
     let s := initial code value
     {s with executionEnv := {s.executionEnv with calldata := data}}
   let amount := wordBytes 0
   let balance := (bytes "70a08231") ++ amount
-  let _ ← expectRun "WETH balanceOf with empty storage" m (call balance 0) .Returned amount
-  let _ ← expectRun "WETH nonpayable balanceOf" m (call balance 1) .Reverted
-  let _ ← expectRun "WETH withdraw without balance" m (call ((bytes "2e1a7d4d") ++ wordBytes 1) 0) .Reverted
-  let _ ← expectRun "WETH explicit deposit" m (call (bytes "d0e30db0") 1) .Success
+  let path ← expectRun "WETH balanceOf with empty storage" m (call balance 0) .Returned amount
+  let escapes ← Regression.Reading.trace source layout path
+  assertThat "WETH balanceOf lost its normal successor" (escapes == 0)
+  let path ← expectRun "WETH nonpayable balanceOf" m (call balance 1) .Reverted
+  let _ ← Regression.Reading.trace source layout path
+  let path ← expectRun "WETH withdraw without balance" m (call ((bytes "2e1a7d4d") ++ wordBytes 1) 0) .Reverted
+  let _ ← Regression.Reading.trace source layout path
+  let path ← expectRun "WETH explicit deposit" m (call (bytes "d0e30db0") 1) .Success
+  let escapes ← Regression.Reading.trace source layout path
+  assertThat "WETH deposit lost its return continuation" (escapes == 0)
+  let approve := bytes "095ea7b3" ++ wordBytes 0x81 ++ wordBytes 7
+  let path ← expectRun "WETH displayed approve body" m (call approve 0) .Returned (wordBytes 1)
+  let escapes ← Regression.Reading.trace source layout path
+  assertThat "WETH approval did not follow its displayed return" (escapes == 0)
+  assertThat "approval store was skipped or repeated" ((path.countP fun s => s.isRunning && s.decodedOp == some .SSTORE) == 1)
   let getKey (addr slot : UInt8) := keccak256 (wordBytes addr ++ wordBytes slot)
   for (src,spendAllowance) in [(0x80,false),(0x81,true)] do
     let target : UInt8 := 0x82
@@ -268,11 +285,71 @@ private def testWETH : IO Unit := do
     let acct := {Account.empty with code,storage := store}
     let state := {call data 0 with accountMap := AccountMap.empty.set 0x1234 acct}
     let path ← expectRun "WETH transferFrom" m state .Returned (wordBytes 1)
+    let escapes ← Regression.Reading.trace source layout path
+    assertThat "WETH transferFrom did not follow its checked continuation" (escapes == 0)
     let some last := path.getLast? | throw (IO.userError "missing WETH return")
     let stored := (last.accountMap.get 0x1234).storage
     assertThat "WETH balances" (stored.get (getKey src 3) == 4 && stored.get (getKey target 3) == 1)
     assertThat "WETH short-circuit allowance" (stored.get allowance == (if spendAllowance then 8 else 9))
   pure ()
+
+private def testRouterReading : IO Unit := do
+  let text ← IO.FS.readFile "Tests/Fixtures/router02.hex"
+  let code := bytes text.trimAscii.toString
+  let (p,m) ← machineFor code
+  let (source,layout) ← Regression.Reading.prepareLayout p
+  for (selector,address) in [("ad5c4648","c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"),
+      ("c45a0155","5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f")] do
+    let s := initial code
+    let input := {s with executionEnv := {s.executionEnv with calldata := bytes selector}}
+    let path ← expectRun "Router02 selector arm" m input .Returned ((⟨Array.replicate 12 0⟩ : ByteArray) ++ bytes address)
+    let escapes ← Regression.Reading.trace source layout path
+    assertThat "Router02 getter lost its normal successor" (escapes == 0)
+  for (selector,amount,result) in [("ad615dec",2,4),("054d50d4",1,1),("85f8c259",1,1)] do
+    let s := initial code
+    let data := bytes selector ++ wordBytes amount ++ wordBytes 100 ++ wordBytes 200
+    let input := {s with executionEnv := {s.executionEnv with calldata := data}}
+    let path ← expectRun "Router02 shared arithmetic and return continuation" m input .Returned (wordBytes result)
+    let escapes ← Regression.Reading.trace source layout path
+    assertThat "Router02 arithmetic path escaped the displayed continuation" (escapes == 0)
+  let path ← expectRun "Router02 unknown selector" m (initial code) .Reverted
+  let _ ← Regression.Reading.trace source layout path
+  pure ()
+
+private def reorderedDiamond (order : List Nat) : ByteArray := Id.run do
+  let mut atPC := 7
+  let mut labels : Array UInt8 := #[0,0,0]
+  for block in order do
+    labels := labels.set! block atPC.toUInt8
+    atPC := atPC + (if block == 2 then 7 else 6)
+  let mut code : Array UInt8 := #[0x34,0x60,labels[1]!,0x57,0x60,labels[0]!,0x56]
+  for block in order do
+    if block == 2 then code := code ++ #[0x5b,0x5f,0x52,0x60,32,0x5f,0xf3]
+    else code := code ++ #[0x5b,0x60,(block+1).toUInt8,0x60,labels[2]!,0x56]
+  return ⟨code⟩
+
+private def testNonlocalOrder : IO Unit := do
+  for order in [[0,1,2],[1,0,2],[0,2,1],[1,2,0],[2,0,1],[2,1,0]] do
+    let code := reorderedDiamond order
+    let (p,m) ← machineFor code
+    let (src,l) ← Regression.Reading.prepareLayout p
+    checkListing p
+    for (value,answer) in [(0,1),(1,2)] do
+      let path ← expectRun "reordered diamond" m (initial code value) .Returned (wordBytes answer)
+      assertThat "reordered branch escaped" ((← Regression.Reading.trace src l path) == 0)
+  let loop := bytes "60036010565b50005b600190036010565b8015600557600856"
+  let (p,_) ← machineFor loop
+  let (src,l) ← Regression.Reading.prepareLayout p
+  let text := render p
+  assertThat "noncontiguous cycle lost its backedge" (text.contains "continue loop_" && text.contains "for (;;) {")
+  let path ← execute Osaka.next (initial loop)
+  assertThat "test loop never iterated" ((path.countP fun s => s.pc.toNat == 8) == 3)
+  assertThat "loop occurrence skipped the exit" ((← Regression.Reading.trace src l path) == 0)
+where
+  checkListing p := do
+    let s := render p
+    assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
+    assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -346,12 +423,15 @@ def main : IO Unit := do
   testNumericTransfer
   testGenerated
   Regression.analysis
+  Regression.Reading.rejects
   testGraphExecution
   testBranches
   testLoopAndTransfers
   testSSAAndEffects
   testChildRollback
   testPhysicalCode
+  testNonlocalOrder
   testWETH
+  testRouterReading
   Regression.corpus
   IO.println "Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests."

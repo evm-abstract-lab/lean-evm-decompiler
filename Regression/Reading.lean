@@ -1,0 +1,155 @@
+import Decompiler
+
+namespace Regression.Reading
+
+open Decompiler Decompiler.Reading EvmSemantics EvmSemantics.EVM
+
+private def check (name : String) (ok : Bool) : IO Unit :=
+  unless ok do throw (IO.userError name)
+
+private structure Frame where
+  loopId : Option Nat
+  joinId : Option Nat
+  next : Route
+
+/-- Resolve lexical transfers exactly as in the listing, including the follow
+    *outside* a named block or the next round of the correct enclosing loop. -/
+private def resolve (l : Layout) (route : Route) (frames : List Frame) : Option (Route × List Frame) := Id.run do
+  let mut r := route
+  let mut k := frames
+  for _ in [:frames.length+2] do
+    match r with
+    | .placed _ | .eof => return some (r,k)
+    | .label pc =>
+      let some (_,id) := l.anchors.find? (·.1 == pc) | return none
+      return some (.placed id,[])
+    | .back id _ | .leave id _ =>
+      let stop (f : Frame) := match r with
+        | .back .. => f.loopId == some id
+        | _ => f.joinId == some id
+      let f::rest := k.dropWhile (!stop ·) | return none
+      r := f.next
+      k := rest
+    | .joined =>
+      let f::rest := k.dropWhile (·.loopId.isSome) | return none
+      r := f.next
+      k := rest
+  return none
+
+private inductive Event where
+  | terminal | sourceEscape
+  | transfer (i : Nat) (test : Bool) (operand : Nat)
+
+private def canEscape : Region → Bool
+  | .payloadCases _ b => canEscape b
+  | .sharedGuard .. => true
+  | .seq a b => canEscape a || canEscape b
+  | .single k b | .postLoop k b | .preLoop _ k _ b | .failPath k b =>
+    !(k matches .literal _) || canEscape b
+  | .diamond k _ a b => !(k matches .literal _) || canEscape a || canEscape b
+  | .require_ k _ => !(k matches .literal _)
+  | _ => false
+
+private def transfer (piece : Piece) (states : Array State) (first : Nat) : IO Event := do
+  let start := states[first]!
+  for i in [first:states.size-1] do
+    let s := states[i]!
+    let t := states[i+1]!
+    if t.isDone then return .terminal
+    if t.callStack.length != start.callStack.length then continue
+    let word := (s.stack[0]?.map UInt256.toNat).getD 0
+    let test := (s.stack[1]?.map UInt256.toNat).getD 0 != 0
+    match piece.exit with
+    | .fixed _ => if s.pc.toNat+1 == piece.endPC then return .transfer (i+1) true word
+    | .branch site .. | .guard_ site .. | .openJump site .. =>
+      if s.pc.toNat == site then return .transfer (i+1) test word
+    | .table _ _ =>
+      if s.decodedOp == some .JUMPI && (test || s.pc.toNat+1 == piece.endPC) then
+        let .switchWord depth _ := piece.body | throw (IO.userError "invalid switch")
+        let some key := start.stack[depth]? | throw (IO.userError "missing selector")
+        return .transfer (i+1) test key.toNat
+    | .fall next =>
+      if t.pc.toNat == next then return .transfer (i+1) true 0
+      if t.pc.toNat < piece.pc || t.pc.toNat ≥ piece.endPC then
+        if canEscape piece.body then return .sourceEscape
+        throw (IO.userError s!"unexpected escape @{s.pc.toNat} -> {t.pc.toNat}")
+    | .island _ =>
+      if t.pc.toNat < piece.pc || t.pc.toNat ≥ piece.endPC then return .transfer (i+1) true t.pc.toNat
+    | .halt => pure ()
+  throw (IO.userError s!"source trace truncated inside @{piece.pc}")
+
+/-- Walk actual Osaka states through the *individual displayed occurrences*.
+    Replaying the linear source alone would not exercise join, case or backedge
+    ownership. Returns the number of explicit original-machine escapes taken. -/
+def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
+  let states := path.toArray
+  check "empty EVM trace" (!states.isEmpty)
+  let mut i := 0
+  let mut route := l.root
+  let mut frames := []
+  for _ in [:states.size+1] do
+    let some (r,outer) := resolve l route frames | throw (IO.userError "unbound lexical transfer")
+    if r == .eof then
+      check "implicit end at wrong PC" (states[i]!.pc.toNat == src.endPC)
+      return 0
+    let .placed id := r | throw (IO.userError "invalid materialized arm")
+    let p := l.nodes[id]!
+    let some piece := src.pieces[p.pc]? | throw (IO.userError "missing source fragment")
+    check s!"listing entered @{p.pc} but EVM is at @{states[i]!.pc.toNat}" (states[i]!.pc.toNat == p.pc)
+    match ← transfer piece states i with
+    | .terminal => return 0
+    | .sourceEscape => return 1
+    | .transfer next test word =>
+      let actual := states[next]!.pc.toNat
+      check s!"wrong scheduled destination from @{p.pc}" (p.resume l.nodes src.endPC piece.exit test word == some actual)
+      match piece.exit.choose p.targets test word with
+      | .halted => throw (IO.userError "lost continuation")
+      | .source pc =>
+        check "fallback changed operand" (actual == pc && (src.labels.contains pc || (piece.exit matches .island ..)))
+        return 1
+      | .arm n =>
+        let some arm := p.arms[n]? | throw (IO.userError "missing chosen case")
+        frames := outer
+        if let some b := p.binder then frames := ⟨some b,none,.placed id⟩ :: frames
+        if let some (_,follow) := p.follow then frames := ⟨none,p.joinBinder,follow⟩ :: frames
+        route := arm
+        i := next
+  throw (IO.userError "listing failed to finish the source trace")
+
+def prepareLayout (p : Program) : IO (Source × Layout) := do
+  let [⟨.control tree,rows⟩] := p | throw (IO.userError "missing region tree")
+  let some src := source? tree rows | throw (IO.userError "missing source-fragment table")
+  let some checked := layout? src | throw (IO.userError "reading plan failed admission")
+  return (src,checked.val)
+
+def rejects : IO Unit := do
+  let raw := Hex.hexToBytes "5f3580600114601f57806001146028578060021460285760035f5260205ff35b60015f5260205ff35b60025f5260205ff3"
+  let (src,l) ← prepareLayout (decompile fullTrace raw)
+  let some idx := l.nodes.findIdx? (fun p => src.pieces[p.pc]?.any (fun s => s.exit matches .table ..)) |
+    throw (IO.userError "missing selector table")
+  let change (f : Occurrence → Occurrence) := {l with nodes := l.nodes.modify idx f}
+  check "missing switch default accepted" (!(change (fun p => {p with arms := p.arms.dropLast})).check src)
+  check "wrong switch body accepted" (!(change (fun p => {p with arms := p.arms.reverse})).check src)
+  check "orphan occurrence accepted" (!({l with nodes := l.nodes.push l.nodes[idx]!}).check src)
+  check "an unbound loop accepted" (!(change (fun p => {p with arms := .back 999 31 :: p.arms.drop 1})).check src)
+  check "an unbound join accepted" (!(change (fun p => {p with arms := .leave 999 31 :: p.arms.drop 1})).check src)
+  let img := raw ++ Hex.hexToBytes "fe"
+  let [⟨.control tree,rows⟩] := decompile fullTrace img | throw (IO.userError "missing whole program")
+  let corrupt := rows.map fun x => if x.pc == 0 then {x with inputs := [.entry 0 255]} else x
+  check "forged SSA bindings admitted into the layout" (source? tree corrupt).isNone
+  let (src,l) ← prepareLayout (decompile fullTrace img)
+  check "unprinted trailing code accepted" (!l.raw.isEmpty && !({l with raw := #[]}).check src)
+  check "raw remainder overlaps a normal placement" (!({l with raw := l.raw.push (src.start,src.endPC)}).check src)
+  let (src,_) ← prepareLayout (decompile fullTrace raw)
+  let some label := (layout? src {perContext := 1, copies := 0, depth := 1}) |
+    throw (IO.userError "small budget dropped the whole source")
+  check "shared address has no independent label" (!label.val.anchors.isEmpty && !({label.val with anchors := #[]}).check src)
+  let stats := listingCounts "goto L3\n0x01 => goto L8\nif x { goto L2 }\n/* Error(\"=> goto L4\") */\n_ => evm { jump(v7) }\n@1 JUMP v2"
+  check "textual transfer statistics" (stats.printedGotos == 3 && stats.checkedOrResidualJumps == 1 && stats.rawJumpOpcodes == 1)
+  let suffixProgram : Program := [⟨.control tree,rows⟩,⟨.stop,#[]⟩]
+  check "inserted an implicit STOP in a composed program" (render suffixProgram == renderSourceOrder suffixProgram)
+  let open_ := Exit.openJump 5 true 6 {}
+  check "taken invalid operand aliased fallthrough" (open_.choose [9] true 6 == .source 6)
+  check "untaken JUMPI inspected invalid operand" (open_.choose [9] false 666 == .arm 1)
+
+end Regression.Reading

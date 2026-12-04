@@ -309,8 +309,7 @@ theorem TailCopy.matches_source {ops : Array Instr} {index : Std.HashMap Nat Nat
   cases h : index[c.target]? <;> simp_all
 
 /-- A region which names a missing label or a PUSH data byte cannot be installed. -/
-def Region.lower (pc : Nat) (r : Region) : Option (List Instr) := do
-  let enc ← r.encode pc
+def Encoding.checkedCode (pc : Nat) (enc : Encoding) : Option (List Instr) := do
   guard (decode (enc.ops.toList.flatMap Instr.encode) = enc.ops.toList)
   let labels := Encoding.labels pc enc.ops
   guard (enc.targets.all labels.contains)
@@ -320,5 +319,8 @@ def Region.lower (pc : Nat) (r : Region) : Option (List Instr) := do
     let index := offsets pc enc.ops
     guard (enc.copies.all (TailCopy.agrees enc.ops index))
   return enc.ops.toList
+
+def Region.lower (pc : Nat) (r : Region) : Option (List Instr) := do
+  (← r.encode pc).checkedCode pc
 
 end Decompiler

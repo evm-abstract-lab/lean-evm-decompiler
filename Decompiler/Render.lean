@@ -1,39 +1,30 @@
-import Decompiler.RegionRender
+import Decompiler.Reading.Render
 
 namespace Decompiler
 
 open EvmSemantics
 
-private def refName : SSA.Ref → String
-  | .word pc => s!"v{pc}"
-  | .entry block depth => s!"in@{block}[{depth}]"
-
 private def operand (line : SSA.Line) (idx : Nat) : String :=
-  (line.inputs[idx]?).map refName |>.getD "?"
-
-private def primitiveText (line : SSA.Line) : String :=
-  let lhs := line.output.map (fun r => refName r ++ " = ") |>.getD ""
-  let rhs := String.intercalate ", " (line.inputs.map refName)
-  s!"@{line.pc} {lhs}{instrName line.instruction}" ++ (if rhs.isEmpty then "" else " " ++ rhs)
+  (line.inputs[idx]?).map SSA.Ref.sourceName |>.getD "?"
 
 private def label (n : Nat) := s!"L{n}:"
 
 private def renderBody (rows : Array SSA.Line) : List String :=
   if rows.isEmpty then [] else
-    ["    evm {"] ++ rows.toList.map (fun line => "        " ++ primitiveText line) ++ ["    }"]
+    ["    evm {"] ++ rows.toList.map (fun line => "        " ++ line.sourceText) ++ ["    }"]
 
 private def renderNode (s : Stmt) : List String := Id.run do
   let rows := s.bindings
   let some first := rows[0]? | return []
   let some last := rows.back? | return []
   match s.form with
-  | .verbatim _ => return ["evm {"] ++ rows.toList.map (fun l => "    " ++ primitiveText l) ++ ["}"]
-  | .control r => return (renderRegion r rows).splitOn "\n"
-  | .evm _ => return ["    " ++ primitiveText first]
+  | .verbatim _ => return ["evm {"] ++ rows.toList.map (fun l => "    " ++ l.sourceText) ++ ["}"]
+  | .control r => return (renderSourceRegion r rows).splitOn "\n"
+  | .evm _ => return ["    " ++ first.sourceText]
   | .transfer _ targets =>
     let note := if targets.isEmpty then "" else
       "  // discovered labels: " ++ String.intercalate ", " (targets.map (fun n => s!"L{n}"))
-    return ["    " ++ primitiveText first ++ note]
+    return ["    " ++ first.sourceText ++ note]
   | .stop => return ["stop"]
   | .return_ => return [s!"return_bytes(memory[{operand first 0}, length={operand first 1}])"]
   | .revert_ => return [s!"revert_bytes(memory[{operand first 0}, length={operand first 1}])"]
@@ -55,7 +46,7 @@ private def renderNode (s : Stmt) : List String := Id.run do
       renderBody yesRows ++ ["} else {"] ++ renderBody noRows ++ ["}", label last.pc]
   | .forWhile test _ _ body =>
     let cond := match test with
-      | .top => refName (.entry first.pc 0)
+      | .top => SSA.Ref.sourceName (.entry first.pc 0)
       | .calldataSize => "evm.calldatasize"
       | .callvalue => "evm.callvalue"
     return [label first.pc, "for (; " ++ cond ++ " != 0; ) {"] ++
@@ -63,7 +54,7 @@ private def renderNode (s : Stmt) : List String := Id.run do
 
 /-- Source-PC value names are stable across presentation order. Only consecutive
     residual instructions share braces; braces impose no fallthrough after JUMP. -/
-def render (program : Program) : String := Id.run do
+def renderSourceOrder (program : Program) : String := Id.run do
   let mut rows := #[]
   let mut inEvm := false
   for s in program do
@@ -76,8 +67,39 @@ def render (program : Program) : String := Id.run do
   if rows.isEmpty then return "stop  // implicit end of code"
   return String.intercalate "\n" rows.toList
 
+/-- Only a whole standalone region may schedule through the end of the image.
+    A region embedded in another program still falls into the next statement. -/
+def render (program : Program) : String :=
+  match program with
+  | [⟨.control tree,lines⟩] => renderRegion tree lines
+  | _ => renderSourceOrder program
+
+structure ListingCounts where
+  lines : Nat := 0
+  printedGotos : Nat := 0
+  checkedOrResidualJumps : Nat := 0
+  rawJumpOpcodes : Nat := 0
+  outerBlockBreaks : Nat := 0
+  loopContinues : Nat := 0
+  deriving Repr
+
+/-- Count emitted control syntax, excluding ABI comments and source annotations.
+    Region counts describe the DSL; these counts describe the selected view. -/
+def listingCounts (output : String) : ListingCounts := Id.run do
+  let mut n : ListingCounts := {}
+  for line in output.splitOn "\n" do
+    let text := line.trimAscii.toString
+    let code := (text.splitOn "/*").head!
+    let code := (code.splitOn "//").head!
+    let named := code.startsWith "goto L" || code.contains "=> goto L" || code.contains "{ goto L"
+    let dynamic := code.contains "evm { jump(" || code.contains "evm.jump(" || code.contains "evm { jumpi("
+    let raw := code.startsWith "@" && (code.contains " JUMP " || code.contains " JUMPI ")
+    n := ⟨n.lines+1,n.printedGotos+named.toNat,n.checkedOrResidualJumps+dynamic.toNat,n.rawJumpOpcodes+raw.toNat,
+      n.outerBlockBreaks+(code.startsWith "break join_").toNat, n.loopContinues+(code.startsWith "continue loop_").toNat⟩
+  return n
+
 /-- Expand every checked physical instruction and its original SSA operands. -/
 def renderSSA (program : Program) : String :=
-  String.intercalate "\n" (program.flatMap fun st => st.bindings.toList.map primitiveText)
+  String.intercalate "\n" (program.flatMap fun st => st.bindings.toList.map (·.sourceText))
 
 end Decompiler

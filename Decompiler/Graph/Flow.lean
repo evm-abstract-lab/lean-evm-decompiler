@@ -44,7 +44,7 @@ private def intersect (p rank : Array Nat) (a b : Nat) : Nat := Id.run do
 
 /-- Immediate dominators in reverse postorder (Cooper–Harvey–Kennedy).
     An unfinished iteration publishes no tree. It cannot justify dropping edges. -/
-private def dominators (adj back : Array (List Nat)) (root : Nat) : Array Nat := Id.run do
+def immediateDominators (adj back : Array (List Nat)) (root : Nat) : Array Nat := Id.run do
   let rpo := order adj root
   let n := adj.size
   let mut rank := Array.replicate n n
@@ -99,7 +99,7 @@ def flow (a : Analysis) : Flow := Id.run do
       normal := normal.set! index targets
       for dest in targets do normalBack := normalBack.modify dest (index :: ·)
   let reverts := img.blocks.map fun b => b.lines.back?.any (·.instruction == op 0xfd)
-  return ⟨succ,pred,dominators succ pred 0,dominators pred succ n,dominators normalBack normal n,
+  return ⟨succ,pred,immediateDominators succ pred 0,immediateDominators pred succ n,immediateDominators normalBack normal n,
     Failure.ranks succ pred reverts⟩
 
 /-- Kosaraju components with at least two distinct entry blocks. Source gaps are

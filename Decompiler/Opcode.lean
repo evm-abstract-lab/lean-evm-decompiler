@@ -30,4 +30,13 @@ def instrName (i : Instr) : String :=
     | .Log l => s!"LOG{l.topics.val}"
     | .DupN _ | .SwapN _ | .Exchange _ => "INVALID(" ++ hex [i.opcode] ++ ")"
 
+def SSA.Ref.sourceName : SSA.Ref → String
+  | .word pc => s!"v{pc}"
+  | .entry block depth => s!"in@{block}[{depth}]"
+
+def SSA.Line.sourceText (line : SSA.Line) : String :=
+  let lhs := line.output.map (fun r => r.sourceName ++ " = ") |>.getD ""
+  let rhs := String.intercalate ", " (line.inputs.map (·.sourceName))
+  s!"@{line.pc} {lhs}{instrName line.instruction}" ++ (if rhs.isEmpty then "" else " " ++ rhs)
+
 end Decompiler

@@ -51,6 +51,28 @@ def Expr.foldTernary (op : UInt8) (x y z : Expr) : Expr :=
   rename_i a b c
   cases h : Word.eval op [a,b,c] <;> simp [foldTernary,eval,h]
 
+/-- Substitute pure SSA expressions at a particular incoming edge. Effectful
+    producers remain references to already evaluated words. -/
+def Expr.substitute (bind : SSA.Ref → Option Expr) : Expr → Expr
+  | .ref r => (bind r).getD (.ref r)
+  | .lit n => .lit n
+  | .unary op x => foldUnary op (x.substitute bind)
+  | .binary op x y => foldBinary op (x.substitute bind) (y.substitute bind)
+  | .ternary op x y z => foldTernary op (x.substitute bind) (y.substitute bind) (z.substitute bind)
+
+theorem Expr.substitute_sound (env : SSA.Ref → UInt256) (bind : SSA.Ref → Option Expr)
+    (agree : ∀ r v, bind r = some v → v.eval env = some (env r)) (e : Expr) :
+    (e.substitute bind).eval env = e.eval env := by
+  induction e with
+  | ref r =>
+    cases h : bind r with
+    | none => simp [substitute,h,eval]
+    | some value => simpa [substitute,h,eval] using agree r value h
+  | lit => rfl
+  | unary _ _ ih => simp [substitute, eval, ih]
+  | binary _ _ _ ih jh => simp [substitute, eval, ih,jh]
+  | ternary _ _ _ _ ih jh kh => simp [substitute, eval, ih,jh,kh]
+
 /-- Strip ISZERO only in predicate position. In word position, ISZERO(ISZERO(x))
     is a 0/1 value and cannot in general be replaced with x. -/
 def Expr.predicate : Expr → Bool → Expr × Bool

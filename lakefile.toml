@@ -25,4 +25,4 @@ root = "Tests"
 
 [[lean_lib]]
 name = "Regression"
-roots = ["Regression.Analysis"]
+roots = ["Regression.Analysis", "Regression.Reading"]

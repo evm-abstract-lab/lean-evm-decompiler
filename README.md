@@ -31,13 +31,27 @@ stop
 
 也可用 `decompile --file runtime.hex` 或 `decompile --stdin` 读入十六进制文本。输入允许 `0x` 前缀和字节间空白。
 
-用同一份 WETH 字节码查看高层输出、逐指令 SSA 和结构统计。
+用同一份 WETH 字节码查看入口阅读版、按源 PC 排列的结构、逐指令 SSA 和统计。
 
 ```sh
 .lake/build/bin/decompile --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --source-order --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --ssa --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --stats --strategy code-duplication --file Tests/Fixtures/weth9.hex
 ```
+
+## 为什么分支正文可以移到选择器下面
+
+同一段字节码可以按两种顺序阅读。在源顺序视图中，WETH 的 `0x095ea7b3` 选择器指向 L327，处理代码随后又从另一处进入共享段。默认视图沿这些源边放置真正的代码，在该选择器下直接展示非支付条件、授权槽写入、Approval 日志和返回。公共后续可以放在分支汇合之后。源 PC、代码读取、gas 和字节码布局由底层 DSL 保留。
+
+每次放置都核对原始指令区间。检查器核对分支方向、选择器次序、默认路径和内外层续点，循环回边只能重入对应的循环。超过复制预算或需要共享入口时可以输出有定义的具名标签。动态目标的命中分支可以内联具体代码，未列出的操作数走原始 EVM 转移，非法目标仍然触发异常。主入口之外的可跳入代码和剩余源指令也包含在结果中。[源片段与字节对应](Decompiler/Reading/Source.lean) · [排列校验与目标定理](Decompiler/Reading/Layout.lean) · [路径规划](Decompiler/Reading/Plan.lean)
+
+| 固定输入 | 源顺序的 `goto` | 默认阅读版的 `goto` |
+|---|---:|---:|
+| WETH9 | 38 | 0 |
+| Uniswap V2 Router02 | 188 | 0 |
+
+`--stats` 的第一项统计物理 DSL 区域，第二项统计所选文本中的 `printedGotos`、发出的 EVM 动态替代路径、剩余 SSA 跳转、退出共享代码块和继续循环的次数。一处源指令可以在几条不同的阅读路径上出现，文本计数会包含各次出现。默认视图保留单入口、无合成函数的形式，因而内联共享代码有时会增加长度。
 
 ## 从抽象执行到伪代码
 
@@ -61,7 +75,7 @@ stop
 | WETH9，3,124 字节 | 6 | 2 | 4 | 14 | 1 张，11 个分支 |
 | Uniswap V2 Router02，21,943 字节 | 73 | 12 | 4 | 200 | 8 张，24 个分支 |
 
-这些数字按 DSL 区域计数，循环里的退出条件和指向标签的条件跳转有各自的计数口径。WETH 的 PC 287 将 288–312 恢复成单臂分支，公共后续从 PC 313 继续。测试还执行 WETH 的存款、余额查询、两种授权路径的转账及余额不足时的回退。两份 runtime 和三个内存回退样本来自 Rust 仓库的固定回归语料。[输入](Tests/Fixtures) · [原始 Rust 版本](https://github.com/evm-abstract-lab/evm-abstract-lab/tree/25edfa87250b208c1a256a3eb9f6d484c24d309a)
+这些数字按源字节码对应的 DSL 区域计数，循环里的退出条件和指向标签的条件跳转有各自的计数口径。WETH 的 PC 287 将 288–312 恢复成单臂分支，公共后续从 PC 313 继续。测试还执行 WETH 的存款、余额查询、两种授权路径的转账及余额不足时的回退。两份 runtime 和三个内存回退样本来自 Rust 仓库的固定回归语料。[输入](Tests/Fixtures) · [原始 Rust 版本](https://github.com/evm-abstract-lab/evm-abstract-lab/tree/25edfa87250b208c1a256a3eb9f6d484c24d309a)
 
 Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任意 ABI 缓冲区构造和独立的全局精确跳转审计，仍有更广的覆盖。本实现的公开 DSL 保持单入口、无合成函数的形式。
 
@@ -69,4 +83,4 @@ Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任
 
 当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/powdr-labs/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
 
-`lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [算法回归与公理检查](Regression/Analysis.lean)
+`lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [阅读版与真实执行路径的对照](Regression/Reading.lean) · [算法回归与公理检查](Regression/Analysis.lean)

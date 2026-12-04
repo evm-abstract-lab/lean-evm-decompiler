@@ -9,7 +9,7 @@ namespace Regression
 open Lean Elab Command in
 run_cmd do
   let allowed := [`propext,`Classical.choice,`Quot.sound]
-  for name in [``decompile_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
+  for name in [``decompile_sound, ``Reading.Layout.resume_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
       ``TailCopy.matches_source, ``Expr.reduceBinary, ``Expr.reduceUnary, ``Expr.predicate_sound,
       ``SSA.Stack.argument_live, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound] do
     let deps ← collectAxioms name
@@ -107,7 +107,18 @@ def corpus : IO Unit := do
     let n := counts p
     check (name ++ " structured branches and loops") (n.single ≥ 2 && n.diamond ≥ 1 && n.preLoop+n.postLoop ≥ 1)
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)
+    let listing := render p
+    let sourceListing := listingCounts (renderSourceOrder p)
+    let visible := listingCounts listing
+    check (name ++ " misplaced source transfer count") (sourceListing.printedGotos == (if name == "weth9" then 38 else 188))
+    check (name ++ " entry-ordered view retained nominal transfers") (visible.printedGotos == 0)
+    check (name ++ " lost open operand alternatives") (visible.checkedOrResidualJumps > 0)
+    check (name ++ " unbounded display expansion") (visible.lines ≤ 4*sourceListing.lines)
     if name == "weth9" then
+      let arm := ((listing.splitOn "0x095ea7b3 => {")[1]?.getD "").splitOn "0x18160ddd => {"
+      let approval := arm.head!
+      check "approve arm did not contain the handler and its continuation"
+        (approval.contains "require(" && approval.contains "evm.sstore(" && approval.contains "evm.log3(" && approval.contains "return_bytes(")
       check "WETH four physical loops" (n.preLoop == 2 && n.postLoop == 2 && n.guards == 14 && n.switches == 1 && n.switchArms == 11)
       let a := Graph.analyze (Graph.index code (decode code.toList))
       let c := a.dispatch 1244

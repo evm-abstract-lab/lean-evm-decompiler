@@ -36,6 +36,11 @@ structure View where
   uses : Std.HashMap Ref Nat := {}
   values : Std.HashMap Nat (Expr × Nat) := {}
   locals : Std.HashMap Nat Expr := {}
+  sourceLabels : Bool := true
+  arrival : Option (Nat × Nat) := none
+  bindings : Std.HashMap Ref Expr := {}
+  owners : Std.HashMap Nat Nat := {}
+  blockEnds : Std.HashMap Nat Nat := {}
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
 
@@ -99,6 +104,9 @@ def build (tree : Region) (lines : Array Line) : View := Id.run do
   let img := Graph.indexAt start ⟨(code.toList.flatMap Instr.encode).toArray⟩ code.toList
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let mut v : View := {incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
+  for b in img.blocks do
+    v := {v with blockEnds := v.blockEnds.insert b.pc b.nextPC}
+    for l in b.lines do v := {v with owners := v.owners.insert l.pc b.pc}
   for line in lines do v := {v with rows := v.rows.insert line.pc line}
   v := demand v lines
   for l in lines do
@@ -128,15 +136,15 @@ def refName (v : View) : Ref → String
 private def numeral (v : UInt256) : String :=
   if v.toNat < 10 then toString v.toNat else "0x" ++ (String.ofList (Nat.toDigits 16 v.toNat)).toLower
 
-def formatExpr (v : View) : Expr → String
+private def printExpr (v : View) : Expr → String
   | .ref r => refName v r
   | .lit n => numeral n
   | .unary op a =>
-    if op == 0x15 then "iszero(" ++ formatExpr v a ++ ")"
-    else (instrName ⟨op,[]⟩).toLower ++ "(" ++ formatExpr v a ++ ")"
+    if op == 0x15 then "iszero(" ++ printExpr v a ++ ")"
+    else (instrName ⟨op,[]⟩).toLower ++ "(" ++ printExpr v a ++ ")"
   | .binary op a b =>
-    let x := formatExpr v a
-    let y := formatExpr v b
+    let x := printExpr v a
+    let y := printExpr v b
     let infixOp : Option String := match op with
       | 0x01 => some "+" | 0x02 => some "*" | 0x03 => some "-"
       | 0x10 => some "<" | 0x11 => some ">" | 0x14 => some "=="
@@ -146,14 +154,48 @@ def formatExpr (v : View) : Expr → String
     | some sym => "(" ++ x ++ " " ++ sym ++ " " ++ y ++ ")"
     | none => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++ x ++ ", " ++ y ++ ")"
   | .ternary op a b c => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++
-      String.intercalate ", " [formatExpr v a,formatExpr v b,formatExpr v c] ++ ")"
+      String.intercalate ", " [printExpr v a,printExpr v b,printExpr v c] ++ ")"
+
+private def boundExpr (v : View) (e : Expr) :=
+  if v.bindings.isEmpty then e else e.substitute (v.bindings[·]?)
+
+def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
+
+private def reusable (start stop : Nat) : Expr → Nat
+  | .ref (.entry b _) => if start == b then 100 else 1
+  | .ref (.word pc) => if start ≤ pc && pc < stop then 100 else 1
+  | .lit _ => 1
+  | .unary _ a => 1+reusable start stop a
+  | .binary _ a b => 1+reusable start stop a+reusable start stop b
+  | .ternary _ a b c => 1+reusable start stop a+reusable start stop b+reusable start stop c
+
+def View.generic (v : View) : View := {v with bindings := {},arrival := none}
+
+/-- Existing, unique predecessor for this *occurrence*. A reference in the new
+    block may be redefined before use, so such an argument must be bound at
+    entry. Joins, public labels and loop headers start with generic arguments. -/
+def View.atEdge (v : View) (pc : Nat) (source : Option Nat) : View := Id.run do
+  let some pred := source | return v.generic
+  let some incoming := (v.incoming.getD pc #[]).find? (·.source == pred) |
+    if (v.owners[pred]?).any (fun owner => v.owners[pc]? == some owner) then return v else return v.generic
+  let stop := v.blockEnds.getD pc pc
+  let live := v.depths.getD pc []
+  let limit := min 64 (max 24 (live.foldl max 0 + 1))
+  let mut replacements := {}
+  for d in [:limit] do
+    let r := SSA.Ref.entry pc d
+    let value := boundExpr v (expr v (incoming.stack.peek d))
+    let cost := reusable pc stop value
+    if cost == 1 || (cost ≤ 5 && v.uses.getD r 0 ≤ 1) then
+      replacements := replacements.insert r value
+  return {v with arrival := some (pred,pc), bindings := replacements}
 
 def operand (v : View) (pc index : Nat) : Expr :=
   let r := (v.rows[pc]?.bind fun l => l.inputs[index]?).getD (.entry pc index)
   expr v r
 
 def condition (v : View) (pc : Nat) (want : Bool) : String :=
-  let (e,sense) := (operand v pc 1).predicate want
+  let (e,sense) := (boundExpr v (operand v pc 1)).predicate want
   if let .binary op x y := e then
     let cmp : Option String := match op with
       | 0x10 => some (if sense then "<" else ">=")
@@ -172,10 +214,20 @@ where
 /-- Default incoming values cover arbitrary entry and any undiscovered edge.
     Only actual source predecessors select a named phi argument. -/
 def parameters (v : View) (pc : Nat) : List String := Id.run do
+  let depths := (v.depths.getD pc []).mergeSort.filter fun d => !v.bindings.contains (.entry pc d)
+  let edges := v.incoming.getD pc #[]
+  if edges.isEmpty || depths.isEmpty then return []
+  if let some (from_,to) := v.arrival then
+    if pc == to then
+      if let some edge := edges.find? (·.source == from_) then
+        let lhs := depths.map fun d => refName v (.entry pc d)
+        let rhs := depths.map fun d => formatExpr v (expr v (edge.stack.peek d))
+        let tuple (xs : List String) := match xs with
+          | [x] => x
+          | _ => "(" ++ String.intercalate ", " xs ++ ")"
+        return [tuple lhs ++ " = " ++ tuple rhs]
   let mut result := []
-  for depth in (v.depths.getD pc []).mergeSort do
-    let edges := v.incoming.getD pc #[]
-    if edges.isEmpty then continue
+  for depth in depths do
     let groups := SSA.group ((edges.toList.take 16).map fun e => (e.source,e.stack.peek depth))
     let arms := groups.map fun (pcs,r) =>
       (String.intercalate " | " (pcs.map (fun x => s!"@{x}"))) ++ ": " ++ formatExpr v (expr v r)
