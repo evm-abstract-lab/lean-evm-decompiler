@@ -1,6 +1,7 @@
 import Decompiler
 import Regression.Analysis
 import Regression.Reading
+import Regression.Viewer
 
 open Decompiler EvmSemantics EvmSemantics.EVM
 
@@ -511,6 +512,7 @@ def main : IO Unit := do
   testNumericTransfer
   testGenerated
   Regression.analysis
+  Regression.viewer
   Regression.Reading.rejects
   testGraphExecution
   testBranches

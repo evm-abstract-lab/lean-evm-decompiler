@@ -40,6 +40,36 @@ stop
 .lake/build/bin/decompile --stats --strategy code-duplication --file Tests/Fixtures/weth9.hex
 ```
 
+## 在浏览器按地址反编译
+
+构建并启动 Lean HTTP 服务，然后打开 [本机浏览器入口](http://127.0.0.1:8787/)。
+
+```sh
+lake build decompile-web
+.lake/build/bin/decompile-web
+```
+
+首页加载主网 WETH9。输入合约地址后，三个标签页可以切换高亮伪代码、源顺序和逐指令 SSA。每次查询用 Reth 返回的规范区块哈希读取运行时字节码，三个视图来自同一次反编译。页面可查看区块号、代码哈希、字节数和执行模型。带地址的链接也可直接打开，例如 [WETH9 的 SSA](http://127.0.0.1:8787/?address=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2&view=ssa)。
+
+服务默认使用 `http://127.0.0.1:8545` 的以太坊主网 RPC，通过系统的 `curl` 调用节点。前端资源随二进制一起编译。在局域网提供服务时可以指定监听地址和端口。
+
+```sh
+ETH_RPC_URL=http://127.0.0.1:8545 .lake/build/bin/decompile-web 0.0.0.0 8787
+```
+
+可用用户级 systemd 单元保持服务运行。安装前先执行上面的构建命令。
+
+```sh
+install -Dm755 .lake/build/bin/decompile-web ~/.local/bin/decompile-web
+install -Dm644 deploy/lean-evm-viewer.service ~/.config/systemd/user/lean-evm-viewer.service
+systemctl --user daemon-reload
+systemctl --user enable --now lean-evm-viewer
+```
+
+部署单元默认监听回环地址。可在 `~/.config/lean-evm-decompiler/viewer.env` 设置 `DECOMPILER_BIND`、`DECOMPILER_PORT` 或 `ETH_RPC_URL`，然后执行 `systemctl --user restart lean-evm-viewer`。
+
+浏览器回归测试会启动本地测试节点和 Lean 服务，在 Chromium 中核对三个标签页与 CLI 的完整输出。运行前构建仓库，在 `Tests/browser` 执行 `npm ci` 和 `npx playwright-core install --only-shell chromium`，然后执行 `npm test`。也可以用 `CHROMIUM_PATH` 指向已安装的 Chromium。[浏览器回归](Tests/browser/viewer.test.mjs)
+
 ## 为什么分支正文可以移到选择器下面
 
 同一段字节码可以按两种顺序阅读。在源顺序视图中，WETH 的 `0x095ea7b3` 选择器指向 L327，处理代码随后又从另一处进入共享段。默认视图沿这些源边放置真正的代码，在该选择器下直接展示非支付条件、授权槽写入、Approval 日志和返回。公共后续可以放在分支汇合之后。源 PC、代码读取、gas 和字节码布局由底层 DSL 保留。

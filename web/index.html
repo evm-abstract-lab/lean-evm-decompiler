@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6f9">
+  <title>合约反编译器 · Lean EVM</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script type="module" src="/viewer.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="mast-inner">
+      <a class="brand" href="/" aria-label="Lean EVM 首页"><span class="brand-mark" aria-hidden="true">λ</span>Lean EVM</a>
+      <span class="network"><span class="chain-mark" aria-hidden="true"></span>Ethereum 主网</span>
+    </div>
+  </header>
+
+  <main>
+    <h1>合约反编译器</h1>
+    <form id="lookup" novalidate>
+      <label for="address">合约地址</label>
+      <div class="input-row">
+        <input id="address" name="address" type="text" autocomplete="off" autocapitalize="none"
+               spellcheck="false" placeholder="0x…" aria-describedby="address-error">
+        <button class="submit" type="submit">反编译 <span aria-hidden="true">→</span></button>
+      </div>
+      <p id="address-error" class="input-error" hidden></p>
+      <div class="examples"><span>示例</span>
+        <button type="button" data-address="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2">WETH9</button>
+        <button type="button" data-address="0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D">Uniswap V2 Router02</button>
+      </div>
+    </form>
+
+    <section class="workspace" aria-labelledby="result-title">
+      <div class="result-head">
+        <h2 id="result-title">反编译结果</h2>
+        <div id="result-meta" class="result-meta"></div>
+      </div>
+      <div class="editor" id="editor" aria-busy="false">
+        <div class="toolbar">
+          <div class="tabs" role="tablist" aria-label="输出视图">
+            <button type="button" role="tab" id="tab-structured" aria-controls="listing" aria-selected="true" data-view="structured">伪代码</button>
+            <button type="button" role="tab" id="tab-sourceOrder" aria-controls="listing" aria-selected="false" tabindex="-1" data-view="sourceOrder">源顺序</button>
+            <button type="button" role="tab" id="tab-ssa" aria-controls="listing" aria-selected="false" tabindex="-1" data-view="ssa">SSA</button>
+          </div>
+          <button id="copy" class="copy" type="button" disabled>复制代码</button>
+        </div>
+        <div class="editor-body">
+          <div id="notice" class="notice" role="status">正在读取合约…</div>
+          <div id="listing" role="tabpanel" aria-labelledby="tab-structured" tabindex="0" hidden>
+            <div id="lines"></div>
+          </div>
+        </div>
+        <div class="statusbar"><span id="source-id"></span><span id="line-count"></span></div>
+      </div>
+      <details id="provenance" hidden>
+        <summary>链上数据</summary>
+        <dl><dt>合约地址</dt><dd id="meta-address"></dd>
+            <dt>区块哈希</dt><dd id="block-hash"></dd>
+            <dt>代码哈希</dt><dd id="code-hash"></dd></dl>
+      </details>
+      <span id="announce" class="sr-only" role="status"></span>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "lean-evm-viewer-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test viewer.test.mjs"},
+  "devDependencies": {"playwright-core": "1.65.1"}
+}

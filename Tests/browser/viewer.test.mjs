@@ -1,0 +1,93 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+const header = "0x" + "b5".repeat(32);
+const fixture = "Tests/Fixtures/weth9.hex";
+
+test("query a pinned address, read the three highlighted listings and recover from an empty address", {timeout: 60000}, async (t) => {
+  const code = (await readFile(root + fixture, "utf8")).trim();
+  let codeReads = 0;
+  const rpc = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const {id, method, params} = JSON.parse(body);
+    let result;
+    switch (method) {
+      case "eth_chainId": result = "0x1"; break;
+      case "eth_getBlockByNumber": result = {number: "0x1234", hash: header}; break;
+      case "eth_getCode":
+        if (params[1]?.blockHash !== header || params[1]?.requireCanonical !== true) {
+          res.writeHead(400).end(); return;
+        }
+        codeReads++;
+        result = params[0] === weth ? "0x" + code : "0x";
+        break;
+      default: res.writeHead(400).end(); return;
+    }
+    res.writeHead(200, {"Content-Type": "application/json"}).end(JSON.stringify({jsonrpc: "2.0", id, result}));
+  });
+  rpc.listen(0, "127.0.0.1");
+  await once(rpc, "listening");
+  t.after(() => new Promise((done) => rpc.close(done)));
+
+  const server = spawn(root + ".lake/build/bin/decompile-web", ["127.0.0.1", "0"], {
+    cwd: root, env: {...process.env, ETH_RPC_URL: "http://127.0.0.1:" + rpc.address().port},
+    stdio: ["ignore", "pipe", "inherit"]
+  });
+  t.after(() => server.kill());
+  const output = createInterface({input: server.stdout});
+  const [ready] = await Promise.race([
+    once(output, "line"),
+    once(server, "exit").then(([code]) => { throw new Error("server exited: " + code); })
+  ]);
+  output.close();
+  const port = /127\.0\.0\.1:(\d+)/.exec(ready)[1];
+  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const expectListing = async (view, args) => {
+    await page.waitForFunction((id) => document.querySelector("#tab-" + id).getAttribute("aria-selected") === "true" &&
+      document.querySelector("#editor").getAttribute("aria-busy") === "false" && !document.querySelector("#listing").hidden, view);
+    const actual = (await page.locator(".line code").allTextContents()).join("\n");
+    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", fixture], {cwd: root, encoding: "utf8"});
+    assert.equal(actual + "\n", expected);
+  };
+
+  await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth);
+  await expectListing("structured", []);
+  assert.equal(await page.locator("#block-hash").textContent(), header);
+  const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
+  assert.equal(new Set(colors).size, 4);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.locator("#tab-sourceOrder").click();
+  await expectListing("sourceOrder", ["--source-order"]);
+  await page.locator("#tab-sourceOrder").press("ArrowRight");
+  await expectListing("ssa", ["--ssa"]);
+  const tail = page.locator(".line").filter({hasText: "@3101 v3101 = DELEGATECALL"});
+  await tail.scrollIntoViewIfNeeded();
+  await tail.locator(".prim", {hasText: "DELEGATECALL"}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("view"), "ssa");
+  assert.equal(codeReads, 1);
+  await page.locator("#address").fill("0x123");
+  await page.locator("#address").press("Enter");
+  await page.locator("#address-error:visible").waitFor();
+  assert.equal(codeReads, 1);
+  await page.locator("#address").fill("0x" + "0".repeat(40));
+  await page.locator("#address").press("Enter");
+  await page.getByText("该地址在所查区块没有运行时字节码。").waitFor();
+  assert.ok(await page.locator("#copy").isDisabled());
+  await page.getByRole("button", {name:"WETH9"}).click();
+  await expectListing("structured", []);
+  assert.deepEqual(errors, []);
+});
