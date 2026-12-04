@@ -1,5 +1,6 @@
 import Decompiler.Reading.Plan
 import Decompiler.Reading.Origins
+import Decompiler.Reading.ProvenTargets
 
 namespace Decompiler.Reading
 
@@ -28,6 +29,7 @@ private structure Listing where
   labels : Std.HashMap Nat Nat
   returns : Array Bool
   follows : Array SSA.Origins
+  exactTargets : Std.HashMap Nat Nat
   joins : Std.HashMap Nat Arguments
   namedJoins : Std.HashMap Nat Arguments
 
@@ -101,7 +103,8 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
       | .guard_ site pass _ k =>
         out := emit (argsAt v p.pc depth out) depth ("require(" ++ condition v site true ++ ", on_fail {")
         out := emit (nested (arm 1) (depth+1) out) depth "})"
-        if !(k matches .literal _) then out := emit out depth (s!"if stack@{site}[0] != {pass} " ++ "{ evm { jump(" ++ s!"stack@{site}[0])" ++ " } }")
+        if !(k matches .literal _) && l.exactTargets[id]? != some pass then
+          out := emit out depth (s!"if stack@{site}[0] != {pass} " ++ "{ evm { jump(" ++ s!"stack@{site}[0])" ++ " } }")
         out := nested (arm 0) depth out
       | .table cs _ =>
         let word := formatExpr v (operand v p.pc 0)
@@ -127,7 +130,8 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         match p.targets with
         | [] => out := emit out d fallback
         | [dest] =>
-          out := emit out d ("if " ++ word ++ s!" != {dest} " ++ "{ " ++ fallback ++ " }")
+          if l.exactTargets[id]? != some dest then
+            out := emit out d ("if " ++ word ++ s!" != {dest} " ++ "{ " ++ fallback ++ " }")
           out := nested (arm 0) d out
         | targets =>
           out := emit out d ("match " ++ word ++ " {")
@@ -177,7 +181,8 @@ private def residual (src : Source) (view : View) (rows : Array String) (first s
     pc := pc+row.instruction.size
   return out.push "}"
 
-def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) (view : View) : String :=
+def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) (view : View)
+    (known : Std.HashMap Nat Nat) : String :=
   let plan := checked.val
   let mutLabels := plan.entries.foldl (fun map (pc,r) => match r with
     | .placed id => map.insert id pc
@@ -196,7 +201,7 @@ def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) 
       joins := joins.insert id args
       if let some binder := p.joinBinder then named := named.insert binder args
     return (joins,named)
-  let l : Listing := ⟨src,plan,{view with sourceLabels := false,edgeMoves := true},mutLabels,plan.normalReturns,follows,joins,namedJoins⟩
+  let l : Listing := ⟨src,plan,{view with sourceLabels := false,edgeMoves := true},mutLabels,plan.normalReturns,follows,known,joins,namedJoins⟩
   let fuel := plan.nodes.size+2
   let root := draw l plan.root 0 #[] .unknown l.view none fuel
   let rows := plan.entries.foldl (fun acc (_,r) => draw l r 0 (acc.push "") .unknown l.view none fuel) root
@@ -210,7 +215,11 @@ namespace Decompiler
 def renderRegion (tree : Region) (lines : Array SSA.Line) : String := Id.run do
   if let some src := Reading.source? tree lines then
     if let some layout := Reading.layout? src then
-      return Reading.listing src layout (Projection.build tree lines (layout.val.argumentEdges src))
+      let known := layout.val.provenTargets src
+      let folded := layout.val.dischargedSites src known
+      let carry := layout.val.closedTransfers src known
+      let view := Projection.build tree lines (layout.val.argumentEdges src) folded carry
+      return Reading.listing src layout (view.withReadingNames lines carry) known
   return renderSourceRegion tree lines true
 
 end Decompiler

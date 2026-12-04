@@ -30,6 +30,8 @@ structure Incoming where
 
 structure View where
   rows : Std.HashMap Nat Line := {}
+  names : Std.HashMap Ref String := {}
+  escapingParams : Std.HashSet Ref := {}
   incoming : Std.HashMap Nat (Array Incoming) := {}
   jumpStacks : Std.HashMap Nat Stack := {}
   live : Std.HashSet Ref := {}
@@ -42,6 +44,7 @@ structure View where
   selected : Option (Nat × List Nat) := none
   assigned : Option Nat := none
   arrival : Option (Nat × Nat) := none
+  arguments : Std.HashMap Nat Expr := {}
   bindings : Std.HashMap Ref Expr := {}
   owners : Std.HashMap Nat Nat := {}
   blockEnds : Std.HashMap Nat Nat := {}
@@ -72,12 +75,12 @@ private def predecessors (img : Graph.Image) (cases : Std.HashMap Nat (List Nat)
 
 /-- Trace demanded words backward through their producers and the incoming
     stack arguments. Omitted/unlisted predecessors still use the actual stack. -/
-private def demand (v : View) (lines : Array Line) : View := Id.run do
+private def demand (v : View) (lines : Array Line) (discharged : Std.HashSet Nat) (carry : Bool) : View := Id.run do
   let mut work := []
   for l in lines do
     let op := l.instruction.opcode
     if !stackMove op && !literal op && !pureWord op && (environment op).isNone then
-      work := l.inputs ++ work
+      work := (if discharged.contains l.pc then l.inputs.drop 1 else l.inputs) ++ work
   let mut v := v
   for _ in [:64*lines.size+1024] do
     let r :: rest := work | return v
@@ -95,7 +98,10 @@ private def demand (v : View) (lines : Array Line) : View := Id.run do
         let entries := v.incoming.getD pc #[]
         if entries.size > 128 then v := {v with allLive := true}
         for incoming in entries.extract 0 128 do
-          if let .word producer := incoming.stack.peek d then work := .word producer :: work
+          let arg := incoming.stack.peek d
+          match arg with
+          | .word _ => work := arg :: work
+          | .entry _ slot => if carry && slot < 32 then work := arg :: work
   return {v with allLive := v.allLive || !work.isEmpty}
 
 /-- A word relayed through many block entries first leaves its defining block
@@ -114,7 +120,28 @@ private def keepExportedWords (img : Graph.Image) (live : Std.HashSet Ref) : Std
           if r matches .word _ then needed := needed.insert r
   return needed
 
-def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {}) : View := Id.run do
+private def Expr.entryRefs : Expr → List Ref
+  | .ref r@(.entry ..) => [r]
+  | .ref _ | .lit _ => []
+  | .unary _ a => Expr.entryRefs a
+  | .binary _ a b => Expr.entryRefs a ++ Expr.entryRefs b
+  | .ternary _ a b c => Expr.entryRefs a ++ Expr.entryRefs b ++ Expr.entryRefs c
+
+/-- Source entries that a later block can read after local substitutions have
+    gone out of scope. Terminal blocks export no words. -/
+private def escaping (v : View) (img : Graph.Image) : Std.HashSet Ref := Id.run do
+  let mut used := {}
+  for b in img.blocks do
+    let some last := b.lines.back? | continue
+    if SSA.boundaryAfter last.instruction && ![0x56,0x57].contains last.instruction.opcode then continue
+    for d in v.depths.getD b.pc [] do
+      if b.exitStack.skipped ≤ d then used := used.insert (Ref.entry b.pc d)
+    for ref in b.exitStack.words do
+      for input in Expr.entryRefs (expr v ref) do used := used.insert input
+  return used
+
+def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
+    (discharged : Std.HashSet Nat := {}) (carry := false) : View := Id.run do
   let code := lines.map (·.instruction)
   let start := (lines[0]?.map (·.pc)).getD 0
   let img := Graph.indexAt start ⟨(code.toList.flatMap Instr.encode).toArray⟩ code.toList
@@ -128,7 +155,7 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {}) : Vi
         v := {v with jumpStacks := v.jumpStacks.insert last.pc b.exitStack}
     for l in b.lines do v := {v with owners := v.owners.insert l.pc b.pc}
   for line in lines do v := {v with rows := v.rows.insert line.pc line}
-  v := demand v lines
+  v := demand v lines discharged carry
   v := {v with live := keepExportedWords img v.live}
   for l in lines do
     let opc := l.instruction.opcode
@@ -148,10 +175,49 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {}) : Vi
       else if !v.allLive && cost ≤ 12 && v.uses.getD (.word l.pc) 0 ≤ 1 then
         v := {v with values := v.values.insert l.pc (e,cost)}
       else v := {v with locals := v.locals.insert l.pc e}
-  return v
+  return {v with escapingParams := escaping v img}
+
+/-- Name block arguments from actual operand uses. Conflicting roles keep
+    their source name. Number equal roles in physical order across the image. -/
+def View.withReadingNames (v : View) (lines : Array Line) (carry := false) : View := Id.run do
+  let mut roles : Std.HashMap Ref (Option String) := {}
+  let add (roles : Std.HashMap Ref (Option String)) (r : Option Ref) (name : String) := Id.run do
+    let some ref@(.entry ..) := r | return roles
+    if let some previous := roles[ref]? then
+      return if previous == some name then roles else roles.insert ref none
+    return roles.insert ref (some name)
+  for row in lines do
+    let opc := row.instruction.opcode
+    let a := row.inputs[0]?
+    if opc == 0xf3 || opc == 0xfd then
+      let role := if opc == 0xf3 then "return" else "revert"
+      roles := add roles a (role ++ "Offset")
+      roles := add roles row.inputs[1]? (role ++ "Size")
+      if let some (Ref.word producer) := row.inputs[1]? then
+        if let some sub := v.rows[producer]? then
+          -- RETURN(base, SUB(end, base)) names the exclusive end offset.
+          if sub.instruction.opcode == 0x03 && a.isSome && sub.inputs[1]? == a then
+            roles := add roles sub.inputs[0]? (role ++ "End")
+    else if opc == 0x56 || opc == 0x57 then roles := add roles a "jumpTarget"
+    else if [0x51,0x52,0x53].contains opc then roles := add roles a "memoryOffset"
+    else if opc == 0x54 || opc == 0x55 then roles := add roles a "storageKey"
+  let mut names := {}
+  let mut next : Std.HashMap String Nat := {}
+  for row in lines do
+    for depth in (v.depths.getD row.pc []).mergeSort do
+      let ref := Ref.entry row.pc depth
+      let incoming := v.incoming.getD row.pc #[]
+      let merge := incoming[0]?.any fun e =>
+        incoming.any (fun other => expr v (other.stack.peek depth) != expr v (e.stack.peek depth))
+      let name := (roles[ref]?).join <|> (if carry || merge || !v.escapingParams.contains ref then some "local" else none)
+      if let some stem := name then
+        let i := next.getD stem 0 + 1
+        next := next.insert stem i
+        names := names.insert ref (if i == 1 && stem != "local" then stem else stem ++ toString i)
+  return {v with names}
 
 def refName (v : View) : Ref → String
-  | .entry b d => s!"in@{b}[{d}]"
+  | r@(.entry b d) => v.names.getD r s!"in@{b}[{d}]"
   | .word pc => ((v.rows[pc]?).bind fun l => environment l.instruction.opcode).getD s!"v{pc}"
 
 private def numeral (v : UInt256) : String :=
@@ -190,7 +256,7 @@ private def reusable (start stop : Nat) : Expr → Nat
   | .binary _ a b => 1+reusable start stop a+reusable start stop b
   | .ternary _ a b c => 1+reusable start stop a+reusable start stop b+reusable start stop c
 
-def View.generic (v : View) : View := {v with bindings := {},arrival := none, selected := none, assigned := none}
+def View.generic (v : View) : View := {v with bindings := {},arrival := none, arguments := {}, selected := none, assigned := none}
 
 /-- A placed, guarded destination may be absent from the discovery hints.
     Both jump opcodes have a single post-pop stack on all successful targets. -/
@@ -210,13 +276,18 @@ def View.atEdge (v : View) (pc : Nat) (source : Option Nat) : View := Id.run do
   let live := v.depths.getD pc []
   let limit := min 64 (max 24 (live.foldl max 0 + 1))
   let mut replacements := {}
+  let mut arguments := {}
   for d in [:limit] do
     let r := SSA.Ref.entry pc d
     let value := boundExpr v (expr v (incoming.stack.peek d))
+    if live.contains d then arguments := arguments.insert d value
+    -- A local carried into other blocks still needs a visible definition
+    -- when a join clears the current occurrence's substitutions.
+    if v.names.contains r && v.escapingParams.contains r then continue
     let cost := reusable pc stop value
     if cost == 1 || (cost ≤ 5 && v.uses.getD r 0 ≤ 1) then
       replacements := replacements.insert r value
-  return {v.generic with arrival := some (pred,pc), bindings := replacements}
+  return {v.generic with arrival := some (pred,pc), arguments, bindings := replacements}
 
 /-- Only specialize an inlined occurrence when every returning edge supplies
     the same expression. Public entries continue to accept the physical stack. -/
@@ -228,6 +299,7 @@ def View.atOrigins (v : View) (pc : Nat) : Origins → View
     let v := v.generic
     let mut bindings := {}
     for d in v.depths.getD pc [] do
+      if v.names.contains (Ref.entry pc d) && v.escapingParams.contains (.entry pc d) then continue
       let some rhs := SSA.common? (edges.map fun edge => expr v (edge.stack.peek d)) | continue
       if reusable pc (v.blockEnds.getD pc pc) rhs.val == 1 then
         bindings := bindings.insert (.entry pc d) rhs.val
@@ -253,7 +325,8 @@ def moves (v : View) (dest : Nat) (pred : Option Nat) (initial := false)
   for (d,r) in stack.arguments ds do
     let target := SSA.Ref.entry dest d
     if provided.contains target then continue
-    let value := boundExpr v (expr v r)
+    let sampled := if initial && v.arrival == pred.map (·,dest) then v.arguments[d]? else none
+    let value := sampled.getD (boundExpr v (expr v r))
     if !initial && edge.isSome && value == .ref target then continue
     lhs := lhs.push (refName v target)
     rhs := rhs.push (if edge.isSome then printExpr v value else s!"stack@{dest}[{d}]")
@@ -291,18 +364,19 @@ def parameters (v : View) (pc : Nat) : List String := Id.run do
     if pc == to then
       if let some edge := v.edge? pc from_ then
         let lhs := depths.map fun d => refName v (.entry pc d)
-        let rhs := depths.map fun d => formatExpr v (expr v (edge.stack.peek d))
+        let rhs := depths.map fun d => printExpr v (v.arguments.getD d (expr v (edge.stack.peek d)))
         return [tuple lhs ++ " = " ++ tuple rhs]
   let chosen : Option (List Nat) := v.selected.bind fun (at_,pcs) => if pc == at_ then some pcs else none
   let edges := if let some pcs := chosen then pcs.filterMap (v.edge? pc) else (v.incoming.getD pc #[]).toList.take 16
-  if edges.isEmpty then return []
+  if edges.isEmpty then
+    return depths.filterMap fun d => v.names[Ref.entry pc d]?.map fun name => s!"{name} = stack@{pc}[{d}]"
   let mut result := []
   for depth in depths do
     let groups := SSA.group (edges.map fun e => (e.source,e.stack.peek depth))
     let arms := groups.map fun (pcs,r) =>
       (String.intercalate " | " (pcs.map (fun x => s!"@{x}"))) ++ ": " ++ formatExpr v (expr v r)
     let arms := if chosen.isSome then arms else arms ++ [s!"otherwise: stack[{depth}]"]
-    result := s!"in@{pc}[{depth}] = phi({String.intercalate ", " arms})" :: result
+    result := s!"{refName v (.entry pc depth)} = phi({String.intercalate ", " arms})" :: result
   return result.reverse
 
 def instruction (v : View) (l : Line) : Option String :=

@@ -9,7 +9,9 @@ namespace Regression
 open Lean Elab Command in
 run_cmd do
   let allowed := [`propext,`Classical.choice,`Quot.sound]
-  for name in [``decompile_sound, ``Reading.Layout.resume_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
+  for name in [``decompile_sound, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
+      ``Reading.Operand.call_suffix, ``Reading.Operand.caller_effect_sound, ``Reading.Operand.prefix_sound,
+      ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
       ``TailCopy.matches_source, ``Expr.reduceBinary, ``Expr.reduceUnary, ``Expr.predicate_sound,
       ``SSA.Stack.argument_live, ``SSA.Stack.parallel_argument, ``SSA.Origins.join_covers, ``SSA.common?,
       ``Reading.detached_barrier, ``Reading.detached_no_target, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound] do
@@ -105,6 +107,22 @@ private def definedWords (listing : String) : Bool := Id.run do
         if [' ','=',' '].isPrefixOf rest then definitions := definitions.insert pc
   return reads.toList.all definitions.contains
 
+/-- Block-local display names must refer to a materialized argument. Some
+    instructions define several variables with simultaneous assignment. -/
+private def definedLocals (listing : String) : Bool := Id.run do
+  let names (s : String) := ((s.map fun c => if c.isAlphanum then c else ' ').splitOn " ").filter fun word =>
+    let stem := String.ofList (word.toList.reverse.dropWhile Char.isDigit).reverse
+    ["local","returnEnd","revertEnd","returnOffset","revertOffset","returnSize","revertSize",
+     "memoryOffset","storageKey","jumpTarget"].contains stem
+  let mut live : Std.HashSet String := {}
+  let mut defined : Std.HashSet String := {}
+  for line in listing.splitOn "\n" do
+    let code := (((line.splitOn "/*").head!).splitOn "//").head!
+    for name in names code do live := live.insert name
+    if let lhs::_::_ := code.splitOn " = " then
+      for name in names lhs do defined := defined.insert name
+  return live.toList.all defined.contains
+
 def corpus : IO Unit := do
   for (name,minimumGuards,digest) in [
       ("weth9",14,"d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"),
@@ -127,8 +145,12 @@ def corpus : IO Unit := do
     let visible := listingCounts listing
     check (name ++ " misplaced source transfer count") (sourceListing.printedGotos == (if name == "weth9" then 38 else 188))
     check (name ++ " entry-ordered view retained nominal transfers") (visible.printedGotos == 0)
-    check (name ++ " lost open operand alternatives") (visible.checkedOrResidualJumps > 0)
-    check (name ++ " printed an undefined source word") (definedWords listing)
+    if name == "weth9" then
+      check "WETH still exposes a redundant return guard or raw stack slot"
+        (visible.checkedOrResidualJumps == 0 && !listing.contains "in@" && !listing.contains "stack@")
+    else
+      check "Router lost real open alternatives" (visible.checkedOrResidualJumps > 0 && visible.checkedOrResidualJumps < 406)
+    check (name ++ " printed an undefined source word") (definedWords listing && definedLocals listing)
     check (name ++ " block arguments or metadata did not use the intended view") (sourceListing.printedPhis > 0 && visible.printedPhis == 0 && visible.metadataRanges == 1)
     check (name ++ " unbounded display expansion") (visible.lines ≤ 4*sourceListing.lines)
     if name == "weth9" then
@@ -136,7 +158,10 @@ def corpus : IO Unit := do
       let approval := arm.head!
       check "approve arm did not contain the handler and its continuation"
         (approval.contains "require(" && approval.contains "evm.sstore(" && approval.contains "evm.log3(" && approval.contains "return_bytes(")
-      check "WETH approve return no longer forwards true" (approval.contains "evm.mstore(v394, 1)")
+      check "WETH approve return no longer forwards true"
+        (approval.contains "evm.mstore(v394, 1)" && !approval.contains "stack@1644" &&
+         listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277" &&
+         listing.contains "length=(returnEnd - v321)" && (renderSSA p).contains "@1644 JUMP in@1403[2]")
       check "WETH placed detached Swarm bytes in the program body"
         (listing.contains "data [3080, 3081) = 0x00" &&
          listing.contains "metadata [3081, 3124) { bzzr0 = 0xdeb4c2ccab3c2fdca32ab3f46728389c2fe2c165d5fafa07661e4e004f6c344a }" &&

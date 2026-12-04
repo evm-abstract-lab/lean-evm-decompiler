@@ -213,6 +213,13 @@ def Exit.choose (targets : List Nat) (test : Bool) (word : Nat) : Exit → Choic
     if cond && !test then .arm targets.length
     else if targets.contains word then .arm (first word targets) else .source word
 
+/-- Once the physical operand equals this occurrence's one target, only the
+    matched arm (or the JUMPI fallthrough) can be selected. -/
+theorem Exit.singleton_hit (pc fall d : Nat) (cond test : Bool) (info : DispatchInfo) :
+    (Exit.openJump pc cond fall info).choose [d] test d =
+      (if cond && !test then .arm 1 else .arm 0) := by
+  cases cond <;> cases test <;> simp [Exit.choose,first]
+
 private theorem first_table (cs : List WordCase) (d w : Nat) :
     (cs.map (·.dest) ++ [d])[first w (cs.map (·.literal.pushedValue))]? =
       some ((selectWord cs w).getD d) := by

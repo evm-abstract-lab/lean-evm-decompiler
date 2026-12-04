@@ -63,6 +63,8 @@ h2 { font-size: 18px; line-height: 1.4; letter-spacing: -.03em; }
 .num { color: #f4c586; } .symbol { color: #8ddcc1; } .comment { color: #a1afbe; font-style: italic; } .str { color: #b6dc91; }
 .notice { display: grid; align-content: center; justify-items: center; padding: 18px; color: #ccd6e6; text-align: center; }
 .statusbar { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px 12px; min-height: 30px; padding: 5px 16px; border-top: 1px solid #354157; color: #b5c4da; font: 11px/19px var(--mono); }
+.reg[title] { cursor: help; }
+#symbol-help { width: 100%; color: #e3eafe; font-family: var(--sans); font-size: 12px; }
 details { margin-top: 11px; color: var(--subtle); font-size: 12px; }
 summary { cursor: pointer; width: fit-content; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 14px; }

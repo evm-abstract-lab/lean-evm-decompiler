@@ -70,6 +70,10 @@ test("query a pinned address, read the three highlighted listings and recover fr
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
   assert.equal(new Set(colors).size, 4);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
+  await end.scrollIntoViewIfNeeded();
+  await end.locator(".reg", {hasText: /^returnEnd$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
   await page.locator("#tab-sourceOrder").click();
   await expectListing("sourceOrder", ["--source-order"]);
   await page.locator("#tab-sourceOrder").press("ArrowRight");
@@ -77,6 +81,10 @@ test("query a pinned address, read the three highlighted listings and recover fr
   const tail = page.locator(".line").filter({hasText: "@3101 v3101 = DELEGATECALL"});
   await tail.scrollIntoViewIfNeeded();
   await tail.locator(".prim", {hasText: "DELEGATECALL"}).waitFor();
+  const entry = page.locator(".line").filter({hasText: "@1644 JUMP "});
+  await entry.scrollIntoViewIfNeeded();
+  await entry.getByText("in@1403[2]", {exact: true}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /进入 PC 1403.*第 3 项/);
   assert.equal(new URL(page.url()).searchParams.get("view"), "ssa");
   assert.equal(codeReads, 1);
   await page.locator("#address").fill("0x123");

@@ -37,6 +37,7 @@ function state(message) {
   ++renderVersion;
   visibleChunks?.disconnect();
   data = null;
+  $("symbol-help").hidden = true;
   clearTimeout(copyTimer);
   $("copy").disabled = true;
   $("copy").textContent = "复制代码";
@@ -53,10 +54,37 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:v\d+$|(?:in|stack)@)/.test(word)) return "reg";
+  if (/^(?:v\d+$|(?:in|stack)@)/.test(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
+}
+
+const roles = {
+  returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
+  revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",
+  returnOffset: "RETURN 读取数据时使用的内存起点。",
+  revertOffset: "REVERT 读取数据时使用的内存起点。",
+  returnSize: "RETURN 读取的字节数。",
+  revertSize: "REVERT 读取的字节数。",
+  memoryOffset: "内存读写指令使用的字节偏移。",
+  storageKey: "持久存储指令使用的槽键。",
+  jumpTarget: "跳转指令从操作数栈取得的目标字节偏移。",
+  local: "不同路径传入同一段代码的临时变量。取值由实际经过的分支或循环回边决定。"
+};
+function roleName(word) {
+  const name = word.replace(/\d+$/, "");
+  return Object.hasOwn(roles, name) ? roles[name] : "";
+}
+function symbolHelp(word) {
+  const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
+  if (ref) {
+    const position = ref[3] === "0" ? "栈顶" : "从栈顶数第 " + (Number(ref[3]) + 1) + " 项";
+    return (ref[1] === "in" ? "进入 PC " + ref[2] + " 的代码块时" : "执行 PC " + ref[2] + " 的指令前") +
+      "，EVM 操作数栈的" + position + "。";
+  }
+  if (/^v\d+$/.test(word)) return "PC " + word.slice(1) + " 的源指令产生的值。";
+  return roleName(word);
 }
 
 function span(parent, value, category) {
@@ -64,6 +92,7 @@ function span(parent, value, category) {
   const el = document.createElement("span");
   el.className = category;
   el.textContent = value;
+  if (category === "reg") el.title = symbolHelp(value);
   parent.append(el);
 }
 
@@ -75,7 +104,7 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {
@@ -94,6 +123,7 @@ function showListing() {
   syncTabs();
   if (!data) return;
   const id = ++renderVersion;
+  $("symbol-help").hidden = true;
   const rows = data.listing[view].split("\n");
   const host = $("lines");
   const pane = $("listing");
@@ -232,6 +262,16 @@ for (const [i, tab] of tabs.entries()) {
     selectView(next);
   });
 }
+
+$("lines").addEventListener("click", (e) => {
+  const token = e.target.closest(".reg[title]");
+  const help = $("symbol-help");
+  help.hidden = !token;
+  if (token) help.textContent = token.textContent + " · " + token.title;
+});
+$("listing").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("symbol-help").hidden = true;
+});
 
 $("copy").addEventListener("click", async () => {
   if (!data) return;

@@ -87,6 +87,12 @@ systemctl --user enable --now lean-evm-viewer
 
 WETH 的 `approve` 经过 PC 1644 回到调用点时带回常量 `1`。阅读版直接打印 `evm.mstore(v394, 1)`。若两条分支带来不同值，就把赋值写在各自的分支里。字符串复制循环在进入时绑定初值，在继续下一轮之前同时更新内存位置和存储槽。并行赋值先读取右侧的所有旧值。外部调用产生的结果以原 SSA 名称传递。公共入口和未知跳转仍可读取该次到达时的物理栈。[块参数投影](Decompiler/Projection.lean) · [实际前驱与共享续点](Decompiler/Reading/Origins.lean)
 
+默认视图跟踪每次实际到达跳转点时的栈值。例如 WETH 的 `approve` 在 PC 339 压入 `0x0187`，随后跳到 PC 1403，在 PC 1644 取栈顶作为跳转目标。这条路径上的值是十进制 391，阅读版直接接上 PC 391 的成功返回代码。多个调用点复用同一段代码时，分别核对各自的返回地址。由 calldata 或存储提供的未知目标仍按真实操作数转移。
+
+`stack@1644[0]` 表示执行 PC 1644 前的栈顶。`in@313[1]` 表示进入 PC 313 所在基本块时，从栈顶数第二个值。WETH 的 `name()` 在两条分支中计算这个值，随后以它减去起点作为 `RETURN` 的长度，所以默认视图把它命名为 `returnEnd`。偏移差遵循 EVM 的 256 位算术。其他块参数可显示为普通局部变量。在浏览器中点按变量可以查看含义，源顺序和逐指令 SSA 保留源地址与原始栈记法。
+
+Lean 单步证明核对普通指令的入栈、出栈、复制和交换。CALL、CALLCODE、DELEGATECALL 和 STATICCALL 分别核对调用者立即继续，以及嵌套执行完毕后恢复同一栈帧这两种情况。汇合只保留共同的常量，循环的入口和整个回边都需要满足候选不变量。原始指令、gas、异常和从任意源 PC 单独进入的行为仍由可执行 DSL 保留。[源指令栈效果](Decompiler/Reading/Operand.lean) · [调用者栈帧与路径证明](Decompiler/Reading/CallFrames.lean) · [跳转判定](Decompiler/Reading/ProvenTargets.lean)
+
 WETH 的 PC 3079 是无条件 `JUMP`，其后的 44 字节中没有可跳入的指令。PC 3080 的单字节 `00` 单独显示为 `data [3080, 3081) = 0x00`。接下来的 `metadata [3081, 3124)` 包含带 `bzzr0` 的 CBOR 映射和两字节长度。区间右端不包含在内。切换到 `--ssa` 可以查看原始解码，包括 PC 3101 的字节 `f4`。从正常调用入口执行 WETH 时，元数据里的这个字节不会发起调用。若源指令可顺序进入同一后缀，或后缀含合法跳转入口，阅读版保留相应代码。原始字节始终参与 `CODESIZE`、`CODECOPY` 和代码哈希。[区间检查和 CBOR 解析](Decompiler/Reading/Auxdata.lean) · [Solidity 元数据格式](https://docs.soliditylang.org/en/latest/metadata.html#encoding-of-the-metadata-hash-in-the-bytecode)
 
 ## 从抽象执行到伪代码

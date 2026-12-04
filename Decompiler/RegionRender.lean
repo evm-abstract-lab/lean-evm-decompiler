@@ -335,7 +335,9 @@ namespace Decompiler
 
 def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) : String :=
   let start := (lines[0]?.map (·.pc)).getD 0
-  let result := RegionText.renderAt {Projection.build tree lines with edgeMoves} start 0 #[] tree
+  let view := Projection.build tree lines
+  let view := if edgeMoves then view.withReadingNames lines else view
+  let result := RegionText.renderAt {view with edgeMoves} start 0 #[] tree
   if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
     String.intercalate "\n" (["evm {"] ++ lines.toList.map (fun l => s!"    @{l.pc} {instrName l.instruction}") ++ ["}"])

@@ -198,8 +198,8 @@ private def testEdgeArguments : IO Unit := do
   let (p,_) ← machineFor diamond
   let show_ := render p
   assertThat "distinct incoming values lost their respective arms"
-    (show_.contains "in@12[0] = 2" && show_.contains "in@12[0] = 1" &&
-     show_.contains "evm.mstore(0, in@12[0])" && !show_.contains " = phi(")
+    (show_.contains "local1 = 2" && show_.contains "local1 = 1" &&
+     show_.contains "evm.mstore(0, local1)" && !show_.contains " = phi(")
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
@@ -211,7 +211,7 @@ private def testEdgeArguments : IO Unit := do
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
   let (p,m) ← machineFor equal
   assertThat "different PUSH sites producing the same value did not coalesce"
-    ((render p).contains "evm.mstore(0, 7)" && !(render p).contains "in@12[0] =")
+    ((render p).contains "evm.mstore(0, 7)" && !(render p).contains " = 7")
   for x in [0,1] do
     let _ ← expectRun "equal arguments from both arms" m (initial equal x) .Returned (wordBytes 7)
   let swap := bytes "6002600160035b8183528015601957919091600190036006565b505f5260205ff3"
@@ -220,7 +220,7 @@ private def testEdgeArguments : IO Unit := do
   let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
   assertThat "loop assigned an argument before sampling its neighbor"
     (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]] &&
-     (render p).contains "(in@6[0], in@6[1], in@6[2]) = ((in@6[0] - 1), in@6[2], in@6[1])")
+     (render p).contains "(local1, local2, memoryOffset) = ((local1 - 1), memoryOffset, local2)")
   let dynamic := bytes "346009576001600f565b60025f35565b5f5260205ff3"
   let (p,m) ← machineFor dynamic
   let (src,layout) ← Regression.Reading.prepareLayout p
@@ -234,6 +234,31 @@ private def testEdgeArguments : IO Unit := do
   assertThat "incorrect entry stack" (direct.head!.stack == [77])
   let call := bytes "5f5f5f5f5f601160fff1805f5560015500"
   assertThat "duplicated a CALL expression" (((render (decompile fullTrace call)).splitOn "evm.call(").length == 2)
+
+private def testCheckedReturnTargets : IO Unit := do
+  let raw := bytes "60056017565b60015f5260205ff35b60025f5260205ff35b505f35601e565b56"
+  let (p,m) ← machineFor raw
+  let (src,layout) ← Regression.Reading.prepareLayout p
+  -- Its caller pushes 5, but the callee overwrites it with CALLDATALOAD.
+  assertThat "erased a guard solely because there was one candidate"
+    ((render p).contains "if v26 != 5 { evm { jump(v26) } }")
+  for (dest,result,escapes) in [(5,1,0),(14,2,1)] do
+    let path ← expectRun "callee overwrites a guessed return address" m (initial raw (arg := dest)) .Returned (wordBytes result)
+    assertThat "unlisted caller-selected code lost its original exit" ((← Regression.Reading.trace src layout path) == escapes)
+  let _ ← expectRun "unlisted incorrect destination still faults" m (initial raw (arg := 1)) (.Exception .BadJumpDestination)
+  -- A subtraction only identifies an end cursor when RETURN uses its subtrahend as its base.
+  let correct := decompile fullTrace (bytes "5b5f5180910390f3")
+  let otherBase := decompile fullTrace (bytes "5b5f51602051910390f3")
+  assertThat "inferred returnEnd from the wrong base"
+    ((render correct).contains "length=(returnEnd -" && !(render otherBase).contains "returnEnd")
+  let different := bytes "3460125760096021565b60015f5260205ff35b60186021565b60025f5260205ff35b60015056"
+  let (p,m) ← machineFor different
+  let (src,layout) ← Regression.Reading.prepareLayout p
+  for (value,num,word) in [(0,1,9),(1,2,24)] do
+    let path ← expectRun "distinct incoming addresses at a shared helper" m (initial different value) .Returned (wordBytes num)
+    assertThat "conflicting incoming literals selected the wrong arm"
+      (path.any (fun s => s.pc.toNat == 37 && s.stack.head? == some word) && (← Regression.Reading.trace src layout path) == 0)
+  pure ()
 
 private def testAuxdata : IO Unit := do
   let sized (body : ByteArray) := body ++ ⟨#[(body.size/256).toUInt8,body.size.toUInt8]⟩
@@ -360,7 +385,39 @@ private def testWETH : IO Unit := do
   let escapes ← Regression.Reading.trace source layout path
   assertThat "WETH approval did not follow its displayed return" (escapes == 0)
   assertThat "approval store was skipped or repeated" ((path.countP fun s => s.isRunning && s.decodedOp == some .SSTORE) == 1)
+  let topAt (path : List State) (pc : Nat) := (path.find? fun s => s.isRunning && s.pc.toNat == pc).bind (·.stack.head?)
+  assertThat "approve failed to use the immediate pushed at PC 339" (topAt path 1644 == some 391)
+  let _ ← expectRun "entry directly at the same physical JUMP still checks an illegal operand" m
+    {initial code with pc := 1644, stack := [1]} (.Exception .BadJumpDestination)
+  let _ ← expectRun "entry directly at the same physical JUMP can take a different legal destination" m
+    {initial code with pc := 1644, stack := [183]} .Success
+  for (data,continuation) in [(bytes "d0e30db0",978),(.empty,183)] do
+    let path ← expectRun "deposit reaches its own caller" m (call data 1) .Success
+    assertThat "shared jump was specialized for the other caller"
+      (topAt path 1244 == some continuation && (← Regression.Reading.trace source layout path) == 0)
+  for (len,ch) in ([(1,65),(32,66)] : List (UInt8 × UInt8)) do
+    let content := UInt256.ofNat (ch.toNat * 2^248)
+    let size : UInt256 := if len == 1 then content + 2 else 65
+    let store := (Account.empty.storage.set 0 size).set (keccak256 (wordBytes 0)) content
+    let account := {Account.empty with code,storage := store}
+    let state := {call (bytes "06fdde03") 0 with accountMap := AccountMap.empty.set 0x1234 account}
+    let expected := wordBytes 32 ++ wordBytes len ++ ⟨#[ch] ++ Array.replicate 31 0⟩
+    let path ← expectRun "name returns the padded string" m state .Returned expected
+    let some joined := path.find? (fun s => s.pc.toNat == 313) | throw (IO.userError "missing join at 313")
+    let some finished := path.find? (fun s => s.pc.toNat == 326) | throw (IO.userError "missing RETURN at 326")
+    assertThat "wrong returnEnd on a padding branch"
+      (joined.stack[1]? == some (finished.stack[0]! + finished.stack[1]!) &&
+       path.any (fun s => s.pc.toNat == 290) == (len == 1) && (← Regression.Reading.trace source layout path) == 0)
   let getKey (addr slot : UInt8) := keccak256 (wordBytes addr ++ wordBytes slot)
+  for (callee,halt) in [(bytes "600160025000",HaltKind.Success),(bytes "5f5ffd",.Reverted)] do
+    let acct := {Account.empty with code,balance := 5,storage := Account.empty.storage.set (getKey 0x80 3) 5}
+    let accounts := (AccountMap.empty.set 0x1234 acct).set 0x80 {Account.empty with code := callee}
+    let input := {call (bytes "2e1a7d4d" ++ wordBytes 1) 0 with accountMap := accounts}
+    let path ← expectRun "withdraw resumes after external CALL" m input halt
+    assertThat "withdraw lost the child frame or confused its result with the return address"
+      (path.any (fun s => !s.callStack.isEmpty) &&
+       topAt path 2820 == (if halt == .Success then some 612 else none) &&
+       (← Regression.Reading.trace source layout path) == 0)
   for (src,spendAllowance) in [(0x80,false),(0x81,true)] do
     let target : UInt8 := 0x82
     let data := bytes "23b872dd" ++ wordBytes src ++ wordBytes target ++ wordBytes 1
@@ -427,8 +484,12 @@ private def testNonlocalOrder : IO Unit := do
   let (src,l) ← Regression.Reading.prepareLayout p
   let text := render p
   assertThat "noncontiguous cycle lost its backedge" (text.contains "continue loop_" && text.contains "for (;;) {")
+  let init := (text.splitOn "\n").find? (·.endsWith " = 3")
+  let some line := init | throw (IO.userError "missing initial loop counter")
+  let counter := (line.trimAscii.toString.splitOn " = ").head!
   assertThat "nonlocal loop lost its initial value or its updating edge"
-    (text.contains "in@16[0] = 3" && text.contains "in@16[0] = (in@16[0] - 1)" && !(text.contains " = phi("))
+    (text.contains ("if " ++ counter ++ " != 0") && text.contains (counter ++ " = (") &&
+     text.contains " - 1)" && !(text.contains " = phi("))
   let path ← execute Osaka.next (initial loop)
   assertThat "test loop never iterated" ((path.countP fun s => s.pc.toNat == 8) == 3)
   assertThat "loop occurrence skipped the exit" ((← Regression.Reading.trace src l path) == 0)
@@ -438,7 +499,7 @@ where
     assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
     assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
     assertThat "diamond lost the assignments on its two incoming edges"
-      (s.contains "] = 1" && s.contains "] = 2" && s.contains "evm.mstore(0, in@" && !(s.contains " = phi("))
+      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains "evm.mstore(0, local1" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -522,6 +583,7 @@ def main : IO Unit := do
   testPhysicalCode
   testAuxdata
   testEdgeArguments
+  testCheckedReturnTargets
   testNonlocalOrder
   testWETH
   testRouterReading

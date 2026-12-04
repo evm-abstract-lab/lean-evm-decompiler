@@ -117,6 +117,7 @@ private def checkArguments (src : Source) (states : Array State) : IO Unit := do
 def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
   let states := path.toArray
   let follows := l.followOrigins src
+  let known := l.provenTargets src
   check "empty EVM trace" (!states.isEmpty)
   checkArguments src states
   let mut i := 0
@@ -137,6 +138,8 @@ def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
     | .terminal => return 0
     | .sourceEscape => return 1
     | .transfer next test word =>
+      if let some proved := known[id]? then
+        check s!"wrong certified operand at occurrence {id}, PC {p.pc}" (proved == word)
       let actual := states[next]!.pc.toNat
       check s!"wrong scheduled destination from @{p.pc}" (p.resume l.nodes src.endPC piece.exit test word == some actual)
       match piece.exit.choose p.targets test word with
