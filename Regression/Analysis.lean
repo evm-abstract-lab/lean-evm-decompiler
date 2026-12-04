@@ -98,8 +98,12 @@ def corpus : IO Unit := do
     let code := Hex.hexToBytes text.trimAscii.toString
     check (name ++ " fixture code hash") ((keccak256Impl code).toNat == Hex.hexToNat digest)
     let p := decompile fullTrace code
-    let [⟨.control _,_⟩] := p | throw (IO.userError (name ++ " used the global fallback"))
+    let [⟨.control tree,lines⟩] := p | throw (IO.userError (name ++ " used the global fallback"))
     check (name ++ " runtime round trip") (assemble p == some code)
+    let direct : Std.HashSet SSA.Ref := Std.HashSet.ofList (lines.toList.flatMap (·.inputs))
+    let v := Projection.build tree lines
+    check (name ++ " created a phi solely for a relayed stack suffix")
+      (v.depths.toList.all fun (pc,ds) => ds.all (fun d => direct.contains (.entry pc d)))
     let n := counts p
     check (name ++ " structured branches and loops") (n.single ≥ 2 && n.diamond ≥ 1 && n.preLoop+n.postLoop ≥ 1)
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)

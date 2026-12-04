@@ -85,7 +85,12 @@ private def demand (v : View) (lines : Array Line) : View := Id.run do
         v := {v with depths := v.depths.insert pc (d :: v.depths.getD pc [])}
         let entries := v.incoming.getD pc #[]
         if entries.size > 128 then v := {v with allLive := true}
-        for incoming in entries.extract 0 128 do work := incoming.stack.peek d :: work
+        for incoming in entries.extract 0 128 do
+          -- An untouched suffix already has a total meaning as the incoming
+          -- runtime stack. Naming every relay through a stack-changing cycle
+          -- invents parameters no instruction reads. A concrete producer still
+          -- needs its expression and its own real operands.
+          if let .word producer := incoming.stack.peek d then work := .word producer :: work
   return {v with allLive := v.allLive || !work.isEmpty}
 
 def build (tree : Region) (lines : Array Line) : View := Id.run do
