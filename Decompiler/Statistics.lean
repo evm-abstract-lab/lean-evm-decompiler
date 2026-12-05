@@ -46,4 +46,31 @@ private def Region.countInto (n : RegionCounts) : Region → RegionCounts
 def counts (p : Program) : RegionCounts :=
   p.layout.countInto {admittedGraph := p.layoutRecovered}
 
+/-- Static source sites, counted once regardless of layout cloning or execution frequency. -/
+structure MemoryCounts where
+  loads : Nat := 0
+  stores : Nat := 0
+  hashes : Nat := 0
+  forwardedLoadSites : Nat := 0
+  preimageSites : Nat := 0
+  joinedUses : Nat := 0
+  deriving Repr
+
+def memoryCounts (p : Program) : MemoryCounts := Id.run do
+  let mut totals : MemoryCounts := {}
+  for row in p.sourceSSA do
+    let use := p.memoryMode.useAt row.pc
+    let opcode := row.instruction.opcode
+    if opcode == 0x51 then
+      totals := {totals with
+        loads := totals.loads+1
+        forwardedLoadSites := totals.forwardedLoadSites+(!use.first.isEmpty).toNat}
+    if opcode == 0x52 then totals := {totals with stores := totals.stores+1}
+    if opcode == 0x20 then
+      totals := {totals with
+        hashes := totals.hashes+1
+        preimageSites := totals.preimageSites+(!use.first.isEmpty).toNat}
+    if use.first.length > 1 || use.second.length > 1 then totals := {totals with joinedUses := totals.joinedUses+1}
+  return totals
+
 end Decompiler

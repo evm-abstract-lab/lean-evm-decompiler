@@ -54,5 +54,6 @@ def main (args : List String) : IO UInt32 := do
     if o.stats then
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))
+      IO.println (reprStr (memoryCounts p))
     else IO.println text
     return 0

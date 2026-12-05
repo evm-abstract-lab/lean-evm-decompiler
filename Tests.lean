@@ -1,6 +1,7 @@
 import Decompiler
 import Regression.Analysis
 import Regression.Stackless
+import Regression.MemorySSA
 import Regression.Reading
 import Regression.Viewer
 import Regression.Corpus
@@ -190,7 +191,7 @@ private def testFrameHalts : IO Unit := do
     assertThat s!"terminal classification at {byte}" (halt.isSome == Reading.Operand.terminalAt image 0)
     if let some h := halt then
       let rows := (SSA.fragment 0 ⟨0,0,[]⟩ [op byte]).lines
-      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true⟩
+      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true,.concrete⟩
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
@@ -696,6 +697,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.MemorySSA.run (Regression.Stackless.invocation (initial .empty))
   Regression.Stackless.regressions (Regression.Stackless.invocation (initial .empty))
   Regression.analysis
   Regression.viewer

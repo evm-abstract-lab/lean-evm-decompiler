@@ -1,4 +1,5 @@
 import Decompiler.Graph.Flow
+import Decompiler.Memory.Text
 import Decompiler.Region
 import Decompiler.Simplify
 import Decompiler.Opcode
@@ -32,6 +33,8 @@ structure Incoming where
   stack : Stack
 
 structure View where
+  memoryMode : IR.MemoryMode := .concrete
+  memoryWriters : Std.HashSet Nat := {}
   rows : Std.HashMap Nat Line := {}
   names : Std.HashMap Ref String := {}
   escapingParams : Std.HashSet Ref := {}
@@ -496,7 +499,9 @@ def instruction (v : View) (l : Line) : Option String :=
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let name := (instrName l.instruction).toLower
-  if op == 0x5b then some s!"L{l.pc}:"
+  let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
+  if let some line := v.memoryMode.accessText v.memoryWriters op l.pc args lhs then some line
+  else if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then
     some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))
   else if op == 0x56 || op == 0x57 then
@@ -505,7 +510,6 @@ def instruction (v : View) (l : Line) : Option String :=
   else if stackMove op || literal op || (environment op).isSome then none
   else if pureWord op then (v.locals[l.pc]?).map fun e => s!"v{l.pc} = {formatExpr v e}"
   else
-    let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
     some (lhs ++ "evm." ++ name ++ "(" ++ String.intercalate ", " args ++ ")")
 
 end Decompiler.Projection

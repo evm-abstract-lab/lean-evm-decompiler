@@ -45,6 +45,11 @@ private theorem traces (r : Runtime) (ok : Compiled r) (states : List State) :
         exact .step ((source_step_iff r ok _).mpr ⟨active,rfl⟩)
           ((ih r.step (step_keeps ok)).mpr rest)
 
+private theorem reachable_compiled {a r : Runtime} (path : a.Reaches r) (ready : Compiled a) : Compiled r := by
+  induction path with
+  | initial => exact ready
+  | step _ _ ih => exact step_keeps ih
+
 theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
     {α : Type} (observe : List State → Option α) :
     SoundFor observe source (recoverProgram source strategy) := by
@@ -60,30 +65,33 @@ theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
   have start (entry : Invocation) : (m.start entry).observe = entry.start source := by
     change entry.start m.runtime = _
     rw [code]
-  have ready (entry : Invocation) : Compiled (m.start entry) :=
-    compiled_start _ _ (body ▸ Body.compile_canonical _)
+  have ready (entry : Invocation) : Compiled (m.start entry).erase  := by
+    change Compiled (Runtime.start m.body entry)
+    exact compiled_start _ _ (body ▸ Body.compile_canonical _)
   refine ⟨⟨m,hm,code⟩,?_,?_⟩
   · intro entry out
     constructor
     · rintro ⟨tail,path,h⟩
       rw [← start entry] at path h
-      exact ⟨m,hm,tail,(traces _ (ready entry) tail).mp path,h⟩
+      exact ⟨m,hm,tail,(Memory.traces _ _).mpr ((traces _ (ready entry) tail).mp path),h⟩
     · rintro ⟨other,ho,tail,path,h⟩
       obtain rfl := Option.some.inj (hm.symm.trans ho)
       unfold Behaves runs
       rw [← start entry]
-      exact ⟨tail,(traces _ (ready entry) tail).mpr path,h⟩
+      exact ⟨tail,(traces _ (ready entry) tail).mpr ((Memory.traces _ _).mp path),h⟩
   · intro other ho entry r reachable running live depth
     obtain rfl := Option.some.inj (hm.symm.trans ho)
-    have ok : Compiled r := by
-      clear running live depth
-      induction reachable with
-      | initial => exact ready entry
-      | step _ _ ih => exact step_keeps ih
-    have active : ¬r.done := by simp [Runtime.done,Runtime.running,running]
-    have edge := (source_step_iff r ok _).mpr ⟨active,rfl⟩
-    rw [canonical_successors r.active (active_ok ok) r.pc, (active_image r).2]
-    exact successor_mem _ r.observe r.step.observe (active_image r).1 edge running live (by simpa [Runtime.observe] using depth.symm)
+    have atRuntime := Memory.reaches reachable
+    have ok := reachable_compiled atRuntime (ready entry)
+    have active : ¬r.erase.done := by
+      change ¬r.shell.done
+      simp [Runtime.done,Runtime.running,show r.shell.halt = .Running from running]
+    have edge := (source_step_iff r.erase ok _).mpr ⟨active,rfl⟩
+    change r.step.erase.pc.toNat ∈ r.erase.active.successors r.erase.pc
+    rw [Memory.step_eq,canonical_successors r.erase.active (active_ok ok) r.erase.pc, (active_image r.erase).2]
+    have live' : r.erase.step.halt = .Running := Memory.step_eq r ▸ (show r.step.erase.halt = .Running from live)
+    have depth' : r.erase.callers.length = r.erase.step.callers.length := Memory.step_eq r ▸ (show r.erase.callers.length = r.step.erase.callers.length from depth)
+    exact successor_mem _ r.erase.observe r.erase.step.observe (active_image r.erase).1 edge running live' (by simpa [Runtime.observe] using depth'.symm)
 
 end Decompiler.Proof
 
