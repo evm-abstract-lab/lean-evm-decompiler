@@ -8,7 +8,7 @@
 nix profile install "github:evm-abstract-lab/evm-abstract-lab/$(cat corpus-runner.rev)#evm-corpus-runner"
 ```
 
-也可以用 Cargo 安装同一提交，随后将 DuckDB CLI 加入 PATH。[共享调度器的代码与协议](https://github.com/evm-abstract-lab/evm-abstract-lab/tree/803cb38ad2986cf8162395d00eb5da5def9654d4/crates/evm-corpus-runner)
+也可以用 Cargo 安装同一提交，随后将 DuckDB CLI 加入 PATH。协议定义和测试位于 Rust 仓库的 `crates/evm-corpus-runner`。[Rust 源码仓库](https://github.com/evm-abstract-lab/evm-abstract-lab)
 
 ```sh
 cargo install --locked --git https://github.com/evm-abstract-lab/evm-abstract-lab --rev "$(cat corpus-runner.rev)" evm-corpus-runner
