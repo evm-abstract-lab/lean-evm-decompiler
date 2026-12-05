@@ -17,8 +17,11 @@ const fixture = "Tests/Fixtures/weth9.hex";
 async function checkFolding(page, fullText) {
   const rowWith = (text) => page.locator(".line").filter({hasText: text});
   const thenArm = rowWith("if 0x1f < v1318 {").getByRole("button");
+  const hash = rowWith("v1364 = keccak256(");
+  assert.equal(await hash.count(), 1);
+  assert.ok(await hash.isVisible());
   await thenArm.click();
-  assert.ok(await rowWith("v1364 = evm.keccak256(0, 0x20)").isHidden());
+  assert.ok(await hash.isHidden());
   assert.ok(await rowWith("} else {").first().getByRole("button").isVisible());
   await thenArm.press("Enter");
 
@@ -109,6 +112,11 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(new Set(colors).size, 4);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await checkFolding(page, fullText);
+  const preimage = page.locator(".line").filter({hasText: "v1469 = keccak256("}).first();
+  const writer = preimage.getByText("word@1457", {exact: true});
+  await preimage.scrollIntoViewIfNeeded();
+  await writer.click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 1457.*32 字节/);
   const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();

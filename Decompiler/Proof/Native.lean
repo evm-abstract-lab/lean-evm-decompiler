@@ -49,7 +49,7 @@ private theorem resume_keeps {r : Runtime} (ok : Compiled r) {p : ReturnPoint} {
   have tail : ∀ f ∈ rest, f.body.Canonical := fun f h => ok.2 f (parents ▸ List.mem_cons_of_mem p h)
   have head : p.body.Canonical := ok.2 p (parents ▸ List.mem_cons_self ..)
   have restore (v out refund accounts sub) : Compiled (r.restore p rest v out refund accounts sub) := ⟨head,tail⟩
-  unfold Runtime.resume
+  unfold Runtime.resume Runtime.resumeWith
   dsimp only [Id.run, pure]
   repeat' first | exact ok | apply restore | split
 

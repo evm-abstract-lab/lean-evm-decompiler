@@ -1,0 +1,68 @@
+import Decompiler.Proof.Registers
+import Decompiler.IR.Activation
+
+namespace Decompiler.Proof.Memory
+open EvmSemantics EVM Decompiler.IR
+
+private theorem restored (a : Activation) (p : ReturnPoint) (outer : List ReturnPoint)
+    (parent : SuspendedMemory) (older : List SuspendedMemory) (same : parent.image = p.memory)
+    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) :
+    (a.restore p outer parent older flag out refund accounts sub).erase =
+      a.erase.restore p outer flag out refund accounts sub := by
+  let bytes := out.extract 0 (min out.size p.size)
+  have prefix_ : MachineState.readPadded out 0 (min out.size p.size) = bytes := by
+    unfold MachineState.readPadded
+    simp [bytes,Nat.min_eq_right (Nat.min_le_left out.size p.size)]
+    exact ByteArray.append_empty
+  have slice : (parent.registers.define p.offset (.view out 0 (min out.size p.size)) parent.site).bytes =
+      State.writeReturn p.memory out p.offset p.size := by
+    rw [MemoryRegisters.define_bytes,parent.correct,same]
+    simp only [Fragment.bytes,prefix_]
+    unfold State.writeReturn
+    change MachineState.writeBytes p.memory bytes p.offset = if bytes.size = 0 then _ else _
+    split
+    · rename_i h; simp [MachineState.writeBytes,h]
+    · rfl
+  simp only [Activation.restore,Activation.erase,Runtime.restore,Runtime.restoreBytes,Runtime.withBytes,
+    Runtime.follow]
+  rw [slice]
+
+private theorem map_resume {α β : Type} (r : Runtime) (p : ReturnPoint) (idle : α)
+    (k : UInt256 → ByteArray → Nat → AccountMap → Substate → α) (f : α → β) :
+    f (r.resumeWith p idle k) = r.resumeWith p (f idle) (fun flag out g accounts sub => f (k flag out g accounts sub)) := by
+  unfold Runtime.resumeWith
+  dsimp only [Id.run,pure]
+  cases r.halt <;> repeat' first | rfl | split
+
+private theorem resume_eq (a : Activation) (p : ReturnPoint) (outer : List ReturnPoint)
+    (parent : SuspendedMemory) (older : List SuspendedMemory) (same : parent.image = p.memory) :
+    (a.resume p outer parent older).erase = a.erase.resume p outer := by
+  unfold Activation.resume Runtime.resume
+  rw [map_resume a.shell p a (a.restore p outer parent older) Activation.erase]
+  have k : (fun flag out g accounts sub => (a.restore p outer parent older flag out g accounts sub).erase) =
+      a.erase.restore p outer := by
+    funext flag out g accounts sub
+    exact restored _ _ _ _ _ same _ _ _ _ _
+  rw [k]
+  rfl
+
+theorem resume_sound (a next : Activation) (got : a.resume? = some next) : next.erase = a.erase.step := by
+  by_cases live : a.shell.running = true
+  · simp [Activation.resume?,live] at got
+  have halted := Bool.eq_false_iff.mpr live
+  cases frames : a.callers with
+  | nil => simp [Activation.resume?,halted,frames] at got
+  | cons p rest =>
+    cases saved : a.saved with
+    | nil => simp [Activation.resume?,halted,frames,saved] at got
+    | cons parent older =>
+      by_cases same : parent.image = p.memory
+      · simp [Activation.resume?,halted,frames,saved,same] at got
+        obtain rfl := got
+        rw [resume_eq _ _ _ _ _ same]
+        have hr : a.erase.running = false := halted
+        have hc : a.erase.callers = p :: rest := frames
+        simp [Runtime.step,Runtime.rawStep,Runtime.pad,hr,hc]
+      · simp [Activation.resume?,halted,frames,saved,same] at got
+
+end Decompiler.Proof.Memory

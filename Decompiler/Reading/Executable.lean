@@ -126,7 +126,12 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
     for ref in refs do
       if let .entry _ d := ref then needed := max needed (d+1)
     let opc : UInt8 := match i.action with
-      | .state .memoryStore => 0x52 | .state .memoryLoad => 0x51 | .hash => 0x20 | _ => 0
+      | .state .memoryStore => 0x52 | .state .memoryLoad => 0x51 | .hash => 0x20
+      | .state .memoryByte => 0x53 | .state .memoryCopy => 0x5e
+      | .environment .CODECOPY => 0x39 | .environment .CALLDATACOPY => 0x37
+      | .environment .EXTCODECOPY => 0x3c | .environment .RETURNDATACOPY => 0x3e | .system .REVERT => 0xfd
+      | .system .RETURN => 0xf3 | .system .CREATE => 0xf0 | .system .CALL => 0xf1 | .system .CALLCODE => 0xf2
+      | .system .DELEGATECALL => 0xf4 | .system .CREATE2 => 0xf5 | .system .STATICCALL => 0xfa | .log n => UInt8.ofNat (0xa0+n) | _ => 0
     let memoryText := mode.accessText writers opc pc (refs.map term) s!"v{pc} = "
     let text := memoryText.getD <| statementText pc i (refs.map term) (b.image.padding[pc]?.getD 0)
     names := nextNames i pc names

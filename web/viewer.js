@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction".split(" "));
+const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
@@ -57,8 +57,9 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:v\d+$|(?:in|stack)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:v\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
+  if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -104,6 +105,9 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
+  const memory = /^(word|bytes)@(\d+)$/.exec(word);
+  if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
+    (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");
   if (inputOrigins.has(word)) return inputOrigins.get(word);
   const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
   if (ref) {
@@ -132,7 +136,7 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {

@@ -1,7 +1,7 @@
 import Decompiler
 import Regression.Analysis
 import Regression.Stackless
-import Regression.MemorySSA
+import Regression.MemoryDomains
 import Regression.Reading
 import Regression.Viewer
 import Regression.Corpus
@@ -11,6 +11,14 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.decompile_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.decompile_sound
+
+/-- info: 'Decompiler.Proof.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.Memory.step_eq
+
+/-- info: 'Decompiler.Proof.Memory.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.Memory.preserves
 
 /-- info: 'Decompiler.Machine.step_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -191,7 +199,7 @@ private def testFrameHalts : IO Unit := do
     assertThat s!"terminal classification at {byte}" (halt.isSome == Reading.Operand.terminalAt image 0)
     if let some h := halt then
       let rows := (SSA.fragment 0 ⟨0,0,[]⟩ [op byte]).lines
-      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true,.concrete⟩
+      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true,.concrete,{}⟩
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
@@ -257,19 +265,19 @@ private def testEdgeArguments : IO Unit := do
   let show_ := render p
   assertThat "distinct incoming values lost their respective arms"
     (show_.contains "local1 = 2" && show_.contains "local1 = 1" &&
-     show_.contains "evm.mstore(0, local1)" && !show_.contains " = phi(")
+     show_.contains "word@14 = local1  // memory[0, length=32]" && !show_.contains " = phi(")
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
   assertThat "guard failure arm lost the stack values supplied by its JUMPI"
-    (args.contains "evm.mstore(0x44, v8)" && args.contains "evm.mstore(0x24, v5)" &&
-     args.contains "evm.mstore(4, v2)" && !args.contains " = phi(")
+    (args.contains "word@26 = v8  // memory[0x44, length=32]" && args.contains "word@29 = v5  // memory[0x24, length=32]" &&
+     args.contains "word@32 = v2  // memory[4, length=32]" && !args.contains " = phi(")
   let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
     (bytes "deadbeef" ++ ⟨Array.replicate 96 0⟩)
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
   let (p,m) ← machineFor equal
   assertThat "different PUSH sites producing the same value did not coalesce"
-    ((render p).contains "evm.mstore(0, 7)" && !(render p).contains " = 7")
+    ((render p).contains "word@14 = 7  // memory[0, length=32]" && !(render p).contains "local1 = 7")
   for x in [0,1] do
     let _ ← expectRun "equal arguments from both arms" m (initial equal x) .Returned (wordBytes 7)
   let swap := bytes "6002600160035b8183528015601957919091600190036006565b505f5260205ff3"
@@ -626,7 +634,7 @@ where
     assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
     assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
     assertThat "diamond lost the assignments on its two incoming edges"
-      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains "evm.mstore(0, local1" && !(s.contains " = phi("))
+      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains " = local1  // memory[0, length=32]" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -697,6 +705,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemorySSA.run (Regression.Stackless.invocation (initial .empty))
   Regression.Stackless.regressions (Regression.Stackless.invocation (initial .empty))
   Regression.analysis
