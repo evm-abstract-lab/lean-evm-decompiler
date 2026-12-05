@@ -1,4 +1,5 @@
 import Decompiler
+import Decompiler.Proof.Debug
 import Regression.Memory
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
@@ -10,7 +11,7 @@ namespace Regression
 open Lean Elab Command in
 run_cmd do
   let allowed := [`propext,`Classical.choice,`Quot.sound]
-  for name in [``decompile_sound, ``HaltOp.decode_opcode, ``HaltOp.opcode_of_decode, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
+  for name in [``decompile_sound, ``Proof.native_step, ``Proof.successor_mem, ``IR.Targets.accepts_compile, ``HaltOp.decode_opcode, ``HaltOp.opcode_of_decode, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
       ``Reading.Operand.call_suffix, ``Reading.Operand.caller_effect_sound, ``Reading.Operand.prefix_sound,
       ``Reading.Operand.frame_sources_sound, ``Reading.Operand.source_trace_sound, ``Reading.certified_source_choice, ``Reading.Operand.source_meet_sound, ``Reading.Operand.source_covers_sound,
       ``Reading.Operand.terminal_no_continuation, ``BlockArguments.bind_exact, ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
@@ -63,7 +64,7 @@ def analysis : IO Unit := do
   let cold := Graph.analyzeWithFuel a.image 0
   let tree := Structure.recover a
   let rawTree := Structure.recover cold
-  let summarize (r : Region) := counts [⟨.control r,#[]⟩]
+  let summarize (r : Region) := counts ⟨IR.Body.ofBytes a.image.code,r,#[],true⟩
   check "budgeted structuring dropped physical input"
     ((Structure.recoverWithBudget a .dispatcher 0).lower 0 == some a.image.ops.toList)
   check "budget left stale closure" (!cold.worklistDrained && cold.hints.isEmpty)
@@ -136,7 +137,9 @@ def corpus : IO Unit := do
     let code := Hex.hexToBytes text.trimAscii.toString
     check (name ++ " fixture code hash") ((keccak256Impl code).toNat == Hex.hexToNat digest)
     let p := decompile fullTrace code
-    let [⟨.control tree,lines⟩] := p | throw (IO.userError (name ++ " used the global fallback"))
+    let tree := p.layout
+    let lines := p.sourceSSA
+    check (name ++ " used the global fallback") (!(tree matches .ops _))
     check (name ++ " runtime round trip") (assemble p == some code)
     let direct : Std.HashSet SSA.Ref := Std.HashSet.ofList (lines.toList.flatMap (·.inputs))
     let v := Projection.build tree lines

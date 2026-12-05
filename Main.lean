@@ -16,7 +16,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
@@ -24,6 +24,7 @@ private structure Options where
   strategy : Structure.Strategy := .dispatcher
 
 private def options (o : Options) : List String → Except String (Options × List String)
+  | "--ir" :: rest => options {o with view := "ir"} rest
   | "--ssa" :: rest => options {o with view := "ssa"} rest
   | "--source-order" :: rest => options {o with view := "source"} rest
   | "--stats" :: rest => options {o with stats := true} rest
@@ -45,7 +46,11 @@ def main (args : List String) : IO UInt32 := do
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
     let p := decompile fullTrace runtime (strategy := o.strategy)
-    let text := if o.view == "ssa" then renderSSA p else if o.view == "source" then renderSourceOrder p else render p
+    let text := match o.view with
+      | "ir" => renderIR p
+      | "ssa" => renderSSA p
+      | "source" => renderSourceOrder p
+      | _ => render p
     if o.stats then
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))

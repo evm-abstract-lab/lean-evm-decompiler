@@ -44,12 +44,6 @@ private def Region.countInto (n : RegionCounts) : Region → RegionCounts
   | .cloneJump cond .. => {n with copies := n.copies+1, conditionalGotos := n.conditionalGotos+cond.toNat}
 
 def counts (p : Program) : RegionCounts :=
-  p.foldl (fun n s => match s.form with
-    | .control r => r.countInto {n with admittedGraph := true}
-    | .ifElse .. => {n with diamond := n.diamond+1}
-    | .forWhile .. => {n with preLoop := n.preLoop+1}
-    | .require_ .. => {n with guards := n.guards+1}
-    | .transfer .. => {n with indirect := n.indirect+1}
-    | _ => n) {}
+  p.layout.countInto {admittedGraph := p.layoutRecovered}
 
 end Decompiler

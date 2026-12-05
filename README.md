@@ -1,14 +1,16 @@
 # Lean EVM Decompiler
 
-用 Lean 4 将 EVM runtime 字节码恢复为有执行语义的 DSL，再从 DSL 打印伪代码。主定理覆盖实际的反编译入口和它接受的优化序列。[主定理](Decompiler/Soundness.lean)
+用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、网页和批量 worker 使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
 
 ## 定理保证什么
 
-给定一份字节码、一种观察方式和任意 Osaka 初始机器状态，原始程序在任意有限执行前缀上产生的观察结果，都在反编译后 DSL 允许的结果里。两边使用同一份输入环境。可以选择保留每一步的完整机器状态，也可以只观察成功、返回字节、回退字节或异常原因。比如合约两次写同一槽，随后子调用回退，完整轨迹可以分别看到两次写入和调用者恢复后的状态。[SoundFor、Behaves、Allows 和预定义观察](Decompiler/Semantics.lean)
+`decompile_sound` 量化任意字节串、两种结构恢复策略及任意已验证优化序列。每次普通 Osaka 调用从 PC 0、空操作数栈和空内存开始。调用环境、gas、账户和既有存储由调用方提供。对同一调用输入，源模型与独立 IR 解释器具有相同的有限可观察轨迹。每次可达的、正常的帧内转移都属于相应代码镜像的 `successors`。进入子帧和恢复调用者也属于完整轨迹。[顶层定理](Decompiler/Soundness.lean) · [正确性契约](Decompiler/Semantics.lean) · [新帧输入](Decompiler/Invocation.lean)
 
-分析器提出区域树，校验器在源 PC 展开每个区域，核对指令、PUSH 宽度、跳转地址、标签、SSA 操作数和复制片段。构造连接到源机器的单步模拟后，Lean 对两种结构化策略和任意有证明的后续优化建立同一条定理。局部候选被拒绝时保留原始操作，整树校验失败时使用独立的逐字节回退。资源预算影响识别精度，回退仍覆盖完整输入。[恢复与准入](Decompiler/Recovery.lean) · [区域语义](Decompiler/Region.lean) · [单步语义](Decompiler/Control.lean)
+执行器将块签名专门化为具名寄存器操作数和并行实参。字运算、内存扩展、账户与存储效果、调用、回滚和异常都有执行规则。源 PC 的静态值映射负责将寄存器还原为可观察的源状态。比如 `DUP` 的两个用途可以引用同一定义，原位置仍有 gas 和下溢检查。子帧暂停期间保存调用者的具名实参及恢复现场。诊断工具可从给定的源快照重新绑定形参。[块专门化](Decompiler/IR/Block.lean) · [执行器](Decompiler/IR/Run.lean) · [单步模拟](Decompiler/Proof/Native.lean)
 
-未来的优化可以用另一种证明。一个 `Pass observe` 必须对同一个观察方式、同一份源字节码，证明变换后的程序依然覆盖真实行为。选择完整轨迹会保留 gas、源 PC 和中间状态。选择只看调用结果，可能允许更多变换。修改观察定义、DSL 执行语义或源模型会改变上述承诺，这些定义需要连同主定理一起审阅。CLI 当前使用完整轨迹口径，优化序列初始为空。顶层定理的对象是形式化 DSL，终端显示的字符串另有渲染测试。[优化接口](Decompiler/Pass.lean) · [渲染器](Decompiler/Render.lean)
+控制流恢复预算影响可读性。结构候选未获准时，程序仍有完整的可执行 SSA 表示。间接转移使用共享的合法目标表，默认分支产生 `BadJumpDestination`。分析推测的具体目标仅用来改善显示。原始字节始终供 `CODECOPY`、`CODESIZE` 和截断 PUSH 的观察使用。[恢复与准入](Decompiler/Recovery.lean) · [目标表及其完备性证明](Decompiler/Proof/Targets.lean) · [CFG 证明](Decompiler/Proof/Successors.lean)
+
+默认观察 `fullTrace` 包括中间 PC、gas、内存、存储、子调用和异常。也可以选择 `terminalResult` 只观察完成的结果。每个未来的 `Pass observe` 都需要证明变换后程序继续满足同一契约。形式化对象是 IR 解释器的执行，文本视图另有回归。[观察定义](Decompiler/Observation.lean) · [优化组合](Decompiler/Pass.lean)
 
 当前帧的源终结指令在 DSL 中共用 `HaltOp`。例如，分支中先执行 `SSTORE` 再遇到字节 `0xfe`，伪代码会依次显示 `evm.sstore(...)` 和 `invalid(0xfe)`。如果前面的操作先耗尽 gas，执行就在那一步结束。子调用执行到 `invalid` 会异常终止，恢复调用者时回滚该子调用的状态变更。括号记录原始操作码字节，逐指令 SSA 保留 PC 和助记符。[终结指令定义](Decompiler/Halt.lean) · [执行回归](Tests.lean)
 
@@ -35,14 +37,17 @@ stop
 
 也可用 `decompile --file runtime.hex` 或 `decompile --stdin` 读入十六进制文本。输入允许 `0x` 前缀和字节间空白。
 
-用同一份 WETH 字节码查看入口阅读版、按源 PC 排列的结构、逐指令 SSA 和统计。
+用同一份 WETH 字节码查看入口阅读版、按源 PC 排列的结构、物理源指令 SSA、可执行 IR 模板和统计。`--ir` 的块形参在每次到达时并行绑定，`?` 表示该实参在某些路径上可能缺失。缺参时在使用它的原检查点按该操作的规则处理。
 
 ```sh
 .lake/build/bin/decompile --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --source-order --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --ssa --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --ir --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --stats --strategy code-duplication --file Tests/Fixtures/weth9.hex
 ```
+
+在 Lean 中，`p := decompile fullTrace code` 生成同一份 `Program`。`p.successors pc` 给出帧内的正常后继偏移。`prepare p` 检查源布局并返回执行器，`m.start input` 将调用环境绑定到入口，`r.step` 执行一个源检查点，`r.observe` 可读取对应的完整状态。对上面的样例，切换 `--ir` 可以看到实际的 SSA 操作、基准 gas 和操作数要求；总 gas 还包括内存扩展等动态费用。[解释器接口](Decompiler/Semantics.lean) · [IR 运行状态](Decompiler/IR/Run.lean)
 
 ## 在浏览器按地址反编译
 
@@ -78,7 +83,7 @@ systemctl --user enable --now lean-evm-viewer
 
 同一段字节码可以按两种顺序阅读。在源顺序视图中，WETH 的 `0x095ea7b3` 选择器指向 L327，处理代码随后又从另一处进入共享段。默认视图沿这些源边放置真正的代码，在该选择器下直接展示非支付条件、授权槽写入、Approval 日志和返回。公共后续可以放在分支汇合之后。源 PC、代码读取、gas 和字节码布局由底层 DSL 保留。
 
-每次放置都核对原始指令区间。检查器核对分支方向、选择器次序、默认路径和内外层续点，循环回边只能重入对应的循环。超过复制预算或需要共享入口时可以输出有定义的具名标签。动态目标的命中分支可以内联具体代码，未列出的操作数走原始 EVM 转移，非法目标仍然触发异常。主入口之外的可跳入代码和剩余源指令也包含在结果中。[源片段与字节对应](Decompiler/Reading/Source.lean) · [排列校验与目标定理](Decompiler/Reading/Layout.lean) · [路径规划](Decompiler/Reading/Plan.lean)
+每次放置都核对原始指令区间。检查器核对分支方向、选择器次序、默认路径和内外层续点，循环回边只能重入对应的循环。超过复制预算或需要共享入口时可以输出有定义的具名标签。动态目标的命中分支可以内联具体代码，其余操作数通过同一份完整目标表选择后继，非法目标触发异常。主入口之外的可跳入代码和剩余源指令也包含在结果中。[源片段与字节对应](Decompiler/Reading/Source.lean) · [排列校验与目标定理](Decompiler/Reading/Layout.lean) · [路径规划](Decompiler/Reading/Plan.lean)
 
 | 固定输入 | 源顺序 `goto` | 默认 `goto` | 源顺序显式 `phi` | 默认显式 `phi` | 独立标注的元数据 |
 |---|---:|---:|---:|---:|---|
@@ -95,7 +100,7 @@ WETH 的 `approve` 经过 PC 1644 回到调用点时带回常量 `1`。阅读版
 
 `stack@1644[0]` 表示执行 PC 1644 前的栈顶。`in@313[1]` 表示进入 PC 313 所在基本块时，从栈顶数第二个值。WETH 的 `name()` 在两条分支中计算这个值，随后以它减去起点作为 `RETURN` 的长度，所以默认视图把它命名为 `returnEnd`。偏移差遵循 EVM 的 256 位算术。其他块参数可显示为普通局部变量。在浏览器中点按变量可以查看含义，源顺序和逐指令 SSA 保留源地址与原始栈记法。
 
-Lean 单步证明核对普通指令的入栈、出栈、复制和交换。CALL、CALLCODE、DELEGATECALL 和 STATICCALL 分别核对调用者立即继续，以及嵌套执行完毕后恢复同一栈帧这两种情况。汇合只保留共同的常量，循环的入口和整个回边都需要满足候选不变量。原始指令、gas、异常和从任意源 PC 单独进入的行为仍由可执行 DSL 保留。[源指令栈效果](Decompiler/Reading/Operand.lean) · [调用者栈帧与路径证明](Decompiler/Reading/CallFrames.lean) · [跳转判定](Decompiler/Reading/ProvenTargets.lean)
+Lean 单步证明核对普通指令的入栈、出栈、复制和交换。CALL、CALLCODE、DELEGATECALL 和 STATICCALL 分别核对调用者立即继续，以及嵌套执行完毕后恢复同一栈帧这两种情况。汇合只保留共同的常量，循环的入口和整个回边都需要满足候选不变量。可执行 IR 保留正常入口可达的源步骤、gas 和异常。[源指令栈效果](Decompiler/Reading/Operand.lean) · [调用者栈帧与路径证明](Decompiler/Reading/CallFrames.lean) · [跳转判定](Decompiler/Reading/ProvenTargets.lean)
 
 Router02 的 `removeLiquidityETH`（选择器 `0x02751cec`）会在流动性池的 `burn` 返回后再次比较两个代币地址。默认视图在 PC 533 捕获第一个 calldata 字，在 PC 535 取其低 160 位，所以第二次传参可以直接显示 `(WETH 地址, v535)`。不同入口复用同一段代码时各自传播来源。外部调用产生的新字和调用者原先保存的值分别追踪，再次执行同一个 PC 会使旧的结果引用失效。[SSA 来源证明](Decompiler/Reading/WordSources.lean) · [按调用路径传播](Decompiler/Reading/ProvenTargets.lean)
 
@@ -116,7 +121,7 @@ WETH 的 PC 3079 是无条件 `JUMP`，其后的 44 字节中没有可跳入的�
 | 表达式和效果 | 对活跃栈参数追踪前驱值，在结构化分支和回边上设置块参数，合并一致的值，折叠常量和条件取反。影响世界状态的操作按原顺序输出。CALL 结果可被多次引用，一次源调用只执行一次。 [表达式等价证明](Decompiler/Simplify.lean) · [phi 证明](Decompiler/Phi.lean) · [展示投影](Decompiler/Projection.lean) |
 | 回退及其数据 | 支持单块、多块和共享失败路径。封闭失败图对条件跳转检查两个方向，所有完成的正常控制路径均落到 REVERT。支持精确的局部字节写入、返回缓冲区转发、标准 Panic 和 Error 编码。跨块推得的候选必须与实际回退字节匹配。 [失败区域证明](Decompiler/Failure.lean) · [字节证明](Decompiler/Payload.lean) |
 
-`v9` 指 PC 9 产生的值，`in@13[0]` 指本次进入 PC 13 所在基本块时的栈顶。源顺序视图中的 `phi` 按实际前驱选择实参，`otherwise: stack[d]` 保留从其他路径抵达时的值。默认阅读版可以把这些块参数直接代入或放到传值的边上。沿多个块传递的栈尾仍可按入口和深度读取。结构内部的 `L…` 同样是可重新进入的源标签。`evm { jump(…) }` 读取实际的栈操作数，可以进入清单外的合法目标或触发非法跳转异常。
+`v9` 指 PC 9 产生的值，`in@13[0]` 指本次进入 PC 13 所在基本块时的栈顶。源顺序视图中的 `phi` 按实际前驱选择实参，`otherwise: stack[d]` 保留从其他路径抵达时的值。默认阅读版可以把这些块参数直接代入或放到传值的边上。沿多个块传递的栈尾仍可按入口和深度读取。结构内部的 `L…` 同样是可重新进入的源标签。`match value in destinations` 使用 SSA 实参选择合法目标。表中列出全部合法入口和非法地址的异常分支。
 
 分析从常规的新调用帧提出候选，候选数、上下文、迭代、区域深度和复制量都有界。源码地址、异常、gas、嵌套调用和中间状态由可执行 DSL 保留。对完全由常量和纯字运算产生的目标，局部证书还证明该片段正常完成时会在任意原栈之上放置指定值。直接从片段中间进入时仍检查真实操作数。其他动态跳转的精确目标集合需要逐处证明。跨块回退数据的 `match_bytes(…, otherwise = original)` 表示按实际字节选择解释，内存中的非零填充仍会原样返回。[局部目标证明](Decompiler/Target.lean) · [跳转上下文](Decompiler/Dispatch.lean) · [执行与缓冲区投影](Decompiler/Semantics.lean)
 
@@ -129,7 +134,7 @@ WETH 的 PC 3079 是无条件 `JUMP`，其后的 44 字节中没有可跳入的�
 
 这些数字按源字节码对应的 DSL 区域计数，循环里的退出条件和指向标签的条件跳转有各自的计数口径。WETH 的 PC 287 将 288–312 恢复成单臂分支，公共后续从 PC 313 继续。测试还执行 WETH 的存款、余额查询、两种授权路径的转账及余额不足时的回退。两份 runtime 和三个内存回退样本来自 Rust 仓库的固定回归语料。[输入](Tests/Fixtures) · [原始 Rust 版本](https://github.com/evm-abstract-lab/evm-abstract-lab/tree/25edfa87250b208c1a256a3eb9f6d484c24d309a)
 
-Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任意 ABI 缓冲区构造和独立的全局精确跳转审计，仍有更广的覆盖。本实现的公开 DSL 保持单入口、无合成函数的形式。
+Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任意 ABI 缓冲区构造和独立的全局精确跳转审计，仍有更广的覆盖。本实现的公开 IR 保持新帧单入口，内部共享块具有具名形参。
 
 ## 参考语义与验证
 
