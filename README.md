@@ -110,7 +110,7 @@ WETH 的 PC 3079 是无条件 `JUMP`，其后的 44 字节中没有可跳入的�
 | 阶段 | 实现与边界 |
 |---|---|
 | 联合发现 CFG 与 SSA | 工作队列按块、栈高和栈中的返回地址区分上下文。传播入参会发现新边，新边会触发块的重新求值。数值组件包括有限集合、无符号区间、已知位和模同余。重复变化的回边可拓宽到未知值。 [值域](Decompiler/Word.lean) · [跨块传播](Decompiler/Graph.lean) |
-| 堆和路径事实 | 按字和字节处理重叠写、CODECOPY、MCOPY 和已知字节的 KECCAK256。持久存储和瞬态存储独立，仅在键相同且写入仍有效时转发。比较按真假分支细化，可能别名的写入和外部调用会使相关事实失效。 [内存与存储](Decompiler/Graph/State.lean) · [符号地址](Decompiler/Graph/Alias.lean) |
+| 堆和路径事实 | 按字和字节处理重叠写、CODECOPY、MCOPY 和已知字节的 KECCAK256。新帧分支一边写 `7`、另一边仍为零时，合流保留 `{0, 7}`。同基址不重叠的符号整字写入最多保留 16 条。调用返回时按输出区间使内存事实失效，零长度输出保留调用者内存。持久存储和瞬态存储独立，比较按真假分支细化。 [内存与存储](Decompiler/Graph/State.lean) · [符号地址](Decompiler/Graph/Alias.lean) |
 | 分支、循环和分派 | 在图上计算支配点、后支配点、正常出口的汇合点和强连通分量，恢复可嵌套的单臂分支、双臂分支、前测和后测循环。字面值比较链可恢复为按原顺序匹配的 `match`，保留重复键的优先级和默认路径。 [图算法](Decompiler/Graph/Flow.lean) · [结构恢复](Decompiler/Structure.lean) |
 | 多入口或共享代码 | 默认策略在合适的多入口区域生成局部分派器。`--strategy code-duplication` 还可拆分经验证的简单多入口环。小型共享终止块可以受限复制，各副本沿用原始 PC 和外部效果。其他布局保留显式转移和全部源标签。 [分派、环和复制的校验](Decompiler/Region.lean) |
 | 表达式和效果 | 对活跃栈参数追踪前驱值，在结构化分支和回边上设置块参数，合并一致的值，折叠常量和条件取反。影响世界状态的操作按原顺序输出。CALL 结果可被多次引用，一次源调用只执行一次。 [表达式等价证明](Decompiler/Simplify.lean) · [phi 证明](Decompiler/Phi.lean) · [展示投影](Decompiler/Projection.lean) |

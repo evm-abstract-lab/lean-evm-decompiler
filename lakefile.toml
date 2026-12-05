@@ -42,7 +42,7 @@ moreLeancArgs = ["-include", "BatchWorkerStartup.h"]
 
 [[lean_lib]]
 name = "Regression"
-roots = ["Regression.Analysis", "Regression.Reading", "Regression.Viewer", "Regression.Corpus"]
+roots = ["Regression.Analysis", "Regression.Memory", "Regression.Reading", "Regression.Viewer", "Regression.Corpus"]
 
 [[lean_lib]]
 name = "Viewer"

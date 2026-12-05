@@ -1,4 +1,5 @@
 import Decompiler
+import Regression.Memory
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -15,7 +16,9 @@ run_cmd do
       ``Reading.Operand.terminal_no_continuation, ``BlockArguments.bind_exact, ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,
       ``TailCopy.matches_source, ``Expr.reduceBinary, ``Expr.reduceUnary, ``Expr.predicate_sound,
       ``SSA.Stack.argument_live, ``SSA.Stack.parallel_argument, ``SSA.Origins.join_covers, ``SSA.common?,
-      ``Reading.detached_barrier, ``Reading.detached_no_target, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound] do
+      ``Reading.detached_barrier, ``Reading.detached_no_target, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound,
+      ``Graph.Heap.merge_word_sound, ``Graph.Heap.merge_byte_sound, ``Graph.Address.eval_add, ``Graph.Address.disjoint_sound,
+      ``Graph.Aliases.outside_write_sound, ``Graph.writeReturn_outside] do
     let deps ← collectAxioms name
     unless deps.all allowed.contains do throwError "unexpected axioms in {name}: {deps}"
 
@@ -34,6 +37,7 @@ private def analysisOf (s : String) : Graph.Analysis :=
   Graph.analyze (Graph.index b (decode b.toList))
 
 def analysis : IO Unit := do
+  Memory.run
   for (code,pc,target) in [
       ("60075f525f51565b00",6,7), ("600c5f52600e601f535f51565b005b5f5ffd",11,14),
       ("60075f555f54565b00",6,7), ("600733553354565b00",6,7), ("60075f5d5f5c565b00",6,7),

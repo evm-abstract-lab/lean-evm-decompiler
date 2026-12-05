@@ -28,6 +28,11 @@ private def bytes := Hex.hexToBytes
 private def wordBytes (value : UInt8) : ByteArray :=
   ⟨(List.replicate 31 0 ++ [value]).toArray⟩
 
+private def errorBytes (message : String) (pad : UInt8 := 0) : ByteArray :=
+  let data := message.toUTF8
+  bytes "08c379a0" ++ wordBytes 32 ++ Data.Bytes.natToBytesPadded data.size 32 ++ data ++
+    ByteArray.mk (Array.replicate ((32-data.size%32)%32) pad)
+
 private def initial (code : ByteArray) (value : Nat := 0) (arg : UInt8 := 0)
     (gas : Nat := 100000) : State :=
   let env : ExecutionEnv :=
@@ -74,6 +79,13 @@ private def hasGuard (p : Program) := (counts p).guards != 0
 private def hasDiamond (p : Program) := (counts p).diamond != 0
 
 private def testBranches : IO Unit := do
+  let joinCode := Regression.Memory.joinedJumpCode
+  let (_,joinMachine) ← machineFor joinCode
+  let dirty := {initial joinCode 1 with memory := wordBytes 16, activeWords := 1}
+  let path ← expectRun "dirty initial word can jump outside the fresh candidates" joinMachine dirty .Success
+  assertThat "unlisted target 32 was skipped" (path.any (fun s => s.pc.toNat == 32))
+  let _ ← expectRun "dirty initial word can have an invalid target" joinMachine
+    {dirty with memory := wordBytes 2} (.Exception .BadJumpDestination)
   let guardCode := bytes "5f35600d5760425f5360015ffd5b00"
   let (p, m) ← machineFor guardCode
   assertThat "literal guard missing" (hasGuard p && (render p).contains "require(v1 != 0, failure_data = 0x42)")
@@ -496,6 +508,16 @@ private def testRouterReading : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/router02.hex"
   let code := bytes text.trimAscii.toString
   let (p,m) ← machineFor code
+  for (other,pc,message) in [((0xa1 : UInt8),20006,"UniswapV2Library: IDENTICAL_ADDRESSES"),
+                             (0,20202,"UniswapV2Library: ZERO_ADDRESS")] do
+    let data := bytes "baa2abde" ++ wordBytes 0xa1 ++ wordBytes other ++ wordBytes 1 ++
+      wordBytes 0 ++ wordBytes 0 ++ wordBytes 0x81 ++ wordBytes 255
+    let s := initial code
+    let expected := errorBytes message
+    let path ← expectRun message m {s with executionEnv := {s.executionEnv with calldata := data}} .Reverted expected
+    let some before := path.find? (fun t => t.pc.toNat == pc && t.decodedOp == some .REVERT) |
+      throw (IO.userError s!"missing Router02 REVERT at {pc}")
+    assertThat message (m.revertView before expected == .known expected.toList)
   let (source,layout) ← Regression.Reading.prepareLayout p
   let evidence := layout.operandEvidence source
   let weth := Hex.hexToUInt256 "c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
@@ -608,10 +630,7 @@ private def testRevertBuffers : IO Unit := do
     let raw ← IO.FS.readFile ("Tests/Fixtures/" ++ name ++ ".hex")
     let code := bytes raw.trimAscii.toString
     let (p,m) ← machineFor code
-    let data := msg.toUTF8
-    let padding := (32-data.size%32)%32
-    let output := bytes "08c379a0" ++ wordBytes 32 ++ wordBytes data.size.toUInt8 ++ data ++
-      ⟨Array.replicate padding pad⟩
+    let output := errorBytes msg pad
     let path ← expectRun name m (initial code) .Reverted output
     let some before := path.find? (fun s => s.isRunning && s.decodedOp == some .REVERT) |
       throw (IO.userError "missing source REVERT")
