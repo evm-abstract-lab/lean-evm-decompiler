@@ -1,0 +1,340 @@
+const $ = (id) => document.getElementById(id);
+const input = $("address");
+const tabs = Array.from(document.querySelectorAll("[role=tab]"));
+const examples = Array.from(document.querySelectorAll("[data-address]"));
+const firstAddress = examples[0].dataset.address;
+const views = new Set(tabs.map((tab) => tab.dataset.view));
+const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction".split(" "));
+const numberFormat = new Intl.NumberFormat("en-US");
+const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
+let view = "structured";
+let address = firstAddress;
+let data = null;
+let controller;
+let renderVersion = 0;
+let inputOrigins = new Map();
+let visibleChunks;
+let copyTimer;
+
+function setUrl(mode) {
+  if (!mode) return;
+  const url = new URL(location.href);
+  url.searchParams.set("address", address);
+  if (view === "structured") url.searchParams.delete("view");
+  else url.searchParams.set("view", view);
+  if (url.href !== location.href) history[mode](null, "", url);
+}
+
+function syncTabs() {
+  for (const tab of tabs) {
+    const selected = tab.dataset.view === view;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    if (selected) $("listing").setAttribute("aria-labelledby", tab.id);
+  }
+}
+
+function state(message) {
+  ++renderVersion;
+  visibleChunks?.disconnect();
+  data = null;
+  $("symbol-help").hidden = true;
+  clearTimeout(copyTimer);
+  $("copy").disabled = true;
+  $("copy").textContent = "复制代码";
+  $("listing").hidden = true;
+  $("lines").replaceChildren();
+  $("notice").textContent = message;
+  $("notice").hidden = false;
+  $("provenance").hidden = true;
+  for (const id of ["result-meta", "source-id", "line-count", "announce"]) $(id).textContent = "";
+}
+
+function tokenClass(word) {
+  if (word.startsWith("//") || word.startsWith("/*")) return "comment";
+  if (word.startsWith('"')) return "str";
+  if (/^(0[xX]|\d)/.test(word)) return "num";
+  if (words.has(word)) return "kw";
+  if (/^(?:v\d+$|(?:in|stack)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
+  if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
+  return "";
+}
+
+const roles = {
+  returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
+  revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",
+  returnOffset: "RETURN 读取数据时使用的内存起点。",
+  revertOffset: "REVERT 读取数据时使用的内存起点。",
+  returnSize: "RETURN 读取的字节数。",
+  revertSize: "REVERT 读取的字节数。",
+  memoryOffset: "内存读写指令使用的字节偏移。",
+  storageKey: "持久存储指令使用的槽键。",
+  jumpTarget: "跳转指令从操作数栈取得的目标字节偏移。",
+  local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。",
+  value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
+};
+function roleName(word) {
+  const name = word.replace(/\d+$/, "");
+  return Object.hasOwn(roles, name) ? roles[name] : "";
+}
+// Read the sparse SSA signatures printed alongside this very listing.
+// This index supplies help text only; the program remains available verbatim.
+function declaredInputs(listing) {
+  const inputs = new Map();
+  const header = "\nsource parameters {\n";
+  const start = listing.lastIndexOf(header);
+  if (start < 0) return inputs;
+  for (const line of listing.slice(start + header.length).split("\n")) {
+    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(line);
+    if (!site) continue;
+    let position = 0;
+    for (const column of site[3].split(", ")) {
+      const skip = /^skip\((\d+)\)$/.exec(column);
+      if (skip) { position += Number(skip[1]); continue; }
+      ++position;
+      if (column === "_") continue;
+      const point = site[1] === "block" ? "进入该代码块时传入的第 " : "这条指令执行前取得的第 ";
+      inputs.set(column, "PC " + site[2] + " · " + point + position + " 个操作数。");
+    }
+  }
+  return inputs;
+}
+
+function symbolHelp(word) {
+  if (inputOrigins.has(word)) return inputOrigins.get(word);
+  const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
+  if (ref) {
+    const position = ref[3] === "0" ? "它是操作数栈的栈顶值" : "它是从操作数栈顶往下数的第 " + (Number(ref[3]) + 1) + " 项";
+    return (ref[1] === "in" ? "进入 PC " + ref[2] + " 的代码块时" : "执行 PC " + ref[2] + " 的指令前") +
+      "，" + position + "。";
+  }
+  if (/^v\d+$/.test(word)) return "PC " + word.slice(1) + " 的源指令产生的值。";
+  return roleName(word);
+}
+
+function span(parent, value, category) {
+  if (!parent) return;
+  const el = document.createElement("span");
+  el.className = category;
+  el.textContent = value;
+  if (category === "reg") el.title = symbolHelp(value);
+  parent.append(el);
+}
+
+function paintLine(line, node, comment) {
+  let pos = 0;
+  if (comment) {
+    const end = line.indexOf("*/");
+    if (end < 0) { span(node, line, "comment"); return true; }
+    pos = end + 2;
+    span(node, line.slice(0, pos), "comment");
+  }
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  tokens.lastIndex = pos;
+  let unclosed = false;
+  for (let m; (m = tokens.exec(line));) {
+    const kind = tokenClass(m[0]);
+    if (!kind) continue;
+    if (node && pos < m.index) node.append(line.slice(pos, m.index));
+    span(node, m[0], kind);
+    pos = tokens.lastIndex;
+    if (m[0].startsWith("/*") && !m[0].endsWith("*/")) unclosed = true;
+  }
+  if (node && pos < line.length) node.append(line.slice(pos));
+  return unclosed;
+}
+
+function showListing() {
+  syncTabs();
+  if (!data) return;
+  const id = ++renderVersion;
+  $("symbol-help").hidden = true;
+  inputOrigins = declaredInputs(data.listing[view]);
+  const rows = data.listing[view].split("\n");
+  const host = $("lines");
+  const pane = $("listing");
+  host.replaceChildren();
+  pane.hidden = false;
+  pane.scrollTo(0, 0);
+  $("notice").hidden = true;
+  $("line-count").textContent = numberFormat.format(rows.length) + " 行";
+  $("copy").disabled = false;
+  clearTimeout(copyTimer);
+  $("copy").textContent = "复制代码";
+  visibleChunks?.disconnect();
+  let next = 0;
+  let inComment = false;
+  const starts = new WeakMap();
+
+  function highlight(chunk) {
+    if (id !== renderVersion || !starts.has(chunk)) return;
+    let comment = starts.get(chunk);
+    starts.delete(chunk);
+    for (const code of chunk.querySelectorAll("code")) {
+      const fragment = document.createDocumentFragment();
+      comment = paintLine(code.textContent, fragment, comment);
+      code.replaceChildren(fragment);
+    }
+  }
+
+  const observer = "IntersectionObserver" in window ? new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) { highlight(entry.target); observer.unobserve(entry.target); }
+    }
+  }, {root: pane, rootMargin: "500px 0px"}) : null;
+  visibleChunks = observer;
+
+  // Publish searchable text throughout the listing. Tokenize the first screen
+  // immediately and the other chunks as they approach the viewport.
+  function batch() {
+    if (id !== renderVersion) return;
+    const batchEnd = Math.min(next + 768, rows.length);
+    const fragment = document.createDocumentFragment();
+    while (next < batchEnd) {
+      const chunk = document.createElement("div");
+      const first = next;
+      starts.set(chunk, inComment);
+      const end = Math.min(next + 96, batchEnd);
+      for (; next < end; next++) {
+        const row = document.createElement("div");
+        row.className = "line";
+        row.dataset.n = String(next + 1);
+        const code = document.createElement("code");
+        code.textContent = rows[next];
+        if (inComment || rows[next].includes("/*")) inComment = paintLine(rows[next], null, inComment);
+        row.append(code);
+        chunk.append(row);
+      }
+      fragment.append(chunk);
+      if (first === 0 || !observer) highlight(chunk);
+      else observer.observe(chunk);
+    }
+    host.append(fragment);
+    if (next < rows.length) setTimeout(batch, 0);
+    else $("editor").setAttribute("aria-busy", "false");
+  }
+  $("editor").setAttribute("aria-busy", "true");
+  batch();
+}
+
+async function lookup(raw, targetView, nav) {
+  controller?.abort();
+  const request = new AbortController();
+  controller = request;
+  view = views.has(targetView) ? targetView : "structured";
+  syncTabs();
+  const trimmed = raw.trim();
+  input.value = trimmed;
+  $("address-error").hidden = true;
+  input.removeAttribute("aria-invalid");
+  state("正在获取链上字节码并反编译…");
+  if (!/^0x[\da-f]{40}$/i.test(trimmed)) {
+    const message = "请输入以 0x 开头的 40 位十六进制地址。";
+    input.setAttribute("aria-invalid", "true");
+    $("address-error").textContent = message;
+    $("address-error").hidden = false;
+    $("notice").textContent = "等待有效的合约地址";
+    $("editor").setAttribute("aria-busy", "false");
+    input.focus();
+    return;
+  }
+  address = trimmed;
+  setUrl(nav);
+  $("editor").setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch("/api/decompile?address=" + encodeURIComponent(address), {signal: request.signal});
+    const result = await response.json();
+    if (controller !== request) return;
+    if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
+    data = result;
+    $("result-meta").textContent = "区块 #" + numberFormat.format(BigInt(result.blockNumber)) +
+      " · " + numberFormat.format(result.runtimeBytes) + " 字节";
+    const short = result.address.slice(0, 8) + "…" + result.address.slice(-6);
+    $("source-id").textContent = (names.get(result.address) || short) + " · " + result.model;
+    $("meta-address").textContent = result.address;
+    $("block-hash").textContent = result.blockHash;
+    $("code-hash").textContent = result.listing.codeHash;
+    $("provenance").hidden = false;
+    $("announce").textContent = "反编译已完成。";
+    showListing();
+  } catch (err) {
+    if (controller !== request || request.signal.aborted) return;
+    state(err instanceof TypeError ? "无法连接反编译服务，请重试。" : err.message);
+    $("editor").setAttribute("aria-busy", "false");
+  }
+}
+
+function selectView(tab) {
+  view = tab.dataset.view;
+  setUrl("pushState");
+  showListing();
+}
+
+$("lookup").addEventListener("submit", (e) => {
+  e.preventDefault();
+  lookup(input.value, view, "pushState");
+});
+for (const example of examples) {
+  example.addEventListener("click", () => lookup(example.dataset.address, "structured", "pushState"));
+}
+for (const [i, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => selectView(tab));
+  tab.addEventListener("keydown", (e) => {
+    const choices = {ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1};
+    if (!Object.hasOwn(choices, e.key)) return;
+    e.preventDefault();
+    const next = tabs[choices[e.key]];
+    next.focus();
+    selectView(next);
+  });
+}
+
+$("lines").addEventListener("click", (e) => {
+  const token = e.target.closest(".reg[title]");
+  const help = $("symbol-help");
+  help.hidden = !token;
+  if (token) help.textContent = token.textContent + " · " + token.title;
+});
+$("listing").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") $("symbol-help").hidden = true;
+});
+
+$("copy").addEventListener("click", async () => {
+  if (!data) return;
+  const version = renderVersion;
+  const text = data.listing[view];
+  let copied = false;
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch { /* Use native selection on LAN HTTP or when clipboard access is denied. */ }
+  if (!copied) {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.className = "sr-only";
+    document.body.append(field);
+    field.select();
+    try { copied = document.execCommand("copy"); } catch { copied = false; }
+    finally { field.remove(); $("copy").focus(); }
+  }
+  if (renderVersion !== version) return;
+  $("copy").textContent = copied ? "已复制" : "复制失败";
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => { $("copy").textContent = "复制代码"; }, 1600);
+});
+
+function fromLocation() {
+  const params = new URLSearchParams(location.search);
+  const requested = params.get("address") ?? firstAddress;
+  const targetView = params.get("view");
+  if (data && requested.toLowerCase() === data.address) {
+    input.value = requested;
+    view = views.has(targetView) ? targetView : "structured";
+    showListing();
+  } else lookup(requested, targetView, null);
+}
+window.addEventListener("popstate", fromLocation);
+fromLocation();

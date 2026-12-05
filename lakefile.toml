@@ -1,6 +1,6 @@
 name = "lean_evm_decompiler"
 version = "0.1.0"
-defaultTargets = ["Decompiler", "decompile", "decompiler_tests"]
+defaultTargets = ["Decompiler", "decompile", "decompile-web", "decompiler_tests"]
 testDriver = "decompiler_tests"
 
 [leanOptions]
@@ -22,3 +22,20 @@ root = "Main"
 [[lean_exe]]
 name = "decompiler_tests"
 root = "Tests"
+
+[[lean_lib]]
+name = "Regression"
+roots = ["Regression.Analysis", "Regression.Reading", "Regression.Viewer"]
+
+[[lean_lib]]
+name = "Viewer"
+
+[[input_dir]]
+name = "webAssets"
+path = "web"
+text = true
+
+[[lean_exe]]
+name = "decompile-web"
+root = "WebMain"
+needs = ["webAssets"]

@@ -1,0 +1,55 @@
+import Decompiler.DSL
+
+namespace Decompiler
+
+structure RegionCounts where
+  admittedGraph : Bool := false
+  single : Nat := 0
+  diamond : Nat := 0
+  preLoop : Nat := 0
+  postLoop : Nat := 0
+  guards : Nat := 0
+  conditionalGotos : Nat := 0
+  indirect : Nat := 0
+  switches : Nat := 0
+  switchArms : Nat := 0
+  splitCycles : Nat := 0
+  dispatchers : Nat := 0
+  copies : Nat := 0
+  checkedProducers : Nat := 0
+  payloadSites : Nat := 0
+  deriving Repr, Inhabited
+
+private def operandCount (n : RegionCounts) : BranchOperand → RegionCounts
+  | .computed _ => {n with checkedProducers := n.checkedProducers+1}
+  | _ => n
+
+private def Region.countInto (n : RegionCounts) : Region → RegionCounts
+  | .payloadCases sites b => b.countInto {n with payloadSites := n.payloadSites+sites.length}
+  | .ops _ => n
+  | .seq a b => b.countInto (a.countInto n)
+  | .single k b => b.countInto (operandCount {n with single := n.single+1} k)
+  | .diamond k _ a b => b.countInto (a.countInto (operandCount {n with diamond := n.diamond+1} k))
+  | .preLoop _ k _ b => b.countInto (operandCount {n with preLoop := n.preLoop+1} k)
+  | .postLoop k b => b.countInto (operandCount {n with postLoop := n.postLoop+1} k)
+  | .failPath k b => b.countInto (operandCount {n with guards := n.guards+1} k)
+  | .require_ k _ => operandCount {n with guards := n.guards+1} k
+  | .sharedGuard .. => {n with guards := n.guards+1}
+  | .computedJump cond .. => {n with checkedProducers := n.checkedProducers+1, conditionalGotos := n.conditionalGotos+cond.toNat}
+  | .jump cond .. => {n with conditionalGotos := n.conditionalGotos+cond.toNat}
+  | .indirect .. => {n with indirect := n.indirect+1}
+  | .switchWord _ arms => {n with switches := n.switches+1, switchArms := n.switchArms+arms.size}
+  | .splitCycle .. => {n with splitCycles := n.splitCycles+1}
+  | .dispatcher .. => {n with dispatchers := n.dispatchers+1}
+  | .cloneJump cond .. => {n with copies := n.copies+1, conditionalGotos := n.conditionalGotos+cond.toNat}
+
+def counts (p : Program) : RegionCounts :=
+  p.foldl (fun n s => match s.form with
+    | .control r => r.countInto {n with admittedGraph := true}
+    | .ifElse .. => {n with diamond := n.diamond+1}
+    | .forWhile .. => {n with preLoop := n.preLoop+1}
+    | .require_ .. => {n with guards := n.guards+1}
+    | .transfer .. => {n with indirect := n.indirect+1}
+    | _ => n) {}
+
+end Decompiler

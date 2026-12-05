@@ -1,0 +1,52 @@
+import Viewer
+
+namespace Regression
+
+open Lean Decompiler
+
+private def checkWeb (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+/-- Exercise address acquisition and all browser views without a node or network in CI. -/
+def viewer : IO Unit := do
+  let addr := "0x" ++ String.ofList (List.replicate 40 'a')
+  let hash := "0x" ++ String.ofList (List.replicate 64 'b')
+  checkWeb (Viewer.address? (" " ++ addr.toUpper ++ " ") == some addr) "address normalization"
+  for bad in ["","0x12",addr ++ "a",(addr.dropEnd 1).toString ++ "g"] do
+    checkWeb (Viewer.address? bad).isNone "accepted an invalid address"
+  let runtime ← IO.mkRef "0x00"
+  let rpc : Viewer.Rpc := fun method ps => do
+    match method with
+    | "eth_chainId" => return "0x1"
+    | "eth_getBlockByNumber" =>
+      checkWeb (ps == [toJson "latest",toJson false]) "unexpected header request"
+      return Json.mkObj [("number","0x10"),("hash",toJson hash)]
+    | "eth_getCode" =>
+      checkWeb (ps == [toJson addr, Json.mkObj [("blockHash",toJson hash),("requireCanonical",toJson true)]])
+        "code read was not pinned to the displayed block"
+      return toJson (← runtime.get)
+    | _ => throw (IO.userError "unexpected method")
+  let service ← Viewer.Service.new rpc
+  let some first ← service.lookup addr | throw (IO.userError "missing STOP listing")
+  checkWeb (first.getObjValD "blockNumber" == "16" && first.getObjValD "blockHash" == toJson hash)
+    "response lost the block"
+  checkWeb ((first.getObjValD "listing").getObjValD "structured" == "stop") "incorrect STOP listing"
+  -- Same address can have different bytes at a later query.
+  let weth ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
+  runtime.set ("0x" ++ weth.trimAscii.toString)
+  let some current ← service.lookup addr | throw (IO.userError "missing WETH listing")
+  let views := current.getObjValD "listing"
+  let p := decompile fullTrace (EvmSemantics.Hex.hexToBytes weth.trimAscii.toString)
+  checkWeb (current.getObjValD "runtimeBytes" == toJson (3124 : Nat) &&
+    views.getObjValD "codeHash" == "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23" &&
+    views.getObjValD "structured" == toJson (render p) && views.getObjValD "sourceOrder" == toJson (renderSourceOrder p) &&
+    views.getObjValD "ssa" == toJson (renderSSA p)) "web output differs from the CLI renderers"
+  runtime.set "0x"
+  checkWeb (← service.lookup addr).isNone "a cached listing masked empty code"
+  for bad in ["0x0","0xgg","00"] do
+    runtime.set bad
+    let result ← (Viewer.snapshot rpc addr).toBaseIO
+    checkWeb (result matches .error _) "malformed RPC bytes became a contract"
+  let result ← (Viewer.snapshot (fun _ _ => pure "0x38") addr).toBaseIO
+  checkWeb (result matches .error _) "accepted a different chain"
+end Regression

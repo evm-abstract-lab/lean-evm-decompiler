@@ -1,4 +1,4 @@
-import Decompiler.SSA
+import Decompiler.Region
 
 namespace Decompiler
 
@@ -32,17 +32,22 @@ def LoopTest.code : LoopTest → Instr
   | .callvalue => op 0x34
   | .calldataSize => op 0x36
 
-/-- A function-free, source-addressed language. Structured nodes own their
-    control transfers. Their widths select an encoding, not an arbitrary target.
-    Arm and loop bodies in this first fragment are straight-line EVM operations. -/
+/-- Function-free DSL. The graph pipeline emits a recursive control region.
+    The compact straight-line constructors remain available for authored programs. -/
 inductive Form where
+  | verbatim (code : List Instr)
+  | control (region : Region)
   | evm (instruction : Instr)
-  | stop | return_ | revert_
+  | halt (instruction : HaltOp)
   | transfer (conditional : Bool) (candidates : List Nat)
   | require_ (test : Predicate) (width : Nat) (failure : FailureData)
   | ifElse (trueWidth endWidth : Nat) (onTrue onFalse : List Instr)
   | forWhile (test : LoopTest) (exitWidth backWidth : Nat) (body : List Instr)
   deriving DecidableEq, Repr
+
+@[match_pattern] abbrev Form.stop : Form := .halt .stop
+@[match_pattern] abbrev Form.return_ : Form := .halt .return_
+@[match_pattern] abbrev Form.revert_ : Form := .halt .revert_
 
 /-- Reject an unrepresentable address rather than truncating its high bits. -/
 private def address (width target : Nat) : Option Instr := do
@@ -53,11 +58,11 @@ private def address (width target : Nat) : Option Instr := do
     Structured nodes include their landing JUMPDEST, with its gas and source PC.
     Re-entry at a legal label uses that label's original machine state. -/
 def Form.lower (pc : Nat) : Form → Option (List Instr)
+  | .verbatim ops => some ops
+  | .control r => r.lower pc
   | .evm i => some [i]
   | .transfer cond _ => some [op (if cond then 0x57 else 0x56)]
-  | .stop => some [op 0x00]
-  | .return_ => some [op 0xf3]
-  | .revert_ => some [op 0xfd]
+  | .halt h => some [op h.opcode]
   | .require_ test width failure => do
     let before := test.testCode
     let dest := pc + codeSize before + width + 2 + codeSize failure.code

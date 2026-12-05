@@ -12,10 +12,25 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile HEX | decompile --file PATH | decompile --stdin"
+private def usage := "decompile [--source-order|--ssa] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)"
+
+private structure Options where
+  view : String := "structured"
+  stats : Bool := false
+  strategy : Structure.Strategy := .dispatcher
+
+private def options (o : Options) : List String → Except String (Options × List String)
+  | "--ssa" :: rest => options {o with view := "ssa"} rest
+  | "--source-order" :: rest => options {o with view := "source"} rest
+  | "--stats" :: rest => options {o with stats := true} rest
+  | "--strategy" :: "dispatcher" :: rest => options {o with strategy := .dispatcher} rest
+  | "--strategy" :: "code-duplication" :: rest => options {o with strategy := .split} rest
+  | "--strategy" :: _ => .error usage
+  | rest => .ok (o,rest)
 
 def main (args : List String) : IO UInt32 := do
-  let text ← match args with
+  let .ok (o,input) := options {} args | IO.eprintln usage; return 2
+  let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0
     | ["--stdin"] => (← IO.getStdin).readToEnd
     | ["--file", path] => IO.FS.readFile path
@@ -23,4 +38,11 @@ def main (args : List String) : IO UInt32 := do
     | _ => IO.eprintln usage; return 2
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
-  | .ok runtime => IO.println (render (decompile fullTrace runtime)); return 0
+  | .ok runtime =>
+    let p := decompile fullTrace runtime (strategy := o.strategy)
+    let text := if o.view == "ssa" then renderSSA p else if o.view == "source" then renderSourceOrder p else render p
+    if o.stats then
+      IO.println (reprStr (counts p))
+      IO.println (reprStr (listingCounts text))
+    else IO.println text
+    return 0

@@ -1,0 +1,13 @@
+[Unit]
+Description=Lean EVM decompiler HTTP viewer
+
+[Service]
+Environment=DECOMPILER_BIND=127.0.0.1
+Environment=DECOMPILER_PORT=8787
+EnvironmentFile=-%h/.config/lean-evm-decompiler/viewer.env
+ExecStart=%h/.local/bin/decompile-web ${DECOMPILER_BIND} ${DECOMPILER_PORT}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
