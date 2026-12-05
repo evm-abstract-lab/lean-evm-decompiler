@@ -1,4 +1,5 @@
 import Decompiler.DSL
+import Decompiler.Memory.Text
 import Decompiler.Opcode
 import Decompiler.Reading.Destinations
 
@@ -86,7 +87,8 @@ private def nextNames (i : Instruction) (pc : Nat) (before : SSA.Stack) : SSA.St
 /-- A compact listing of the executable templates. A block's named
     parameters are bound on each incoming edge. An absent operand retains
     the operation's own fault ordering. -/
-def executableRows (b : Body) : String := Id.run do
+def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.run do
+  let writers := mode.writers
   let visited := discover b
   let mut out := #["entry @0()"]
   let mut names : SSA.Stack := ⟨0,0,[]⟩
@@ -123,7 +125,10 @@ def executableRows (b : Body) : String := Id.run do
     let refs := (List.range i.required).map names.peek
     for ref in refs do
       if let .entry _ d := ref then needed := max needed (d+1)
-    let text := statementText pc i (refs.map term) (b.image.padding[pc]?.getD 0)
+    let opc : UInt8 := match i.action with
+      | .state .memoryStore => 0x52 | .state .memoryLoad => 0x51 | .hash => 0x20 | _ => 0
+    let memoryText := mode.accessText writers opc pc (refs.map term) s!"v{pc} = "
+    let text := memoryText.getD <| statementText pc i (refs.map term) (b.image.padding[pc]?.getD 0)
     names := nextNames i pc names
     expected := ((UInt256.ofNat pc) + UInt256.ofNat i.span).toNat
     let statement := match i.action with
@@ -143,7 +148,7 @@ def executableRows (b : Body) : String := Id.run do
   if started then out := out.set! header (signature head needed)
   return String.intercalate "\n" out.toList
 
-def executableText (b : Body) : String := withDestinations (executableRows b) b.image.targets
+def executableText (b : Body) (mode : MemoryMode := .concrete) : String := withDestinations (executableRows b mode) b.image.targets
 
 /-- The structured source layout is a presentation certificate for the
     straight translation. A changed executable is printed from its own

@@ -14,6 +14,14 @@
 
 当前帧的源终结指令在 DSL 中共用 `HaltOp`。例如，分支中先执行 `SSTORE` 再遇到字节 `0xfe`，伪代码会依次显示 `evm.sstore(...)` 和 `invalid(0xfe)`。如果前面的操作先耗尽 gas，执行就在那一步结束。子调用执行到 `invalid` 会异常终止，恢复调用者时回滚该子调用的状态变更。括号记录原始操作码字节，逐指令 SSA 保留 PC 和助记符。[终结指令定义](Decompiler/Halt.lean) · [执行回归](Tests.lean)
 
+### 已验证的内存值提升
+
+默认 pass 将整字写入绑定为具名值。每条帧内边向后继传递当前内存版本，因此来自两个分支的值只在实际来路上生效。前向分析跟踪同一符号基址及常量位移，在基本块边界合并绝对地址处的可达写入点。未知跳转通过共享节点连接全部合法目标。分析预算用尽时退回块内分析。[分析](Decompiler/Memory/Analysis.lean) · [pass](Decompiler/Pass.lean)
+
+例如 WETH9 的 PC 1469 可以从 PC 1457 和 1463 的两个 32 字节大端字构造 Keccak 输入。阅读版与可执行 IR 的 `otherwise` 表示地址、长度、覆盖或写入来源不匹配时读取当前精确内存。解释器可直接返回转发的字、拼接哈希输入，并在观察源状态或进入其他效果时重建完整字节数组，包括零填充后的真实长度。每个检查点仍按原顺序计费并检查异常。缓冲区保留最多 32 条延迟写入。[字节引理](Decompiler/Proof/Memory.lean) · [单步等价](Decompiler/Proof/Activation.lean) · [优化保持定理](Decompiler/Proof/MemoryPass.lean)
+
+`decompile --stats --file Tests/Fixtures/weth9.hex` 的 `MemoryCounts` 按物理源指令计数。带可选生产者的读点或哈希点计作一个候选，执行次数和实际命中次数取决于输入。测试覆盖跨块 phi、绕过定义的动态进入、低 gas、部分字节覆盖、错误生产者及 WETH9 的实际写入点。[内存回归](Regression/MemorySSA.lean)
+
 ## 运行
 
 要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)

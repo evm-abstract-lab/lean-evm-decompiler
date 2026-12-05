@@ -1,5 +1,6 @@
 import Decompiler.Region
 import Decompiler.IR.Body
+import Decompiler.IR.Memory
 
 namespace Decompiler
 
@@ -10,6 +11,7 @@ structure Program where
   layout : Region
   sourceSSA : Array SSA.Line
   layoutRecovered : Bool := true
+  memoryMode : IR.MemoryMode := .concrete
 
 def Program.code (p : Program) := p.executable.image
 
