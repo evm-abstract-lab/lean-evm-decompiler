@@ -1,6 +1,10 @@
 import Decompiler
+import BatchWorker
 
 open Decompiler
+
+-- Keep the native object's content hash sensitive to the preincluded header.
+private def batchWorkerStartupSource := include_str "BatchWorkerStartup.h"
 
 private def parseHex (text : String) : Except String ByteArray := do
   let trimmed := text.trimAscii.toString
@@ -12,7 +16,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)"
+private def usage := "decompile [--source-order|--ssa] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
@@ -29,6 +33,7 @@ private def options (o : Options) : List String → Except String (Options × Li
   | rest => .ok (o,rest)
 
 def main (args : List String) : IO UInt32 := do
+  if args == ["batch-worker"] then return ← BatchWorker.run
   let .ok (o,input) := options {} args | IO.eprintln usage; return 2
   let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0

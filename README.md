@@ -14,6 +14,8 @@
 
 ## 运行
 
+要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)
+
 需要安装 elan，Lake 会根据仓库中的 `lean-toolchain` 和 `lake-manifest.json` 使用固定版本。
 
 ```sh

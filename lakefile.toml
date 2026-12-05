@@ -15,17 +15,34 @@ rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
 [[lean_lib]]
 name = "Decompiler"
 
+[[lean_lib]]
+name = "BatchWorker"
+
 [[lean_exe]]
 name = "decompile"
 root = "Main"
+needs = ["batchWorkerStartup"]
+moreLeancArgs = ["-include", "BatchWorkerStartup.h"]
+
+[[input_file]]
+name = "batchWorkerStartup"
+path = "BatchWorkerStartup.h"
+text = true
 
 [[lean_exe]]
 name = "decompiler_tests"
 root = "Tests"
+needs = ["decompile", "corpus_panic_probe"]
+
+[[lean_exe]]
+name = "corpus_panic_probe"
+root = "Regression.CorpusPanicProbe"
+needs = ["batchWorkerStartup"]
+moreLeancArgs = ["-include", "BatchWorkerStartup.h"]
 
 [[lean_lib]]
 name = "Regression"
-roots = ["Regression.Analysis", "Regression.Reading", "Regression.Viewer"]
+roots = ["Regression.Analysis", "Regression.Reading", "Regression.Viewer", "Regression.Corpus"]
 
 [[lean_lib]]
 name = "Viewer"

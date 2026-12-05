@@ -2,6 +2,7 @@ import Decompiler
 import Regression.Analysis
 import Regression.Reading
 import Regression.Viewer
+import Regression.Corpus
 
 open Decompiler EvmSemantics EvmSemantics.EVM
 
@@ -668,6 +669,7 @@ private def testGenerated : IO Unit := do
         assertThat s!"generated trace diverged at seed {seed}" (sameAtStep reference actual)
 
 def main : IO Unit := do
+  Regression.Corpus.run
   testRevertBuffers
   testNumericTransfer
   testGenerated
