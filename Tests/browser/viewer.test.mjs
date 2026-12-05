@@ -14,7 +14,42 @@ const router = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
 const header = "0x" + "b5".repeat(32);
 const fixture = "Tests/Fixtures/weth9.hex";
 
-test("query a pinned address, read the three highlighted listings and recover from an empty address", {timeout: 60000}, async (t) => {
+async function checkFolding(page, fullText) {
+  const rowWith = (text) => page.locator(".line").filter({hasText: text});
+  const thenArm = rowWith("if 0x1f < v1318 {").getByRole("button");
+  await thenArm.click();
+  assert.ok(await rowWith("v1364 = evm.keccak256(0, 0x20)").isHidden());
+  assert.ok(await rowWith("} else {").first().getByRole("button").isVisible());
+  await thenArm.press("Enter");
+
+  const outer = rowWith("if evm.calldatasize() >= 4 {").getByRole("button");
+  const dispatch = rowWith("match v53 {").getByRole("button");
+  const arm = rowWith("0x06fdde03 => {");
+  const lineNumber = await arm.getAttribute("data-n");
+  await dispatch.press("Space");
+  await outer.click();
+  assert.ok(await page.locator(".line[hidden]").count() > 96);
+  assert.ok(await rowWith("metadata [3081, 3124)").isVisible());
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator("#copy").click();
+  await page.getByRole("button", {name: "已复制"}).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(copied, fullText);
+
+  await page.locator("#tab-sourceOrder").click();
+  assert.equal(await dispatch.getAttribute("aria-expanded"), "true");
+  await page.locator("#tab-structured").click();
+  assert.equal(await outer.getAttribute("aria-expanded"), "false");
+  await outer.press("Enter");
+  assert.equal(await dispatch.getAttribute("aria-expanded"), "false");
+  assert.ok(await arm.isHidden());
+  await dispatch.click();
+  assert.ok(await arm.isVisible());
+  assert.equal(await arm.getAttribute("data-n"), lineNumber);
+}
+
+test("query a pinned address, fold highlighted code and recover from an empty address", {timeout: 60000}, async (t) => {
   const code = (await readFile(root + fixture, "utf8")).trim();
   const routerCode = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
   let codeReads = 0;
@@ -64,14 +99,16 @@ test("query a pinned address, read the three highlighted listings and recover fr
     const actual = (await page.locator(".line code").allTextContents()).join("\n");
     const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", fixture], {cwd: root, encoding: "utf8"});
     assert.equal(actual + "\n", expected);
+    return actual;
   };
 
   await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth);
-  await expectListing("structured", []);
+  const fullText = await expectListing("structured", []);
   assert.equal(await page.locator("#block-hash").textContent(), header);
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
   assert.equal(new Set(colors).size, 4);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await checkFolding(page, fullText);
   const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
@@ -80,6 +117,7 @@ test("query a pinned address, read the three highlighted listings and recover fr
   await expectListing("sourceOrder", ["--source-order"]);
   await page.locator("#tab-sourceOrder").press("ArrowRight");
   await expectListing("ssa", ["--ssa"]);
+  assert.equal(await page.locator(".fold").count(), 0);
   const tail = page.locator(".line").filter({hasText: "@3101 v3101 = DELEGATECALL"});
   await tail.scrollIntoViewIfNeeded();
   await tail.locator(".prim", {hasText: "DELEGATECALL"}).waitFor();
@@ -104,6 +142,11 @@ test("query a pinned address, read the three highlighted listings and recover fr
     document.querySelector("#meta-address").textContent === "0x7a250d5630b4cf539739df2c5dacb4c659f2488d" &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false");
   const routerOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
+  await largeBlock.click();
+  assert.ok(await page.locator(".line[hidden]").count() > 768);
+  assert.ok(await page.locator(".line").filter({hasText: "if 0xc45a0155 > v18 {"}).isVisible());
+  await largeBlock.press("Enter");
   assert.doesNotMatch(routerOutput, /(?:stack|in)@\d+\[/);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & v533\)/);
   assert.match(routerOutput, /v12118 = [^\n]+\n\s+\(local\d+, local\d+\) = \(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, v535\)/);
