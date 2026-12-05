@@ -244,7 +244,7 @@ private def span (img : Image) (ps : Plans) (lo hi : Nat) : Nat → StateM Nat R
     return sequence forest
 
 def recoverWithBudget (a : Analysis) (strategy : Strategy) (budget : Nat) : Region :=
-  let ps := plans a (flow a) strategy
+  let ps := plans a (shapeFacts a) strategy
   let tree := (span a.image ps 0 a.image.ops.size 96).run' budget
   if a.payloads.isEmpty then tree else .payloadCases (a.payloads.toList.mergeSort (fun a b => a.1 ≤ b.1)) tree
 

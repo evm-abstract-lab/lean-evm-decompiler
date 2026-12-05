@@ -1,5 +1,6 @@
 import Decompiler
 import Regression.Analysis
+import Regression.Stackless
 import Regression.Reading
 import Regression.Viewer
 import Regression.Corpus
@@ -16,11 +17,11 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 
 /-- The empty prefix already witnesses a behavior. A pass that corrupts the DSL
     so that preparation fails cannot supply the proof required by the pipeline. -/
-example (ir : Program) (code : ByteArray) (s : State) (fork : s.executionEnv.fork = .Osaka)
+example (ir : Program) (code : ByteArray) (entry : Invocation)
     (invalid : prepare ir = none) : ¬SoundFor fullTrace code ir := by
   intro sound
-  have path : Behaves code s fullTrace [installCode code s] := ⟨fork, [], .nil _, rfl⟩
-  obtain ⟨m, hm, _⟩ := sound s _ path
+  have path : Behaves code entry fullTrace [entry.start code] := ⟨[], .nil _, rfl⟩
+  obtain ⟨m, hm, _⟩ := (sound.behavior entry _).mp path
   simp [invalid] at hm
 
 private def bytes := Hex.hexToBytes
@@ -67,6 +68,8 @@ private def sameAtStep (s t : State) : Bool :=
 
 private def expectRun (name : String) (m : Machine) (s : State) (halt : HaltKind)
     (data : ByteArray := .empty) : IO (List State) := do
+  if s.pc == 0 && s.stack.isEmpty && s.memory.isEmpty && s.activeWords == 0 && s.callStack.isEmpty then
+    Regression.Stackless.compare m.body (Regression.Stackless.invocation s)
   let reference ← execute Osaka.next s
   let path ← execute m.step s
   assertThat (name ++ " source and DSL paths differ") (List.isEqv reference path sameAtStep)
@@ -122,7 +125,7 @@ private def testLoopAndTransfers : IO Unit := do
   assertThat "loop failed to rebind the header stack" (values == [3, 2, 1, 0])
   let raw := bytes "5f35565b005b5f5ffd"
   let (p, m) ← machineFor raw
-  assertThat "dynamic operand omitted" ((render p).contains "jump(v1)" && (renderSSA p).contains "@2 JUMP v1")
+  assertThat "dynamic operand omitted" ((render p).contains "match v1 in destinations" && (renderSSA p).contains "@2 JUMP v1")
   let (src,layout) ← Regression.Reading.prepareLayout p
   let path ← expectRun "unlisted destination reaches STOP" m (initial raw (arg := 3)) .Success
   assertThat "unlisted STOP lost its raw transfer" ((← Regression.Reading.trace src layout path) == 1)
@@ -136,25 +139,25 @@ private def testLoopAndTransfers : IO Unit := do
   let _ ← expectRun "taken invalid destination" m (initial conditional 1) (.Exception .BadJumpDestination)
   let merge := bytes "5f35600a57600f600d565b60115b565b005b00"
   let (_, m) ← machineFor merge
-  assertThat "joint CFG/SSA missed incoming values" ((m.table.getD 14 {}).targets == [15, 17])
+  assertThat "joint CFG/SSA missed incoming values" ((m.suggestions.getD 14 {}).targets == [15, 17])
   for (arg, pc) in [(0, 15), (1, 17)] do
     let path ← expectRun "merged stack argument" m (initial merge (arg := arg)) .Success
     assertThat "transfer chose a different label" (path.any fun s => s.pc.toNat == pc)
-  let misleading := {m with table := m.table.insert 14 ⟨[99],[]⟩}
+  let misleading := {m with suggestions := m.suggestions.insert 14 ⟨[99],[]⟩}
   let _ ← expectRun "bad hint cannot hide a real destination" misleading (initial merge (arg := 1)) .Success
-  assertThat "selector changed an unlisted operand" (Control.select [15,17] 23 == .residual 23)
+  assertThat "non-label was accepted" ((IR.Branch.mk false 0).choose m.code.targets 23 1 == .badDestination)
 
 private def testSSAAndEffects : IO Unit := do
   let code := bytes "5f5f5f5f5f601160fff1805f5560015500"
   let (p, m) ← machineFor code
-  let lines := p.flatMap fun s => s.bindings.toList
+  let lines := p.sourceSSA.toList
   let calls := lines.filter fun line => line.instruction.opcode == 0xf1
   let stores := lines.filter fun line => line.instruction.opcode == 0x55
   assertThat "CALL result was not shared by both stores"
     (calls.map (·.pc) == [9] && stores.map (·.inputs[1]?) == [some (.word 9), some (.word 9)])
   let path ← expectRun "CALL and stores" m (initial code) .Success
   assertThat "CALL executed multiple times" ((path.countP fun s => s.pc.toNat == 9 && s.isRunning) == 1)
-  let corrupt := p.map fun s => {s with bindings := s.bindings.map fun l =>
+  let corrupt := {p with sourceSSA := p.sourceSSA.map fun l =>
     if l.instruction.opcode == 0x55 then {l with inputs := [.entry 0 999]} else l}
   assertThat "forged SSA store operands accepted" (prepare corrupt).isNone
   let effects := bytes "60075f5560095f555f5ffd"
@@ -187,7 +190,7 @@ private def testFrameHalts : IO Unit := do
     assertThat s!"terminal classification at {byte}" (halt.isSome == Reading.Operand.terminalAt image 0)
     if let some h := halt then
       let rows := (SSA.fragment 0 ⟨0,0,[]⟩ [op byte]).lines
-      let stmt : Program := [⟨.halt h,rows⟩]
+      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true⟩
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
@@ -225,7 +228,8 @@ private def testPhysicalCode : IO Unit := do
   let first := m.step (initial truncated)
   assertThat "EOF PUSH did not right-pad" (first.stack.map UInt256.toNat == [0x7f00] && first.pc.toNat == 3)
   assertThat "EOF padding changed CODESIZE" (first.executionEnv.code.size == 2)
-  assertThat "rendered a different PUSH value" ((render p).contains "PUSH2 0x7f00")
+  assertThat "rendered a different PUSH value" ((render p).contains "v0 = 0x7f00" &&
+    (renderSSA p).contains "PUSH2 0x7f00 /* physical immediate 0x7f */")
   let _ ← expectRun "truncated PUSH" m (initial truncated) .Success
   let _ ← expectRun "truncated PUSH with no gas" m (initial truncated (gas := 0)) (.Exception .OutOfGas)
   let full := {initial truncated with stack := List.replicate 1024 (UInt256.ofNat 9)}
@@ -238,8 +242,8 @@ private def testPhysicalCode : IO Unit := do
   let _ ← expectRun "invalid opcode" m (initial m.runtime) (.Exception .InvalidInstruction)
   let (_, m) ← machineFor .empty
   let _ ← expectRun "empty runtime" m (initial .empty) .Success
-  assertThat "accepted control inside a straight-line arm" ((Form.ifElse 1 1 [op 0x56] []).lower 0).isNone
-  assertThat "accepted an overflowing branch address" ((Form.require_ .zero 1 .emptyDup).lower 300).isNone
+  assertThat "accepted control inside a straight-line arm" ((Region.failPath (.literal 1) (.ops #[op 0x56])).lower 0).isNone
+  assertThat "accepted an overflowing branch address" ((Region.require_ (.literal 1) #[op 0x5f,op 0x5f]).lower 300).isNone
   for opcode in [0x00, 0x5b, 0x5f] do
     let _ ← machineFor ⟨Array.replicate 24576 opcode⟩
   for i in [:256] do
@@ -281,7 +285,7 @@ private def testEdgeArguments : IO Unit := do
   let other ← expectRun "open predecessor supplies its own stack" m (initial dynamic 1 (arg := 15)) .Returned (wordBytes 2)
   assertThat "specialized an unknown source transfer"
     ((← Regression.Reading.trace src layout normal) == 0 && (← Regression.Reading.trace src layout other) == 1 &&
-     (render p).contains "evm { jump(v13) }" && (renderSSA p).contains "@15 JUMPDEST")
+     (render p).contains "match v13 in destinations" && (renderSSA p).contains "@15 JUMPDEST")
   let direct ← expectRun "arbitrary entry uses its incoming stack" m
     {initial dynamic with pc := 15,stack := [77]} .Returned (wordBytes 77)
   assertThat "incorrect entry stack" (direct.head!.stack == [77])
@@ -294,7 +298,7 @@ private def testCheckedReturnTargets : IO Unit := do
   let (src,layout) ← Regression.Reading.prepareLayout p
   -- Its caller pushes 5, but the callee overwrites it with CALLDATALOAD.
   assertThat "erased a guard solely because there was one candidate"
-    ((render p).contains "if v26 != 5 { evm { jump(v26) } }")
+    ((render p).contains "if v26 != 5 { match v26 in destinations }")
   for (dest,result,escapes) in [(5,1,0),(14,2,1)] do
     let path ← expectRun "callee overwrites a guessed return address" m (initial raw (arg := dest)) .Returned (wordBytes result)
     assertThat "unlisted caller-selected code lost its original exit" ((← Regression.Reading.trace src layout path) == escapes)
@@ -343,7 +347,7 @@ private def testAuxdata : IO Unit := do
   for prefix_ in ["5f", "345f57"] do
     let code := bytes prefix_ ++ bzz
     let (p,m) ← machineFor code
-    assertThat "reachable CBOR map was hidden" (!tagged p && (render p).contains "evm.log1(")
+    assertThat "reachable CBOR map was hidden" (!tagged p && (render p).contains "log1(" && (renderSSA p).contains "LOG1")
     let _ ← expectRun "fallthrough executes CBOR header as an opcode" m (initial code) (.Exception .StackUnderflow)
   let code := bytes "600c56" ++ sized (bytes "a165627a7a723058205b" ++ ⟨Array.replicate 31 0⟩)
   let (p,m) ← machineFor code
@@ -363,7 +367,7 @@ private def testGraphExecution : IO Unit := do
     let _ ← expectRun "ordered selector and default" m (initial switches (arg := arg)) .Returned (wordBytes value)
   let computed := bytes "3460056006015760075f555b005b5f5ffd"
   let (p,m) ← machineFor computed
-  assertThat "missing open alternative on a computed single arm" ((render p).contains "instruction @6(operand" && (render p).contains "evm.jump(operand")
+  assertThat "missing open alternative on a computed single arm" ((render p).contains "instruction @6(operand" && (render p).contains "match operand")
   let arbitrary (dest cond : Nat) :=
     {initial computed with pc := 6, stack := [UInt256.ofNat dest,UInt256.ofNat cond]}
   let _ ← expectRun "unlisted target inside a structured branch" m (arbitrary 13 1) .Reverted
@@ -692,6 +696,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.Stackless.regressions (Regression.Stackless.invocation (initial .empty))
   Regression.analysis
   Regression.viewer
   Regression.Reading.rejects

@@ -163,7 +163,7 @@ def source? (tree : Region) (lines : Array SSA.Line) : Option Source := do
   let img := Graph.indexAt start bytes ops.toList
   let dispatch := Std.HashMap.ofList enc.dispatch.toList
   let hints := Std.HashMap.ofList (enc.dispatch.toList.map fun (p,d) => (p,d.targets))
-  let flow := Graph.flow {image := img, hints}
+  let flow := Graph.shapeFacts {image := img, hints}
   let finish := img.offsets.back!
   let mut table := m.atPC
   let mut marks : Std.HashSet Nat := {start,finish}

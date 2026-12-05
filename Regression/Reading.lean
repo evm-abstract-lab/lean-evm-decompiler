@@ -177,8 +177,7 @@ def trace (src : Source) (l : Layout) (path : List State) : IO Nat := do
   throw (IO.userError "listing failed to finish the source trace")
 
 def prepareLayout (p : Program) : IO (Source × Layout) := do
-  let [⟨.control tree,rows⟩] := p | throw (IO.userError "missing region tree")
-  let some src := source? tree rows | throw (IO.userError "missing source-fragment table")
+  let some src := source? p.layout p.sourceSSA | throw (IO.userError "missing source-fragment table")
   let some checked := layout? src | throw (IO.userError "reading plan failed admission")
   return (src,checked.val)
 
@@ -194,7 +193,9 @@ def rejects : IO Unit := do
   check "an unbound loop accepted" (!(change (fun p => {p with arms := .back 999 31 :: p.arms.drop 1})).check src)
   check "an unbound join accepted" (!(change (fun p => {p with arms := .leave 999 31 :: p.arms.drop 1})).check src)
   let img := raw ++ Hex.hexToBytes "fe"
-  let [⟨.control tree,rows⟩] := decompile fullTrace img | throw (IO.userError "missing whole program")
+  let program := decompile fullTrace img
+  let tree := program.layout
+  let rows := program.sourceSSA
   let corrupt := rows.map fun x => if x.pc == 0 then {x with inputs := [.entry 0 255]} else x
   check "forged SSA bindings admitted into the layout" (source? tree corrupt).isNone
   let (src,l) ← prepareLayout (decompile fullTrace img)
@@ -204,10 +205,10 @@ def rejects : IO Unit := do
   let some label := (layout? src {perContext := 1, copies := 0, depth := 1}) |
     throw (IO.userError "small budget dropped the whole source")
   check "shared address has no independent label" (!label.val.anchors.isEmpty && !({label.val with anchors := #[]}).check src)
-  let stats := listingCounts "goto L3\n0x01 => goto L8\nif x { goto L2 }\n/* Error(\"=> goto L4\") */\n_ => evm { jump(v7) }\n@1 JUMP v2"
+  let stats := listingCounts "goto L3\n0x01 => goto L8\nif x { goto L2 }\n/* Error(\"=> goto L4\") */\n_ => match v7 in destinations\n@1 JUMP v2"
   check "textual transfer statistics" (stats.printedGotos == 3 && stats.checkedOrResidualJumps == 1 && stats.rawJumpOpcodes == 1)
-  let suffixProgram : Program := [⟨.control tree,rows⟩,⟨.stop,#[]⟩]
-  check "inserted an implicit STOP in a composed program" (render suffixProgram == renderSourceOrder suffixProgram)
+  let extraStop := {program with layout := .seq tree (.ops #[op 0])}
+  check "unsourced trailing STOP accepted" (assemble extraStop).isNone
   let open_ := Exit.openJump 5 true 6 {}
   check "taken invalid operand aliased fallthrough" (open_.choose [9] true 6 == .source 6)
   check "untaken JUMPI inspected invalid operand" (open_.choose [9] false 666 == .arm 1)

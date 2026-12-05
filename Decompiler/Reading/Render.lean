@@ -106,7 +106,7 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         out := emit (nested 1 (depth+1) out) depth "})"
         if !(k matches .literal _) && l.evidence.targets[id]? != some pass then
           let word := ((l.evidence.operands[id]?).bind v.sourceExpr).map (formatExpr v) |>.getD (opcodeParam v site 0)
-          out := emit out depth ("if " ++ word ++ s!" != {pass} " ++ "{ evm { jump(" ++ word ++ ") } }")
+          out := emit out depth ("if " ++ word ++ s!" != {pass} " ++ "{ " ++ matchDestination word ++ " }")
         out := nested 0 depth out
       | .table cs _ =>
         let word := formatExpr v (operand v p.pc 0)
@@ -129,7 +129,7 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
           | none => match computed with
             | .lit _ => opcodeParam v site 0
             | e => formatExpr v e
-        let fallback := "evm { jump(" ++ word ++ ") }"
+        let fallback := matchDestination word
         if cond then out := emit out depth ("if " ++ condition v site true ++ " {")
         let d := depth+cond.toNat
         match p.targets with
@@ -177,7 +177,7 @@ private def residual (src : Source) (view : View) (rows : Array String) (first s
         if let some a := aux then
           out := out.push (s!"metadata [{a.start}, {stop}) " ++ "{ " ++ String.intercalate ", " a.fields ++ " }")
         return out
-  out := out.push "evm {"
+  out := out.push (s!"block @{first} " ++ "{")
   let mut pc := first
   for _ in [:stop-first] do
     if pc ≥ stop then break
@@ -185,7 +185,12 @@ private def residual (src : Source) (view : View) (rows : Array String) (first s
     let name : SSA.Ref → String := fun r => match r with
       | .entry pc d => (BlockArguments.Parameter.mk (.block pc) d).mark
       | .word _ => r.sourceName
-    out := emit out 1 (row.sourceTextWith name)
+    let decoded := do
+      let (op,imm) ← EvmSemantics.EVM.Decode.decodeAt src.bytes pc
+      guard (op.availableInFork .Osaka)
+      return (op,imm)
+    let i := IR.Instruction.lower .Osaka decoded
+    out := emit out 1 (s!"@{pc} " ++ statementText pc i (row.inputs.map name) (IR.missingAt src.bytes pc))
     pc := pc+row.instruction.size
   return out.push "}"
 

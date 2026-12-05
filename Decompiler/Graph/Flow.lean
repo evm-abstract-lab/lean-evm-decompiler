@@ -1,5 +1,6 @@
 import Decompiler.Graph
 import Decompiler.Region
+import Decompiler.IR.Branch
 
 namespace Decompiler.Graph
 
@@ -9,8 +10,8 @@ def Block.literal? (b : Block) : Option (Nat × Nat) := do
   if i == op 0x5f then return (0,0)
   return (← i.pushSize?,i.pushedValue)
 
-/-- Ordinary and exceptional exits share a virtual sink. A dynamic transfer
-    keeps an escape to that sink alongside the discovered candidate edges. -/
+/-- Frame termination and faults lead to the virtual sink. Real destinations
+    are indexed separately from that sink. -/
 structure Flow where
   successors : Array (List Nat)
   predecessors : Array (List Nat)
@@ -72,7 +73,7 @@ def Flow.dominates (f : Flow) (a b : Nat) : Bool := Id.run do
     current := p
   return false
 
-def flow (a : Analysis) : Flow := Id.run do
+private def buildFlow (a : Analysis) (destinations : Block → Nat → List Nat) : Flow := Id.run do
   let img := a.image
   let n := img.blocks.size
   let mut succ := Array.replicate (n+1) []
@@ -85,13 +86,9 @@ def flow (a : Analysis) : Flow := Id.run do
     let fall := img.blockIndex.getD b.nextPC n
     let mut targets := []
     if opc == 0x56 || opc == 0x57 then
-      if let some (_,d) := b.literal? then
-        targets := [if img.labels.contains d then img.blockIndex.getD d n else n]
-      else
-        targets := n :: (a.hints.getD last.pc []).filterMap fun d => img.blockIndex[d]?
-      if opc == 0x57 then targets := fall :: targets
+      targets := destinations b last.pc
+      if opc == 0x57 then targets := fall :: targets.erase fall
     else targets := [if SSA.boundaryAfter last.instruction then n else fall]
-    targets := targets.eraseDups
     succ := succ.set! index targets
     for dest in targets do pred := pred.modify dest (index :: ·)
     let fail := opc == 0xfd || opc == 0xfe || (EvmSemantics.EVM.Decode.opcodeOf opc).isNone
@@ -101,6 +98,23 @@ def flow (a : Analysis) : Flow := Id.run do
   let reverts := img.blocks.map fun b => b.lines.back?.any (·.instruction == op 0xfd)
   return ⟨succ,pred,immediateDominators succ pred 0,immediateDominators pred succ n,immediateDominators normalBack normal n,
     Failure.ranks succ pred reverts⟩
+
+/-- Ordinary graph traversal can follow every legal indirect target, including
+    destinations never enumerated by the abstract interpreter. -/
+def flow (a : Analysis) : Flow :=
+  let img := a.image
+  let labels := (IR.Targets.compile img.code).pcs.filterMap (fun d => img.blockIndex[d]?)
+  let choices := img.blocks.size :: labels
+  buildFlow a (fun _ _ => choices)
+
+/-- Candidate dominance and SCCs order proposals for the region checker. -/
+def shapeFacts (a : Analysis) : Flow :=
+  let img := a.image
+  let end_ := img.blocks.size
+  buildFlow a fun b site =>
+    match b.literal? with
+    | some (_,d) => [if img.labels.contains d then img.blockIndex.getD d end_ else end_]
+    | none => end_ :: ((a.hints.getD site []).filterMap fun d => img.blockIndex[d]?).eraseDups
 
 /-- Kosaraju components with at least two distinct entry blocks. Source gaps are
     permitted in a bounded local dispatcher; those cases keep their own entries. -/

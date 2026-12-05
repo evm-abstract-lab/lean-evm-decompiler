@@ -29,7 +29,7 @@ private def joins : IO Unit := do
   check "implicit zero already belongs to the word" (((store fresh 0 (.congruent 256 0)).merge fresh).loadWord 0 == .congruent 256 0)
   -- Merge before loading: JUMP(16 + MLOAD(0)) can reach labels 16 and 23.
   let some machine := prepare (decompile fullTrace joinedJumpCode) | throw (IO.userError "invalid join fixture")
-  check "implicit-zero join reaches both targets" ((machine.table.getD 14 {}).targets == [16,23] && machine.runtime == joinedJumpCode)
+  check "implicit-zero join reaches both targets" ((machine.suggestions.getD 14 {}).targets == [16,23] && machine.runtime == joinedJumpCode)
 
 private def symbolicStore (a : Aliases Nat) (dst : Address Nat) (v : Nat) : Aliases Nat :=
   a.write 0x52 (fun _ => some dst) [.any,.one v]
@@ -94,7 +94,7 @@ private def callerRelative (delta : UInt8) : IO Unit := do
   let code := head ++ ByteArray.mk (Array.replicate (48-head.size) 0) ++ Hex.hexToBytes "5b00"
   let program := decompile fullTrace code
   let some machine := prepare program | throw (IO.userError "invalid memory fixture")
-  check "caller-relative jump candidates" ((machine.table.getD (head.size-1) {}).targets == (if delta == 32 then [48] else []))
+  check "caller-relative jump candidates" ((machine.suggestions.getD (head.size-1) {}).targets == (if delta == 32 then [48] else []))
   check "memory analysis preserves original instructions" (machine.runtime == code)
 
 def run : IO Unit := do

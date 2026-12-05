@@ -323,4 +323,8 @@ def Encoding.checkedCode (pc : Nat) (enc : Encoding) : Option (List Instr) := do
 def Region.lower (pc : Nat) (r : Region) : Option (List Instr) := do
   (← r.encode pc).checkedCode pc
 
+theorem Region.lower_decoded (pc : Nat) (bytes : List UInt8) :
+    (Region.ops (decode bytes).toArray).lower pc = some (decode bytes) := by
+  simp [Region.lower, Region.encode, checkedExtent, Region.size, Encoding.checkedCode, guard, decode_encode]
+
 end Decompiler

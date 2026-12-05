@@ -15,6 +15,7 @@ let renderVersion = 0;
 let inputOrigins = new Map();
 let visibleChunks;
 let copyTimer;
+const foldedByView = new Map();
 
 function setUrl(mode) {
   if (!mode) return;
@@ -38,6 +39,7 @@ function state(message) {
   ++renderVersion;
   visibleChunks?.disconnect();
   data = null;
+  foldedByView.clear();
   $("symbol-help").hidden = true;
   clearTimeout(copyTimer);
   $("copy").disabled = true;
@@ -145,6 +147,31 @@ function paintLine(line, node, comment) {
   return unclosed;
 }
 
+// Each heading owns the more deeply indented lines that follow it. Include
+// its closing brace, but leave a sibling such as "} else {" available to fold.
+function foldRanges(rows) {
+  const ends = new Map();
+  const open = [];
+  let previous = -1;
+  let previousIndent = 0;
+  for (const [index, line] of rows.entries()) {
+    const content = line.trimStart();
+    if (!content) continue;
+    const indent = line.length - content.length;
+    while (open.length && open.at(-1).indent >= indent) {
+      const heading = open.pop();
+      const closes = heading.indent === indent && content.trimEnd() === "}" &&
+        rows[heading.index].trimEnd().endsWith("{");
+      ends.set(heading.index, closes ? index : previous);
+    }
+    if (previous >= 0 && previousIndent < indent) open.push({index: previous, indent: previousIndent});
+    previous = index;
+    previousIndent = indent;
+  }
+  for (const heading of open) ends.set(heading.index, previous);
+  return ends;
+}
+
 function showListing() {
   syncTabs();
   if (!data) return;
@@ -152,6 +179,11 @@ function showListing() {
   $("symbol-help").hidden = true;
   inputOrigins = declaredInputs(data.listing[view]);
   const rows = data.listing[view].split("\n");
+  const ends = foldRanges(rows);
+  const folded = foldedByView.get(view) ?? new Set();
+  foldedByView.set(view, folded);
+  const mounted = [];
+  const hiddenRows = new Uint8Array(rows.length);
   const host = $("lines");
   const pane = $("listing");
   host.replaceChildren();
@@ -166,6 +198,39 @@ function showListing() {
   let next = 0;
   let inComment = false;
   const starts = new WeakMap();
+
+  function updateVisibility(first, last) {
+    let hiddenThrough = first - 1;
+    for (let i = first; i <= last; i++) {
+      const hidden = i <= hiddenThrough;
+      hiddenRows[i] = Number(hidden);
+      const row = mounted[i];
+      if (row && row.hidden !== hidden) row.hidden = hidden;
+      if (!hidden && folded.has(i)) hiddenThrough = ends.get(i);
+    }
+  }
+  if (folded.size) updateVisibility(0, rows.length - 1);
+
+  function markFold(button, row, index) {
+    const collapsed = folded.has(index);
+    const label = (collapsed ? "展开" : "折叠") + "第 " + (index + 1) + " 行代码块";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-expanded", String(!collapsed));
+    if (collapsed) row.dataset.folded = "… " + numberFormat.format(ends.get(index) - index) + " 行";
+    else delete row.dataset.folded;
+  }
+
+  function toggleFold(event) {
+    const button = event.currentTarget;
+    const row = button.closest(".line");
+    const index = Number(row.dataset.n) - 1;
+    if (folded.has(index)) folded.delete(index);
+    else folded.add(index);
+    markFold(button, row, index);
+    // Record visibility for the whole block, including chunks still to render.
+    updateVisibility(index, ends.get(index));
+  }
 
   function highlight(chunk) {
     if (id !== renderVersion || !starts.has(chunk)) return;
@@ -200,10 +265,23 @@ function showListing() {
         const row = document.createElement("div");
         row.className = "line";
         row.dataset.n = String(next + 1);
+        const gutter = document.createElement("span");
+        gutter.className = "gutter";
+        gutter.textContent = row.dataset.n;
+        if (ends.has(next)) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "fold";
+          markFold(button, row, next);
+          button.addEventListener("click", toggleFold);
+          gutter.append(button);
+        }
         const code = document.createElement("code");
         code.textContent = rows[next];
         if (inComment || rows[next].includes("/*")) inComment = paintLine(rows[next], null, inComment);
-        row.append(code);
+        row.append(gutter, code);
+        if (hiddenRows[next]) row.hidden = true;
+        mounted.push(row);
         chunk.append(row);
       }
       fragment.append(chunk);

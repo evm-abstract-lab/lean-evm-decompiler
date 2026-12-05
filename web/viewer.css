@@ -56,9 +56,15 @@ h2 { font-size: 18px; line-height: 1.4; letter-spacing: -.03em; }
 #listing:focus-visible { outline-offset: -3px; }
 #lines { width: max-content; min-width: 100%; padding: 13px 0 19px; font: 13px/22px var(--mono); font-variant-ligatures: none; tab-size: 4; }
 .line { display: flex; min-height: 22px; }
-.line::before { position: sticky; left: 0; align-self: stretch; flex: none; width: 5.3em; padding: 0 14px 0 0; margin-right: 16px; border-right: 1px solid #2e3c53; background: #172134; color: #92a1b8; content: attr(data-n); text-align: right; user-select: none; }
+.gutter { position: sticky; left: 0; z-index: 1; flex: none; display: grid; grid-template-columns: 1fr 24px; width: 6em; margin-right: 12px; border-right: 1px solid #2e3c53; background: #172134; color: #92a1b8; text-align: right; user-select: none; }
+.fold { display: grid; place-items: center; padding: 0; border: 0; border-radius: 3px; background: transparent; color: #a5b8d3; }
+.fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
+.fold[aria-expanded="false"]::before { transform: translateX(-1px) rotate(-45deg); }
+.fold:hover, .fold:focus-visible { color: #fff; background: #32435e; }
+.fold:focus-visible { outline-offset: -2px; }
+.line[data-folded]::after { content: attr(data-folded); align-self: center; color: #afc4eb; font: 11px/1.5 var(--mono); white-space: nowrap; user-select: none; }
 .line code { font: inherit; white-space: pre; padding-right: 18px; }
-.line:hover, .line:hover::before { background-color: #1c293d; }
+.line:hover, .line:hover .gutter { background-color: #1c293d; }
 .kw { color: #c7aaff; } .prim { color: #78d5f1; } .reg { color: #9fbaff; }
 .num { color: #f4c586; } .symbol { color: #8ddcc1; } .comment { color: #a1afbe; font-style: italic; } .str { color: #b6dc91; }
 .notice { display: grid; align-content: center; justify-items: center; padding: 18px; color: #ccd6e6; text-align: center; }
@@ -80,7 +86,7 @@ dd { margin: 0; overflow-wrap: anywhere; font-family: var(--mono); }
   .workspace { margin-top: 24px; }
   .toolbar { padding: 0 8px; }
   .tabs button { padding: 0 11px; }
-  .line::before { width: 4em; margin-right: 10px; padding-right: 8px; }
+  .gutter { width: 5.3em; margin-right: 6px; }
   #lines { font-size: 12px; }
 }
 @media (max-width: 460px) {

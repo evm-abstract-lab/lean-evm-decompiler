@@ -6,6 +6,7 @@ import Decompiler.Phi
 import Decompiler.Payload
 import Decompiler.Reading.WordSources
 import Decompiler.BlockArguments
+import Decompiler.Reading.Destinations
 
 namespace Decompiler.Projection
 
@@ -498,7 +499,9 @@ def instruction (v : View) (l : Line) : Option String :=
   if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then
     some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))
-  else if op == 0x56 || op == 0x57 then some ("evm { " ++ name ++ "(" ++ String.intercalate ", " args ++ ") }")
+  else if op == 0x56 || op == 0x57 then
+    let choose := Reading.matchDestination (args[0]?.getD "absent")
+    some (if op == 0x57 then "if " ++ args[1]?.getD "absent" ++ " != 0 { " ++ choose ++ " }" else choose)
   else if stackMove op || literal op || (environment op).isSome then none
   else if pureWord op then (v.locals[l.pc]?).map fun e => s!"v{l.pc} = {formatExpr v e}"
   else

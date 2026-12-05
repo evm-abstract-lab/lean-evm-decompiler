@@ -1,6 +1,7 @@
 import Decompiler.Projection
 import Decompiler.Payload
 import Decompiler.DSL
+import Decompiler.Reading.Executable
 
 namespace Decompiler.RegionText
 
@@ -37,7 +38,7 @@ private def otherTarget (v : View) (pc dest depth : Nat) (kind : BranchOperand)
   | .literal _ => out
   | .computed _ | .stack =>
     let d := opcodeParam v pc 0
-    emit out depth ("if " ++ d ++ s!" != {dest} " ++ "{ evm.jump(" ++ d ++ ") }")
+    emit out depth ("if " ++ d ++ s!" != {dest} " ++ "{ " ++ Reading.matchDestination d ++ " }")
 
 private def failureLiteral (ops : Array Instr) : Option String :=
   if Payload.forwardsReturnData ops then some "returndata[0, length=evm.returndatasize()]"
@@ -70,11 +71,11 @@ private def dispatchCase (v : View) (c : StateCase) (depth : Nat) (out : Array S
   if let some lit := prev.filter (fun i => Projection.literal i.opcode) then
     if (v.rows[lit.pushedValue]?).any (·.instruction == op 0x5b) then
       out := emit out arm s!"goto L{lit.pushedValue}"
-    else out := emit out arm ("evm { jump(" ++ dest ++ ") }")
+    else out := emit out arm (Reading.matchDestination dest)
   else
     out := emit out arm ("match " ++ dest ++ " {")
     for target in c.dispatch.targets do out := emit out (arm+1) s!"{target} => goto L{target}"
-    out := emit (emit out (arm+1) ("_ => evm { jump(" ++ dest ++ ") }")) arm "}"
+    out := emit (emit out (arm+1) ("_ => " ++ Reading.matchDestination dest)) arm "}"
   if cond then out := emit (emit out d "}") d s!"next @{next}"
   return out
 
@@ -97,7 +98,7 @@ private def ringBlock (v : View) (c : StateCase) (inside depth : Nat) (out : Arr
   if target == inside then
     return emit out depth ("if " ++ condition v j false ++ " { next " ++ s!"@{next}" ++ " }")
   let targetText := if (v.rows[target]?).any (·.instruction == op 0x5b) then s!"goto L{target}"
-    else "evm.jump(" ++ toString target ++ ")"
+    else Reading.matchDestination (toString target)
   return emit out depth ("if " ++ condition v j true ++ " { " ++ targetText ++ " }")
 
 private def splitListing (v : View) (cases : Array StateCase) (order : List Nat)
@@ -231,11 +232,11 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     if cond then out := emit out depth ("if " ++ condition v pc true ++ " {")
     let d := if cond then depth+1 else depth
     let word := jumpWord v pc
-    if cases.targets.isEmpty then out := emit out d ("evm { jump(" ++ word ++ ") }")
+    if cases.targets.isEmpty then out := emit out d (Reading.matchDestination word)
     else
       out := emit out d ("match " ++ word ++ " {")
       for dest in cases.targets do out := emit out (d+1) s!"{dest} => goto L{dest}"
-      out := emit out (d+1) ("_ => evm { jump(" ++ word ++ ") }")
+      out := emit out (d+1) ("_ => " ++ Reading.matchDestination word)
       out := emit out d "}"
     return if cond then emit out depth "}" else out
   | .sharedGuard w copy => Id.run do
@@ -347,7 +348,8 @@ def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection
   let result := RegionText.renderAt view start 0 #[] tree
   if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
-    String.intercalate "\n" (["evm {"] ++ lines.toList.map (fun l => s!"    @{l.pc} {instrName l.instruction}") ++ ["}"])
+    let bytes : ByteArray := ⟨(lines.toList.flatMap (fun l => l.instruction.encode)).toArray⟩
+    Reading.executableRows (IR.Body.ofBytes bytes)
   else String.intercalate "\n" result.toList
 
 def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) : String := Id.run do
