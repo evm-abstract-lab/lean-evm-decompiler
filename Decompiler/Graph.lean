@@ -139,10 +139,11 @@ private def evaluate (image : Image) (b : Block) (entry : Frame) : Option Exit :
     let name (r : Ref) := match r with
       | .word pc => names.getD pc (.variable r)
       | _ => .variable r
-    let addr := line.inputs.head?.map name
+    let addr (i : Nat) := line.inputs[i]?.map fun r =>
+      ((args[i]?.bind Words.exactly).map Address.literal).getD (name r)
     if let some (.word pc) := line.output then
       let value := result line args heap image.code.size
-      let word := if value == .any then (addr.map fun k => aliases.read opc k).getD .any else value
+      let word := if value == .any then ((addr 0).map fun k => aliases.read opc k).getD .any else value
       match opc,line.inputs with
       | 0x30,_ | 0x32,_ | 0x33,_ | 0x34,_ | 0x36,_ => names := names.insert pc (.environment opc)
       | 0x35,_ =>
@@ -160,7 +161,7 @@ private def evaluate (image : Image) (b : Block) (entry : Frame) : Option Exit :
         if let [a,b] := line.inputs then
           if let some n := (lookup entry locals b).exactly then tests := tests.insert pc (a,true,some n)
           else if let some n := (lookup entry locals a).exactly then tests := tests.insert pc (b,true,some n)
-    aliases := aliases.write opc (addr.bind fun k => args[1]?.map (k,·))
+    aliases := aliases.write opc addr args
     heap := heap.step opc args image.code
   let value := lookup entry locals
   let some last := b.lines.back? | return none
