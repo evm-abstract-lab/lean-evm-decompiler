@@ -10,6 +10,8 @@
 
 未来的优化可以用另一种证明。一个 `Pass observe` 必须对同一个观察方式、同一份源字节码，证明变换后的程序依然覆盖真实行为。选择完整轨迹会保留 gas、源 PC 和中间状态。选择只看调用结果，可能允许更多变换。修改观察定义、DSL 执行语义或源模型会改变上述承诺，这些定义需要连同主定理一起审阅。CLI 当前使用完整轨迹口径，优化序列初始为空。顶层定理的对象是形式化 DSL，终端显示的字符串另有渲染测试。[优化接口](Decompiler/Pass.lean) · [渲染器](Decompiler/Render.lean)
 
+当前帧的源终结指令在 DSL 中共用 `HaltOp`。例如，分支中先执行 `SSTORE` 再遇到字节 `0xfe`，伪代码会依次显示 `evm.sstore(...)` 和 `invalid(0xfe)`。如果前面的操作先耗尽 gas，执行就在那一步结束。子调用执行到 `invalid` 会异常终止，恢复调用者时回滚该子调用的状态变更。括号记录原始操作码字节，逐指令 SSA 保留 PC 和助记符。[终结指令定义](Decompiler/Halt.lean) · [执行回归](Tests.lean)
+
 ## 运行
 
 需要安装 elan，Lake 会根据仓库中的 `lean-toolchain` 和 `lake-manifest.json` 使用固定版本。

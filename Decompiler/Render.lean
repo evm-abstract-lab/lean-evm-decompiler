@@ -32,9 +32,7 @@ private def renderNode (formals : Bool) (s : Stmt) : List String := Id.run do
     let note := if targets.isEmpty then "" else
       "  // discovered labels: " ++ String.intercalate ", " (targets.map (fun n => s!"L{n}"))
     return ["    " ++ first.sourceTextWith (wordName formals) ++ note]
-  | .stop => return ["stop"]
-  | .return_ => return [s!"return_bytes(memory[{operand formals first 0}, length={operand formals first 1}])"]
-  | .revert_ => return [s!"revert_bytes(memory[{operand formals first 0}, length={operand formals first 1}])"]
+  | .halt h => return [Projection.haltText h (operand formals first)]
   | .require_ sense _ data =>
     let cond := match sense with
       | .nonzero => operand formals (rows[1]?.getD first) 1 ++ " != 0"

@@ -477,21 +477,28 @@ def parameters (v : View) (pc : Nat) : List String := Id.run do
     result := s!"{refName v (.entry pc depth)} = phi({String.intercalate ", " arms})" :: result
   return assignments ++ result.reverse
 
+/-- Render the frame exit after its prefix, keeping the observed byte for an
+    invalid instruction and the actual memory slice for RETURN and REVERT. -/
+def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8) := []) : String :=
+  match halt with
+  | .stop => "stop"
+  | .invalid b => "invalid(" ++ hex [b.val] ++ ")"
+  | .selfdestruct => "evm.selfdestruct(" ++ arg 0 ++ ")"
+  | .return_ | .revert_ =>
+    let slice := "memory[" ++ arg 0 ++ ", length=" ++ arg 1 ++ "]"
+    if halt == .return_ then "return_bytes(" ++ slice ++ ")"
+    else if payloads.isEmpty then "revert_bytes(" ++ slice ++ ")"
+    else "revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
+      String.intercalate ", " (payloads.map Payload.describe) ++ "], otherwise = original))"
+
 def instruction (v : View) (l : Line) : Option String :=
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let name := (instrName l.instruction).toLower
   if op == 0x5b then some s!"L{l.pc}:"
-  else if op == 0x00 then some "stop"
+  else if let some halt := HaltOp.decode? op then
+    some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))
   else if op == 0x56 || op == 0x57 then some ("evm { " ++ name ++ "(" ++ String.intercalate ", " args ++ ") }")
-  else if name.startsWith "invalid" then some ("evm { invalid(" ++ hex [op] ++ ") }")
-  else if op == 0xf3 || op == 0xfd then
-    let slice := "memory[" ++ args[0]?.getD "?" ++ ", length=" ++ args[1]?.getD "?" ++ "]"
-    let candidates := v.payloadCases.getD l.pc []
-    if op == 0xf3 then some ("return_bytes(" ++ slice ++ ")")
-    else if candidates.isEmpty then some ("revert_bytes(" ++ slice ++ ")")
-    else some ("revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
-      String.intercalate ", " (candidates.map Payload.describe) ++ "], otherwise = original))")
   else if stackMove op || literal op || (environment op).isSome then none
   else if pureWord op then (v.locals[l.pc]?).map fun e => s!"v{l.pc} = {formatExpr v e}"
   else

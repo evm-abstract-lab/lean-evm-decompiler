@@ -107,6 +107,11 @@ test("query a pinned address, read the three highlighted listings and recover fr
   assert.doesNotMatch(routerOutput, /(?:stack|in)@\d+\[/);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & v533\)/);
   assert.match(routerOutput, /v12118 = [^\n]+\n\s+\(local\d+, local\d+\) = \(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, v535\)/);
+  assert.match(routerOutput, /if 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 != msg\.sender \{\n\s+invalid\(0xfe\)\n/);
+  assert.doesNotMatch(routerOutput, /evm \{ invalid\(/);
+  const invalid = page.locator(".line").filter({hasText: "invalid(0xfe)"}).first();
+  await invalid.scrollIntoViewIfNeeded();
+  await invalid.locator(".kw", {hasText: /^invalid$/}).waitFor();
   const formal = /    block @(\d+)\([^\n]*?\b(arg\d+)\b/.exec(routerOutput);
   if (formal) {
     const signature = page.locator(".line").filter({hasText: "block @" + formal[1] + "("}).last();

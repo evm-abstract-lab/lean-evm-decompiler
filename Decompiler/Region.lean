@@ -56,7 +56,7 @@ structure TailCopy where
 
 def TailCopy.closed (c : TailCopy) : Bool :=
   c.code.size ≥ 2 && c.code[0]? == some (op 0x5b) &&
-    (c.code.back?).any (fun i => [0x00,0xf3,0xfd,0xfe,0xff].contains i.opcode) &&
+    (c.code.back?).any (fun i => (HaltOp.decode? i.opcode).isSome) &&
     (c.code.extract 1 (c.code.size-1)).all SSA.straight
 
 structure StateCase where

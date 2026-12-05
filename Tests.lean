@@ -166,6 +166,46 @@ private def testChildRollback : IO Unit := do
   assertThat "child write survived REVERT" (slot last == 0)
   assertThat "caller lost child result" (last.stack.map UInt256.toNat == [0] && last.returnData == bytes "42")
 
+private def testFrameHalts : IO Unit := do
+  for i in [:256] do
+    let byte := i.toUInt8
+    let image : ByteArray := ⟨#[byte]⟩
+    let halt := HaltOp.decode? byte
+    assertThat s!"terminal classification at {byte}" (halt.isSome == Reading.Operand.terminalAt image 0)
+    if let some h := halt then
+      let rows := (SSA.fragment 0 ⟨0,0,[]⟩ [op byte]).lines
+      let stmt : Program := [⟨.halt h,rows⟩]
+      assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
+      if let .invalid source := h then
+        let expected := "invalid(" ++ hex [source.val] ++ ")"
+        assertThat "invalid instruction was not a standalone terminator"
+          (render stmt == expected && renderSourceOrder stmt == expected &&
+           render (decompile fullTrace image) == expected)
+  let code := bytes "3460095760095f55fe5b00"
+  let (p,m) ← machineFor code
+  assertThat "discarded or reordered work on the invalid arm"
+    ((render p).contains "if msg.value == 0 {\n    evm.sstore(0, 9)\n    invalid(0xfe)\n}" &&
+     (renderSSA p).contains "@8 INVALID")
+  let failed ← expectRun "branch writes then traps" m (initial code) (.Exception .InvalidInstruction)
+  let slot (s : State) (address : AccountAddress) := (s.accountMap.get address).storage.get 0
+  assertThat "INVALID lost the earlier SSTORE or fell through to the next label"
+    (failed.any (fun s => s.pc.toNat == 8 && s.isRunning && slot s 0x1234 == 9) &&
+     !failed.any (fun s => s.pc.toNat == 9))
+  let ok ← expectRun "other arm stops normally" m (initial code 1) .Success
+  assertThat "normal arm executed the failing arm" (!ok.any (fun s => s.pc.toNat == 7 || s.pc.toNat == 8))
+  let early ← expectRun "SSTORE faults before INVALID" m (initial code (gas := 50)) (.Exception .OutOfGas)
+  assertThat "executed INVALID after an earlier fault" (!early.any (fun s => s.pc.toNat == 8))
+  let caller := bytes "5f5f5f5f5f61432161fffff100"
+  let (_,parent) ← machineFor caller
+  let child : AccountAddress := 0x4321
+  let acct := {Account.empty with code,storage := Account.empty.storage.set 0 5}
+  let state := {initial caller with accountMap := AccountMap.empty.set child acct}
+  let path ← expectRun "caller resumes after child INVALID" parent state .Success
+  let some last := path.getLast? | throw (IO.userError "no caller outcome")
+  assertThat "child INVALID lost the write trace or failed to roll it back"
+    (path.any (fun s => !s.callStack.isEmpty && s.halt == .Exception .InvalidInstruction && slot s child == 9) &&
+     slot last child == 5 && last.stack == [0] && last.returnData.isEmpty)
+
 private def testPhysicalCode : IO Unit := do
   let truncated := bytes "617f"
   let (p, m) ← machineFor truncated
@@ -639,6 +679,7 @@ def main : IO Unit := do
   testLoopAndTransfers
   testSSAAndEffects
   testChildRollback
+  testFrameHalts
   testPhysicalCode
   testAuxdata
   testEdgeArguments

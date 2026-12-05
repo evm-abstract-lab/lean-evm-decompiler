@@ -1,4 +1,4 @@
-import Decompiler.Bytecode
+import Decompiler.Halt
 
 namespace Decompiler.SSA
 
@@ -74,10 +74,7 @@ def bind (pc : Nat) (s : Stack) (i : Instr) : Line × Stack := Id.run do
 /-- Block entry names cover the actual incoming stack; killed paths never
     manufacture a definition for a fallthrough after a terminal. -/
 def boundaryAfter (i : Instr) : Bool :=
-  match EvmSemantics.EVM.Decode.opcodeOf i.opcode with
-  | none => true
-  | some o => !o.availableInFork .Osaka ||
-    [0x00, 0x56, 0x57, 0xf3, 0xfd, 0xfe, 0xff].contains i.opcode
+  i.opcode == 0x56 || i.opcode == 0x57 || (HaltOp.decode? i.opcode).isSome
 
 def straight (i : Instr) : Bool := i.opcode != 0x5b && !boundaryAfter i
 

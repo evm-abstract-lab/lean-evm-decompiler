@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop enter block dispatch split entries receive source parameters instruction".split(" "));
+const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
