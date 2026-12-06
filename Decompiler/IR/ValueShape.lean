@@ -81,6 +81,37 @@ def admitsWords (p : Nat) : List Operand → List Operand → Bool
   | x :: xs, w :: ws => x.admits p w && admitsWords (p+32) xs ws
   | _, _ => false
 
+/-- The caller byte interval selected by an offset and a size. Either
+    coordinate can be unknown. A zero size is empty at every offset. -/
+structure Window where
+  offset : Option Nat := none
+  size : Option Nat := none
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+def Window.disjoint (w : Window) (p n : Nat) : Bool :=
+  w.size == some 0 || n == 0 || w.offset.any fun start =>
+    p+n ≤ start || w.size.any (fun len => start+len ≤ p)
+
+def Window.ofArgs {α β} (args : List (Word α β)) (index : Nat) : Window :=
+  let at_ (k : Nat) := (args[k]?.bind Word.number).map UInt256.toNat
+  ⟨at_ index,at_ (index+1)⟩
+
+def Cells.outside {α β} (cs : Cells α β) (w : Window) : Cells α β :=
+  cs.filter fun c => w.disjoint c.1 32
+
+structure CallWindows where
+  input : Window
+  output : Window
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+def callInputIndex : Operation.SystemOps → Option Nat
+  | .CALL | .CALLCODE => some 3
+  | .DELEGATECALL | .STATICCALL => some 2
+  | _ => none
+
+def CallWindows.ofArgs {α β} (op : Operation.SystemOps) (args : List (Word α β)) : Option CallWindows :=
+  (callInputIndex op).map fun index => ⟨Window.ofArgs args index,Window.ofArgs args (index+2)⟩
+
 /-- A compiled memory operand is unconditional within its incoming block
     signature. A missing operand keeps the general byte semantics. -/
 structure Rule where
@@ -89,6 +120,7 @@ structure Rule where
   offset : Option Nat := none
   size : Option Nat := none
   stored : Option Operand := none
+  call : Option CallWindows := none
   internalStore : Bool := false
   parameters : List Nat := []
   deriving BEq, DecidableEq, Repr, Inhabited

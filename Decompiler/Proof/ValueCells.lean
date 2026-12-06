@@ -41,6 +41,22 @@ theorem store {cs : Cells UInt256 AccountAddress} (m : MemoryRegisters)
       rw [Proof.Memory.outside_slice _ _ _ _ _ (by rw [Proof.Memory.be32_size]; omega)]
       exact valid k w member
 
+/-- A returned fragment may be shorter than the output capacity. Every word
+    proved outside the window still has its original bytes, even for an
+    unknown offset and zero capacity. -/
+theorem outside_return {cs : Cells UInt256 AccountAddress} (m : MemoryRegisters) (valid : Holds cs m.bytes)
+    (window : Window) (dst : Nat) (f : Fragment) (site : Nat)
+    (location : ∀ p, window.offset = some p → p = dst)
+    (capacity : ∀ n, window.size = some n → f.size ≤ n) :
+    Holds (cs.outside window) (m.define dst f site).bytes := by
+  intro k w member
+  obtain ⟨old,away⟩ := List.mem_filter.mp member
+  rw [MemoryRegisters.define_bytes,Proof.Memory.outside_slice]
+  · exact valid k w old
+  · rw [Proof.Memory.fragment_size]
+    obtain ⟨p,n⟩ := window
+    cases p <;> cases n <;> simp_all [Window.disjoint] <;> omega
+
 @[simp] theorem widen_raw (labels : Targets) (w : BoundWord) :
     (w.widen labels id).raw = w.raw := by
   cases w <;> try rfl

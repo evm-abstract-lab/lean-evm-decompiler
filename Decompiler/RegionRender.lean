@@ -8,7 +8,9 @@ namespace Decompiler.RegionText
 open Projection
 
 def emit (out : Array String) (depth : Nat) (s : String) : Array String :=
-  out.push (String.ofList (List.replicate (4*depth) ' ') ++ s)
+  let indent := String.ofList (List.replicate (4*depth) ' ')
+  if s.contains '\n' then (s.splitOn "\n").foldl (fun result line => result.push (indent ++ line)) out
+  else out.push (indent ++ s)
 
 def argsAt (v : View) (pc depth : Nat) (out : Array String) : Array String :=
   (parameters v pc).foldl (emit · depth ·) out

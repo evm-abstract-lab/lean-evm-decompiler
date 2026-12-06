@@ -39,8 +39,9 @@ def committed (r : Runtime) (pc : UInt256) (i : Instruction) (ports : Plan (Fin 
 
 def afterMessage (r : Runtime) (pc : UInt256) (i : Instruction) (ports : Plan (Fin r.values.definitions.size))
     (wires : ports = i.specialize r.values.names) {bytes} (incoming : Evidence r.values.observe bytes)
-    (update : Update) (m : MemoryRegisters) : Option (Evidence (r.commit pc ports update).values.observe m.bytes) := by
-  let out : Outcome := ⟨.ofUpdate update,m,[],ValueCells.empty _⟩
+    (update : Update) (m : MemoryRegisters) (cs : Cells UInt256 AccountAddress) (ok : ValueCells.Holds cs m.bytes) :
+    Option (Evidence (r.commit pc ports update).values.observe m.bytes) := by
+  let out : Outcome := ⟨.ofUpdate update,m,cs,ok⟩
   simpa only [out,Motion.roundtrip] using committed r pc i ports wires incoming out
 
 end Decompiler.Proof.ValueStack
