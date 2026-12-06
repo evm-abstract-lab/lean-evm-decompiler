@@ -49,7 +49,8 @@ function state(message) {
   $("notice").textContent = message;
   $("notice").hidden = false;
   $("provenance").hidden = true;
-  for (const id of ["result-meta", "source-id", "line-count", "announce"]) $(id).textContent = "";
+  $("analysis").hidden = true;
+  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail"]) $(id).textContent = "";
 }
 
 function tokenClass(word) {
@@ -57,7 +58,7 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:v\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
@@ -105,6 +106,7 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
+  if (/^mem\d+$/.test(word)) return "内存偏移 " + word.slice(3) + " 处的 32 字节字。取值是当前路径传入的 SSA 值。";
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");
@@ -136,7 +138,7 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {
@@ -300,6 +302,38 @@ function showListing() {
   batch();
 }
 
+function showAnalysis(report) {
+  const fmt = (n) => numberFormat.format(n);
+  const status = report?.status;
+  const complete = status === "complete";
+  let title = complete ? "内存值分析已完成" : "内存值分析未完成";
+  let detail;
+  if (complete) {
+    detail = "已处理 " + fmt(report.processed) + " 个入口上下文。" +
+      (report.loads ? fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
+  } else if (status && status !== "not_run") {
+    const pc = "PC " + report.pc;
+    let reason;
+    switch (status) {
+      case "context_limit": reason = pc + " 达到 " + fmt(report.budget) + " 个入口上下文的预算"; break;
+      case "stack_limit": reason = pc + " 的操作数深度为 " + fmt(report.height) + "，上限为 " + fmt(report.limit); break;
+      case "target_limit": reason = pc + " 的跳转目标待定，代码中有 " + fmt(report.targets) + " 个合法目标，上限为 " + fmt(report.limit); break;
+      case "argument_limit": reason = "块参数传播达到预算，仍有 " + fmt(report.remainingArguments) + " 项待处理"; break;
+      case "template_mismatch": reason = pc + " 的可执行指令与源字节码不匹配"; break;
+      case "certificate_rejected": reason = "路径或操作数证书校验未通过"; break;
+      default: reason = "分析结果未经确认";
+    }
+    detail = reason + "。已完整处理 " + fmt(report.processed) + " 个入口上下文，使用带后备的内存读取。";
+  } else {
+    title = status === "not_run" ? "内存值分析未运行" : "内存值分析状态未知";
+    detail = "";
+  }
+  $("analysis-status").textContent = "反编译已完成 · " + title;
+  $("analysis-detail").textContent = detail;
+  $("analysis").dataset.status = complete ? "complete" : "incomplete";
+  $("analysis").hidden = false;
+}
+
 async function lookup(raw, targetView, nav) {
   controller?.abort();
   const request = new AbortController();
@@ -338,7 +372,7 @@ async function lookup(raw, targetView, nav) {
     $("block-hash").textContent = result.blockHash;
     $("code-hash").textContent = result.listing.codeHash;
     $("provenance").hidden = false;
-    $("announce").textContent = "反编译已完成。";
+    showAnalysis(result.listing.memoryAnalysis);
     showListing();
   } catch (err) {
     if (controller !== request || request.signal.aborted) return;

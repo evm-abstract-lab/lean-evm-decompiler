@@ -231,7 +231,7 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
       let evidence := layout.val.operandEvidence src
       let known := evidence.targets
       let folded := layout.val.dischargedSites src known
-      let view := Projection.build tree lines (layout.val.argumentEdges src) folded
+      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode
       let emit (view : Projection.View) := Id.run do
         let mut result := view
         for (id,words) in evidence.entries.toList do
@@ -241,7 +241,7 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
         for o in evidence.operands.values do
           if let .producer pc := o then result := result.pinWord pc
         return BlockArguments.fragments (Reading.listing src layout result evidence)
-      let view := {view.withReadingNames lines with memoryMode := mode, memoryWriters := mode.writers}
+      let view := view.withReadingNames lines
       return view.emitArguments emit
   return renderSourceRegion tree lines true mode
 

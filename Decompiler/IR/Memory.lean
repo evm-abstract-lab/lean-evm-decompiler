@@ -1,4 +1,5 @@
 import EvmSemantics.Machine.MachineState
+import Decompiler.Memory.ValueFlow
 
 namespace Decompiler.IR
 open EvmSemantics
@@ -34,17 +35,31 @@ def MemoryHint.union (a b : MemoryHint) : MemoryHint :=
 
 inductive MemoryMode where
   | concrete | words (uses : Array MemoryUse) | regions (uses : Array MemoryUse) (hints : Array MemoryHint)
+  | checked (uses : Array MemoryUse) (hints : Array MemoryHint) (plan : MemoryValue.Plan)
   deriving DecidableEq, BEq, Repr, Inhabited
 
 def MemoryMode.useAt : MemoryMode → Nat → MemoryUse
   | .concrete, _ => {}
-  | .words uses, pc | .regions uses _, pc => uses[pc]?.getD {}
+  | .words uses, pc | .regions uses _, pc | .checked uses _ _, pc => uses[pc]?.getD {}
 
 def MemoryMode.hintAt : MemoryMode → Nat → MemoryHint
-  | .regions _ hints, pc => hints[pc]?.getD {}
+  | .regions _ hints, pc | .checked _ hints _, pc => hints[pc]?.getD {}
   | _, _ => {}
 
+def MemoryMode.ruleAt : MemoryMode → Nat → Flow.Rule
+  | .checked _ _ plan, pc => plan.rows[pc]?.getD {}
+  | _, _ => {}
+
+def MemoryMode.forBody (mode : MemoryMode) (b : Body) : MemoryMode :=
+  match mode with
+  | .checked uses hints plan => if plan.matchesBody b then mode else .regions uses hints
+  | _ => mode
+
 def be32 (w : UInt256) := Data.Bytes.natToBytesPadded w.toNat 32
+
+def Flow.pack : List Flow.BoundWord → ByteArray
+  | [] => .empty
+  | x :: xs => be32 x.raw ++ Flow.pack xs
 
 /-- A slice captures immutable source bytes. The declared size is exact even
     when a source such as calldata needs right zero padding. -/

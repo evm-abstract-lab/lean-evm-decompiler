@@ -51,6 +51,8 @@ structure MemoryCounts where
   loads : Nat := 0
   stores : Nat := 0
   hashes : Nat := 0
+  directLoadSites : Nat := 0
+  directByteSites : Nat := 0
   forwardedLoadSites : Nat := 0
   preimageSites : Nat := 0
   joinedUses : Nat := 0
@@ -69,6 +71,8 @@ def memoryCounts (p : Program) : MemoryCounts := Id.run do
   for row in p.sourceSSA do
     let use := p.memoryMode.useAt row.pc
     let opcode := row.instruction.opcode
+    let rule := p.memoryMode.ruleAt row.pc
+    if rule.bytes.isSome then totals := {totals with directByteSites := totals.directByteSites+1}
     let hint := p.memoryMode.hintAt row.pc
     if [0xf0,0xf1,0xf2,0xf4,0xf5,0xfa].contains opcode && (!use.first.isEmpty || !use.pieces.isEmpty) then
       totals := {totals with messagePreimages := totals.messagePreimages+1}
@@ -78,7 +82,7 @@ def memoryCounts (p : Program) : MemoryCounts := Id.run do
       totals := {totals with outputPreimages := totals.outputPreimages+1}
     if opcode == 0x51 then
       totals := {totals with
-        loads := totals.loads+1
+        loads := totals.loads+1, directLoadSites := totals.directLoadSites+rule.word.isSome.toNat
         packedLoadSites := totals.packedLoadSites+(!use.pieces.isEmpty).toNat
         indexedLoadSites := totals.indexedLoadSites+(!hint.offsets.isEmpty).toNat
         literalLoadSites := totals.literalLoadSites+(!hint.values.isEmpty).toNat

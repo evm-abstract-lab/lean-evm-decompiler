@@ -64,7 +64,7 @@ def analysis : IO Unit := do
   let cold := Graph.analyzeWithFuel a.image 0
   let tree := Structure.recover a
   let rawTree := Structure.recover cold
-  let summarize (r : Region) := counts ⟨IR.Body.ofBytes a.image.code,r,#[],true,.concrete,{}⟩
+  let summarize (r : Region) := counts {executable := IR.Body.ofBytes a.image.code, layout := r, sourceSSA := #[]}
   check "budgeted structuring dropped physical input"
     ((Structure.recoverWithBudget a .dispatcher 0).lower 0 == some a.image.ops.toList)
   check "budget left stale closure" (!cold.worklistDrained && cold.hints.isEmpty)
@@ -169,7 +169,7 @@ def corpus : IO Unit := do
       check "approve arm did not contain the handler and its continuation"
         (approval.contains "require(" && approval.contains "evm.sstore(" && approval.contains "log3(" && approval.contains "return_bytes(")
       check "WETH approve return no longer forwards true"
-        (approval.contains "word@402 = 1  // memory[v394, length=32]" && !approval.contains "stack@1644" &&
+        (approval.contains "return_bytes(be32(1))" && !approval.contains "stack@1644" &&
          listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277" &&
          listing.contains "length=(returnEnd - v321)" && (renderSSA p).contains "@1644 JUMP in@1403[2]")
       check "WETH placed detached Swarm bytes in the program body"

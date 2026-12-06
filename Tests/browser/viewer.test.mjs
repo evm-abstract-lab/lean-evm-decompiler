@@ -11,6 +11,7 @@ import { chromium } from "playwright-core";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
 const router = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
+const indirect = "0x" + "11".repeat(20);
 const header = "0x" + "b5".repeat(32);
 const fixture = "Tests/Fixtures/weth9.hex";
 
@@ -69,7 +70,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
           res.writeHead(400).end(); return;
         }
         codeReads++;
-        result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode : "0x";
+        result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode :
+          params[0] === indirect ? "0x5f3556" + "5b".repeat(129) : "0x";
         break;
       default: res.writeHead(400).end(); return;
     }
@@ -111,12 +113,19 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
   assert.equal(new Set(colors).size, 4);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
+  assert.match(await page.locator("#analysis-detail").textContent(), /38 个 MLOAD 中，24 个可直接取值/);
   await checkFolding(page, fullText);
-  const preimage = page.locator(".line").filter({hasText: "v1469 = keccak256("}).first();
-  const writer = preimage.getByText("word@1457", {exact: true});
+  assert.match(fullText, /v1469 = keccak256\(be32\(msg\.sender\) \+\+ be32\(4\)\)/);
+  assert.match(fullText, /log2\(be32\(msg\.value\),/);
+  const joined = page.locator(".line").filter({hasText: "v1530 = keccak256("});
+  await joined.getByText("mem32", {exact: true}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /偏移 32.*当前路径/);
+  const preimage = page.locator(".line").filter({hasText: "log2(preimage(be32(word@2804)"});
+  const writer = preimage.getByText("word@2804", {exact: true});
   await preimage.scrollIntoViewIfNeeded();
   await writer.click();
-  assert.match(await page.locator("#symbol-help").textContent(), /PC 1457.*32 字节/);
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 2804.*32 字节/);
   const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
@@ -138,6 +147,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.locator("#address").fill("0x123");
   await page.locator("#address").press("Enter");
   await page.locator("#address-error:visible").waitFor();
+  assert.ok(await page.locator("#analysis").isHidden());
   assert.equal(codeReads, 1);
   await page.locator("#address").fill("0x" + "0".repeat(40));
   await page.locator("#address").press("Enter");
@@ -149,6 +159,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === "0x7a250d5630b4cf539739df2c5dacb4c659f2488d" &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false");
+  assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
+  assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，60 个可直接取值/);
   const routerOutput = (await page.locator(".line code").allTextContents()).join("\n");
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
   await largeBlock.click();
@@ -170,5 +182,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     await signature.getByText(formal[2], {exact: true}).click();
     assert.ok((await page.locator("#symbol-help").textContent()).includes("PC " + formal[1]));
   }
+  await page.locator("#address").fill(indirect);
+  await page.locator("#address").press("Enter");
+  await page.getByText("反编译已完成 · 内存值分析未完成", {exact: true}).waitFor();
+  assert.match(await page.locator("#analysis-detail").textContent(), /PC 2.*129 个合法目标.*128.*带后备/);
+  assert.ok(await page.locator("#listing").isVisible());
   assert.deepEqual(errors, []);
 });

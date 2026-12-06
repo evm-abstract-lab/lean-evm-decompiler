@@ -1,5 +1,4 @@
-import Decompiler.Proof.Registers
-import Decompiler.Proof.MemoryOp
+import Decompiler.Proof.ValueExecution
 import Decompiler.Proof.BufferOp
 import Decompiler.Proof.WorldOp
 import Decompiler.Proof.ReturnMemory
@@ -9,18 +8,6 @@ open EvmSemantics EVM Decompiler.IR
 
 @[simp] theorem erase_pack (mode : MemoryMode) (r : Runtime) : (Activation.pack mode r).erase = r := by
   rfl
-
-private theorem commit_eq (mode : MemoryMode) (r : Runtime) (m : MemoryRegisters) (s : Meter)
-    (next : UInt256) (ports : Plan (Fin r.values.definitions.size)) (cmd : MemoryCommand) (use : MemoryUse) (hint : MemoryHint) :
-    (Activation.mk (r.commit next ports (cmd.virtual s r.world m r.pc.toNat use hint).1) (cmd.virtual s r.world m r.pc.toNat use hint).2 mode []).erase =
-      (r.withBytes m.bytes).commit next ports (cmd.eager s (r.withBytes m.bytes).world) := by
-  have write (p : Nat) (f : Fragment) : (m.define p f r.pc.toNat).heap.bytes =
-      MachineState.writeBytes m.heap.bytes f.bytes p := MemoryRegisters.define_bytes ..
-  have store (p : Nat) (v : UInt256) : (m.store p v r.pc.toNat).heap.bytes =
-      MachineState.writeBytes m.heap.bytes (be32 v) p := MemoryRegisters.store_bytes ..
-  cases cmd <;> simp only [MemoryCommand.virtual, MemoryCommand.eager, slice_eq, range_eq, MemoryRegisters.remember_heap,
-    MemoryRegisters.bytes,write,store, (m.resolve _ _ _).correct,
-    Activation.erase, Runtime.commit, Runtime.follow, Runtime.withBytes, Meter.install] <;> rfl
 
 private theorem executeWith_eq (a : Activation) (i : Instruction)
     (compute : Nat → List UInt256 → Except ExecutionException (Meter × MemoryCommand))
@@ -42,16 +29,30 @@ private theorem executeWith_eq (a : Activation) (i : Instruction)
     exact commit_eq a.mode {r with scheduled := pick.rest} a.memory s _ pick.ports c _ _
 
 theorem execute_eq (a : Activation) (i : Instruction) (op : LocalOp) (h : LocalOp.ofAction i.action = some op) :
-    (a.execute i op).erase = a.erase.execute i :=
-  executeWith_eq a i _ (eval_agrees i op h _ _ a.erase.world)
+    (a.execute i op).erase = a.erase.execute i := by
+  unfold Activation.execute
+  dsimp only
+  split
+  · exact executeFlow_eq a i _ _ (ValueInputs.local_uses op a.shell.world.executionEnv.caller) (eval_agrees i op h _ _ a.erase.world)
+      (ValueCommand.local_eq op i _ _ _ _)
+  · exact executeWith_eq a i _ (eval_agrees i op h _ _ a.erase.world)
 
 theorem buffer_eq (a : Activation) (i : Instruction) (op : BufferOp) (h : BufferOp.ofAction i.action = some op) :
-    (a.buffer i op).erase = a.erase.execute i :=
-  executeWith_eq a i _ (Buffer.eval_eq i op h _ _ a.erase.world)
+    (a.buffer i op).erase = a.erase.execute i := by
+  unfold Activation.buffer
+  dsimp only
+  split
+  · exact executeFlow_eq a i _ _ (ValueInputs.buffer_uses op) (Buffer.eval_eq i op h _ _ a.erase.world)
+      (ValueCommand.buffer_eq op i _ _ _ _ _)
+  · exact executeWith_eq a i _ (Buffer.eval_eq i op h _ _ a.erase.world)
 
 theorem world_eq (a : Activation) (i : Instruction) (op : IR.WorldOp) (h : IR.WorldOp.ofAction i.action = some op) :
-    (a.worldOp i op).erase = a.erase.execute i :=
-  executeWith_eq a i _ (WorldOp.command_eq i op h _ _ a.erase.world)
+    (a.worldOp i op).erase = a.erase.execute i := by
+  unfold Activation.worldOp
+  dsimp only
+  split
+  · exact executeFlow_eq a i _ (fun _ c => Flow.Event.native c) (by intros; trivial) (WorldOp.command_eq i op h _ _ a.erase.world) (by intros; rfl)
+  · exact executeWith_eq a i _ (WorldOp.command_eq i op h _ _ a.erase.world)
 
 private theorem message_eq (a : Activation) (i : Instruction) (op : Operation.SystemOps)
     (at_ : i.action = .system op) : (a.message i op).erase = a.erase.execute i := by
@@ -67,7 +68,7 @@ private theorem message_eq (a : Activation) (i : Instruction) (op : Operation.Sy
   unfold Activation.message Runtime.execute
   dsimp only
   rw [reader,eval]
-  split <;> rename_i x eq <;> rw [eq] <;> rfl
+  split <;> rename_i x eq <;> rw [eq] <;> first | rfl | (split <;> rfl)
 
 private theorem normal_step (r : Runtime) (running : r.running = true)
     (pre : Precompile.isPrecompileWithConfig r.world.executionEnv.precompileConfig r.world.executionEnv.fork

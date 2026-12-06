@@ -40,6 +40,9 @@ form label { display: block; margin-bottom: 7px; color: var(--subtle); font-size
 .result-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 10px; }
 h2 { font-size: 18px; line-height: 1.4; letter-spacing: -.03em; }
 .result-meta { color: var(--subtle); font: 12px/1.6 var(--mono); }
+.analysis { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0 0 12px; font-size: 13px; color: var(--subtle); }
+.analysis strong { color: var(--ink); font-weight: 600; }
+.analysis[data-status="incomplete"] strong { color: #875219; }
 .editor { overflow: hidden; border: 1px solid #28334b; border-radius: 10px; background: #172134; color: #e1e7f4; }
 .toolbar { display: flex; align-items: stretch; justify-content: space-between; gap: 10px; padding: 0 15px; background: #202c40; border-bottom: 1px solid #354157; min-height: 46px; }
 .tabs { display: flex; gap: 2px; }

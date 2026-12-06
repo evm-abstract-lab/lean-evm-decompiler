@@ -6,6 +6,7 @@ open Decompiler EvmSemantics EVM IR
 private def check (ok : Bool) (message : String) : IO Unit := unless ok do throw (IO.userError message)
 
 structure Profile where
+  boundWords : Nat := 0
   fixed : Nat := 0
   local_ : Nat := 0
   zero : Nat := 0
@@ -55,14 +56,17 @@ private def profile (p : Program) (input : Invocation) (fuel := 5000) : IO (Acti
       let use := a.mode.useAt a.pc.toNat
       match op.action,args with
       | .state .memoryLoad,p :: _ =>
-        let resolved := a.memory.resolve p.toNat use (a.mode.hintAt a.pc.toNat)
-        counts := tally counts resolved.source
-        if resolved.source == .slice then
-          counts := {counts with slicePCs := a.pc.toNat :: counts.slicePCs}
+        if a.evidence.any (·.next.word.isSome) then
+          counts := {counts with boundWords := counts.boundWords+1}
+        else
+          let resolved := a.memory.resolve p.toNat use (a.mode.hintAt a.pc.toNat)
+          counts := tally counts resolved.source
+          if resolved.source == .slice then
+            counts := {counts with slicePCs := a.pc.toNat :: counts.slicePCs}
       | .hash,off :: n :: _ =>
         let assembled := !use.pieces.isEmpty && (a.memory.heap.firstRecipe off.toNat n.toNat (use.pieces :: use.alternatives)).isSome
         let word (p : Nat) (sites : List Nat) := (Memory.findWord p sites a.memory.heap.writes).isSome
-        if assembled || (!use.first.isEmpty && word off.toNat use.first &&
+        if a.evidence.any (·.next.words.isSome) || assembled || (!use.first.isEmpty && word off.toNat use.first &&
             (n == 32 || (n == 64 && word (off.toNat+32) use.second))) then
           counts := {counts with hashes := a.pc.toNat :: counts.hashes}
       | .system op,_ =>
@@ -159,6 +163,9 @@ def run (entry : Invocation) : IO Unit := do
   check (w.halt == .Returned && w.world.hReturn == be32 1 && wp.hashes.contains 1469) "WETH9 approve preimage"
   IO.println s!"WETH9 approve memory: {repr wp}"
   let router ← fixture "router02"
+  let stats := memoryCounts router
+  check (router.memoryReport.any (fun r => r.status == .complete && r.summaryHits > 0) &&
+    stats.directLoadSites == 60 && stats.directByteSites == 130) "Router02 memory coverage or precision regressed"
   let first := (router.memoryMode.useAt 16682).pieces.map (·.size)
   let second := (router.memoryMode.useAt 16808).pieces.map (·.size)
   check (first == [20,20] && second == [1,20,32,32]) "Router02 packed CREATE2 preimages"

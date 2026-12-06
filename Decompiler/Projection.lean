@@ -148,13 +148,13 @@ private def escaping (v : View) (img : Graph.Image) : Std.HashSet Ref := Id.run 
   return used
 
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
-    (discharged : Std.HashSet Nat := {}) : View := Id.run do
+    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) : View := Id.run do
   let code := lines.map (·.instruction)
   let start := (lines[0]?.map (·.pc)).getD 0
   let img := Graph.indexAt start ⟨(code.toList.flatMap Instr.encode).toArray⟩ code.toList
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
-  let mut v : View := {incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
+  let mut v : View := {memoryMode := mode, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
   for b in img.blocks do
     v := {v with blockEnds := v.blockEnds.insert b.pc b.nextPC}
     if let some last := b.lines.back? then
@@ -166,6 +166,10 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   v := {v with live := keepExportedWords img v.live}
   for l in lines do
     let opc := l.instruction.opcode
+    if pureWord opc || opc == 0x51 then
+      if let some w := (mode.ruleAt l.pc).word then
+        if let .literal n := w then v := {v with values := v.values.insert l.pc (.lit n,1)}
+        continue
     if literal opc then
       v := {v with values := v.values.insert l.pc (.lit (UInt256.ofNat l.instruction.pushedValue),1)}
     else if pureWord opc && (v.allLive || v.live.contains (.word l.pc)) then
@@ -231,7 +235,10 @@ def opcodeParam (v : View) (pc d : Nat) : String :=
 
 def refName (v : View) : Ref → String
   | r@(.entry b d) => v.names.getD r (entryParam v b d)
-  | .word pc => ((v.rows[pc]?).bind fun l => environment l.instruction.opcode).getD s!"v{pc}"
+  | .word pc => Id.run do
+    if let some w := (v.memoryMode.ruleAt pc).word then
+      unless w matches .argument _ do return w.text
+    return ((v.rows[pc]?).bind fun l => environment l.instruction.opcode).getD s!"v{pc}"
 
 private def numeral (v : UInt256) : String :=
   if v.toNat < 10 then toString v.toNat else "0x" ++ (String.ofList (Nat.toDigits 16 v.toNat)).toLower
@@ -495,14 +502,19 @@ def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8
     else "revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
       String.intercalate ", " (payloads.map Payload.describe) ++ "], otherwise = original))"
 
-def instruction (v : View) (l : Line) : Option String :=
+def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
+  let rule := v.memoryMode.ruleAt l.pc
+  if op == 0x51 || pureWord op then
+    if let some value := rule.word then
+      unless value matches .argument _ do return none
+  if op == 0x52 && rule.internalStore && !v.memoryWriters.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
-  let specialized := if op == 0xfd && !(v.payloadCases.getD l.pc []).isEmpty then none
+  let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
     else v.memoryMode.accessText v.memoryWriters op l.pc args lhs
-  if let some line := specialized then some line
+  return if let some line := specialized then some line
   else if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then
     some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))

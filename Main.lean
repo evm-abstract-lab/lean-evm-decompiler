@@ -16,11 +16,12 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--stats] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--stats] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
   stats : Bool := false
+  memoryContexts : Option Nat := none
   strategy : Structure.Strategy := .dispatcher
 
 private def options (o : Options) : List String → Except String (Options × List String)
@@ -28,6 +29,10 @@ private def options (o : Options) : List String → Except String (Options × Li
   | "--ssa" :: rest => options {o with view := "ssa"} rest
   | "--source-order" :: rest => options {o with view := "source"} rest
   | "--stats" :: rest => options {o with stats := true} rest
+  | "--memory-contexts" :: value :: rest => do
+    let some limit := value.toNat? | throw usage
+    options {o with memoryContexts := some limit} rest
+  | "--memory-contexts" :: [] => .error usage
   | "--strategy" :: "dispatcher" :: rest => options {o with strategy := .dispatcher} rest
   | "--strategy" :: "code-duplication" :: rest => options {o with strategy := .split} rest
   | "--strategy" :: _ => .error usage
@@ -45,7 +50,7 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
-    let p := decompile fullTrace runtime (strategy := o.strategy)
+    let p := decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
     let text := match o.view with
       | "ir" => renderIR p
       | "ssa" => renderSSA p
@@ -55,5 +60,6 @@ def main (args : List String) : IO UInt32 := do
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))
       IO.println (reprStr (memoryCounts p))
+      if let some report := p.memoryReport then IO.println (reprStr report)
     else IO.println text
     return 0
