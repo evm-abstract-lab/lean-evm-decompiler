@@ -25,14 +25,15 @@ def resultWord {α β} (act : Action) (args : List (Word α β)) (cs : Cells α 
   | .state .memoryLoad,p :: _ => (Cells.load cs p).getD (.param other)
   | _,_ => .param other
 
-/-- A write at an unresolved address may overlap every tracked word. Buffer
-    writers and message returns conservatively start with no known cells. -/
+/-- A write at an unresolved address may overlap every tracked word. A call
+    can replace bytes in its caller output window. -/
 def Frame.nextCells {α β} (s : Frame α β) (act : Action) (args : List (Word α β)) : Cells α β :=
   match act,args with
   | .state .memoryStore,p :: v :: _ => Cells.store s.cells p v
   | .state .memoryStore,_ | .state .memoryByte,_ | .state .memoryCopy,_ => []
   | .environment .CALLDATACOPY,_ | .environment .CODECOPY,_ | .environment .EXTCODECOPY,_
-  | .environment .RETURNDATACOPY,_ | .system _,_ => []
+  | .environment .RETURNDATACOPY,_ => []
+  | .system op,_ => ((CallWindows.ofArgs op args).map fun w => s.cells.outside w.output).getD []
   | _,_ => s.cells
 
 def Frame.transfer {α β} (s : Frame α β) (i : Instruction) (other : α) (sender : β) : Frame α β :=
@@ -64,6 +65,7 @@ def Frame.rule {α β} (s : Frame α β) (i : Instruction) : Rule := Id.run do
       | _ => some (w.operand 0)
     return {offset := at_ 0,stored}
 
+  if let .system op := i.action then return {call := CallWindows.ofArgs op args}
   if let .expression f := i.action then
     if let some v := Word.fold f args then
       return {word := some (v.operand 0)}

@@ -43,7 +43,7 @@ def viewer : IO Unit := do
     views.getObjValD "ssa" == toJson (renderSSA p)) "web output differs from the CLI renderers"
   let status := views.getObjValD "memoryAnalysis"
   checkWeb (status.getObjValD "status" == "complete" && status.getObjValD "processed" == status.getObjValD "discovered" &&
-    status.getObjValD "directLoads" == toJson (24 : Nat)) "WETH memory closure or direct loads missing"
+    status.getObjValD "directLoads" == toJson (26 : Nat)) "WETH memory closure or direct loads missing"
   runtime.set ("0x5f3556" ++ String.join (List.replicate 129 "5b"))
   let some stopped ← service.lookup addr | throw (IO.userError "missing residual listing")
   let partialReport := (stopped.getObjValD "listing").getObjValD "memoryAnalysis"

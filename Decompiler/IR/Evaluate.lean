@@ -22,6 +22,15 @@ def Update.systemResult (res : Except ExecutionException SystemResult) : Except 
   | .halt w kind keep => return .halt w kind keep
   | .invoke w request => return .invoke w request
 
+/-- Message inputs and initcode are taken from the current SSA byte source.
+    The shared call kernel still receives the exact saved caller image. -/
+def Instruction.message (i : Instruction) (op : Operation.SystemOps) (world : World)
+    (arity : Nat) (args : List UInt256) (read : Nat → Nat → ByteArray) : Except ExecutionException Update :=
+  if arity+i.produced > 1024+i.required then .error .StackOverflow
+  else if i.fee ≤ world.gasAvailable then
+    Update.systemResult (systemReading read op world {world with gasAvailable := world.gasAvailable-i.fee} args)
+  else .error .OutOfGas
+
 /-- Named operators receive only their own arguments and the current world. -/
 def Instruction.paid (i : Instruction) (pc : UInt256) (before world : World) (arity : Nat)
     (args : List UInt256) : Except ExecutionException Update := do

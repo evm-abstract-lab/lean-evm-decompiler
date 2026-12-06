@@ -1,5 +1,5 @@
 import Decompiler.Proof.ValueInputs
-import Decompiler.Proof.ValueStack
+import Decompiler.Proof.CallMemory
 import Decompiler.IR.MemoryRegisters
 import Decompiler.IR.BufferOp
 import Decompiler.IR.WorldOp
@@ -11,13 +11,18 @@ open EvmSemantics EVM
 def Runtime.withBytes (r : Runtime) (bytes : ByteArray) : Runtime :=
   {r with world := {r.world with memory := bytes}}
 
+structure CallerBindings (bytes : ByteArray) where
+  arguments : List Flow.BoundWord
+  cells : Flow.Cells UInt256 AccountAddress
+  valid : Proof.ValueCells.Holds cells bytes
+
 structure SuspendedMemory where
   registers : MemoryRegisters
   image : ByteArray
   site : Nat
   correct : registers.bytes = image
   mode : MemoryMode
-  arguments : Option (List Flow.BoundWord)
+  bindings : Option (CallerBindings registers.bytes)
 
 /-- The shell contains registers, gas and suspended frames. Active memory is
     a separate SSA argument, passed unconditionally along the actual edge. -/
@@ -106,28 +111,19 @@ def Activation.worldOp (a : Activation) (i : Instruction) (op : WorldOp) :=
   else a.executeWith i compute
 
 def Activation.record (a : Activation) (next : Runtime) (image : ByteArray)
-    (exactImage : a.memory.bytes = image) (arguments : Option (List Flow.BoundWord) := none) : Activation :=
+    (exactImage : a.memory.bytes = image) (bindings : Option (CallerBindings a.memory.bytes) := none) : Activation :=
   let depth := next.callers.length
-  let saved := if depth > a.callers.length then ⟨a.memory,image,a.pc.toNat,exactImage,a.mode,arguments⟩ :: a.saved
+  let saved := if depth > a.callers.length then ⟨a.memory,image,a.pc.toNat,exactImage,a.mode,bindings⟩ :: a.saved
     else if depth < a.callers.length then a.saved.drop 1 else a.saved
   let mode := if depth > a.callers.length then a.mode.forBody next.body else a.mode
   {pack mode next with saved}
-
-/-- Message inputs and initcode are taken from the current SSA byte source.
-    The shared call kernel still receives the exact saved caller image. -/
-def Instruction.message (i : Instruction) (op : Operation.SystemOps) (world : World)
-    (arity : Nat) (args : List UInt256) (read : Nat → Nat → ByteArray) : Except ExecutionException Update :=
-  if arity+i.produced > 1024+i.required then .error .StackOverflow
-  else if i.fee ≤ world.gasAvailable then
-    Update.systemResult (systemReading read op world {world with gasAvailable := world.gasAvailable-i.fee} args)
-  else .error .OutOfGas
 
 def Activation.message (a : Activation) (i : Instruction) (op : Operation.SystemOps) : Activation :=
   let r := a.erase
   let selection := r.body.select r.pc i r.values.names r.scheduled
   let ports := selection.ports
   let read := fun p n => a.memory.heap.slice p n (a.mode.useAt r.pc.toNat)
-  match i.message op r.world r.values.names.length (r.values.read ports.inputs) read with
+  match run : i.message op r.world r.values.names.length (r.values.read ports.inputs) read with
   | .error e => {a with shell := {a.shell with halt := .Exception e}}
   | .ok update =>
     let ready : Runtime := {r with scheduled := selection.rest}
@@ -136,9 +132,14 @@ def Activation.message (a : Activation) (i : Instruction) (op : Operation.System
     if a.mode matches .checked .. then
       let before := a.bindings
       let arguments := (i.specialize before.frame.stack).remaining
-      let resumed := a.record next r.world.memory rfl (some arguments)
+      let saved : CallerBindings a.memory.bytes := if (Flow.callInputIndex op).isSome then
+          ⟨arguments,before.frame.cells,before.cells_ok⟩
+        else ⟨arguments,[],Proof.ValueCells.empty _⟩
+      let resumed := a.record next r.world.memory rfl (some saved)
+      let bank := Proof.CallMemory.immediateCells ready pc ports i op r.values.names.length (r.values.read ports.inputs)
+        read before.frame.cells before.cells_ok update run
       let ev : Option (Flow.Evidence next.values.observe resumed.memory.bytes) :=
-        Proof.ValueStack.afterMessage ready pc i ports selection.agrees before update resumed.memory
+        Proof.ValueStack.afterMessage ready pc i ports selection.agrees before update resumed.memory bank.val bank.property
       ⟨next,resumed.memory,resumed.mode,resumed.saved,ev.map (·.link (next.body.atPC next.pc) (resumed.mode.ruleAt next.pc.toNat))⟩
     else a.record next r.world.memory rfl
 
@@ -150,10 +151,13 @@ def Activation.restore (a : Activation) (p : ReturnPoint) (outer : List ReturnPo
   let next := a.shell.restoreBytes p outer flag out refund accounts sub .empty
   let mode := parent.mode.forBody p.body
   let evidence : Option (Flow.Evidence next.values.observe memory.bytes) := do
-    let args ← parent.arguments
-    let xs := Flow.Word.param flag :: args
+    let caller ← parent.bindings
+    let xs := Flow.Word.param flag :: caller.arguments
     if h : xs.map Flow.Word.raw = next.values.observe then
-      let restored : Flow.Evidence next.values.observe memory.bytes := ⟨⟨xs,[]⟩,h,Proof.ValueCells.empty _,{}⟩
+      let window : Flow.Window := ⟨some p.offset,some received.size⟩
+      let valid := Proof.ValueCells.outside_return parent.registers caller.valid window p.offset received parent.site
+        (by simp [window]) (by simp [window])
+      let restored : Flow.Evidence next.values.observe memory.bytes := ⟨⟨xs,caller.cells.outside window⟩,h,valid,{}⟩
       return restored.link (next.body.atPC next.pc) (mode.ruleAt next.pc.toNat)
     else none
   ⟨next,memory,mode,older,evidence⟩

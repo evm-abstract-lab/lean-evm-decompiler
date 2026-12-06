@@ -10,13 +10,30 @@ def Flow.Operand.text : Flow.Operand → String
   | .input p => s!"calldata.word({p})"
   | .argument p => s!"mem{p}"
 
+/-- A proved calldata word may already have an SSA name in this block.
+    Using the original RHS avoids spelling a second load in the consumer. -/
+def Flow.Rule.recordInput {α} (rule : Flow.Rule) (args : List α) (names : Std.HashMap Nat α) :=
+  match rule.stored,args[1]? with
+  | some (.input p),some source => names.insert p source
+  | _,_ => names
+
+def namedCall (op : EvmSemantics.Operation.SystemOps) (args : List String) (multiline := false) : Option String := do
+  let i ← Flow.callInputIndex op
+  let name := ((reprStr op).splitOn ".").getLast!.toLower
+  let arg (k : Nat) := args[k]?.getD "?"
+  let fields := ["gas=" ++ arg 0,"target=" ++ arg 1] ++ (if i == 3 then ["value=" ++ arg 2] else []) ++
+    ["input_offset=" ++ arg i,"input_size=" ++ arg (i+1),"output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)]
+  let content := if multiline then "\n    " ++ String.intercalate ",\n    " fields ++ "\n"
+    else String.intercalate ", " fields
+  return "evm." ++ name ++ "(" ++ content ++ ")"
+
 def MemoryMode.writers (mode : MemoryMode) : Std.HashSet Nat := Id.run do
   let uses := match mode with
     | .concrete => #[] | .words us | .regions us _ | .checked us _ _ => us
   let mut set := {}
   for (use,pc) in uses.toList.zipIdx do
     let proof := mode.ruleAt pc
-    if proof.word.isSome || proof.bytes.isSome then continue
+    if proof.word.isSome || proof.bytes.isSome || proof.call.any (fun w => w.input.size == some 0) then continue
     for site in use.first ++ use.second ++ (use.pieces :: use.alternatives).flatMap (fun xs => xs.map (·.site)) do
       set := set.insert site
   return set
@@ -32,7 +49,8 @@ private def pieceText (p : BytePiece) :=
 /-- Source-site names refer to dynamic definitions carried by the current
     memory argument. 'otherwise' covers a missing, overlapping or stale origin. -/
 def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc : UInt8)
-    (pc : Nat) (args : List String) (lhs : String) : Option String := Id.run do
+    (pc : Nat) (args : List String) (lhs : String) (showWord : Flow.Operand → String := Flow.Operand.text)
+    (multilineCalls := false) : Option String := Id.run do
   let p := args[0]?.getD "?"
   let v := args[1]?.getD "?"
   let regions := mode matches .regions .. | .checked ..
@@ -40,8 +58,9 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
   let use := mode.useAt pc
   let fmt (n : Nat) := if n < 10 then toString n else "0x" ++ (String.ofList (Nat.toDigits 16 n)).toLower
   let tag (xs : List Nat) := String.intercalate ", " (xs.map fmt)
-  let input := match opc with
-    | 0xf1 | 0xf2 => some 3 | 0xf4 | 0xfa => some 2 | 0xf0 | 0xf5 => some 1 | _ => none
+  let system := if opc < 0xf0 then none else
+    match EvmSemantics.EVM.Decode.opcodeOf opc with | some (.System op) => some op | _ => none
+  let input := if opc == 0xf0 || opc == 0xf5 then some 1 else system.bind Flow.callInputIndex
   let arg (i : Nat) := args[i]?.getD "?"
   let start := input.map arg |>.getD p
   let count := input.map (fun i => arg (i+1)) |>.getD v
@@ -56,11 +75,18 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
       (if use.second.isEmpty then "" else " ++ be32(" ++ originText use.second ++ ")")
     s!"preimage({words}, otherwise = {range})"
   let rule := mode.ruleAt pc
+  if let some op := system then
+    if let some call := namedCall op args multilineCalls then
+      let mut notes := []
+      if regions && !(rule.call.any fun w => w.input.size == some 0) && (!use.first.isEmpty || !use.pieces.isEmpty) then
+        notes := ["input_data = " ++ preimage]
+      if writers.contains pc then notes := notes ++ [s!"bytes@{pc} = returned prefix"]
+      return some (lhs ++ call ++ (if notes.isEmpty then "" else "  // " ++ String.intercalate ", " notes))
   if opc == 0x51 then
     if let some ref := rule.word then return some (lhs ++ ref.text)
   if let some source := rule.bytes then
     let data := if source.isEmpty then "empty" else
-      String.intercalate " ++ " (source.map fun x => "be32(" ++ x.text ++ ")")
+      String.intercalate " ++ " (source.map fun x => "be32(" ++ showWord x ++ ")")
     if opc == 0x20 then return some (lhs ++ "keccak256(" ++ data ++ ")")
     if opc == 0xf3 || opc == 0xfd then return some ((if opc == 0xf3 then "return_bytes(" else "revert_bytes(") ++ data ++ ")")
     if 0xa0 ≤ opc && opc ≤ 0xa4 then
@@ -89,14 +115,9 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
       return some (lhs ++ s!"word_at({p}{alternatives}{values})")
   if opc == 0x20 && (!use.first.isEmpty || regions) then return some (lhs ++ s!"keccak256({preimage})")
   if regions then
-    if let some i := input then
-      if !use.first.isEmpty || !use.pieces.isEmpty || writers.contains pc then
-        let name := match opc with
-          | 0xf1 => "call" | 0xf2 => "callcode" | 0xf4 => "delegatecall" | 0xfa => "staticcall"
-          | 0xf0 => "create" | _ => "create2"
-        let tail := if i == 1 then args.drop 3 else [s!"out=memory[{arg (i+2)}, length={arg (i+3)}]"]
-        return some (lhs ++ name ++ "(" ++ String.intercalate ", " (args.take i ++ [preimage] ++ tail) ++ ")" ++
-          (if i != 1 && writers.contains pc then s!"  // bytes@{pc} = returned prefix" else ""))
+    if input == some 1 && (!use.first.isEmpty || !use.pieces.isEmpty || writers.contains pc) then
+      let name := if opc == 0xf0 then "create" else "create2"
+      return some (lhs ++ name ++ "(" ++ String.intercalate ", " (args.take 1 ++ [preimage] ++ args.drop 3) ++ ")")
     if opc == 0x53 then return some s!"bytes@{pc} = low8({v})  // memory[{p}, length=1]"
     let len := args[2]?.getD "?"
     if opc == 0x3c then

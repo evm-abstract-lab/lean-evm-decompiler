@@ -5,6 +5,12 @@ open EvmSemantics IR Flow
 
 private def common (off : Nat) (a b : Operand) := if a == b then a else .argument off
 
+private def Window.join (a b : Window) : Window :=
+  ⟨if a.offset == b.offset then a.offset else none, if a.size == b.size then a.size else none⟩
+
+private def Window.permits (actual claim : Window) : Bool :=
+  (claim.offset.isNone || claim.offset == actual.offset) && (claim.size.isNone || claim.size == actual.size)
+
 private def Rule.join (a b : Rule) (load : Bool) : Rule := Id.run do
   let offset := if a.offset == b.offset then a.offset else none
   let size := if a.size == b.size then a.size else none
@@ -18,15 +24,23 @@ private def Rule.join (a b : Rule) (load : Bool) : Rule := Id.run do
     let y ← b.bytes
     guard (x.length = y.length)
     return (x.zip y).zipIdx.map fun ((l,r),k) => common (p+32*k) l r
-  return {word,bytes,offset,size,stored := if a.stored == b.stored then a.stored else none}
+  let call := do
+    let l ← a.call
+    let r ← b.call
+    return ⟨Window.join l.input r.input,Window.join l.output r.output⟩
+  return {word,bytes,offset,size,call,stored := if a.stored == b.stored then a.stored else none}
 
-private def readsImage (i : Instruction) (rule : Rule) : Bool :=
+/-- Residual byte consumers keep their input live. MSIZE observes the extent
+    of every write. A call reads only its input, including an empty window. -/
+private def readWindow (i : Instruction) (rule : Rule) : Option Window :=
   match i.action with
-  | .state .memoryLoad => rule.word.isNone
-  | .hash | .log _ | .system .RETURN | .system .REVERT => rule.bytes.isNone
-  | .state .memorySize | .state .memoryCopy | .system .CALL | .system .CALLCODE | .system .STATICCALL
-  | .system .DELEGATECALL | .system .CREATE | .system .CREATE2 => true
-  | _ => false
+  | .state .memoryLoad => if rule.word.isSome then none else some {}
+  | .hash | .log _ | .system .RETURN | .system .REVERT => if rule.bytes.isSome then none else some {}
+  | .system .CALL | .system .CALLCODE | .system .STATICCALL | .system .DELEGATECALL =>
+    let w := (rule.call.map (·.input)).getD {}
+    if w.size == some 0 then none else some (if w.offset.isSome then w else {})
+  | .state .memorySize | .state .memoryCopy | .system .CREATE | .system .CREATE2 => some {}
+  | _ => none
 
 /-- A named scalar also needs a visible definition on each incoming path.
     A single store template may write two different known addresses in two
@@ -47,7 +61,8 @@ private def namedAt (b : Body) (rows : Array (Option Rule)) (parents : Array (Li
         if p == offset then continue
         if p < offset+32 && offset < p+32 then return false
       | .state .memoryByte | .state .memoryCopy | .environment .CALLDATACOPY | .environment .CODECOPY
-      | .environment .EXTCODECOPY | .environment .RETURNDATACOPY | .system _ => return false
+      | .environment .EXTCODECOPY | .environment .RETURNDATACOPY => return false
+      | .system _ => unless (rows[pred]!.getD {}).call.any (fun w => w.output.disjoint offset 32) do return false
       | _ => pure ()
       unless seen.contains pred do
         seen := seen.insert pred
@@ -66,26 +81,30 @@ private def presentation (b : Body) (parents : Array (List Nat)) (rows : Array (
       | _ => true
     {r with word := r.word.filter visible, bytes := r.bytes.filter (·.all visible)}
   let mut todo := []
-  let mut live := ({} : Std.HashSet Nat)
+  let mut live : Array (Option Window) := Array.replicate n none
   let mut needs := Array.replicate n ([] : List Nat)
   let mut arguments := []
   for pc in [:n] do
     let some rule := rows[pc]! | continue
     let i := b.atPC (UInt256.ofNat pc)
-    if readsImage i rule && !live.contains pc then
-      live := live.insert pc
+    if let some w := readWindow i rule then
+      live := live.set! pc (some w)
       todo := pc :: todo
     for operand in rule.word.toList ++ rule.bytes.getD [] do
       if let .argument off := operand then
         unless needs[pc]!.contains off do
           needs := needs.modify pc (off :: ·)
           arguments := (pc,off) :: arguments
-  for _ in [:n] do
+  -- Each PC is enqueued at most twice: one window, then all bytes if
+  -- distinct demands meet. Unknown calls retain the original byte semantics.
+  for _ in [:2*n] do
     let x :: tail := todo | break
     todo := tail
+    let w := live[x]!
     for pred in parents[x]! do
-      unless live.contains pred do
-        live := live.insert pred
+      let old := live[pred]!
+      if old != w && old != some {} then
+        live := live.set! pred (if old.isNone then w else some {})
         todo := pred :: todo
   let mut bound := ({} : Std.HashSet Nat)
   for _ in [:min (32*n+1) 100000] do
@@ -101,19 +120,23 @@ private def presentation (b : Body) (parents : Array (List Nat)) (rows : Array (
   if !arguments.isEmpty then return .error arguments.length
   return .ok <| rows.mapIdx fun pc r =>
     let r := r.getD {}
+    let observed := live[pc]!.any (fun w => !(r.offset.any (fun p => w.disjoint p 32)))
     {r with
       parameters := needs[pc]!.mergeSort
       internalStore := rows[pc]!.isSome && (b.atPC (UInt256.ofNat pc)).action == .state .memoryStore &&
-        !live.contains pc && !bound.contains pc}
+        !observed && !bound.contains pc}
 
 /-- An omitted rule makes no claim. An incoming scalar argument requires a
     complete reaching definition in *every* context, including unknown values. -/
 def permits (i : Instruction) (s : Shape) (published : Rule) : Bool := Id.run do
   if published.word.isNone && published.bytes.isNone && published.offset.isNone &&
-      published.size.isNone && published.stored.isNone then return true
+      published.size.isNone && published.stored.isNone && published.call.isNone then return true
   let actual := s.rule i
   if let some p := published.offset then unless actual.offset == some p do return false
   if let some n := published.size then unless actual.size == some n do return false
+  if let some c := published.call then
+    let some windows := actual.call | return false
+    unless Window.permits windows.input c.input && Window.permits windows.output c.output do return false
   if let some v := published.stored then unless actual.stored == some v do return false
   if let some out := published.word then
     let some local_ := actual.word | return false
@@ -170,7 +193,8 @@ private def addParent (parents : Array (List Nat)) (src dst : Nat) : Array (List
 
 private def canClaim (i : Instruction) : Bool :=
   i.action matches .expression _ | .state .memoryLoad | .state .memoryStore |
-    .hash | .log _ | .system .RETURN | .system .REVERT
+    .hash | .log _ | .system .RETURN | .system .REVERT | .system .CALL | .system .CALLCODE |
+    .system .DELEGATECALL | .system .STATICCALL
 
 /-- Expand a linear run at a time. Every exact incoming stack and memory
     signature at a boundary is kept. Rules inside the span are collected too. -/

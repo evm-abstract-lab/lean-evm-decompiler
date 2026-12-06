@@ -154,7 +154,7 @@ function paintLine(line, node, comment) {
 }
 
 // Each heading owns the more deeply indented lines that follow it. Include
-// its closing brace, but leave a sibling such as "} else {" available to fold.
+// its closing brace or call parenthesis, leaving sibling blocks available.
 function foldRanges(rows) {
   const ends = new Map();
   const open = [];
@@ -166,8 +166,10 @@ function foldRanges(rows) {
     const indent = line.length - content.length;
     while (open.length && open.at(-1).indent >= indent) {
       const heading = open.pop();
-      const closes = heading.indent === indent && content.trimEnd() === "}" &&
-        rows[heading.index].trimEnd().endsWith("{");
+      const head = rows[heading.index].trimEnd();
+      const end = content.trimEnd();
+      const closes = heading.indent === indent && ((end === "}" && head.endsWith("{")) ||
+        (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)));
       ends.set(heading.index, closes ? index : previous);
     }
     if (previous >= 0 && previousIndent < indent) open.push({index: previous, indent: previousIndent});

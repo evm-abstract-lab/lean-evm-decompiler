@@ -3,6 +3,7 @@ import Regression.Analysis
 import Regression.Stackless
 import Regression.MemoryDomains
 import Regression.CertifiedValues
+import Regression.CallWindows
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -18,6 +19,14 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Proof.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.Memory.step_eq
+
+/-- info: 'Decompiler.Proof.CallMemory.returned' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.CallMemory.returned
+
+/-- info: 'Decompiler.Proof.CallMemory.immediate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.CallMemory.immediate
 
 /-- info: 'Decompiler.Proof.Memory.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -728,6 +737,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemorySSA.run (Regression.Stackless.invocation (initial .empty))
