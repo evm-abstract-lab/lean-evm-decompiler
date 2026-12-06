@@ -22,7 +22,7 @@ theorem system_eq (s : State) (o : Operation.SystemOps) (fee : Nat) (paid : fee 
     rcases inputs with _ | ⟨a,_ | ⟨b,_ | ⟨c,_ | ⟨d,_ | ⟨e,_ | ⟨f,_ | ⟨g,rest⟩⟩⟩⟩⟩⟩⟩ <;> try (with_reducible rfl)
   case' STATICCALL | DELEGATECALL =>
     rcases inputs with _ | ⟨a,_ | ⟨b,_ | ⟨c,_ | ⟨d,_ | ⟨e,_ | ⟨f,rest⟩⟩⟩⟩⟩⟩ <;> try (with_reducible rfl)
-  all_goals simp only [systemFrame, system, stepF.system, Operation.popArity, List.take_succ_cons,
+  all_goals simp only [systemFrame, system,systemReading, stepF.system, Operation.popArity, List.take_succ_cons,
     List.take_nil, List.take_zero, List.drop_succ_cons, List.drop_zero, List.drop_nil]
   all_goals try dsimp only [invokeCall, create]
   all_goals try dsimp only [World.touchTwo, World.touch, World.expandTo, World.charge]

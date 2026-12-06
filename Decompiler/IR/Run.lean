@@ -67,22 +67,28 @@ def Runtime.follow (r : Runtime) (pc : UInt256) (values : Values) (endBlock := f
 def Runtime.active (r : Runtime) : Body :=
   r.body.resolve r.world.executionEnv
 
-def Runtime.restore (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint)
-    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) : Runtime :=
+def Runtime.restoreBytes (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint)
+    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) (bytes : ByteArray) : Runtime :=
   let caller := {r.world with
     gasAvailable := p.gas+refund, activeWords := p.activeWords,
-    memory := State.writeReturn p.memory out p.offset p.size, returnData := out,
+    memory := bytes, returnData := out,
     accountMap := accounts, substate := sub, executionEnv := p.environment}
   let state := {r with world := caller, body := p.body, callers := outer, halt := .Running}
   state.follow p.pc (p.values.bind p.values.names flag) true
 
-def Runtime.resume (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint) : Runtime := Id.run do
+def Runtime.restore (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint)
+    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) : Runtime :=
+  r.restoreBytes p outer flag out refund accounts sub (State.writeReturn p.memory out p.offset p.size)
+
+/-- Choose the exact return buffer, gas refund and account snapshot once.
+    Each memory representation installs those same return values. -/
+def Runtime.resumeWith {α : Type} (r : Runtime) (p : ReturnPoint) (idle : α)
+    (restore : UInt256 → ByteArray → Nat → AccountMap → Substate → α) : α := Id.run do
   let child := r.world
-  let restore := r.restore p outer
   match r.halt with
   | .Reverted => return restore 0 child.hReturn child.gasAvailable p.snapshot p.substate
   | .Exception _ => return restore 0 .empty 0 p.snapshot p.substate
-  | .Running => return r
+  | .Running => return idle
   | .Returned | .Success =>
     let some addr := p.createAddress | return restore 1 child.hReturn child.gasAvailable child.accountMap child.substate
     let fee := State.codeDepositPerByte * child.hReturn.size
@@ -94,6 +100,9 @@ def Runtime.resume (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint) : 
         ¬State.isReservedCodePrefix child.executionEnv.fork child.hReturn then
       return restore addr.toUInt256 .empty child.gasAvailable child.accountMap child.substate
     return restore 0 .empty 0 p.snapshot p.substate
+
+def Runtime.resume (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint) : Runtime :=
+  r.resumeWith p r (r.restore p outer)
 
 def Runtime.invoke (r : Runtime) (remaining : Values) (world : World) (request : CallRequest) : Runtime :=
   let child := request.launch (world.carrier r.pc) []

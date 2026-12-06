@@ -225,7 +225,7 @@ end Decompiler.Reading
 
 namespace Decompiler
 
-def renderRegion (tree : Region) (lines : Array SSA.Line) : String := Id.run do
+def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) : String := Id.run do
   if let some src := Reading.source? tree lines then
     if let some layout := Reading.layout? src then
       let evidence := layout.val.operandEvidence src
@@ -241,8 +241,8 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) : String := Id.run do
         for o in evidence.operands.values do
           if let .producer pc := o then result := result.pinWord pc
         return BlockArguments.fragments (Reading.listing src layout result evidence)
-      let view := view.withReadingNames lines
+      let view := {view.withReadingNames lines with memoryMode := mode, memoryWriters := mode.writers}
       return view.emitArguments emit
-  return renderSourceRegion tree lines true
+  return renderSourceRegion tree lines true mode
 
 end Decompiler

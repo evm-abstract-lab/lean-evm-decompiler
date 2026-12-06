@@ -80,7 +80,7 @@ private theorem restore_eq (r : Runtime) (p : ReturnPoint) (outer : List ReturnP
     (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) :
     (r.restore p outer flag out refund accounts sub).observe =
       r.observe.resumeWith p.observe (outer.map ReturnPoint.observe) flag out refund accounts sub := by
-  unfold Runtime.restore
+  unfold Runtime.restore Runtime.restoreBytes
   rw [follow_eq]
   simp only [State.resumeWith, Runtime.observe, ReturnPoint.observe, Values.observe_bind]
   rfl
@@ -89,7 +89,7 @@ theorem resume_eq (r : Runtime) (p : ReturnPoint) (outer : List ReturnPoint) :
     (r.resume p outer).observe = r.observe.resumeByHalt p.observe (outer.map ReturnPoint.observe) := by
   have world : r.observe.toSharedState = r.world := rfl
   cases mode : p.createAddress <;> cases halt : r.halt <;>
-    simp only [Runtime.resume, halt, mode, Id.run, pure, State.resumeByHalt, State.resumeSuccess,
+    simp only [Runtime.resume,Runtime.resumeWith, halt, mode, Id.run, pure, State.resumeByHalt, State.resumeSuccess,
       State.resumeRevert, State.resumeException, State.resumeCreateRevert, State.resumeCreateException,
       State.resumeCreateSuccess, restore_eq, show p.observe.createAddr = p.createAddress from rfl,
       show r.observe.halt = r.halt from rfl, world] <;> try rfl

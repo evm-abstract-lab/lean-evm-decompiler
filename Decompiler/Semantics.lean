@@ -1,5 +1,5 @@
 import Decompiler.DSL
-import Decompiler.IR.Run
+import Decompiler.IR.Activation
 import Decompiler.Observation
 import Decompiler.Payload
 
@@ -11,16 +11,17 @@ structure Machine where
   body : IR.Body
   suggestions : Std.HashMap Nat DispatchInfo
   payloads : Std.HashMap Nat (List (List UInt8)) := {}
+  memoryMode : IR.MemoryMode := .concrete
 
 def Machine.code (m : Machine) := m.body.image
 
-def Machine.start (m : Machine) (input : Invocation) := IR.Runtime.start m.body input
+def Machine.start (m : Machine) (input : Invocation) := IR.Activation.pack m.memoryMode (IR.Runtime.start m.body input)
 
 def Machine.runtime (m : Machine) : ByteArray := m.code.source
 
-private def machine (program : Program) : Machine :=
+def machine (program : Program) : Machine :=
   let hints := (program.layout.encode 0).map (·.dispatch) |>.getD #[]
-  ⟨program.executable, Std.HashMap.ofList hints.toList, Std.HashMap.ofList program.layout.payloads⟩
+  ⟨program.executable, Std.HashMap.ofList hints.toList, Std.HashMap.ofList program.layout.payloads, program.memoryMode⟩
 
 def Machine.revertView (m : Machine) (s : State) (returned : ByteArray) : Payload.Matched :=
   let cases := if s.executionEnv.code == m.runtime then m.payloads.getD s.pc.toNat [] else []
@@ -47,6 +48,15 @@ inductive IR.Runtime.Trace : IR.Runtime → List State → Prop where
 inductive IR.Runtime.Reaches (start : IR.Runtime) : IR.Runtime → Prop where
   | initial : IR.Runtime.Reaches start start
   | step {r} : IR.Runtime.Reaches start r → ¬r.done → IR.Runtime.Reaches start r.step
+
+inductive IR.Activation.Trace : IR.Activation → List State → Prop where
+  | nil (a) : IR.Activation.Trace a []
+  | step {a tail} (active : ¬a.done) (rest : IR.Activation.Trace a.step tail) :
+    IR.Activation.Trace a (a.step.observe :: tail)
+
+inductive IR.Activation.Reaches (start : IR.Activation) : IR.Activation → Prop where
+  | initial : IR.Activation.Reaches start start
+  | step {a} : IR.Activation.Reaches start a → ¬a.done → IR.Activation.Reaches start a.step
 
 def Allows {α : Type} (program : Program) (entry : Invocation)
     (observe : List State → Option α) (out : α) : Prop :=

@@ -1,4 +1,5 @@
 import Decompiler.SSA
+import Decompiler.IR.Memory
 import Decompiler.Graph.Alias
 import Decompiler.Dispatch
 
@@ -106,6 +107,27 @@ private def result (l : Line) (args : List Words) (heap : Heap) (size : Nat) : W
   else if [0x20,0x51,0x54,0x5c].contains i.opcode then heap.read i.opcode args
   else Words.transfer i.opcode args
 
+/-- Enumerate small ranges and sparse known-bit cubes. Wide intervals and
+    congruences propose only common cell boundaries satisfying the domain. -/
+private def choices (w : Words) : List Nat := Id.run do
+  let common := [0,1,4,20,31,32,36,60,64,68,96,100,128,160,192,224,256]
+  match w with
+  | .any => return []
+  | .finite xs => return xs.take 8
+  | .bits zeros ones =>
+    let mut free := (UInt256.size-1) ^^^ (zeros ||| ones)
+    let mut xs := [ones]
+    for _ in [:3] do
+      if free == 0 then break
+      let bit := free ^^^ (free &&& (free-1))
+      xs := xs ++ xs.map (·+bit)
+      free := free-bit
+    if free == 0 then return xs
+  | _ => pure ()
+  let (lo,hi) := w.bounds
+  if lo ≤ hi && hi-lo < 8 then return ((List.range (hi-lo+1)).map (lo+·)).filter w.accepts
+  return (common.filter w.accepts).take 8
+
 private structure Exit where
   onTrue : Frame
   onFalse : Frame
@@ -113,6 +135,7 @@ private structure Exit where
   condition : Words
   stackGuard : StackGuard
   revertData : Option (List UInt8)
+  memoryHints : List (Nat × IR.MemoryHint)
 
 /-- Restrict aliases of a condition, its ISZERO operand, or an equality against
     a literal separately along the two outgoing edges. -/
@@ -123,6 +146,7 @@ private def restrict (v : Words) (yes : Bool) : Words :=
 
 private def evaluate (image : Image) (b : Block) (entry : Frame) : Option Exit := Id.run do
   let mut locals : Std.HashMap Nat Words := {}
+  let mut memoryHints := []
   let mut tests : Std.HashMap Nat (Ref × Bool × Option Nat) := {}
   let mut names : Std.HashMap Nat (Address Ref) := {}
   let mut aliases := entry.aliases.translate (·.mapM (fun d => some (Ref.entry b.pc d)))
@@ -161,6 +185,17 @@ private def evaluate (image : Image) (b : Block) (entry : Frame) : Option Exit :
         if let [a,b] := line.inputs then
           if let some n := (lookup entry locals b).exactly then tests := tests.insert pc (a,true,some n)
           else if let some n := (lookup entry locals a).exactly then tests := tests.insert pc (b,true,some n)
+    if [0x20,0x51,0x52,0x53,0x37,0x39,0x3c,0x3e,0x5e,0xa0,0xa1,0xa2,0xa3,0xa4,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains opc then
+      let ext := opc == 0x3c
+      let atOperand := fun (i : Nat) => choices (args[i]?.getD .any)
+      let input := match opc with
+        | 0xf1 | 0xf2 => some 3 | 0xf4 | 0xfa => some 2 | 0xf0 | 0xf5 => some 1 | _ => none
+      let sizes := if let some i := input then atOperand (i+1) else if [0x37,0x39,0x3e,0x5e].contains opc then atOperand 2
+        else if ext then atOperand 3 else if opc == 0x51 || opc == 0x52 then [32]
+        else if opc == 0x53 then [1] else atOperand 1
+      let hints : IR.MemoryHint := ⟨atOperand (input.getD (if ext then 1 else 0)),sizes,
+        if opc == 0x51 then (locals.getD line.pc .any).exactly.toList else []⟩
+      memoryHints := (line.pc,hints) :: memoryHints
     aliases := aliases.write opc addr args
     heap := heap.step opc args image.code
   let value := lookup entry locals
@@ -199,7 +234,7 @@ private def evaluate (image : Image) (b : Block) (entry : Frame) : Option Exit :
     heap.slice? addr len
   return some ⟨if last.instruction.opcode == 0x57 then makeFrame true else normal,
     if last.instruction.opcode == 0x57 then makeFrame false else normal,
-    (last.inputs[0]?.map value).getD .any, (condition.map value).getD .any,stackGuard,revertData⟩
+    (last.inputs[0]?.map value).getD .any, (condition.map value).getD .any,stackGuard,revertData,memoryHints⟩
 
 structure Analysis where
   image : Image
@@ -207,6 +242,7 @@ structure Analysis where
   worklistDrained : Bool := true
   guards : Std.HashMap Nat (List DispatchArm) := {}
   payloads : Std.HashMap Nat (List (List UInt8)) := {}
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
 
 private structure Work where
   frames : Std.HashMap Key Frame := {}
@@ -217,6 +253,7 @@ private structure Work where
   hints : Hints := {}
   guards : Std.HashMap Nat (List DispatchArm) := {}
   payloads : Std.HashMap Nat (List (List UInt8)) := {}
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
 
 private def propagate (img : Image) (w : Work) (pc : Nat) (frame : Frame) (backEdge : Bool := false) : Work := Id.run do
   if !img.blockIndex.contains pc then return w
@@ -269,7 +306,10 @@ private def transfer (img : Image) (w : Work) (key : Key) : Work := Id.run do
   let some out := evaluate img b entry | return w
   let some last := b.lines.back? | return w
   let opc := last.instruction.opcode
-  let mut w := w
+  let mut hints := w.memoryHints
+  for (pc,h) in out.memoryHints do
+    hints := hints.insert pc ((hints.getD pc {}).union h)
+  let mut w := {w with memoryHints := hints}
   if let some bs := out.revertData then
     let prior := w.payloads.getD last.pc []
     if !bs.isEmpty && prior.length < 4 && !prior.contains bs then
@@ -292,7 +332,7 @@ def analyzeWithFuel (img : Image) (fuel : Nat) : Analysis := Id.run do
   for _ in [:fuel] do
     let key :: rest := w.pending | break
     w := transfer img {w with pending := rest, queued := w.queued.erase key} key
-  return ⟨img,w.hints,w.pending.isEmpty,w.guards,w.payloads⟩
+  return ⟨img,w.hints,w.pending.isEmpty,w.guards,w.payloads,w.memoryHints⟩
 
 def analyze (img : Image) : Analysis := analyzeWithFuel img (64*img.blocks.size+1)
 
