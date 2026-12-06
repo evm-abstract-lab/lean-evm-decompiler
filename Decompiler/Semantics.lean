@@ -15,7 +15,7 @@ structure Machine where
 
 def Machine.code (m : Machine) := m.body.image
 
-def Machine.start (m : Machine) (input : Invocation) := IR.Activation.pack m.memoryMode (IR.Runtime.start m.body input)
+def Machine.start (m : Machine) (input : Invocation) := IR.Activation.pack (m.memoryMode.forBody m.body) (IR.Runtime.start m.body input)
 
 def Machine.runtime (m : Machine) : ByteArray := m.code.source
 

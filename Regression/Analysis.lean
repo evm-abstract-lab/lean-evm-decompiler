@@ -169,7 +169,7 @@ def corpus : IO Unit := do
       check "approve arm did not contain the handler and its continuation"
         (approval.contains "require(" && approval.contains "evm.sstore(" && approval.contains "log3(" && approval.contains "return_bytes(")
       check "WETH approve return no longer forwards true"
-        (approval.contains "word@402 = 1  // memory[v394, length=32]" && !approval.contains "stack@1644" &&
+        (approval.contains "return_bytes(be32(1))" && !approval.contains "stack@1644" &&
          listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277" &&
          listing.contains "length=(returnEnd - v321)" && (renderSSA p).contains "@1644 JUMP in@1403[2]")
       check "WETH placed detached Swarm bytes in the program body"

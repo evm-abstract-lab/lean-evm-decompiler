@@ -353,7 +353,7 @@ def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection
   else String.intercalate "\n" result.toList
 
 def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) : String := Id.run do
-  let view := {Projection.build tree lines with memoryMode := mode, memoryWriters := mode.writers}
+  let view := Projection.build tree lines (mode := mode)
   if !edgeMoves then return sourceRegionText tree lines view
   let view := {view.withReadingNames lines with edgeMoves := true}
   return view.emitArguments (fun v => BlockArguments.fragments (sourceRegionText tree lines v))

@@ -7,7 +7,7 @@ private def check (ok : Bool) (what : String) : IO Unit := unless ok do throw (I
 
 /-- Exercise the public interpreter at every source checkpoint, including the
     pre-instruction state retained on a fault. -/
-def execute (p : Program) (input : Invocation) (fuel := 300) : IO IR.Activation := do
+def execute (p : Program) (input : Invocation) (fuel := 300) (visit : IR.Activation → IO Unit := fun _ => pure ()) : IO IR.Activation := do
   let some machine := prepare p | throw (IO.userError "memory program rejected")
   let mut a := machine.start input
   let mut ref := input.start p.source
@@ -16,7 +16,10 @@ def execute (p : Program) (input : Invocation) (fuel := 300) : IO IR.Activation 
     check (s.pc == ref.pc && s.stack == ref.stack && s.halt == ref.halt &&
       s.gasAvailable == ref.gasAvailable && s.activeWords == ref.activeWords &&
       s.memory == ref.memory && s.returnData == ref.returnData && s.hReturn == ref.hReturn &&
-      s.callStack.length == ref.callStack.length) s!"memory mismatch at {ref.pc}"
+      s.callStack.length == ref.callStack.length && s.substate.refundBalance == ref.substate.refundBalance &&
+      (s.substate.logSeries.map fun l => (l.address,l.topics,l.data)) ==
+        (ref.substate.logSeries.map fun l => (l.address,l.topics,l.data))) s!"memory mismatch at {ref.pc}"
+    visit a
     if a.done then return a
     a := a.step
     ref := Osaka.next ref

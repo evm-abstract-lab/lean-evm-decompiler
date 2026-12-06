@@ -101,20 +101,22 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
   let signature (at_ count : Nat) :=
     if closedEntry at_ then s!"block @{at_}()" else
       let params := (List.range count).map (fun d => name (.entry at_ d) ++ "?")
-      s!"block @{at_}(" ++ String.intercalate ", " (params ++ [s!"...params{at_}"]) ++ ")"
+      let memory := (mode.ruleAt at_).parameters.map fun p => s!"mem{p}"
+      s!"block @{at_}(" ++ String.intercalate ", " (params ++ [s!"...params{at_}"] ++ memory) ++ ")"
   let term (r : SSA.Ref) := match r with
     | .entry at_ _ => if closedEntry at_ then "absent" else name r
     | _ => name r
-  let pack (args : SSA.Stack) :=
+  let pack (args : SSA.Stack) (pc : Nat) :=
     let live := args.words.map term
     let suffix := if closedEntry args.block then [] else [s!"...params(@{args.block}, from={args.skipped})"]
-    "(" ++ String.intercalate ", " (live++suffix) ++ ")"
+    let memory := (mode.ruleAt pc).parameters.map fun p => s!"mem{p}"
+    "(" ++ String.intercalate ", " (live++suffix++memory) ++ ")"
   let mut last := none
   for pc in visited.seen.toList.mergeSort do
     if visited.heads.contains pc || pc != expected then
       if started then
         out := out.set! header (signature head needed)
-        if let some (fall,args) := last then out := out.push s!"    enter @{fall}{pack args}"
+        if let some (fall,args) := last then out := out.push s!"    enter @{fall}{pack args fall}"
       head := pc
       needed := 0
       names := ⟨pc,0,[]⟩
@@ -132,16 +134,18 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
       | .environment .EXTCODECOPY => 0x3c | .environment .RETURNDATACOPY => 0x3e | .system .REVERT => 0xfd
       | .system .RETURN => 0xf3 | .system .CREATE => 0xf0 | .system .CALL => 0xf1 | .system .CALLCODE => 0xf2
       | .system .DELEGATECALL => 0xf4 | .system .CREATE2 => 0xf5 | .system .STATICCALL => 0xfa | .log n => UInt8.ofNat (0xa0+n) | _ => 0
-    let memoryText := mode.accessText writers opc pc (refs.map term) s!"v{pc} = "
+    let memoryText := if i.action matches .expression _ then
+      (mode.ruleAt pc).word.map fun w => s!"v{pc} = {w.text}"
+    else mode.accessText writers opc pc (refs.map term) s!"v{pc} = "
     let text := memoryText.getD <| statementText pc i (refs.map term) (b.image.padding[pc]?.getD 0)
     names := nextNames i pc names
     expected := ((UInt256.ofNat pc) + UInt256.ofNat i.span).toNat
     let statement := match i.action with
       | .branch cond =>
         let word := refs[0]?.map term |>.getD "absent"
-        let choose := matchDestination word ++ " with " ++ pack names
+        let choose := matchDestination word ++ " with " ++ pack names pc
         if cond then "if " ++ (refs[1]?.map term |>.getD "absent") ++ " != 0 { " ++ choose ++
-            " } else { enter @" ++ toString expected ++ pack names ++ " }" else choose
+            " } else { enter @" ++ toString expected ++ pack names expected ++ " }" else choose
       | .checkpoint _ => s!"{text} gas={i.fee} requires={i.required}"
       | _ => text
     let line := if i.action matches .checkpoint _ then statement

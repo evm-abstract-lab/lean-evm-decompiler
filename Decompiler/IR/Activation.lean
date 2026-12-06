@@ -1,3 +1,5 @@
+import Decompiler.Proof.ValueInputs
+import Decompiler.Proof.ValueStack
 import Decompiler.IR.MemoryRegisters
 import Decompiler.IR.BufferOp
 import Decompiler.IR.WorldOp
@@ -14,6 +16,8 @@ structure SuspendedMemory where
   image : ByteArray
   site : Nat
   correct : registers.bytes = image
+  mode : MemoryMode
+  arguments : Option (List Flow.BoundWord)
 
 /-- The shell contains registers, gas and suspended frames. Active memory is
     a separate SSA argument, passed unconditionally along the actual edge. -/
@@ -22,9 +26,10 @@ structure Activation where
   memory : MemoryRegisters
   mode : MemoryMode
   saved : List SuspendedMemory := []
+  evidence : Option (Flow.Evidence shell.values.observe memory.bytes) := none
 
 def Activation.pack (mode : MemoryMode) (r : Runtime) : Activation :=
-  ⟨r,⟨⟨r.world.memory,[]⟩,[],#[]⟩,mode,[]⟩
+  ⟨r,⟨⟨r.world.memory,[]⟩,[],#[]⟩,mode,[],none⟩
 
 def Activation.erase (a : Activation) := a.shell.withBytes a.memory.bytes
 def Activation.observe (a : Activation) := a.erase.observe
@@ -35,28 +40,6 @@ def Activation.pc (a : Activation) := a.shell.pc
 def Activation.halt (a : Activation) := a.shell.halt
 def Activation.callers (a : Activation) := a.shell.callers
 def Activation.done (a : Activation) := a.shell.done
-
-def MemoryCommand.virtual (cmd : MemoryCommand) (meter : Meter) (w : World) (m : MemoryRegisters) (pc : Nat) (use : MemoryUse) (hint : MemoryHint) :
-    Update × MemoryRegisters :=
-  let paid := meter.install w .empty
-  match cmd with
-  | .bind v => (.advance paid (some v),m)
-  | .shuffle => (.parallel paid,m)
-  | .enter pc => (.enter paid (UInt256.ofNat pc),m)
-  | .load p =>
-    let binding := m.resolve p use hint
-    (.advance paid (some binding.value),m.remember p binding hint)
-  | .store p v => (.advance paid none,m.store p v pc)
-  | .hash p n => (.advance paid (some (keccak256 (m.heap.slice p n use))),m)
-  | .world value result => (.advance value result,m)
-  | .external a p f => (.advance {paid with substate := w.substate.addAccessedAccount a} none,m.define p f pc)
-  | .assign p f => (.advance paid none,m.define p f pc)
-  | .copy dst src n => (.advance paid none,m.define dst (.buffer (m.heap.range src n)) pc)
-  | .finish kind p n => (.halt {paid with hReturn := m.heap.slice p n use} kind false,m)
-  | .stop => (.halt {paid with hReturn := .empty} .Success true,m)
-  | .log p n fields =>
-    let entry : LogEntry := ⟨w.executionEnv.address,fields,m.heap.slice p n use⟩
-    (.advance {paid with substate := w.substate.appendLog entry} none,m)
 
 def Activation.executeWith (a : Activation) (i : Instruction)
     (eval : Nat → List UInt256 → Except ExecutionException (Meter × MemoryCommand)) : Activation :=
@@ -69,27 +52,66 @@ def Activation.executeWith (a : Activation) (i : Instruction)
     let (update,memory) := cmd.virtual meter r.world a.memory r.pc.toNat (a.mode.useAt r.pc.toNat) (a.mode.hintAt r.pc.toNat)
     let next := ({r with scheduled := selection.rest} : Runtime).commit
       (r.pc + UInt256.ofNat i.span) ports update
-    ⟨next,memory,a.mode,a.saved⟩
+    ⟨next,memory,a.mode,a.saved,none⟩
+
+def Activation.bindings (a : Activation) : Flow.Evidence a.values.observe a.memory.bytes :=
+  match a.evidence with
+  | some f => f
+  | none => .blank _ _
+
+/-- Instantiate the compiled operands against the arriving SSA block
+    parameters. The selected word/byte operation consumes the parameter
+    directly and carries its equality proof into the next checkpoint. -/
+def Activation.executeFlow (a : Activation) (i : Instruction)
+    (compute : Nat → List UInt256 → Except ExecutionException (Meter × MemoryCommand))
+    (decorate : List Flow.BoundWord → MemoryCommand → Flow.Event)
+    (uses : ∀ xs c, (decorate xs c).uses xs) : Activation :=
+  let r := a.shell
+  let incoming := a.bindings
+  let tags := (i.specialize incoming.frame.stack).inputs
+  let selection := r.body.select r.pc i r.values.names r.scheduled
+  let ports := selection.ports
+  match compute r.values.names.length (tags.map Flow.Word.raw) with
+  | .error e => {a with shell := {r with halt := .Exception e}}
+  | .ok (meter,cmd) =>
+    let event := decorate tags cmd
+    let out := event.run meter r.world a.memory r.pc.toNat (a.mode.useAt r.pc.toNat)
+      (a.mode.hintAt r.pc.toNat) incoming.frame.cells incoming.cells_ok
+      (incoming.next.operands event (Proof.ValueInputs.uses_stack (uses tags cmd)))
+    let ready : Runtime := {r with scheduled := selection.rest}
+    let pc := r.pc + UInt256.ofNat i.span
+    let next := ready.commit pc ports out.motion.toUpdate
+    let context := Proof.ValueStack.committed ready pc i ports selection.agrees incoming out
+    ⟨next,out.memory,a.mode,a.saved,context.map (fun e =>
+      (e.edge r.body.image.targets r.pc.toNat next.pc.toNat).link (next.body.atPC next.pc) (a.mode.ruleAt next.pc.toNat))⟩
 
 def Activation.execute (a : Activation) (i : Instruction) (op : LocalOp) :=
   let r := a.shell
-  a.executeWith i (op.eval i r.body.image.targets r.pc r.world.executionEnv (.ofWorld r.world))
+  let compute := op.eval i r.body.image.targets r.pc r.world.executionEnv (.ofWorld r.world)
+  if a.mode matches .checked .. then
+    a.executeFlow i compute (Flow.localEvent op r.world.executionEnv.caller) (Proof.ValueInputs.local_uses op r.world.executionEnv.caller)
+  else a.executeWith i compute
 
 def Activation.buffer (a : Activation) (i : Instruction) (op : BufferOp) :=
   let w := a.shell.world
-  a.executeWith i (op.eval i w.executionEnv w.returnData (fun addr => (w.accountMap addr).code)
-    (Gas.accountColdSurcharge w.carrier) (.ofWorld w))
+  let compute := op.eval i w.executionEnv w.returnData (fun addr => (w.accountMap addr).code)
+    (Gas.accountColdSurcharge w.carrier) (.ofWorld w)
+  if a.mode matches .checked .. then a.executeFlow i compute (Flow.bufferEvent op) (Proof.ValueInputs.buffer_uses op)
+  else a.executeWith i compute
 
 def Activation.worldOp (a : Activation) (i : Instruction) (op : WorldOp) :=
   let r := a.shell
-  a.executeWith i (op.command i r.pc {r.world with memory := .empty})
+  let compute := op.command i r.pc {r.world with memory := .empty}
+  if a.mode matches .checked .. then a.executeFlow i compute (fun _ c => .native c) (by intros; trivial)
+  else a.executeWith i compute
 
 def Activation.record (a : Activation) (next : Runtime) (image : ByteArray)
-    (exactImage : a.memory.bytes = image) : Activation :=
+    (exactImage : a.memory.bytes = image) (arguments : Option (List Flow.BoundWord) := none) : Activation :=
   let depth := next.callers.length
-  let saved := if depth > a.callers.length then ⟨a.memory,image,a.pc.toNat,exactImage⟩ :: a.saved
+  let saved := if depth > a.callers.length then ⟨a.memory,image,a.pc.toNat,exactImage,a.mode,arguments⟩ :: a.saved
     else if depth < a.callers.length then a.saved.drop 1 else a.saved
-  {pack a.mode next with saved}
+  let mode := if depth > a.callers.length then a.mode.forBody next.body else a.mode
+  {pack mode next with saved}
 
 /-- Message inputs and initcode are taken from the current SSA byte source.
     The shared call kernel still receives the exact saved caller image. -/
@@ -108,14 +130,33 @@ def Activation.message (a : Activation) (i : Instruction) (op : Operation.System
   match i.message op r.world r.values.names.length (r.values.read ports.inputs) read with
   | .error e => {a with shell := {a.shell with halt := .Exception e}}
   | .ok update =>
-    a.record (({r with scheduled := selection.rest} : Runtime).commit (r.pc+UInt256.ofNat i.span) ports update) r.world.memory rfl
+    let ready : Runtime := {r with scheduled := selection.rest}
+    let pc := r.pc+UInt256.ofNat i.span
+    let next := ready.commit pc ports update
+    if a.mode matches .checked .. then
+      let before := a.bindings
+      let arguments := (i.specialize before.frame.stack).remaining
+      let resumed := a.record next r.world.memory rfl (some arguments)
+      let ev : Option (Flow.Evidence next.values.observe resumed.memory.bytes) :=
+        Proof.ValueStack.afterMessage ready pc i ports selection.agrees before update resumed.memory
+      ⟨next,resumed.memory,resumed.mode,resumed.saved,ev.map (·.link (next.body.atPC next.pc) (resumed.mode.ruleAt next.pc.toNat))⟩
+    else a.record next r.world.memory rfl
 
 def Activation.restore (a : Activation) (p : ReturnPoint) (outer : List ReturnPoint)
     (parent : SuspendedMemory) (older : List SuspendedMemory) (flag : UInt256) (out : ByteArray)
     (refund : Nat) (accounts : AccountMap) (sub : Substate) : Activation :=
   let received := Fragment.view out 0 (min out.size p.size)
   let memory := parent.registers.define p.offset received parent.site
-  ⟨a.shell.restoreBytes p outer flag out refund accounts sub .empty,memory,a.mode,older⟩
+  let next := a.shell.restoreBytes p outer flag out refund accounts sub .empty
+  let mode := parent.mode.forBody p.body
+  let evidence : Option (Flow.Evidence next.values.observe memory.bytes) := do
+    let args ← parent.arguments
+    let xs := Flow.Word.param flag :: args
+    if h : xs.map Flow.Word.raw = next.values.observe then
+      let restored : Flow.Evidence next.values.observe memory.bytes := ⟨⟨xs,[]⟩,h,Proof.ValueCells.empty _,{}⟩
+      return restored.link (next.body.atPC next.pc) (mode.ruleAt next.pc.toNat)
+    else none
+  ⟨next,memory,mode,older,evidence⟩
 
 def Activation.resume (a : Activation) (p : ReturnPoint) (outer : List ReturnPoint)
     (parent : SuspendedMemory) (older : List SuspendedMemory) :=

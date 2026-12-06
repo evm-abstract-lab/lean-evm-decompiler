@@ -3,10 +3,23 @@ import Std.Data.HashSet
 
 namespace Decompiler.IR
 
-def MemoryMode.writers : MemoryMode → Std.HashSet Nat
-  | .concrete => {}
-  | .words uses | .regions uses _ => uses.foldl (fun set use =>
-      (use.first ++ use.second ++ (use.pieces :: use.alternatives).flatMap (fun xs => xs.map (·.site))).foldl (fun set pc => set.insert pc) set) {}
+def Flow.Operand.text : Flow.Operand → String
+  | .literal v => if v.toNat < 10 then toString v.toNat else "0x" ++ (String.ofList (Nat.toDigits 16 v.toNat)).toLower
+  | .caller => "msg.sender"
+  | .payment => "msg.value"
+  | .input p => s!"calldata.word({p})"
+  | .argument p => s!"mem{p}"
+
+def MemoryMode.writers (mode : MemoryMode) : Std.HashSet Nat := Id.run do
+  let uses := match mode with
+    | .concrete => #[] | .words us | .regions us _ | .checked us _ _ => us
+  let mut set := {}
+  for (use,pc) in uses.toList.zipIdx do
+    let proof := mode.ruleAt pc
+    if proof.word.isSome || proof.bytes.isSome then continue
+    for site in use.first ++ use.second ++ (use.pieces :: use.alternatives).flatMap (fun xs => xs.map (·.site)) do
+      set := set.insert site
+  return set
 
 private def originText (sites : List Nat) :=
   let refs := sites.map fun pc => s!"word@{pc}"
@@ -22,7 +35,7 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
     (pc : Nat) (args : List String) (lhs : String) : Option String := Id.run do
   let p := args[0]?.getD "?"
   let v := args[1]?.getD "?"
-  let regions := mode matches .regions ..
+  let regions := mode matches .regions .. | .checked ..
   let hint := mode.hintAt pc
   let use := mode.useAt pc
   let fmt (n : Nat) := if n < 10 then toString n else "0x" ++ (String.ofList (Nat.toDigits 16 n)).toLower
@@ -42,6 +55,24 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
     let words := "be32(" ++ originText use.first ++ ")" ++
       (if use.second.isEmpty then "" else " ++ be32(" ++ originText use.second ++ ")")
     s!"preimage({words}, otherwise = {range})"
+  let rule := mode.ruleAt pc
+  if opc == 0x51 then
+    if let some ref := rule.word then return some (lhs ++ ref.text)
+  if let some source := rule.bytes then
+    let data := if source.isEmpty then "empty" else
+      String.intercalate " ++ " (source.map fun x => "be32(" ++ x.text ++ ")")
+    if opc == 0x20 then return some (lhs ++ "keccak256(" ++ data ++ ")")
+    if opc == 0xf3 || opc == 0xfd then return some ((if opc == 0xf3 then "return_bytes(" else "revert_bytes(") ++ data ++ ")")
+    if 0xa0 ≤ opc && opc ≤ 0xa4 then
+      return some ("log" ++ toString (opc.toNat-0xa0) ++ "(" ++ String.intercalate ", " (data :: args.drop 2) ++ ")")
+  if opc == 0x52 then
+    if let some off := rule.offset then
+      let rhs := match rule.stored with
+        | some (.input _) | none => v
+        | some op => op.text
+      if (mode.ruleAt (pc+1)).parameters.contains off then
+        let bind := if writers.contains pc then s!"word@{pc} = mem{off} = " else s!"mem{off} = "
+        return some (bind ++ rhs ++ s!"  // memory[{p}, length=32]")
   if opc == 0x52 && (regions || writers.contains pc) then
     return some s!"word@{pc} = {v}  // memory[{p}, length=32]"
   if opc == 0x51 then

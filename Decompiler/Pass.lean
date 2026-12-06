@@ -21,8 +21,24 @@ def Pass.specializeMemory {α : Type} (observe : List State → Option α) : Pas
   run := fun _ p => {p with memoryMode := MemoryAnalysis.specialize p.source p.sourceSSA p.memoryHints}
   preserves := fun _ _ h => Proof.Memory.preserves h _
 
+/-- Publish must-values only after closing every successor. Stale/partial
+    numeric hints cannot be used to construct this table. -/
+def Pass.propagateValues {α : Type} (observe : List State → Option α) : Pass observe where
+  run := fun _ p =>
+    let plan := MemoryValue.Plan.build p.executable
+    let mode := if plan.rows.isEmpty then p.memoryMode else match p.memoryMode with
+      | .concrete => .checked #[] #[] plan
+      | .words uses => .checked uses #[] plan
+      | .regions uses hints | .checked uses hints _ => .checked uses hints plan
+    {p with memoryMode := mode}
+  preserves := fun _ _ h => Proof.Memory.preserves h _
+
+def Pass.pipeline {α : Type} (observe : List State → Option α) (additional : List (Pass observe)) :=
+  Pass.specializeMemory observe :: Pass.propagateValues observe :: additional
+
 def decompile {α : Type} (observe : List State → Option α) (runtime : ByteArray)
     (passes : List (Pass observe) := []) (strategy : Structure.Strategy := .dispatcher) : Program :=
-  passes.foldl (fun ir pass => pass.run runtime ir) ((Pass.specializeMemory observe).run runtime (recoverProgram runtime strategy))
+  (Pass.pipeline observe passes).foldl
+    (fun ir pass => pass.run runtime ir) (recoverProgram runtime strategy)
 
 end Decompiler

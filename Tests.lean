@@ -2,6 +2,8 @@ import Decompiler
 import Regression.Analysis
 import Regression.Stackless
 import Regression.MemoryDomains
+import Regression.CertifiedValues
+import Decompiler.Proof.ValueOperands
 import Regression.Reading
 import Regression.Viewer
 import Regression.Corpus
@@ -19,6 +21,14 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Proof.Memory.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.Memory.preserves
+
+/-- info: 'Decompiler.Proof.ValueCoverage.all_paths' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.ValueCoverage.all_paths
+
+/-- info: 'Decompiler.Proof.ValueOperands.bytes_available' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.ValueOperands.bytes_available
 
 /-- info: 'Decompiler.Machine.step_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -265,7 +275,7 @@ private def testEdgeArguments : IO Unit := do
   let show_ := render p
   assertThat "distinct incoming values lost their respective arms"
     (show_.contains "local1 = 2" && show_.contains "local1 = 1" &&
-     show_.contains "word@14 = local1  // memory[0, length=32]" && !show_.contains " = phi(")
+     show_.contains "mem0 = local1  // memory[0, length=32]" && show_.contains "return_bytes(be32(mem0))" && !show_.contains " = phi(")
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
@@ -277,7 +287,7 @@ private def testEdgeArguments : IO Unit := do
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
   let (p,m) ← machineFor equal
   assertThat "different PUSH sites producing the same value did not coalesce"
-    ((render p).contains "word@14 = 7  // memory[0, length=32]" && !(render p).contains "local1 = 7")
+    ((render p).contains "return_bytes(be32(7))" && !(render p).contains "local1 = 7")
   for x in [0,1] do
     let _ ← expectRun "equal arguments from both arms" m (initial equal x) .Returned (wordBytes 7)
   let swap := bytes "6002600160035b8183528015601957919091600190036006565b505f5260205ff3"
@@ -705,6 +715,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemorySSA.run (Regression.Stackless.invocation (initial .empty))
   Regression.Stackless.regressions (Regression.Stackless.invocation (initial .empty))

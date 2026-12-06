@@ -5,16 +5,16 @@ namespace Decompiler
 open EvmSemantics
 
 /-- Actual executable SSA templates, including the complete destination table. -/
-def renderIR (program : Program) := Reading.executableText program.executable program.memoryMode
+def renderIR (program : Program) := Reading.executableText program.executable (program.memoryMode.forBody program.executable)
 
 def renderSourceOrder (program : Program) : String :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
-  else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false program.memoryMode) program.code.targets
+  else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false (program.memoryMode.forBody program.executable)) program.code.targets
 
 def render (program : Program) : String :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
   else
-    let text := renderRegion program.layout program.sourceSSA program.memoryMode
+    let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable)
     if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
     else Reading.withDestinations text program.code.targets
 
