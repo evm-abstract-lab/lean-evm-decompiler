@@ -16,11 +16,7 @@
 
 ### 已验证的内存值提升
 
-默认 pass 将整字写入绑定为具名值。每条帧内边向后继传递当前内存版本，因此来自两个分支的值只在实际来路上生效。前向分析跟踪同一符号基址及常量位移，在基本块边界合并绝对地址处的可达写入点。未知跳转通过共享节点连接全部合法目标。分析预算用尽时退回块内分析。[分析](Decompiler/Memory/Analysis.lean) · [pass](Decompiler/Pass.lean)
-
-例如 WETH9 的 PC 1469 可以从 PC 1457 和 1463 的两个 32 字节大端字构造 Keccak 输入。阅读版与可执行 IR 的 `otherwise` 表示地址、长度、覆盖或写入来源不匹配时读取当前精确内存。解释器可直接返回转发的字、拼接哈希输入，并在观察源状态或进入其他效果时重建完整字节数组，包括零填充后的真实长度。每个检查点仍按原顺序计费并检查异常。缓冲区保留最多 32 条延迟写入。[字节引理](Decompiler/Proof/Memory.lean) · [单步等价](Decompiler/Proof/Activation.lean) · [优化保持定理](Decompiler/Proof/MemoryPass.lean)
-
-`decompile --stats --file Tests/Fixtures/weth9.hex` 的 `MemoryCounts` 按物理源指令计数。带可选生产者的读点或哈希点计作一个候选，执行次数和实际命中次数取决于输入。测试覆盖跨块 phi、绕过定义的动态进入、低 gas、部分字节覆盖、错误生产者及 WETH9 的实际写入点。[内存回归](Regression/MemorySSA.lean)
+默认 pass 将整字写入提升为 SSA 值，将打包内存恢复成字节串。WETH9 的 PC 1469 能直接使用两个大端字构造哈希输入。Router02 的 PC 16682 拼接两个 20 字节地址，PC 21331 还可以跨块恢复外部调用的 4 字节输入。终结、调用和内存扩展仍按原始检查点计费并产生异常。静态候选不匹配时，执行器读取真实内存版本。[方法、实测和范围](Memory.md) · [独立证明](Decompiler/Proof/Activation.lean)
 
 ## 运行
 
@@ -104,7 +100,7 @@ systemctl --user enable --now lean-evm-viewer
 
 ## 如何核对块参数和合约尾部
 
-WETH 的 `approve` 经过 PC 1644 回到调用点时带回常量 `1`。阅读版直接打印 `evm.mstore(v394, 1)`。若两条分支带来不同值，就把赋值写在各自的分支里。字符串复制循环在进入时绑定初值，在继续下一轮之前同时更新内存位置和存储槽。并行赋值先读取右侧的所有旧值。外部调用产生的结果以原 SSA 名称传递。公共入口和未知跳转仍可读取该次到达时的物理栈。[块参数投影](Decompiler/Projection.lean) · [实际前驱与共享续点](Decompiler/Reading/Origins.lean)
+WETH 的 `approve` 经过 PC 1644 回到调用点时带回常量 `1`。阅读版把这个返回字绑定为 `word@402 = 1`，其内存起点是 `v394`。若两条分支带来不同值，就把赋值写在各自的分支里。字符串复制循环在进入时绑定初值，在继续下一轮之前同时更新内存位置和存储槽。并行赋值先读取右侧的所有旧值。外部调用产生的结果以原 SSA 名称传递。公共入口和未知跳转仍可读取该次到达时的物理栈。[块参数投影](Decompiler/Projection.lean) · [实际前驱与共享续点](Decompiler/Reading/Origins.lean)
 
 默认视图跟踪每次实际到达跳转点时的栈值。例如 WETH 的 `approve` 在 PC 339 压入 `0x0187`，随后跳到 PC 1403，在 PC 1644 取栈顶作为跳转目标。这条路径上的值是十进制 391，阅读版直接接上 PC 391 的成功返回代码。多个调用点复用同一段代码时，分别核对各自的返回地址。由 calldata 或存储提供的未知目标仍按真实操作数转移。
 

@@ -500,7 +500,9 @@ def instruction (v : View) (l : Line) : Option String :=
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
-  if let some line := v.memoryMode.accessText v.memoryWriters op l.pc args lhs then some line
+  let specialized := if op == 0xfd && !(v.payloadCases.getD l.pc []).isEmpty then none
+    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs
+  if let some line := specialized then some line
   else if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then
     some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))

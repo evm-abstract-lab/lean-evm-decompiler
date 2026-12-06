@@ -12,6 +12,7 @@ structure Program where
   sourceSSA : Array SSA.Line
   layoutRecovered : Bool := true
   memoryMode : IR.MemoryMode := .concrete
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
 
 def Program.code (p : Program) := p.executable.image
 

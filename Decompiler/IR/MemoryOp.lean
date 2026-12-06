@@ -48,6 +48,13 @@ def Meter.touch (s : Meter) (p n : UInt256) : Except ExecutionException Meter :=
 inductive MemoryCommand where
   | bind (v : UInt256) | shuffle | enter (dest : Nat)
   | load (offset : Nat) | store (offset : Nat) (value : UInt256) | hash (offset size : Nat)
+  | assign (offset : Nat) (value : Fragment)
+  | external (address : AccountAddress) (offset : Nat) (value : Fragment)
+  | copy (dst src size : Nat)
+  | finish (kind : HaltKind) (offset size : Nat)
+  | stop
+  | log (offset size : Nat) (fields : Array UInt256)
+  | world (value : World) (result : Option UInt256)
   deriving Inhabited
 
 /-- Address/arity and expansion errors precede every access. This produces a
@@ -102,5 +109,15 @@ def MemoryCommand.eager (cmd : MemoryCommand) (meter : Meter) (w : World) : Upda
   | .load p => .advance new (some (MachineState.readWord w.memory p))
   | .store p v => .advance {new with memory := MachineState.writeBytes w.memory (be32 v) p} none
   | .hash p n => .advance new (some (keccak256 (MachineState.readPadded w.memory p n)))
+  | .world value result => .advance {value with memory := w.memory} result
+  | .external a p f => .advance {new with
+      memory := MachineState.writeBytes w.memory f.bytes p
+      substate := w.substate.addAccessedAccount a} none
+  | .assign p f => .advance {new with memory := MachineState.writeBytes w.memory f.bytes p} none
+  | .copy dst src n => .advance {new with memory := MachineState.writeBytes w.memory (MachineState.readPadded w.memory src n) dst} none
+  | .finish kind off n => .halt {new with hReturn := MachineState.readPadded w.memory off n} kind false
+  | .stop => .halt {new with hReturn := .empty} .Success true
+  | .log p n fields =>
+    .advance {new with substate := w.substate.appendLog ⟨w.executionEnv.address,fields,MachineState.readPadded w.memory p n⟩} none
 
 end Decompiler.IR
