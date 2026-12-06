@@ -49,7 +49,8 @@ function state(message) {
   $("notice").textContent = message;
   $("notice").hidden = false;
   $("provenance").hidden = true;
-  for (const id of ["result-meta", "source-id", "line-count", "announce"]) $(id).textContent = "";
+  $("analysis").hidden = true;
+  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail"]) $(id).textContent = "";
 }
 
 function tokenClass(word) {
@@ -301,6 +302,38 @@ function showListing() {
   batch();
 }
 
+function showAnalysis(report) {
+  const fmt = (n) => numberFormat.format(n);
+  const status = report?.status;
+  const complete = status === "complete";
+  let title = complete ? "内存值分析已完成" : "内存值分析未完成";
+  let detail;
+  if (complete) {
+    detail = "已处理 " + fmt(report.processed) + " 个入口上下文。" +
+      (report.loads ? fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
+  } else if (status && status !== "not_run") {
+    const pc = "PC " + report.pc;
+    let reason;
+    switch (status) {
+      case "context_limit": reason = pc + " 达到 " + fmt(report.budget) + " 个入口上下文的预算"; break;
+      case "stack_limit": reason = pc + " 的操作数深度为 " + fmt(report.height) + "，上限为 " + fmt(report.limit); break;
+      case "target_limit": reason = pc + " 的跳转目标待定，代码中有 " + fmt(report.targets) + " 个合法目标，上限为 " + fmt(report.limit); break;
+      case "argument_limit": reason = "块参数传播达到预算，仍有 " + fmt(report.remainingArguments) + " 项待处理"; break;
+      case "template_mismatch": reason = pc + " 的可执行指令与源字节码不匹配"; break;
+      case "certificate_rejected": reason = "路径或操作数证书校验未通过"; break;
+      default: reason = "分析结果未经确认";
+    }
+    detail = reason + "。已完整处理 " + fmt(report.processed) + " 个入口上下文，使用带后备的内存读取。";
+  } else {
+    title = status === "not_run" ? "内存值分析未运行" : "内存值分析状态未知";
+    detail = "";
+  }
+  $("analysis-status").textContent = "反编译已完成 · " + title;
+  $("analysis-detail").textContent = detail;
+  $("analysis").dataset.status = complete ? "complete" : "incomplete";
+  $("analysis").hidden = false;
+}
+
 async function lookup(raw, targetView, nav) {
   controller?.abort();
   const request = new AbortController();
@@ -339,7 +372,7 @@ async function lookup(raw, targetView, nav) {
     $("block-hash").textContent = result.blockHash;
     $("code-hash").textContent = result.listing.codeHash;
     $("provenance").hidden = false;
-    $("announce").textContent = "反编译已完成。";
+    showAnalysis(result.listing.memoryAnalysis);
     showListing();
   } catch (err) {
     if (controller !== request || request.signal.aborted) return;

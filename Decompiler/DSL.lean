@@ -13,6 +13,7 @@ structure Program where
   layoutRecovered : Bool := true
   memoryMode : IR.MemoryMode := .concrete
   memoryHints : Std.HashMap Nat IR.MemoryHint := {}
+  memoryReport : Option MemoryValue.Report := none
 
 def Program.code (p : Program) := p.executable.image
 

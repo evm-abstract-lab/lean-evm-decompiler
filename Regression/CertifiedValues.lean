@@ -63,6 +63,25 @@ private def aliasesAndLoops (entry : Invocation) : IO Unit := do
   check ((← visits.get) == #[some (.lit 96),some (.payment entry.environment.weiValue)])
     "the second iteration reused the entry value"
 
+private def summaries (entry : Invocation) : IO Unit := do
+  -- The shared helper uses the same return label and leaves a different caller word under it.
+  let p := program "34600d57600760336017601e565b600960336017601e565b505f525f51005b60026003015056"
+  let some r := p.memoryReport | throw (IO.userError "missing analysis outcome")
+  check (r.status == .complete && r.processed == r.discovered && r.summaryHits > 0 &&
+    (p.memoryMode.ruleAt 28).word == some (.argument 0)) "caller suffix was joined or the helper was not reused"
+  for (value,expected) in [(0,7),(1,9)] do
+    let input := {entry with environment := {entry.environment with weiValue := value}}
+    check ((← Regression.MemorySSA.execute p input).values.observe == [expected]) "wrong caller suffix on a backward return"
+  let limited := (Pass.propagateValues fullTrace (some 1)).run p.source p
+  check ((limited.memoryReport.any fun info => info.status matches .contextLimit _) &&
+    (limited.memoryMode.ruleAt 28).word.isNone) "a limited rerun retained a stale status or table"
+  let cut := MemoryValue.analyze p.executable 0
+  check (cut.report.status == .contextLimit 0 && cut.table.val.isEmpty) "zero-budget entry was marked complete"
+  let empty := MemoryValue.analyze (Body.ofBytes .empty) 0
+  check (empty.report.status == .complete && empty.report.processed == 0) "empty bytecode reported an exhausted budget"
+  let deep := MemoryValue.analyze (Body.ofBytes ⟨Array.replicate 97 0x5f ++ #[0]⟩) 1000
+  check (deep.report.status == .stackLimit 97 97 96 && deep.table.val.isEmpty) "stack limit reported as context limit"
+
 private def deposit (entry : Invocation) : IO Unit := do
   let weth := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let mode := weth.memoryMode
@@ -114,6 +133,7 @@ private def metering (entry : Invocation) : IO Unit := do
 def run (entry : Invocation) : IO Unit := do
   joins entry
   aliasesAndLoops entry
+  summaries entry
   deposit entry
   metering entry
 

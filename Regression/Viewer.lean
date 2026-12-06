@@ -41,6 +41,15 @@ def viewer : IO Unit := do
     views.getObjValD "codeHash" == "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23" &&
     views.getObjValD "structured" == toJson (render p) && views.getObjValD "sourceOrder" == toJson (renderSourceOrder p) &&
     views.getObjValD "ssa" == toJson (renderSSA p)) "web output differs from the CLI renderers"
+  let status := views.getObjValD "memoryAnalysis"
+  checkWeb (status.getObjValD "status" == "complete" && status.getObjValD "processed" == status.getObjValD "discovered" &&
+    status.getObjValD "directLoads" == toJson (24 : Nat)) "WETH memory closure or direct loads missing"
+  runtime.set ("0x5f3556" ++ String.join (List.replicate 129 "5b"))
+  let some stopped ← service.lookup addr | throw (IO.userError "missing residual listing")
+  let partialReport := (stopped.getObjValD "listing").getObjValD "memoryAnalysis"
+  checkWeb (partialReport.getObjValD "status" == "target_limit" && partialReport.getObjValD "pc" == toJson (2 : Nat) &&
+    partialReport.getObjValD "targets" == toJson (129 : Nat) && partialReport.getObjValD "limit" == toJson (128 : Nat))
+    "an incomplete analysis was marked complete or lost its stopping reason"
   runtime.set "0x"
   checkWeb (← service.lookup addr).isNone "a cached listing masked empty code"
   for bad in ["0x0","0xgg","00"] do

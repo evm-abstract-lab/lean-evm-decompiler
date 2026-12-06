@@ -57,17 +57,35 @@ def snapshot (rpc : Rpc) (address : String) : IO Snapshot := do
   unless code.length % 2 == 0 do throw (IO.userError "odd-length runtime bytes")
   return ⟨Hex.hexToNat number,hash,Hex.hexToBytes code⟩
 
+/-- Report the outcome of the pass that produced the displayed program. -/
+def memoryAnalysis (program : Program) : Json := Id.run do
+  let some r := program.memoryReport | return Json.mkObj [("status","not_run")]
+  let (status,detail) : String × List (String × Json) := match r.status with
+    | .complete => ("complete",[])
+    | .contextLimit pc => ("context_limit",[("pc",toJson pc)])
+    | .stackLimit pc n limit => ("stack_limit",[("pc",toJson pc),("height",toJson n),("limit",toJson limit)])
+    | .targetLimit pc n limit => ("target_limit",[("pc",toJson pc),("targets",toJson n),("limit",toJson limit)])
+    | .argumentLimit remaining => ("argument_limit",[("remainingArguments",toJson remaining)])
+    | .templateMismatch pc => ("template_mismatch",[("pc",toJson pc)])
+    | .certificateRejected => ("certificate_rejected",[])
+  let counts := memoryCounts program
+  return Json.mkObj ([("status",toJson status),("processed",toJson r.processed),("discovered",toJson r.discovered),
+    ("sites",toJson r.sites),("budget",toJson r.budget),("instructionVisits",toJson r.visits),
+    ("summaryHits",toJson r.summaryHits),("loads",toJson counts.loads),
+    ("directLoads",toJson counts.directLoadSites),("directByteSites",toJson counts.directByteSites)] ++ detail)
+
 structure Listing where
   structured : String
   sourceOrder : String
   ssa : String
   codeHash : String
+  memoryAnalysis : Json
   deriving ToJson
 
 private def listing (runtime : ByteArray) : Listing :=
   let program := decompile fullTrace runtime
   ⟨render program,renderSourceOrder program,renderSSA program,
-    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime)⟩
+    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program⟩
 
 private structure Entry where
   code : ByteArray
@@ -86,7 +104,8 @@ private def Service.readListing (service : Service) (code : ByteArray) : IO List
   let hit ← service.cache.atomically do return (← get).find? (·.code == code)
   if let some e := hit then return e.output
   let output := listing code
-  let size := code.size + output.structured.utf8ByteSize + output.sourceOrder.utf8ByteSize + output.ssa.utf8ByteSize
+  let size := code.size + output.structured.utf8ByteSize + output.sourceOrder.utf8ByteSize +
+    output.ssa.utf8ByteSize + output.memoryAnalysis.compress.utf8ByteSize
   let budget := 32*1024*1024
   if size ≤ budget then
     service.cache.atomically do

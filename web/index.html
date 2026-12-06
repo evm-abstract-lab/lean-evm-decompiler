@@ -37,6 +37,10 @@
         <h2 id="result-title">反编译结果</h2>
         <div id="result-meta" class="result-meta"></div>
       </div>
+      <div id="analysis" class="analysis" role="status" hidden>
+        <strong id="analysis-status"></strong>
+        <span id="analysis-detail"></span>
+      </div>
       <div class="editor" id="editor" aria-busy="false">
         <div class="toolbar">
           <div class="tabs" role="tablist" aria-label="输出视图">
@@ -60,7 +64,6 @@
             <dt>区块哈希</dt><dd id="block-hash"></dd>
             <dt>代码哈希</dt><dd id="code-hash"></dd></dl>
       </details>
-      <span id="announce" class="sr-only" role="status"></span>
     </section>
   </main>
 </body>

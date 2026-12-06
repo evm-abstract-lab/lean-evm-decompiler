@@ -12,33 +12,37 @@ structure Pass {α : Type} (observe : List State → Option α) where
   preserves : ∀ code ir, SoundFor observe code ir → SoundFor observe code (run code ir)
 
 def Pass.promoteMemory {α : Type} (observe : List State → Option α) : Pass observe where
-  run := fun _ p => {p with memoryMode := .words (MemoryAnalysis.analyze p.source p.sourceSSA)}
-  preserves := fun _ p h => Proof.Memory.preserves h (.words (MemoryAnalysis.analyze p.source p.sourceSSA))
+  run := fun _ p => {p with memoryMode := .words (MemoryAnalysis.analyze p.source p.sourceSSA), memoryReport := none}
+  preserves := fun _ p h => Proof.Memory.preserves h (.words (MemoryAnalysis.analyze p.source p.sourceSSA)) none
 
 /-- Indexed word registers and segmented byte projections use numeric facts
     only as guarded specializations; all remaining inputs execute exactly. -/
 def Pass.specializeMemory {α : Type} (observe : List State → Option α) : Pass observe where
-  run := fun _ p => {p with memoryMode := MemoryAnalysis.specialize p.source p.sourceSSA p.memoryHints}
-  preserves := fun _ _ h => Proof.Memory.preserves h _
+  run := fun _ p => {p with memoryMode := MemoryAnalysis.specialize p.source p.sourceSSA p.memoryHints, memoryReport := none}
+  preserves := fun _ _ h => Proof.Memory.preserves h _ none
 
 /-- Publish must-values only after closing every successor. Stale/partial
     numeric hints cannot be used to construct this table. -/
-def Pass.propagateValues {α : Type} (observe : List State → Option α) : Pass observe where
+def Pass.propagateValues {α : Type} (observe : List State → Option α) (contextLimit : Option Nat := none) : Pass observe where
   run := fun _ p =>
-    let plan := MemoryValue.Plan.build p.executable
-    let mode := if plan.rows.isEmpty then p.memoryMode else match p.memoryMode with
+    let (plan,report) := MemoryValue.Plan.withReport p.executable contextLimit
+    let mode := if plan.rows.isEmpty then match p.memoryMode with
+      | .checked uses hints _ => .regions uses hints
+      | other => other
+    else match p.memoryMode with
       | .concrete => .checked #[] #[] plan
       | .words uses => .checked uses #[] plan
       | .regions uses hints | .checked uses hints _ => .checked uses hints plan
-    {p with memoryMode := mode}
-  preserves := fun _ _ h => Proof.Memory.preserves h _
+    {p with memoryMode := mode, memoryReport := some report}
+  preserves := fun _ _ h => Proof.Memory.preserves h _ _
 
-def Pass.pipeline {α : Type} (observe : List State → Option α) (additional : List (Pass observe)) :=
-  Pass.specializeMemory observe :: Pass.propagateValues observe :: additional
+def Pass.pipeline {α : Type} (observe : List State → Option α) (additional : List (Pass observe)) (contextLimit : Option Nat := none) :=
+  Pass.specializeMemory observe :: Pass.propagateValues observe contextLimit :: additional
 
 def decompile {α : Type} (observe : List State → Option α) (runtime : ByteArray)
-    (passes : List (Pass observe) := []) (strategy : Structure.Strategy := .dispatcher) : Program :=
-  (Pass.pipeline observe passes).foldl
+    (passes : List (Pass observe) := []) (strategy : Structure.Strategy := .dispatcher)
+    (memoryContexts : Option Nat := none) : Program :=
+  (Pass.pipeline observe passes memoryContexts).foldl
     (fun ir pass => pass.run runtime ir) (recoverProgram runtime strategy)
 
 end Decompiler

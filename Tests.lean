@@ -4,6 +4,7 @@ import Regression.Stackless
 import Regression.MemoryDomains
 import Regression.CertifiedValues
 import Decompiler.Proof.ValueOperands
+import Decompiler.Proof.ValueSummary
 import Regression.Reading
 import Regression.Viewer
 import Regression.Corpus
@@ -29,6 +30,18 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Proof.ValueOperands.bytes_available' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.ValueOperands.bytes_available
+
+/-- info: 'Decompiler.Proof.ValueCoverage.visits_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.ValueCoverage.visits_exact
+
+/-- info: 'Decompiler.Proof.ValueSummary.rules_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.ValueSummary.rules_exact
+
+/-- info: 'Decompiler.Proof.ValueSummary.exits_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.ValueSummary.exits_exact
 
 /-- info: 'Decompiler.Machine.step_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
@@ -209,7 +222,7 @@ private def testFrameHalts : IO Unit := do
     assertThat s!"terminal classification at {byte}" (halt.isSome == Reading.Operand.terminalAt image 0)
     if let some h := halt then
       let rows := (SSA.fragment 0 ⟨0,0,[]⟩ [op byte]).lines
-      let stmt : Program := ⟨IR.Body.ofBytes image,.ops #[op h.opcode],rows,true,.concrete,{}⟩
+      let stmt : Program := {executable := IR.Body.ofBytes image, layout := .ops #[op h.opcode], sourceSSA := rows}
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"

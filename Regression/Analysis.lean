@@ -64,7 +64,7 @@ def analysis : IO Unit := do
   let cold := Graph.analyzeWithFuel a.image 0
   let tree := Structure.recover a
   let rawTree := Structure.recover cold
-  let summarize (r : Region) := counts ⟨IR.Body.ofBytes a.image.code,r,#[],true,.concrete,{}⟩
+  let summarize (r : Region) := counts {executable := IR.Body.ofBytes a.image.code, layout := r, sourceSSA := #[]}
   check "budgeted structuring dropped physical input"
     ((Structure.recoverWithBudget a .dispatcher 0).lower 0 == some a.image.ops.toList)
   check "budget left stale closure" (!cold.worklistDrained && cold.hints.isEmpty)

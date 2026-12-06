@@ -37,22 +37,22 @@ private theorem lift_reaches {a : Activation} {r : Runtime} (path : a.erase.Reac
     obtain ⟨r',path,rfl⟩ := ih
     exact ⟨r'.step,.step path live,step_eq _⟩
 
-private theorem prepared (p : Program) (mode : MemoryMode) :
-    prepare {p with memoryMode := mode} =
+private theorem prepared (p : Program) (mode : MemoryMode) (report : Option MemoryValue.Report) :
+    prepare {p with memoryMode := mode, memoryReport := report} =
       (prepare p).map (fun m => {m with memoryMode := mode}) := by
   unfold prepare
   cases h : guard (p.executable.fork = .Osaka) (f := Option) <;> cases a : assemble p <;>
-    simp [show assemble {p with memoryMode := mode} = assemble p from rfl, a, machine,
+    simp [show assemble {p with memoryMode := mode, memoryReport := report} = assemble p from rfl, a, machine,
       Option.bind, Bind.bind, Pure.pure]
 
 /-- The proof quantifies over arbitrary editable programs and observation
     functions. Choosing a memory representation preserves the actual CFG. -/
 theorem preserves {α} {observe : List State → Option α} {code : ByteArray} {p : Program}
-    (h : SoundFor observe code p) (mode : MemoryMode) :
-    SoundFor observe code {p with memoryMode := mode} := by
+    (h : SoundFor observe code p) (mode : MemoryMode) (report : Option MemoryValue.Report := p.memoryReport) :
+    SoundFor observe code {p with memoryMode := mode, memoryReport := report} := by
   obtain ⟨⟨m,ready,source⟩,beh,edges⟩ := h
   let m' : Machine := {m with memoryMode := mode}
-  have ready' : prepare {p with memoryMode := mode} = some m' := by simp [prepared,ready,m']
+  have ready' : prepare {p with memoryMode := mode, memoryReport := report} = some m' := by simp [prepared,ready,m']
   refine ⟨⟨m',ready',source⟩,?_,?_⟩
   · intro entry out
     rw [beh]

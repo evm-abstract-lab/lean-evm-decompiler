@@ -163,6 +163,9 @@ def run (entry : Invocation) : IO Unit := do
   check (w.halt == .Returned && w.world.hReturn == be32 1 && wp.hashes.contains 1469) "WETH9 approve preimage"
   IO.println s!"WETH9 approve memory: {repr wp}"
   let router ← fixture "router02"
+  let stats := memoryCounts router
+  check (router.memoryReport.any (fun r => r.status == .complete && r.summaryHits > 0) &&
+    stats.directLoadSites == 60 && stats.directByteSites == 130) "Router02 memory coverage or precision regressed"
   let first := (router.memoryMode.useAt 16682).pieces.map (·.size)
   let second := (router.memoryMode.useAt 16808).pieces.map (·.size)
   check (first == [20,20] && second == [1,20,32,32]) "Router02 packed CREATE2 preimages"

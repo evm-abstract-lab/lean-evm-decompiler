@@ -1,40 +1,7 @@
-import Decompiler.IR.ValueTransfer
-import Std.Data.HashMap
+import Decompiler.Memory.ValueSummary
 
 namespace Decompiler.MemoryValue
 open EvmSemantics IR Flow
-
-abbrev Point := Nat × Shape
-
-def branchTargets (branch : Branch) (labels : Targets) (target condition : Option Nat) : List Nat :=
-  let taken := match target with
-    | none => labels.pcs
-    | some t => if labels.accepts t then [t] else []
-  if branch.conditional then match condition with
-    | none => branch.fallthrough :: taken
-    | some 0 => [branch.fallthrough]
-    | some (_+1) => taken
-  else taken
-
-/-- Every legal successor of the successful instruction is considered.
-    Faulting transfers have no normal continuation. -/
-def destinations (b : Body) (pc : Nat) (s : Shape) (i : Instruction) : List Nat := Id.run do
-  if s.stack.length < i.required || s.stack.length + i.produced > 1024+i.required then return []
-  let fall := ((UInt256.ofNat pc)+UInt256.ofNat i.span).toNat
-  match i.action with
-  | .stop | .invalid | .unavailable | .system .RETURN | .system .REVERT
-  | .system .SELFDESTRUCT | .system .INVALID => return []
-  | .branch cond =>
-    let number := fun (index : Nat) => (s.stack[index]?.bind Word.number).map UInt256.toNat
-    return branchTargets ⟨cond,fall⟩ b.image.targets (number 0) (number 1)
-  | _ => return [fall]
-
-def outgoing (b : Body) (q : Point) : List Point := Id.run do
-  let (pc,s) := q
-  let i := b.atPC (UInt256.ofNat pc)
-  let after := s.transfer i () ()
-  return (destinations b pc s i).filterMap fun dst =>
-    if dst < b.statements.size then some (dst,after.edge b.image.targets pc dst (fun _ => ())) else none
 
 private def common (off : Nat) (a b : Operand) := if a == b then a else .argument off
 
@@ -90,13 +57,9 @@ private def namedAt (b : Body) (rows : Array (Option Rule)) (parents : Array (Li
 /-- The executable always retains stores and metering. Omit a store from the
     reading view only if no successor can observe its bytes through a residual
     consumer. Scalar arguments remain explicit on their producing edges. -/
-private def presentation (b : Body) (contexts : List Point) (rows : Array (Option Rule)) : Array Rule := Id.run do
+private def presentation (b : Body) (parents : Array (List Nat)) (rows : Array (Option Rule)) :
+    Except Nat (Array Rule) := Id.run do
   let n := rows.size
-  let mut parents := Array.replicate n ([] : List Nat)
-  for (pc,s) in contexts do
-    let i := b.atPC (UInt256.ofNat pc)
-    for dst in destinations b pc s i do
-      if dst < n && !(parents[dst]!.contains pc) then parents := parents.modify dst (pc :: ·)
   let rows := rows.mapIdx fun pc claim => claim.map fun r =>
     let visible := fun op => match op with
       | .argument p => namedAt b rows parents pc p
@@ -135,8 +98,8 @@ private def presentation (b : Body) (contexts : List Point) (rows : Array (Optio
       else unless needs[pred]!.contains off do
         needs := needs.modify pred (off :: ·)
         arguments := (pred,off) :: arguments
-  if !arguments.isEmpty then return #[]
-  return rows.mapIdx fun pc r =>
+  if !arguments.isEmpty then return .error arguments.length
+  return .ok <| rows.mapIdx fun pc r =>
     let r := r.getD {}
     {r with
       parameters := needs[pc]!.mergeSort
@@ -146,6 +109,8 @@ private def presentation (b : Body) (contexts : List Point) (rows : Array (Optio
 /-- An omitted rule makes no claim. An incoming scalar argument requires a
     complete reaching definition in *every* context, including unknown values. -/
 def permits (i : Instruction) (s : Shape) (published : Rule) : Bool := Id.run do
+  if published.word.isNone && published.bytes.isNone && published.offset.isNone &&
+      published.size.isNone && published.stored.isNone then return true
   let actual := s.rule i
   if let some p := published.offset then unless actual.offset == some p do return false
   if let some n := published.size then unless actual.size == some n do return false
@@ -163,48 +128,114 @@ def permits (i : Instruction) (s : Shape) (published : Rule) : Bool := Id.run do
 /-- Independently validate the entry, every successor (including unknown
     jumps), and each operand that the consumer publishes without a residual. -/
 def validates (b : Body) (rows : Array Rule) (states : Std.HashSet Point) : Bool :=
-  rows.size == b.statements.size && states.contains (0,{}) && states.toList.all fun q =>
-    q.1 < rows.size && (outgoing b q).all states.contains &&
-    permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})
+  rows.size == b.statements.size && states.contains (0,{}) && states.toList.all fun entry =>
+    let span := walk b entry spanFuel
+    (span.points.all fun q => q.1 < rows.size &&
+      permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})) &&
+    (outgoing b span.last).all states.contains
 
 def Certified (b : Body) (rows : Array Rule) : Prop :=
   rows = #[] ∨ ∃ states, validates b rows states = true
 
-/-- Enumerate type signatures, never calldata or storage contents. An
-    incomplete search publishes no unconditional results. -/
-def compile (b : Body) (fuel : Nat) : {rows : Array Rule // Certified b rows} := Id.run do
-  let none_ : {rows : Array Rule // Certified b rows} := ⟨#[],Or.inl rfl⟩
-  if b.statements.isEmpty then return none_
+inductive Status where
+  | complete
+  | contextLimit (pc : Nat)
+  | stackLimit (pc height limit : Nat)
+  | targetLimit (pc targets limit : Nat)
+  | argumentLimit (remaining : Nat)
+  | templateMismatch (pc : Nat)
+  | certificateRejected
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Worklist counts refer to exact span entries. Visits counts point-local
+    evaluations during collection. The independent verifier replays the spans. -/
+structure Report where
+  status : Status
+  processed : Nat
+  discovered : Nat
+  sites : Nat
+  budget : Nat
+  visits : Nat
+  summaryHits : Nat
+  deriving DecidableEq, Repr, Inhabited
+
+structure Analysis (b : Body) where
+  table : {rows : Array Rule // Certified b rows}
+  report : Report
+
+private def noRules (b : Body) (report : Report) : Analysis b := ⟨⟨#[],Or.inl rfl⟩,report⟩
+
+private def addParent (parents : Array (List Nat)) (src dst : Nat) : Array (List Nat) :=
+  if parents[dst]!.contains src then parents else parents.modify dst (src :: ·)
+
+private def canClaim (i : Instruction) : Bool :=
+  i.action matches .expression _ | .state .memoryLoad | .state .memoryStore |
+    .hash | .log _ | .system .RETURN | .system .REVERT
+
+/-- Expand a linear run at a time. Every exact incoming stack and memory
+    signature at a boundary is kept. Rules inside the span are collected too. -/
+def analyze (b : Body) (budget : Nat) : Analysis b := Id.run do
+  if b.statements.isEmpty then return noRules b ⟨.complete,0,0,0,budget,0,0⟩
+  if budget == 0 then return noRules b ⟨.contextLimit 0,0,0,0,budget,0,0⟩
   let mut pending : List Point := [(0,{})]
   let mut seen := ({} : Std.HashSet Point).insert (0,{})
-  let mut visitedPC := ({} : Std.HashSet Nat)
-  for _ in [:fuel] do
-    let q :: rest := pending | break
+  let n := b.statements.size
+  let mut claims : Array (Option Rule) := Array.replicate n none
+  let mut parents := Array.replicate n ([] : List Nat)
+  let mut sites := 0
+  let mut visits := 0
+  let mut hits := 0
+  let mut cache : SummaryCache := {}
+  let maxDepth := 96
+  let maxTargets := 128
+  let targets := b.image.targets.pcs.length
+  for processed in [:budget] do
+    let entry :: rest := pending | break
     pending := rest
-    let (pc,s) := q
-    let i := b.atPC (UInt256.ofNat pc)
-    unless visitedPC.contains pc do
-      if i != Instruction.lower b.fork (b.image.operationAt (UInt256.ofNat pc) b.fork) then return none_
-      visitedPC := visitedPC.insert pc
-    if s.stack.length > 96 then return none_
-    if i.action matches .branch _ then
-      if (s.stack[0]?.bind Word.number).isNone && b.image.targets.pcs.length > 128 then return none_
-    for dst in outgoing b q do
+    let (batch,nextCache) := cache.expand b entry
+    cache := nextCache
+    if batch.fresh.isEmpty then hits := hits+1
+    let mut prev := none
+    for (pc,s) in batch.fresh do
+      visits := visits+1
+      if let some from_ := prev then parents := addParent parents from_ pc
+      prev := some pc
+      let i := b.atPC (UInt256.ofNat pc)
+      let old := claims[pc]!
+      if old.isNone then
+        sites := sites+1
+        if i != Instruction.lower b.fork (b.image.operationAt (UInt256.ofNat pc) b.fork) then
+          return noRules b ⟨.templateMismatch pc,processed,seen.size,sites,budget,visits,hits⟩
+      let height := s.stack.length + batch.extra
+      if height > maxDepth then
+        return noRules b ⟨.stackLimit pc height maxDepth,processed,seen.size,sites,budget,visits,hits⟩
+      if i.action matches .branch _ then
+        if (s.stack[0]?.bind Word.number).isNone && targets > maxTargets then
+          return noRules b ⟨.targetLimit pc targets maxTargets,processed,seen.size,sites,budget,visits,hits⟩
+      if canClaim i then
+        let row := s.rule i
+        if let some prior := old then
+          if prior != row then claims := claims.set! pc (some (Rule.join prior row (i.action == .state .memoryLoad)))
+        else claims := claims.set! pc (some row)
+      else if old.isNone then claims := claims.set! pc (some {})
+    for dst in outgoing b batch.terminal do
+      parents := addParent parents batch.terminal.1 dst.1
       unless seen.contains dst do
-        if seen.size ≥ fuel then return none_
+        if seen.size ≥ budget then
+          return noRules b ⟨.contextLimit batch.terminal.1,processed,seen.size,sites,budget,visits,hits⟩
         seen := seen.insert dst
         pending := dst :: pending
-  if !pending.isEmpty then return none_
-  let contexts := seen.toList
-  let mut claims : Array (Option Rule) := Array.replicate b.statements.size none
-  for (pc,s) in contexts do
-    let i := b.atPC (UInt256.ofNat pc)
-    let row := s.rule i
-    claims := claims.modify pc fun prior => some ((prior.map (fun old =>
-      Rule.join old row (i.action == .state .memoryLoad))).getD row)
-  let rows := presentation b contexts claims
-  if checked : validates b rows seen then return ⟨rows,Or.inr ⟨seen,checked⟩⟩
-  return none_
+  if let (pc,_) :: _ := pending then
+    return noRules b ⟨.contextLimit pc,budget,seen.size,sites,budget,visits,hits⟩
+  let report : Report := ⟨.complete,seen.size,seen.size,sites,budget,visits,hits⟩
+  match presentation b parents claims with
+  | .error remaining => return noRules b {report with status := .argumentLimit remaining}
+  | .ok rows =>
+    if checked : validates b rows seen then return ⟨⟨rows,Or.inr ⟨seen,checked⟩⟩,report⟩
+    return noRules b {report with status := .certificateRejected}
+
+def compile (b : Body) (fuel : Nat) : {rows : Array Rule // Certified b rows} :=
+  (analyze b fuel).table
 
 structure Plan where
   source : ByteArray
@@ -217,9 +248,13 @@ structure Plan where
 instance : BEq Plan := ⟨fun a b => decide (a = b)⟩
 instance : Repr Plan where reprPrec p n := reprPrec p.rows n
 
-def Plan.build (b : Body) : Plan :=
-  let checked := compile ⟨Code.compile b.image.source,b.fork,b.statements⟩ (min 48000 (12*b.statements.size+128))
-  ⟨b.image.source,b.fork,b.statements,checked.val,checked.property⟩
+def defaultBudget (b : Body) := min 384000 (20*b.statements.size+128)
+
+def Plan.withReport (b : Body) (contextLimit : Option Nat := none) : Plan × Report :=
+  let result := analyze ⟨Code.compile b.image.source,b.fork,b.statements⟩ (contextLimit.getD (defaultBudget b))
+  (⟨b.image.source,b.fork,b.statements,result.table.val,result.table.property⟩,result.report)
+
+def Plan.build (b : Body) : Plan := (Plan.withReport b).1
 
 def Plan.matchesBody (p : Plan) (b : Body) :=
   p.source == b.image.source && p.fork == b.fork && p.statements == b.statements
