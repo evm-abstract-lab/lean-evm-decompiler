@@ -29,7 +29,7 @@ theorem reaches {a r : Activation} (path : a.Reaches r) : a.erase.Reaches r.eras
   | initial => exact .initial
   | step _ live ih => rw [step_eq]; exact .step ih live
 
-private theorem lift_reaches {a : Activation} {r : Runtime} (path : a.erase.Reaches r) :
+theorem lift_reaches {a : Activation} {r : Runtime} (path : a.erase.Reaches r) :
     ∃ r' : Activation, a.Reaches r' ∧ r'.erase = r := by
   induction path with
   | initial => exact ⟨a,.initial,rfl⟩

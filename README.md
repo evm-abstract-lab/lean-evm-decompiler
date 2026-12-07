@@ -4,12 +4,19 @@
 
 ## 独立的 soundness 基础层
 
-EVM 适配层、入口状态、IR 执行语义、`fullTrace` 和 `SoundFor` 来自独立的
+IR 的语法、结构化区域和参考执行语义由
+[`lean-evm-ir`](https://github.com/evm-abstract-lab/lean-evm-ir) 定义；
 [`lean-evm-decompiler-base`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base)
-依赖。`lakefile.toml` 和 `lake-manifest.json` 固定同一个完整提交；这些语义的旧模块路径仅保留兼容导入。
-本仓库继续维护分析、恢复、优化和实际的 `decompile`，并在
-[`decompile_correct`](Decompiler/Contract.lean) 中证明所有配置满足基础层固定的
-`DecompilerBase.Correct`，也提供携带该证明的 `certifiedDecompiler` 接口。
+固定 EVM 适配层、`fullTrace`、来源绑定和双向正确性契约。
+外部模型使用组织内的 [`evm-semantics`](https://github.com/evm-abstract-lab/evm-semantics) fork，
+保留原已验证的上游提交。各依赖均固定完整提交，不跟随移动分支。
+
+本仓库维护分析、恢复、优化、优化执行器及其证明。公共 `decompile` 返回
+`Program`：其中 `.toHIR` 是独立语言包定义的实际语义对象，其余字段是实现自己的
+内存计划、提示和报告。没有引入新的 Core IR。
+[`decompile_correct`](Decompiler/Contract.lean) 约束这个实际输出的 HIR；
+`decompile_execution_correct` 还证明实际优化执行器与它的固定参考语义具有相同轨迹。
+这两个目标均由 base 的独立验收检查，`certifiedDecompiler` 提供携带 HIR 正确性证明的接口。
 
 基础层的升级需要单独审查。普通实现改进只改变算法及其证明，并继续满足已经批准的契约。
 仓库分离本身不代替权限隔离或独立验收；具体边界和验证方式见
@@ -161,6 +168,6 @@ Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任
 
 ## 参考语义与验证
 
-当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/powdr-labs/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
+当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，使用组织内保留同一提交的 fork，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/evm-abstract-lab/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
 
 `lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [阅读版与真实执行路径的对照](Regression/Reading.lean) · [算法回归与公理检查](Regression/Analysis.lean)

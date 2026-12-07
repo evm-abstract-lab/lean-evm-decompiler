@@ -1,1 +1,1 @@
-import DecompilerBase.Dispatch
+import EvmIR.Dispatch

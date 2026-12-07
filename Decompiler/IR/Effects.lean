@@ -1,1 +1,1 @@
-import DecompilerBase.IR.Effects
+import EvmIR.IR.Effects

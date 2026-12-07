@@ -1,63 +1,89 @@
-# 固定契约与验收
+# 固定语言、契约与实现验收
 
-## 两个仓库的职责
+## 四个仓库的职责
 
-[`lean-evm-decompiler-base`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base)
-维护经过单独审查和版本化的语义基础层；本仓库维护反编译算法以及这些算法的证明。
-普通算法修改不得自动升级已批准的 base、Lean 工具链、参考 EVM 模型或验收政策。
+| 仓库 | 职责 |
+| --- | --- |
+| [evm-semantics](https://github.com/evm-abstract-lab/evm-semantics) | 外部 EVM 参考模型的组织内 fork，保留上游来源和已验证提交 |
+| [lean-evm-ir](https://github.com/evm-abstract-lab/lean-evm-ir) | 既有高级 IR 的语法、结构化区域、入口及参考执行语义 |
+| [lean-evm-decompiler-base](https://github.com/evm-abstract-lab/lean-evm-decompiler-base) | EVM 适配、完整状态观察、正确性契约和独立验收 |
+| 本仓库 | 抽象解释、结构恢复、优化、优化执行器及这些实现的证明 |
 
-公共契约是：
+没有引入新的 Core IR。语言包使用既有 `IR.Body`、`Region` 和参考 `IR.Runtime`。
+`Runtime` 执行真实可编辑的 IR 操作；源字节码用于 `CODECOPY`、`CODESIZE`、合法跳转位置
+等 EVM 功能，不替代 IR 的可执行内容。
+
+普通算法修改不得自动升级已批准的语言、base、Lean 工具链、参考模型或验收政策。
+三个规范部分的精确版本共同决定正确性的含义；只冻结顶层定理文字并不足够。
+
+## 实际输出与实现元数据
+
+公共 `Decompiler.decompile` 的签名保留，返回实现的 `Decompiler.Program`。
+它通过命名父字段 `toHIR` 直接包含语言包的 `Decompiler.HIR.Program`：
 
 ```lean
-DecompilerBase.Correct compile
+structure Program extends toHIR : HIR.Program where
+  memoryMode : IR.MemoryMode := .concrete
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
+  memoryReport : Option MemoryValue.Report := none
 ```
 
-它在基础层中固定展开为：
+`.toHIR` 是实际存储的语义产物，不是再次运行一个旁路反编译器。
+其字段仍是原来的 `executable`、`layout`、`sourceSSA` 和 `layoutRecovered`。
+内存计划、证明证书、抽象域、工作队列、预算、报告和优化 `Activation` 执行器属于本仓库。
+改进这些实现时不必修改语言的参考含义。
+
+CLI、批量 worker 和网页继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
+及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。
+
+## 固定契约
+
+base 中的 `DecompilerBase.Correct compile` 要求：
 
 ```lean
 ∀ source,
-  Decompiler.SoundFor Decompiler.fullTrace source (compile source)
+  Decompiler.HIR.SoundFor Decompiler.fullTrace source (compile source)
 ```
 
-该要求量化任意 `ByteArray`，没有额外的字节码合法性前提。
-原有 `SoundFor` 的三个字段均保留：源字节码绑定和准入、所有约定入口的双向行为等价、
-满足原定义条件的可达正常帧内后继覆盖。观察对象仍为模型中的全部有限状态轨迹。
-它针对固定的 Osaka 执行帧模型，不扩展到整笔交易封装、手续费结算或整块验证。
+它量化任意 `ByteArray`，没有额外字节码合法性前提。`HIR.SoundFor` 保留三个义务：
 
-## 本次搬移
+1. 准入成功并绑定同一个源字节码。
+2. 所有约定入口下的全部有限完整状态轨迹双向等价。
+3. 可达正常帧内转移满足原有 CFG 后继覆盖要求。
 
-首次搬移来源为本仓库提交 `7a1d9233a129e3e1e245044999bb71656a123145`，包含
-`Decompiler.Semantics` 的完整 47 模块本地导入闭包，以及原有 `Pass` 类型和
-`Pass.fold_sound`。
+范围仍是固定 Osaka 执行帧模型，不扩展到交易封装、手续费结算或整块验证。
+观察没有改为仅比较最终返回值，调用、异常、PC、gas、内存等仍按原模型保留。
 
-主分支随后在 `80c9adde9302d768e3d2cb47caa1c344a5362c1b` 合入调用内存窗口功能
-（PR #15）。这改变了 7 个已搬移模块，并让新增的 `Proof.CallMemory` 成为语义依赖。
-当前接入因此需要单独提交和审查的
-[base 兼容升级 PR #2](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/pull/2)：按该提交精确搬移完整的
-48 模块闭包，保留调用参数命名、输出窗口之外的内存信息和新增回归测试。
+## 迁移证明与实际执行器
 
-该升级确实改变 IR 内部执行和证书处理，不能视为仅处理 import 的文本冲突。
-`Correct`、`SoundFor`、`Behaves`、`fullTrace`、调用入口、参考 EVM 模型、Lean 工具链
-和证明验收政策均保持原样；新的实现需要重新证明该固定的 full-trace 契约。
-搬移的正文与新的上游提交一致，仅修改导入前缀。基础层的 `provenance.json` 保存
-当前来源和校验值，兼容升级说明另列出相对首次 base 的改动，避免把基线迁移隐含在
-实现 PR 中。对应来源和改动详见基础层的
-[`CallMemoryCompatibility.md`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/c8a79d40dfef22a97493d6fb1e9861af8a8ad1f1/CallMemoryCompatibility.md)。
+本次从上游 `80c9adde9302d768e3d2cb47caa1c344a5362c1b` 的既有实现出发，
+保留 PR #15 的调用窗口功能。将最初完整搬入 base 的分析器和优化运行时移回实现，
+固定的语言模块则通过 `EvmIR.*` 导入；`Word` 中的抽象域和 `Failure.ranks` 的发现算法
+也回到本仓库。EVM fork 使用同一个模型提交
+`2f8714d6ba960a3de67720019b54513f5bc1a2e3`，没有同时升级模型。
 
-模块前缀从 `Decompiler.*` 改为 `DecompilerBase.*`，声明仍保留原来的
-`Decompiler.*` 命名空间。原路径的文件是一行兼容导入。这使已有 Lean 调用方可以保留
-导入路径，同时避免两个 Lake 包拥有同一模块路径。
+[`Proof/LanguageBoundary.lean`](Decompiler/Proof/LanguageBoundary.lean) 证明：
 
-这是保守的文件级拆分。`Word` 和部分 `Memory.Value*` 文件同时包含语义/证书定义及
-分析辅助代码，因此暂时完整进入 base。实现可以使用新分析器构造同一 IR 和证书类型，
-不必调用 base 内保留的旧生成器。进一步拆开这些混合模块需要单独的 base 变更。
+```lean
+SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
+```
 
-## 实现必须证明的目标
+这个等价关系覆盖任意程序和任意原观察函数，包含来源绑定、双向轨迹和 CFG 义务。
+它使用已有的逐步擦除等价、轨迹等价和可达状态对应，说明新边界没有丢掉旧保证。
 
-[`Decompiler/Contract.lean`](Decompiler/Contract.lean) 对所有已验证优化序列、结构恢复策略
-和内存分析预算证明 `decompile_correct`。该证明指向实际的 `Decompiler.decompile`。
-`certifiedDecompiler` 将这个同一函数及证明封装为基础层的 `CertifiedDecompiler`。
-命令行、批量 worker 和网页继续调用该公共反编译函数，默认观察固定为 `fullTrace`。
+[`Contract.lean`](Decompiler/Contract.lean) 导出三类义务：
+
+- `decompile_correct`：实际 `decompile` 输出中的 `.toHIR` 满足固定契约。
+- `decompile_admitted`：实际优化执行入口 `prepare` 成功，且其机器绑定原字节码。
+- `decompile_execution_correct`：实际 `Activation.step`、`Activation.done`、
+  `Activation.observe` 从实际输出启动后，满足 base 自己定义的执行轨迹关系，
+  与该输出的固定语言参考语义等价。
+
+最后一个义务不单独信任实现自己的 `Allows` 定义。验收文件绑定上述实际函数常量，
+并检查初始观察及每个有限轨迹前缀。`certifiedDecompiler` 封装的是这个同一输出 HIR 的
+正确性证明；实际优化执行器另受上述强制验收目标约束。
+
+## 验证与发布
 
 修改实现或证明后运行：
 
@@ -66,27 +92,18 @@ lake build
 lake test
 ```
 
-构建包含原有公理依赖审计，并增加了 `decompile_correct`。
-允许的公理仍只有 `propext`、`Classical.choice` 和 `Quot.sound`。
-精度、可读性和性能需要独立回归；一个没有改善结果的变换也可以保持 soundness。
+普通构建继续审计公理依赖，并覆盖新的语言迁移、准入和实际执行证明。
+允许的公理只有 `propext`、`Classical.choice` 和 `Quot.sound`。
+浏览器回归仍在现有 CI 中执行，精度、可读性和性能仍需单独评估。
 
-## 独立验收与权限
+正式接受候选版本时，维护者独立选择已批准的 base 提交。该 base 固定 HIR 和 EVM
+依赖版本，其验证器重建只包含允许源文件的工作区，生成固定目标、重放内核检查，并
+独立审计精确命题、证明值和传递公理。候选版本不能自行替换规范包、观察或允许公理。
+实际命令及执行环境边界以 base 的 `Verification.md` 为准。
 
-最终验收应由基础层提供的验证程序执行。调用方独立指定已批准的 base 提交与候选实现
-提交，验收器自行生成固定命题，检查所有配置下的 `SoundFor fullTrace`，并审计公理和
-重放证明。不要让候选实现自行指定规范版本、放宽允许公理列表或提供权威通过状态。
-具体命令、失败情况及运行环境边界以基础层的验证文档为准。
+本仓库工作流是开发回归，不等于候选提交无权修改的外部验收。
+规范仓库写权限、批准版本的选择、受信必需检查及绕过控制仍由维护者管理。
+本次 PR 不改变默认分支或仓库管理权限。
 
-本仓库工作流用于开发回归。它不能自行建立一个候选提交无权修改的外部信任边界。
-维护者应单独保护 base 和验收程序的写入权限，配置受信来源的必需检查，并限制绕过权限。
-本次代码 PR 不修改仓库管理权限或默认分支设置。
-
-形式化保证针对 Lean 逻辑函数及它产生的 `Program`。发布时还需确保实际程序使用
-验收过的入口和提交，审查未经证明的运行时替代实现，并验证输出文本/序列化与该
-`Program` 的对应关系。单独导出一个正确但未被调用的函数不能证明另一个运行入口。
-
-## 基础层升级
-
-升级 base 需要独立审查契约、语义依赖、工具链和验收政策。只在原定理中保留同名的
-`SoundFor` 不足以证明语义没有变弱。若升级声称保持旧保证，应相对于冻结的旧版本
-给出相应的兼容性证明；涉及新 IR 类型时还需明确两种表示之间的对应关系。
+形式化保证针对 Lean 逻辑函数、实际 HIR 对象及已绑定的优化执行逻辑。
+Lean 原生编译器、CLI 文本/序列化和执行环境隔离仍是单独的边界。

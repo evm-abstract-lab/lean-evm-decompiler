@@ -11,7 +11,9 @@ namespace Regression
 open Lean Elab Command in
 run_cmd do
   let allowed := [`propext,`Classical.choice,`Quot.sound]
-  for name in [``decompile_sound, ``decompile_correct, ``Proof.native_step, ``Proof.successor_mem, ``IR.Targets.accepts_compile, ``HaltOp.decode_opcode, ``HaltOp.opcode_of_decode, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
+  for name in [``decompile_sound, ``decompile_hir_sound, ``decompile_correct, ``decompile_admitted, ``decompile_execution_correct,
+      ``Proof.LanguageBoundary.soundFor_iff, ``Proof.LanguageBoundary.execution_correct,
+      ``Proof.native_step, ``Proof.successor_mem, ``IR.Targets.accepts_compile, ``HaltOp.decode_opcode, ``HaltOp.opcode_of_decode, ``Reading.Layout.resume_sound, ``Reading.Operand.atPC_sound,
       ``Reading.Operand.call_suffix, ``Reading.Operand.caller_effect_sound, ``Reading.Operand.prefix_sound,
       ``Reading.Operand.frame_sources_sound, ``Reading.Operand.source_trace_sound, ``Reading.certified_source_choice, ``Reading.Operand.source_meet_sound, ``Reading.Operand.source_covers_sound,
       ``Reading.Operand.terminal_no_continuation, ``BlockArguments.bind_exact, ``Reading.certified_choice, ``Reading.Operand.target_sound, ``Reading.Operand.meet_sound, ``Reading.Operand.covers_sound, ``Reading.Source.fragment_image, ``Expr.substitute_sound, ``Machine.step_eq_reference, ``Machine.revertView_bytes, ``Region.encode_extent, ``BranchOperand.literal_value, ``BranchOperand.computed_value,

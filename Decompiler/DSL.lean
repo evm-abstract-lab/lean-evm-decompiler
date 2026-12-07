@@ -1,1 +1,29 @@
-import DecompilerBase.DSL
+import EvmIR.DSL
+import Decompiler.IR.Memory
+
+namespace Decompiler
+
+/-- The exact HIR object interpreted by the fixed language. Optimization and
+    analysis metadata stay in this implementation wrapper; they cannot redefine
+    the inherited program's reference meaning. -/
+structure Program extends toHIR : HIR.Program where
+  memoryMode : IR.MemoryMode := .concrete
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
+  memoryReport : Option MemoryValue.Report := none
+
+def Program.code (p : Program) := p.executable.image
+
+def Program.source (p : Program) := p.code.source
+
+def Program.successors (p : Program) (pc : EvmSemantics.UInt256) := p.executable.successors pc
+
+/-- Admission ties the layout and the SSA operands to this exact image. -/
+def assemble (p : Program) : Option ByteArray := do
+  let ops ← p.layout.lower 0
+  guard (p.sourceSSA = (SSA.fragment 0 ⟨0,0,[]⟩ ops).lines)
+  let raw := ops.flatMap Instr.encode
+  guard (decode raw = ops)
+  guard (raw = p.source.toList)
+  return p.source
+
+end Decompiler
