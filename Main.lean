@@ -51,12 +51,13 @@ def main (args : List String) : IO UInt32 := do
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
     let program := decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
-    let (p,text) := match o.view with
-      | "ir" => (program,renderIR program)
-      | "ssa" => (program,renderSSA program)
+    let (p,text,display) := match o.view with
+      | "ir" => (program,renderIR program,none)
+      | "ssa" => (program,renderSSA program,none)
       | _ =>
         let reading := prepareReading program
-        (reading.program,if o.view == "source" then reading.renderSourceOrder else reading.render)
+        (reading.program,(if o.view == "source" then reading.renderSourceOrder else reading.render),
+          reading.display.map Prod.fst)
     if o.stats then
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))
@@ -64,5 +65,7 @@ def main (args : List String) : IO UInt32 := do
       if let some report := p.memoryReport then IO.println (reprStr report)
       if let some report := p.memoryRangeReport then
         IO.println s!"Reading memory ranges: {reprStr report}"
+      if let some display := display then
+        IO.println s!"Reading memory presentation (physical sites): complete={display.complete}, loop-tail loads={display.buffers.loads.size}, loop captures={display.buffers.captures.size}, hidden word stores={display.hiddenStores.size}"
     else IO.println text
     return 0

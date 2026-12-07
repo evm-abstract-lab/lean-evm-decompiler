@@ -67,6 +67,7 @@ function tokenClass(word) {
 }
 
 const roles = {
+  lastWord: "复制循环最近一轮实际写入的 32 字节值。循环出口的尾字读取使用这个捕获值；引用变量本身不会再次读取内存。",
   returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
   revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",
   returnOffset: "RETURN 读取数据时使用的内存起点。",

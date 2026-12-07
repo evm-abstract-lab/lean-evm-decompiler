@@ -40,9 +40,11 @@ structure Test where
   negated : Bool := false
   deriving BEq, DecidableEq, Hashable, Repr, Inhabited
 
-/-- Identities denote the current dynamic production of a source PC. Before
-    that PC produces again, every old identity and dependent predicate is
-    forgotten. Equal ranges alone never justify refining another value. -/
+/-- Identities name equal live values within one abstract state, not source
+    PCs. Every produced value gets a fresh identity. Successor states rename
+    existing identity classes by their first live position, so loop phi slots
+    keep a usable identity even when their incoming producers differ.
+    Equal numeric ranges alone never establish an identity. -/
 structure Value where
   range : Range := Range.top
   origin : Option Nat := none
@@ -65,13 +67,47 @@ private def valueAt (s : State) (i : Nat) := s.stack[i]?.getD {}
 private def rangeAt (s : State) (i : Nat) := (valueAt s i).range
 private def cellAt (s : State) (p : Nat) := s.cells.find? (·.offset == p)
 
-private def forgetValue (pc : Nat) (v : Value) : Value :=
-  {v with origin := v.origin.filter (· != pc)
-          test := v.test.filter fun t => t.left != some pc && t.right != some pc}
+/-- Rename proven equality classes simultaneously. Unknown values receive
+    distinct names, even when their numeric ranges are equal. Predicate sides
+    that have no surviving value lose their identity; they must never attach
+    to a newly produced value that happens to occupy the same stack position.
+    Cells participate only through an already established value identity. -/
+def State.normalize (s : State) : State := Id.run do
+  let values := s.stack ++ s.cells.map (·.value)
+  let mut names : Std.HashMap Nat Nat := {}
+  for (v,k) in values.zipIdx do
+    if let some old := v.origin then
+      unless names.contains old do names := names.insert old k
+  let rename := fun (v : Value) (k : Nat) =>
+    {v with
+      origin := some ((v.origin.bind (names[·]?)).getD k)
+      test := v.test.map fun t =>
+        {t with left := t.left.bind (names[·]?), right := t.right.bind (names[·]?)}}
+  return {
+    stack := s.stack.zipIdx.map fun (v,k) => rename v k
+    cells := s.cells.zipIdx.map fun (c,k) =>
+      {c with value := rename c.value (s.stack.length+k)}}
 
-private def State.forget (s : State) (pc : Nat) : State :=
-  {stack := s.stack.map (forgetValue pc)
-   cells := s.cells.map fun c => {c with value := forgetValue pc c.value}}
+/-- Straight-line code needs no alpha-renaming, but a consumed operand must
+    stop being a live equality target. Skip all rebuilding when no predicates
+    survive; otherwise prune only their references, preserving value names. -/
+private def State.prune (s : State) : State := Id.run do
+  if !(s.stack.any (·.test.isSome)) && !(s.cells.any (·.value.test.isSome)) then return s
+  let add := fun (set : Std.HashSet Nat) (v : Value) =>
+    v.origin.map (set.insert ·) |>.getD set
+  let live := s.cells.foldl (fun set c => add set c.value) (s.stack.foldl add {})
+  let prune := fun (v : Value) => {v with test := v.test.map fun t =>
+    {t with left := t.left.filter live.contains, right := t.right.filter live.contains}}
+  return {stack := s.stack.map prune, cells := s.cells.map fun c => {c with value := prune c.value}}
+
+/-- Freshness includes saved predicate sides. Normally normalization has
+    already removed dead sides, but transfer itself does not require that
+    precondition and must remain safe for independently supplied states. -/
+private def State.fresh (s : State) : Nat :=
+  let bound := fun (n : Nat) (v : Value) =>
+    let n := max n (v.origin.getD 0)
+    v.test.map (fun t => max n (max (t.left.getD 0) (t.right.getD 0))) |>.getD n
+  1 + s.cells.foldl (fun n c => bound n c.value) (s.stack.foldl bound 0)
 
 private def scalarRange (f : Scalar) (args : List Value) : Range := Id.run do
   let values := args.map (·.range)
@@ -109,7 +145,7 @@ private def comparison (f : Scalar) (args : List Value) : Option Test :=
 
 private def result (b : Body) (pc : Nat) (s : State) (i : Instruction) : Value :=
   let args := s.stack.take i.required
-  let basic : Value := {origin := some pc}
+  let basic : Value := {origin := some s.fresh}
   match i.action with
   | .constant n => {basic with range := Range.exact n.toNat}
   | .expression f => {basic with range := scalarRange f args, test := comparison f args}
@@ -171,11 +207,9 @@ def transfer (b : Body) (pc : Nat) (s : State) : State :=
   match i.action with
   | .checkpoint _ => ⟨port.parallel.getD [],cells⟩
   | _ =>
-    let state := State.forget ⟨port.remaining,cells⟩ pc
+    let state : State := ⟨port.remaining,cells⟩
     if i.produced == 1 then
-      let v := result b pc s i
-      let v := {v with test := v.test.filter fun t => t.left != some pc && t.right != some pc}
-      {state with stack := v :: state.stack}
+      {state with stack := result b pc s i :: state.stack}
     else state
 
 private def refineValue (id : Option Nat) (bound : Range) (v : Value) : Value :=
@@ -213,7 +247,12 @@ def outgoing (b : Body) (q : Point) : List Point := Id.run do
   if s.stack.length < i.required || s.stack.length-i.required+i.produced > 1024 then return []
   let next := ((UInt256.ofNat pc)+UInt256.ofNat i.span).toNat
   let after := transfer b pc s
-  let inside := fun (p : Nat) (state : State) => if p < b.statements.size then [(p,state)] else []
+  let inside := fun (p : Nat) (state : State) =>
+    if p < b.statements.size then
+      -- Only control-entry points need stable phi names. Renaming every
+      -- straight-line successor adds allocation without strengthening facts.
+      [(p,if b.image.targets.accepts p then state.normalize else state.prune)]
+    else []
   match i.action with
   | .stop | .invalid | .unavailable | .system .RETURN | .system .REVERT
   | .system .SELFDESTRUCT | .system .INVALID => return []
@@ -233,41 +272,107 @@ private def mergeSources (a b : List Nat) : List Nat :=
   let all := (a++b).eraseDups.mergeSort
   if all.length ≤ 8 then all else []
 
-private def Test.join (a b : Test) (wide : Bool) (thresholds : List Nat) : Option Test :=
-  if a.kind == b.kind && a.left == b.left && a.right == b.right && a.negated == b.negated then
+/-- A merged equality class is an intersection: two output positions are
+    equal only if their incoming values are equal on both paths. Looking only
+    at one path, or treating two absent identities as equal, is unsound. -/
+private abbrev JointNames := Std.HashMap (Nat × Nat) Nat
+
+private def jointName (names : JointNames) (a b : Option Nat) : Option Nat := do
+  let x ← a
+  let y ← b
+  names[(x,y)]?
+
+private def Test.join (names : JointNames) (a b : Test) (wide : Bool)
+    (thresholds : List Nat) : Option Test :=
+  if a.kind == b.kind && a.negated == b.negated then
     -- Predicates retain captured numeric facts too. Widen these on the same
     -- back edge as ordinary values, otherwise an ascending chain can bypass
     -- widening through a saved test and be reintroduced by branch refinement.
     some {a with
+      left := jointName names a.left b.left
+      right := jointName names a.right b.right
       leftRange := if wide then a.leftRange.widen thresholds b.leftRange else a.leftRange.join b.leftRange
       rightRange := if wide then a.rightRange.widen thresholds b.rightRange else a.rightRange.join b.rightRange}
   else none
 
-private def Test.subset (a b : Test) : Bool :=
-  a.kind == b.kind && a.left == b.left && a.right == b.right && a.negated == b.negated &&
+private def Value.join (names : JointNames) (index : Nat) (a b : Value)
+    (wide : Bool) (thresholds : List Nat) : Value :=
+  {range := if wide then a.range.widen thresholds b.range else a.range.join b.range
+   origin := some ((jointName names a.origin b.origin).getD index)
+   test := do (← a.test).join names (← b.test) wide thresholds}
+
+/-- Range joins preserve a stable name for each phi value. Names are local:
+    alias classes and saved predicates are rebuilt from both incoming states,
+    never inherited merely because a numeric name happens to match. -/
+def State.join (a b : State) (wide : Bool) (thresholds : List Nat) : State := Id.run do
+  let stack := a.stack.zip b.stack
+  let cells := a.cells.filterMap fun x => do
+    let y ← b.cells.find? (·.offset == x.offset)
+    return (x,y)
+  let values := stack ++ cells.map fun (x,y) => (x.value,y.value)
+  let mut names : JointNames := {}
+  for ((x,y),k) in values.zipIdx do
+    if let (some i,some j) := (x.origin,y.origin) then
+      unless names.contains (i,j) do names := names.insert (i,j) k
+  return {
+    stack := stack.zipIdx.map fun ((x,y),k) => x.join names k y wide thresholds
+    cells := cells.zipIdx.map fun ((x,y),k) =>
+      ⟨x.offset,x.value.join names (stack.length+k) y.value wide thresholds,mergeSources x.sources y.sources⟩}
+
+private def Test.subset (rename : Std.HashMap Nat Nat) (a b : Test) : Bool :=
+  a.kind == b.kind && a.negated == b.negated &&
+    b.left.all (fun n => a.left == rename[n]?) &&
+    b.right.all (fun n => a.right == rename[n]?) &&
     a.leftRange.subset b.leftRange && a.rightRange.subset b.rightRange
 
-private def Value.join (a b : Value) (wide : Bool) (thresholds : List Nat) : Value :=
-  {range := if wide then a.range.widen thresholds b.range else a.range.join b.range
-   origin := if a.origin == b.origin then a.origin else none
-   test := do (← a.test).join (← b.test) wide thresholds}
+private def Value.subset (rename : Std.HashMap Nat Nat) (a b : Value) : Bool :=
+  a.range.subset b.range &&
+    (b.test.isNone || a.test.any (fun x => b.test.any (x.subset rename ·)))
 
-def State.join (a b : State) (wide : Bool) (thresholds : List Nat) : State :=
-  {stack := (a.stack.zip b.stack).map fun (x,y) => x.join y wide thresholds
-   cells := a.cells.filterMap fun x => do
-     let y ← b.cells.find? (·.offset == x.offset)
-     return ⟨x.offset,x.value.join y.value wide thresholds,mergeSources x.sources y.sources⟩}
+/-- The common straight-line case keeps exactly the same identity names.
+    This sufficient check avoids building an alpha-renaming map for every
+    unchanged successor during scheduling and independent closure checking. -/
+private def Value.sameNamesSubset (a b : Value) : Bool :=
+  (b.origin.isNone || a.origin == b.origin) && a.range.subset b.range &&
+    (b.test.isNone || a.test.any fun x => b.test.any fun y =>
+      x.kind == y.kind && x.negated == y.negated &&
+      (y.left.isNone || x.left == y.left) && (y.right.isNone || x.right == y.right) &&
+      x.leftRange.subset y.leftRange && x.rightRange.subset y.rightRange)
 
-private def Value.subset (a b : Value) : Bool :=
-  a.range.subset b.range && (b.origin.isNone || a.origin == b.origin) &&
-    (b.test.isNone || a.test.any (fun x => b.test.any (x.subset ·)))
+private def sameStack : List Value → List Value → Bool
+  | [],[] => true
+  | a::as,b::bs => a.sameNamesSubset b && sameStack as bs
+  | _,_ => false
 
-/-- Missing cells are unknown, while a known source list must include every
-    incoming definition. This order is also used by the certificate checker. -/
-def State.subset (a b : State) : Bool :=
-  a.stack.length == b.stack.length && (a.stack.zip b.stack).all (fun (x,y) => x.subset y) &&
-  b.cells.all fun y => (a.cells.find? (·.offset == y.offset)).any fun x =>
-    x.value.subset y.value && (y.sources.isEmpty || (!x.sources.isEmpty && x.sources.all y.sources.contains))
+private def State.sameNamesSubset (a b : State) : Bool :=
+  sameStack a.stack b.stack && b.cells.all fun y =>
+    (a.cells.find? (·.offset == y.offset)).any fun x =>
+      x.value.sameNamesSubset y.value &&
+      (y.sources.isEmpty || (!x.sources.isEmpty && x.sources.all y.sources.contains))
+
+/-- Identity numbers are alpha-renamable. Every equality required by the
+    target must hold in the incoming state, but extra incoming equalities are
+    allowed. Requiring equal numeric names would lose a phi's identity when
+    an alias present on one incoming path is absent on another.
+    Missing cells remain unknown; reaching sources still cover every path. -/
+def State.subset (a b : State) : Bool := Id.run do
+  if a.sameNamesSubset b then return true
+  if a.stack.length != b.stack.length then return false
+  let mut cellValues := []
+  for y in b.cells do
+    let some x := a.cells.find? (·.offset == y.offset) | return false
+    unless y.sources.isEmpty || (!x.sources.isEmpty && x.sources.all y.sources.contains) do
+      return false
+    cellValues := (x.value,y.value) :: cellValues
+  let values := a.stack.zip b.stack ++ cellValues
+  let mut rename : Std.HashMap Nat Nat := {}
+  for (x,y) in values do
+    if let some target := y.origin then
+      let some incoming := x.origin | return false
+      if let some prior := rename[target]? then
+        if prior != incoming then return false
+      else rename := rename.insert target incoming
+  return values.all fun (x,y) => x.subset rename y
 
 structure Context where
   height : Nat
@@ -292,8 +397,11 @@ private def validValue (size : Nat) (v : Value) : Bool :=
     t.left.all (· < size) && t.right.all (· < size)
 
 private def validState (b : Body) (s : State) : Bool :=
-  s.stack.all (validValue b.statements.size) && s.cells.all fun c =>
-    c.offset < UInt256.size && validValue b.statements.size c.value &&
+  -- A simple path between JUMPDESTs produces at most one fresh value per
+  -- source byte. Entry normalization and joins use at most 128 live names.
+  let identities := b.statements.size+128
+  s.stack.all (validValue identities) && s.cells.all fun c =>
+    c.offset < UInt256.size && validValue identities c.value &&
     c.sources.all (fun pc => pc < b.statements.size &&
       (b.atPC (UInt256.ofNat pc)).action == .state .memoryStore)
 

@@ -7,6 +7,9 @@ import Regression.CallWindows
 import Regression.ValueFlow
 import Regression.MemoryRanges
 import Regression.MemoryPresentation
+import Regression.MemoryLoopRanges
+import Regression.MemoryLiveness
+import Regression.MemoryBuffers
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -752,6 +755,9 @@ def main : IO Unit := do
   Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryRanges.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryPresentation.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryLoopRanges.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryLiveness.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryBuffers.run (Regression.Stackless.invocation (initial .empty))
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))

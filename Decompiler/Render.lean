@@ -13,7 +13,8 @@ private def readingDisplay (program : Program) : Option (MemoryPresentation.Plan
     let source : ByteArray := ⟨(program.sourceSSA.toList.flatMap (·.instruction.encode)).toArray⟩
     let mode := program.memoryMode.forBody program.executable
     let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
-    let display := MemoryPresentation.build source program.sourceSSA mode ranges
+    let buffers := MemoryBuffer.analyze program.layout source program.sourceSSA ranges
+    let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers
     some (display,display.flow source program.sourceSSA mode program.valueFlow)
 
 /-- A preparation belongs to one exact implementation program. Both reading

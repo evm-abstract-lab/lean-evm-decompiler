@@ -141,6 +141,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
+  const lastWord = page.locator(".line code").filter({hasText: /^\s*v292 = lastWord\d+$/});
+  await lastWord.scrollIntoViewIfNeeded();
+  await lastWord.locator(".reg", {hasText: /^lastWord\d+$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /复制循环.*捕获值/);
   await page.locator("#tab-sourceOrder").click();
   await expectListing("sourceOrder", ["--source-order"]);
   await page.locator("#tab-sourceOrder").press("ArrowRight");

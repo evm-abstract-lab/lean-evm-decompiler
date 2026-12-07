@@ -1,6 +1,7 @@
 import Decompiler.Graph.Flow
 import Decompiler.Memory.Text
 import Decompiler.Memory.Presentation
+import Decompiler.Memory.BufferFlow
 import Decompiler.Region
 import Decompiler.Simplify
 import Decompiler.IR.Mask
@@ -169,7 +170,8 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   let (memoryDisplay,flow) := match display with
     | some prepared => prepared
     | none =>
-      let plan := MemoryPresentation.build source lines mode ranges
+      let buffers := MemoryBuffer.analyze tree source lines ranges
+      let plan := MemoryPresentation.build source lines mode ranges buffers
       (plan,plan.flow source lines mode flow)
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
@@ -596,18 +598,26 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
-  if op == 0x52 && v.memoryDisplay.hiddenStores.contains l.pc then return none
+  if op == 0x52 && v.memoryDisplay.hiddenStores.contains l.pc &&
+      !v.memoryDisplay.buffers.captures.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
+  if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then
+    -- This is the value sampled by the last iteration, not a fresh memory
+    -- read or a repeated evaluation of the source expression.
+    return some (lhs ++ s!"lastWord{capture}")
   if let some offset := v.memoryDisplay.loads[l.pc]? then
     return some (lhs ++ s!"mem{offset}")
-  if let some offset := v.memoryDisplay.stores[l.pc]? then
+  let captureNames := (v.memoryDisplay.stores[l.pc]?.map (fun p => s!"mem{p}")).toList ++
+    (v.memoryDisplay.buffers.captures[l.pc]?.map (fun p => s!"lastWord{p}")).toList
+  if let first :: rest := captureNames then
     -- Capture the value exactly once at the writing occurrence. If raw byte
     -- consumers still need the memory effect, write that capture rather than
     -- evaluating the RHS (which may contain SLOAD) for a second time.
-    let capture := s!"mem{offset} = " ++ (args[1]?.getD "?")
+    let capture := first ++ " = " ++ (args[1]?.getD "?") ++
+      String.join (rest.map fun name => "\n" ++ name ++ " = " ++ first)
     let effect := if v.memoryDisplay.memory.contains l.pc then
-      "\nmstore(" ++ (args[0]?.getD "?") ++ s!", mem{offset})" else ""
+      "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
     return some (capture ++ effect)
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
     else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true)
