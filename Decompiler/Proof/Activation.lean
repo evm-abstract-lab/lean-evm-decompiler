@@ -67,8 +67,12 @@ private theorem message_eq (a : Activation) (i : Instruction) (op : Operation.Sy
     cases op <;> rfl
   unfold Activation.message Runtime.execute
   dsimp only
-  rw [reader,eval]
-  split <;> rename_i x eq <;> rw [eq] <;> first | rfl | (split <;> rfl)
+  split <;> rename_i x step
+  all_goals
+    have selected := step
+    rw [reader,eval] at selected
+    rw [selected]
+    first | rfl | (split <;> rfl)
 
 private theorem normal_step (r : Runtime) (running : r.running = true)
     (pre : Precompile.isPrecompileWithConfig r.world.executionEnv.precompileConfig r.world.executionEnv.fork

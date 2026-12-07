@@ -26,10 +26,23 @@ DecompilerBase.Correct compile
 
 ## 本次搬移
 
-来源为本仓库提交 `7a1d9233a129e3e1e245044999bb71656a123145`。
-基础层包含 `Decompiler.Semantics` 的完整 47 模块本地导入闭包，并包含原有
-`Pass` 类型和 `Pass.fold_sound`。搬移文件只修改导入前缀；没有修改原有定义和证明。
-基础层的 `provenance.json` 保存原始路径、目标路径和 SHA-256 校验值。
+首次搬移来源为本仓库提交 `7a1d9233a129e3e1e245044999bb71656a123145`，包含
+`Decompiler.Semantics` 的完整 47 模块本地导入闭包，以及原有 `Pass` 类型和
+`Pass.fold_sound`。
+
+主分支随后在 `80c9adde9302d768e3d2cb47caa1c344a5362c1b` 合入调用内存窗口功能
+（PR #15）。这改变了 7 个已搬移模块，并让新增的 `Proof.CallMemory` 成为语义依赖。
+当前接入因此需要单独提交和审查的
+[base 兼容升级 PR #2](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/pull/2)：按该提交精确搬移完整的
+48 模块闭包，保留调用参数命名、输出窗口之外的内存信息和新增回归测试。
+
+该升级确实改变 IR 内部执行和证书处理，不能视为仅处理 import 的文本冲突。
+`Correct`、`SoundFor`、`Behaves`、`fullTrace`、调用入口、参考 EVM 模型、Lean 工具链
+和证明验收政策均保持原样；新的实现需要重新证明该固定的 full-trace 契约。
+搬移的正文与新的上游提交一致，仅修改导入前缀。基础层的 `provenance.json` 保存
+当前来源和校验值，兼容升级说明另列出相对首次 base 的改动，避免把基线迁移隐含在
+实现 PR 中。对应来源和改动详见基础层的
+[`CallMemoryCompatibility.md`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/c8a79d40dfef22a97493d6fb1e9861af8a8ad1f1/CallMemoryCompatibility.md)。
 
 模块前缀从 `Decompiler.*` 改为 `DecompilerBase.*`，声明仍保留原来的
 `Decompiler.*` 命名空间。原路径的文件是一行兼容导入。这使已有 Lean 调用方可以保留

@@ -148,7 +148,7 @@ private def shortReturn (entry : Invocation) : IO Unit := do
   for stop in ["f3","fd"] do
     let child := {Account.empty with code := bytes ("607f5f5360015f" ++ stop)}
     let (fin,stats) ← profile parent {entry with accounts := entry.accounts.set 0x4321 child}
-    check (fin.values.observe == [0xaa7f,0xbbbb] && stats.restored == 1 && stats.fixed > 0)
+    check (fin.values.observe == [0xaa7f,0xbbbb] && stats.restored == 1 && stats.boundWords == 3)
       "short call output crossed its actual write prefix or lost the disjoint register"
 
 def run (entry : Invocation) : IO Unit := do
@@ -165,7 +165,7 @@ def run (entry : Invocation) : IO Unit := do
   let router ← fixture "router02"
   let stats := memoryCounts router
   check (router.memoryReport.any (fun r => r.status == .complete && r.summaryHits > 0) &&
-    stats.directLoadSites == 60 && stats.directByteSites == 130) "Router02 memory coverage or precision regressed"
+    stats.directLoadSites == 64 && stats.directByteSites == 130) "Router02 memory coverage or precision regressed"
   let first := (router.memoryMode.useAt 16682).pieces.map (·.size)
   let second := (router.memoryMode.useAt 16808).pieces.map (·.size)
   check (first == [20,20] && second == [1,20,32,32]) "Router02 packed CREATE2 preimages"

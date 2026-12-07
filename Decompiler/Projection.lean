@@ -57,6 +57,7 @@ structure View where
   bindings : Std.HashMap Ref Expr := {}
   owners : Std.HashMap Nat Nat := {}
   blockEnds : Std.HashMap Nat Nat := {}
+  inputAliases : Std.HashMap (Nat × Nat) Ref := {}
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
 
@@ -164,10 +165,20 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   for line in lines do v := {v with rows := v.rows.insert line.pc line}
   v := demand v lines discharged
   v := {v with live := keepExportedWords img v.live}
+  let mut owner := none
+  let mut inputNames : Std.HashMap Nat Ref := {}
   for l in lines do
     let opc := l.instruction.opcode
+    let block := v.owners[l.pc]?
+    if block.isNone || block != owner then inputNames := {}
+    owner := block
+    let rule := mode.ruleAt l.pc
+    for operand in rule.bytes.getD [] do
+      if let .input p := operand then
+        if let some r := inputNames[p]? then v := {v with inputAliases := v.inputAliases.insert (l.pc,p) r}
+    inputNames := rule.recordInput l.inputs inputNames
     if pureWord opc || opc == 0x51 then
-      if let some w := (mode.ruleAt l.pc).word then
+      if let some w := rule.word then
         if let .literal n := w then v := {v with values := v.values.insert l.pc (.lit n,1)}
         continue
     if literal opc then
@@ -513,7 +524,10 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
-    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs
+    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true) fun w =>
+      match w with
+      | .input p => (v.inputAliases[(l.pc,p)]?).map (fun r => formatExpr v (expr v r)) |>.getD w.text
+      | _ => w.text
   return if let some line := specialized then some line
   else if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then

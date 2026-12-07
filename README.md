@@ -31,6 +31,8 @@ EVM 适配层、入口状态、IR 执行语义、`fullTrace` 和 `SoundFor` 来�
 
 默认 pass 将整字写入提升为 SSA 值，将打包内存恢复成字节串。WETH9 的 PC 1469 能直接使用两个大端字构造哈希输入。Router02 的 PC 16682 拼接两个 20 字节地址，PC 21331 还可以跨块恢复外部调用的 4 字节输入。终结、调用和内存扩展仍按原始检查点计费并产生异常。静态候选不匹配时，执行器读取真实内存版本。[方法、实测和范围](Memory.md) · [独立证明](Decompiler/Proof/Activation.lean)
 
+阅读版中的 `evm.call`、`evm.callcode`、`evm.delegatecall` 和 `evm.staticcall` 按名字列出 gas、目标和输入输出的偏移与字节数。前两种另有显式 `value`。网页可以折叠调用参数。若已恢复调用的输入数据，行末注释显示字节来源。[调用窗口与 WETH9 取款示例](Memory.md#什么时候可以直接使用一个值)
+
 ## 运行
 
 要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)

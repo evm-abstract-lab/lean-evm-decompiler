@@ -7,10 +7,10 @@
       "type": "git",
       "subDir": null,
       "scope": "",
-      "rev": "7981f0fc8b22dae8444665e783d025f0c547679b",
+      "rev": "c8a79d40dfef22a97493d6fb1e9861af8a8ad1f1",
       "name": "lean_evm_decompiler_base",
       "manifestFile": "lake-manifest.json",
-      "inputRev": "7981f0fc8b22dae8444665e783d025f0c547679b",
+      "inputRev": "c8a79d40dfef22a97493d6fb1e9861af8a8ad1f1",
       "inherited": false,
       "configFile": "lakefile.toml"
     },
