@@ -1,16 +1,12 @@
-import Decompiler.Region
-import Decompiler.IR.Body
+import EvmIR.DSL
 import Decompiler.IR.Memory
 
 namespace Decompiler
 
-/-- One code image, its structured control regions and the SSA definitions
-    used by those regions. Source bytes remain available to CODESIZE/CODECOPY. -/
-structure Program where
-  executable : IR.Body
-  layout : Region
-  sourceSSA : Array SSA.Line
-  layoutRecovered : Bool := true
+/-- The exact HIR object interpreted by the fixed language. Optimization and
+    analysis metadata stay in this implementation wrapper; they cannot redefine
+    the inherited program's reference meaning. -/
+structure Program extends toHIR : HIR.Program where
   memoryMode : IR.MemoryMode := .concrete
   memoryHints : Std.HashMap Nat IR.MemoryHint := {}
   memoryReport : Option MemoryValue.Report := none

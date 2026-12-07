@@ -1,0 +1,109 @@
+# 固定语言、契约与实现验收
+
+## 四个仓库的职责
+
+| 仓库 | 职责 |
+| --- | --- |
+| [evm-semantics](https://github.com/evm-abstract-lab/evm-semantics) | 外部 EVM 参考模型的组织内 fork，保留上游来源和已验证提交 |
+| [lean-evm-ir](https://github.com/evm-abstract-lab/lean-evm-ir) | 既有高级 IR 的语法、结构化区域、入口及参考执行语义 |
+| [lean-evm-decompiler-base](https://github.com/evm-abstract-lab/lean-evm-decompiler-base) | EVM 适配、完整状态观察、正确性契约和独立验收 |
+| 本仓库 | 抽象解释、结构恢复、优化、优化执行器及这些实现的证明 |
+
+没有引入新的 Core IR。语言包使用既有 `IR.Body`、`Region` 和参考 `IR.Runtime`。
+`Runtime` 执行真实可编辑的 IR 操作；源字节码用于 `CODECOPY`、`CODESIZE`、合法跳转位置
+等 EVM 功能，不替代 IR 的可执行内容。
+
+普通算法修改不得自动升级已批准的语言、base、Lean 工具链、参考模型或验收政策。
+三个规范部分的精确版本共同决定正确性的含义；只冻结顶层定理文字并不足够。
+
+## 实际输出与实现元数据
+
+公共 `Decompiler.decompile` 的签名保留，返回实现的 `Decompiler.Program`。
+它通过命名父字段 `toHIR` 直接包含语言包的 `Decompiler.HIR.Program`：
+
+```lean
+structure Program extends toHIR : HIR.Program where
+  memoryMode : IR.MemoryMode := .concrete
+  memoryHints : Std.HashMap Nat IR.MemoryHint := {}
+  memoryReport : Option MemoryValue.Report := none
+```
+
+`.toHIR` 是实际存储的语义产物，不是再次运行一个旁路反编译器。
+其字段仍是原来的 `executable`、`layout`、`sourceSSA` 和 `layoutRecovered`。
+内存计划、证明证书、抽象域、工作队列、预算、报告和优化 `Activation` 执行器属于本仓库。
+改进这些实现时不必修改语言的参考含义。
+
+CLI、批量 worker 和网页继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
+及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。
+
+## 固定契约
+
+base 中的 `DecompilerBase.Correct compile` 要求：
+
+```lean
+∀ source,
+  Decompiler.HIR.SoundFor Decompiler.fullTrace source (compile source)
+```
+
+它量化任意 `ByteArray`，没有额外字节码合法性前提。`HIR.SoundFor` 保留三个义务：
+
+1. 准入成功并绑定同一个源字节码。
+2. 所有约定入口下的全部有限完整状态轨迹双向等价。
+3. 可达正常帧内转移满足原有 CFG 后继覆盖要求。
+
+范围仍是固定 Osaka 执行帧模型，不扩展到交易封装、手续费结算或整块验证。
+观察没有改为仅比较最终返回值，调用、异常、PC、gas、内存等仍按原模型保留。
+
+## 迁移证明与实际执行器
+
+本次从上游 `80c9adde9302d768e3d2cb47caa1c344a5362c1b` 的既有实现出发，
+保留 PR #15 的调用窗口功能。将最初完整搬入 base 的分析器和优化运行时移回实现，
+固定的语言模块则通过 `EvmIR.*` 导入；`Word` 中的抽象域和 `Failure.ranks` 的发现算法
+也回到本仓库。EVM fork 使用同一个模型提交
+`2f8714d6ba960a3de67720019b54513f5bc1a2e3`，没有同时升级模型。
+
+[`Proof/LanguageBoundary.lean`](Decompiler/Proof/LanguageBoundary.lean) 证明：
+
+```lean
+SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
+```
+
+这个等价关系覆盖任意程序和任意原观察函数，包含来源绑定、双向轨迹和 CFG 义务。
+它使用已有的逐步擦除等价、轨迹等价和可达状态对应，说明新边界没有丢掉旧保证。
+
+[`Contract.lean`](Decompiler/Contract.lean) 导出三类义务：
+
+- `decompile_correct`：实际 `decompile` 输出中的 `.toHIR` 满足固定契约。
+- `decompile_admitted`：实际优化执行入口 `prepare` 成功，且其机器绑定原字节码。
+- `decompile_execution_correct`：实际 `Activation.step`、`Activation.done`、
+  `Activation.observe` 从实际输出启动后，满足 base 自己定义的执行轨迹关系，
+  与该输出的固定语言参考语义等价。
+
+最后一个义务不单独信任实现自己的 `Allows` 定义。验收文件绑定上述实际函数常量，
+并检查初始观察及每个有限轨迹前缀。`certifiedDecompiler` 封装的是这个同一输出 HIR 的
+正确性证明；实际优化执行器另受上述强制验收目标约束。
+
+## 验证与发布
+
+修改实现或证明后运行：
+
+```sh
+lake build
+lake test
+```
+
+普通构建继续审计公理依赖，并覆盖新的语言迁移、准入和实际执行证明。
+允许的公理只有 `propext`、`Classical.choice` 和 `Quot.sound`。
+浏览器回归仍在现有 CI 中执行，精度、可读性和性能仍需单独评估。
+
+正式接受候选版本时，维护者独立选择已批准的 base 提交。该 base 固定 HIR 和 EVM
+依赖版本，其验证器重建只包含允许源文件的工作区，生成固定目标、重放内核检查，并
+独立审计精确命题、证明值和传递公理。候选版本不能自行替换规范包、观察或允许公理。
+实际命令及执行环境边界以 base 的 `Verification.md` 为准。
+
+本仓库工作流是开发回归，不等于候选提交无权修改的外部验收。
+规范仓库写权限、批准版本的选择、受信必需检查及绕过控制仍由维护者管理。
+本次 PR 不改变默认分支或仓库管理权限。
+
+形式化保证针对 Lean 逻辑函数、实际 HIR 对象及已绑定的优化执行逻辑。
+Lean 原生编译器、CLI 文本/序列化和执行环境隔离仍是单独的边界。

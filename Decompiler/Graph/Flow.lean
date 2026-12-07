@@ -1,4 +1,5 @@
 import Decompiler.Graph
+import Decompiler.Failure
 import Decompiler.Region
 import Decompiler.IR.Branch
 

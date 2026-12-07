@@ -11,6 +11,15 @@ structure Pass {α : Type} (observe : List State → Option α) where
   run : ByteArray → Program → Program
   preserves : ∀ code ir, SoundFor observe code ir → SoundFor observe code (run code ir)
 
+theorem Pass.fold_sound {α : Type} {observe : List State → Option α} {code : ByteArray}
+    {ir : Program} (sound : SoundFor observe code ir) (passes : List (Pass observe)) :
+    SoundFor observe code (passes.foldl (fun p pass => pass.run code p) ir) := by
+  apply List.foldlRecOn (motive := SoundFor observe code) passes
+  · exact sound
+  · intro p ih pass _
+    exact pass.preserves code p ih
+
+
 def Pass.promoteMemory {α : Type} (observe : List State → Option α) : Pass observe where
   run := fun _ p => {p with memoryMode := .words (MemoryAnalysis.analyze p.source p.sourceSSA), memoryReport := none}
   preserves := fun _ p h => Proof.Memory.preserves h (.words (MemoryAnalysis.analyze p.source p.sourceSSA)) none

@@ -94,17 +94,3 @@ theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
     exact successor_mem _ r.erase.observe r.erase.step.observe (active_image r.erase).1 edge running live' (by simpa [Runtime.observe] using depth'.symm)
 
 end Decompiler.Proof
-
-namespace Decompiler
-
-open EvmSemantics.EVM
-
-theorem Pass.fold_sound {α : Type} {observe : List State → Option α} {code : ByteArray}
-    {ir : Program} (sound : SoundFor observe code ir) (passes : List (Pass observe)) :
-    SoundFor observe code (passes.foldl (fun p pass => pass.run code p) ir) := by
-  apply List.foldlRecOn (motive := SoundFor observe code) passes
-  · exact sound
-  · intro p ih pass _
-    exact pass.preserves code p ih
-
-end Decompiler

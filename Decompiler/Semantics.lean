@@ -1,3 +1,4 @@
+import EvmIR.Semantics
 import Decompiler.DSL
 import Decompiler.IR.Activation
 import Decompiler.Observation
@@ -38,16 +39,6 @@ def prepare (program : Program) : Option Machine := do
 /-- Compatibility entry for a single externally supplied checkpoint. -/
 def Machine.step (m : Machine) (s : State) : State :=
   ((IR.Runtime.ofState m.body s).step).observe
-
-/-- Finite observations are emitted by the actual register interpreter. -/
-inductive IR.Runtime.Trace : IR.Runtime → List State → Prop where
-  | nil (r) : IR.Runtime.Trace r []
-  | step {r tail} (active : ¬r.done) (rest : IR.Runtime.Trace r.step tail) :
-    IR.Runtime.Trace r (r.step.observe :: tail)
-
-inductive IR.Runtime.Reaches (start : IR.Runtime) : IR.Runtime → Prop where
-  | initial : IR.Runtime.Reaches start start
-  | step {r} : IR.Runtime.Reaches start r → ¬r.done → IR.Runtime.Reaches start r.step
 
 inductive IR.Activation.Trace : IR.Activation → List State → Prop where
   | nil (a) : IR.Activation.Trace a []
