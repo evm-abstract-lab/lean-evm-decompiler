@@ -1,6 +1,7 @@
 import EvmIR.DSL
 import Decompiler.IR.Memory
 import Decompiler.IR.DefUse
+import Decompiler.Memory.RangeFlow
 
 namespace Decompiler
 
@@ -14,6 +15,11 @@ structure Program extends toHIR : HIR.Program where
   /-- A value-representation plan for the implementation executor and reading
       projection. The inherited HIR contains only the fixed language object. -/
   valueFlow : IR.DefUse := {}
+  /-- Source-bound range/provenance analysis for the reading projection.
+      This is separate from the executable memory operand certificate:
+      neither its success nor its precision changes the stored HIR. -/
+  memoryRanges : Option MemoryRangeFlow.Plan := none
+  memoryRangeReport : Option MemoryRangeFlow.Report := none
 
 def Program.code (p : Program) := p.executable.image
 

@@ -5,6 +5,8 @@ import Regression.MemoryDomains
 import Regression.CertifiedValues
 import Regression.CallWindows
 import Regression.ValueFlow
+import Regression.MemoryRanges
+import Regression.MemoryPresentation
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -311,8 +313,9 @@ private def testEdgeArguments : IO Unit := do
   let (p,m) ← machineFor fail
   let args := render p
   assertThat "guard failure arm lost the stack values supplied by its JUMPI"
-    (args.contains "word@26 = v8  // memory[0x44, length=32]" && args.contains "word@29 = v5  // memory[0x24, length=32]" &&
-     args.contains "word@32 = v2  // memory[4, length=32]" && !args.contains " = phi(")
+    (args.contains "mstore(0x44, v8)" && args.contains "mstore(0x24, v5)" &&
+     args.contains "mstore(4, v2)" && args.contains "revert_bytes(memory[0, length=0x64])" &&
+     !args.contains "word@" && !args.contains "cell[" && !args.contains " = phi(")
   let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
     (bytes "deadbeef" ++ ⟨Array.replicate 96 0⟩)
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
@@ -747,6 +750,8 @@ def main : IO Unit := do
   testNumericTransfer
   testGenerated
   Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryRanges.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryPresentation.run (Regression.Stackless.invocation (initial .empty))
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))

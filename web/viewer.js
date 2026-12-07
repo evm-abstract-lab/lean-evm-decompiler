@@ -60,7 +60,8 @@ function tokenClass(word) {
   if (words.has(word)) return "kw";
   if (/^(?:(?:v|mem)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
-  if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at"].includes(word)) return "prim";
+  if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
+       "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -106,7 +107,7 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
-  if (/^mem\d+$/.test(word)) return "内存偏移 " + word.slice(3) + " 处的 32 字节字。取值是当前路径传入的 SSA 值。";
+  if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节具名值。定义和使用在本区域内显式连接；取值见当前路径最近一次赋值。";
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");

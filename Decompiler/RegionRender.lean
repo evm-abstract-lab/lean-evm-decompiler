@@ -354,8 +354,9 @@ def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection
     Reading.executableRows (IR.Body.ofBytes bytes)
   else String.intercalate "\n" result.toList
 
-def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {}) : String := Id.run do
-  let view := Projection.build tree lines (mode := mode) (flow := flow)
+def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
+    (ranges : Option MemoryRangeFlow.Plan := none) : String := Id.run do
+  let view := Projection.build tree lines (mode := mode) (flow := flow) (ranges := ranges)
   if !edgeMoves then return sourceRegionText tree lines view
   let view := {view.withReadingNames lines with edgeMoves := true}
   return view.emitArguments (fun v => BlockArguments.fragments (sourceRegionText tree lines v))

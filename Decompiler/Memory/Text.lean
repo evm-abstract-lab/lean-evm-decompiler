@@ -50,7 +50,7 @@ private def pieceText (p : BytePiece) :=
     memory argument. 'otherwise' covers a missing, overlapping or stale origin. -/
 def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc : UInt8)
     (pc : Nat) (args : List String) (lhs : String) (showWord : Nat → Flow.Operand → String := fun _ => Flow.Operand.text)
-    (multilineCalls := false) : Option String := Id.run do
+    (multilineCalls := false) (explicitMemory := false) : Option String := Id.run do
   let p := args[0]?.getD "?"
   let v := args[1]?.getD "?"
   let regions := mode matches .regions .. | .checked ..
@@ -65,6 +65,30 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
   let start := input.map arg |>.getD p
   let count := input.map (fun i => arg (i+1)) |>.getD v
   let range := s!"memory[{start}, length={count}]"
+  -- A residual-memory region has one vocabulary for both ends of the
+  -- dependency. Never disguise an observable store as a pure word binding.
+  if explicitMemory then
+    if let some op := system then
+      if let some call := namedCall op args multilineCalls then return some (lhs ++ call)
+    match opc.toNat with
+    | 0x51 => return some (lhs ++ s!"mload({p})")
+    | 0x52 => return some s!"mstore({p}, {v})"
+    | 0x53 => return some s!"mstore8({p}, {v})"
+    | 0x20 => return some (lhs ++ s!"keccak256(memory[{p}, length={v}])")
+    | 0xf3 => return some s!"return_bytes(memory[{p}, length={v}])"
+    | 0xfd => return some s!"revert_bytes(memory[{p}, length={v}])"
+    | 0x37 => return some s!"calldatacopy({p}, {v}, {arg 2})"
+    | 0x39 => return some s!"codecopy({p}, {v}, {arg 2})"
+    | 0x3e => return some s!"returndatacopy({p}, {v}, {arg 2})"
+    | 0x3c => return some s!"extcodecopy({p}, {v}, {arg 2}, {arg 3})"
+    | 0x5e => return some s!"mcopy({p}, {v}, {arg 2})"
+    | 0xf0 | 0xf5 =>
+      let name := if opc == 0xf0 then "create" else "create2"
+      return some (lhs ++ "evm." ++ name ++ "(" ++ String.intercalate ", " args ++ ")")
+    | _ =>
+      if 0xa0 ≤ opc && opc ≤ 0xa4 then
+        return some ("log" ++ toString (opc.toNat-0xa0) ++ "(" ++
+          String.intercalate ", " (s!"memory[{p}, length={v}]" :: args.drop 2) ++ ")")
   let projected := fun (xs : List BytePiece) => String.intercalate " ++ " (xs.map pieceText)
   let recipe := if use.alternatives.isEmpty then projected use.pieces else
     "choice(" ++ String.intercalate ", " ((use.pieces :: use.alternatives).map projected) ++ ")"

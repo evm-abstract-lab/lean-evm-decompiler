@@ -1,6 +1,6 @@
 # 内存值提升的范围和验证
 
-默认反编译入口依次执行 `Pass.specializeMemory` 和 `Pass.propagateValues`。优化后的程序仍从 PC 0 的 Osaka 新帧运行。调用环境、gas、账户、已有存储和字节码可以任意选择。取 `fullTrace` 时，Lean 证明两个解释器在每个源检查点的完整状态相等，包括字节数组的实际长度、活动字数、异常优先级、子调用与回滚。CFG 契约也随 pass 保持。[顶层定理](Decompiler/Soundness.lean) · [单步模拟](Decompiler/Proof/Activation.lean) · [组合证明](Decompiler/Proof/MemoryPass.lean)
+默认反编译入口先执行 `Pass.specializeMemory`、`Pass.propagateValues` 和 `Pass.simplifyValues`，随后用 `Pass.propagateMemoryRanges` 生成阅读范围元数据。优化后的程序仍从 PC 0 的 Osaka 新帧运行。调用环境、gas、账户、已有存储和字节码可以任意选择。取 `fullTrace` 时，Lean 证明两个解释器在每个源检查点的完整状态相等，包括字节数组的实际长度、活动字数、异常优先级、子调用与回滚。CFG 契约也随 pass 保持。阅读元数据不修改实际 HIR 或执行计划，其文本保证边界见下文。[顶层定理](Decompiler/Soundness.lean) · [单步模拟](Decompiler/Proof/Activation.lean) · [组合证明](Decompiler/Proof/MemoryPass.lean)
 
 ## 什么时候可以直接使用一个值
 
@@ -31,7 +31,45 @@ WETH9 的 `withdraw` 在 PC 2724 调用取款人，输入和输出长度都是�
 
 分析设计参考了编译器中的内存定义与使用关系、跨块可用值、符号区间分段，以及 EVM 字节码上的无用写入分析。完整轨迹使中间写入仍可被观察，所以删除写入时必须保留该检查点的重建能力。[LLVM MemorySSA](https://llvm.org/docs/MemorySSA.html) · [LLVM GVN 与读取消除](https://blog.llvm.org/2009/12/introduction-to-load-elimination-in-gvn.html) · [Cousot 等的数组分段](https://www.di.ens.fr/~cousot/COUSOTpapers/POPL11.shtml) · [EVM 写入分析](https://arxiv.org/abs/2301.04757) · [Solidity 优化器](https://docs.soliditylang.org/en/latest/internals/optimizer.html) · [EIP-5656 的重叠复制语义](https://eips.ethereum.org/EIPS/eip-5656)
 
-## 实测结果
+## 区域一致的阅读视图
+
+内存表示按相关读写的整体决定。对于仍有原始内存消费者的区域，所有可能到达该消费者的相交写入，以及依赖这些写入的读点，都恢复成显式内存操作。固定字段如果能完整表示为值，并且与这些访问不相交，可以保持 `mem96 = value`、`v = mem96` 或完整字节表达式。这里的 `mem96` 是沿当前控制路径更新的具名字段，数字是原内存偏移，不是源 PC。
+
+因此不会再把一端写成看似无副作用的 `word@2914 = ...`，另一端却写成隐藏读取的 `cell[0x60]`。例如 WETH9 `symbol()` 的相关部分采用以下形式（省略中间指令）：
+
+```text
+v2901 = mload(0x40)
+mstore(v2901, v2885)  // @2914
+...
+v774 = mload(v2901)  // reaching writes: @2914
+mstore(v765, v774)
+...
+v783 = mload(v2901)  // reaching writes: @2914
+```
+
+来源注释列出所有抽象上下文中可能提供当前字的写入点；单个来源表示所有覆盖的路径都来自该源 PC。相同写指令在循环中可执行多次，注释不是永久保存某一次执行结果的 SSA 名称。展示层重新计算使用关系，避免旧的内联或隐藏写入计划在回退后删掉显式操作的参数。[区域选择](Decompiler/Memory/Presentation.lean) · [显示投影](Decompiler/Projection.lean)
+
+### 新增的范围与来源分析
+
+`MemoryRange.Range` 使用闭区间描述无符号 256 位值。加、减、乘只有在区间足以排除回绕时才保留算术界；否则回退到完整字范围。除法包括 EVM 的除零结果。内存窗口的末端使用自然数运算，窗口不会因为地址是 256 位字而在末端环回。
+
+例如 `len = encoded / 2` 给出 `0 ≤ len ≤ 2^255−1`。对本例的初始自由指针 `0x60`，向上按 32 字节对齐后得到的新指针至少是 `0x80`，且其计算不会回绕。动态写入即使没有唯一常量地址，只要整个可能窗口与长度字段 `[0x60,0x80)` 不相交，就保留该字段的值和写入来源。循环比较附着在产生值的具体身份上；继续分支细化下一轮指针，阈值扩宽保留已建立的边界。[范围及证明](Decompiler/Memory/Range.lean)
+
+`MemoryRangeFlow` 按 PC、栈高和已知续点分上下文，跨块传递范围及最近写入集合。合流只保留所有来路都支持的字段，来源集合覆盖各条来路。同一源 PC 再次产生值时清除旧身份和相关谓词。未知跳转涵盖所有合法 JUMPDEST；MSTORE8、COPY、CALL 输出等可能覆盖时使字段失效。计划绑定源代码、fork 与实际指令表，调度结束后重检入口和所有抽象后继；预算不足时不发布部分计划。[分析与固定点检查](Decompiler/Memory/RangeFlow.lean)
+
+WETH9 的 PC 774、783 因此恢复到写入 PC 2914。PC 770 的写址下界为 `0x80`，PC 776 为 `0xa0`，长字符串循环 PC 2989 的写址下界也为 `0x80`。这项分析不假定存储内容一直是主网当前的短字符串。
+
+这还不足以把整个字符串区域改为纯值表示：后段 ABI 复制还把分配终点与复制索引相加。对任意 256 位存储输入，仅凭前面的界不能排除这次加法回绕，最终 RETURN 的动态窗口也未完整恢复。因此展示层保留该组的显式内存操作，利用来源注释呈现已恢复的关系。不能把前段不回绕的结论直接套到后段，或为得到漂亮输出而默认字符串长度很小。
+
+### 证明和回归的边界
+
+范围运算、不相交判断和通用对齐分配界有 Lean 证明，`Plan.entry` 与 `Plan.closed` 证明抽象证书的入口和后继闭合。**整项新分析到具体 EVM 状态的模拟证明，以及最终打印字符串的端到端语义证明，尚未建立。** 新计划属于阅读分析，不替换原来具有具体状态证明的执行内存证书。实际 `.toHIR` 和 `prepare` 在这一 pass 前后相等，既有执行正确性目标仍由固定 base 验收。
+
+新回归覆盖两个不同字段地址、跨块分配、按比较约束的复制循环、256 位回绕覆盖、单字节覆盖、CALL 输出、未知跳转绕过定义、重复源 PC 的过期谓词、修改 HIR 后拒绝旧计划和预算失败。WETH 的 `name()`、`symbol()` 分别执行 0、4、31、32、65 字节输入：小于 32 字节使用短编码，其余使用长编码。每次逐源检查点与参考执行比较，最后核对完整 ABI 返回字节。[分析回归](Regression/MemoryRanges.lean) · [表示回归](Regression/MemoryPresentation.lean)
+
+`decompile --stats` 单独输出 `Reading memory ranges`。本项分析默认最多处理 200,000 次队列访问；Router02 在这一预算下回退到原有信息和显式内存，不发布未闭合的来源表。下节已有内存执行证书的完成状态、计数和性能数据属于另一项分析。
+
+## 已有执行内存计划的实测结果
 
 以下静态数据来自 `decompile --stats`。每条物理源指令计一次，包含保留的不可达字节。一个读点可以同时拥有固定地址、字节片段和常量候选，各列有交集。
 
@@ -71,6 +109,6 @@ lake env leanchecker --fresh --verbose Decompiler.Soundness
 
 `--memory-contexts N` 设置本次可保存的段入口上下文数量。默认值为 `min(384000, 20 × 字节数 + 128)`。`--stats` 输出队列状态、预算、已发现与已处理的入口数及摘要复用次数。段内前缀、内存或相同指令位置上的不同入参都不会被当成可互换的整帧状态。
 
-## 精度边界
+## 执行内存计划的精度边界
 
 无后备的值传播每个上下文最多追踪 32 个整字槽，每个字节操作数最多覆盖 256 字节。未知写地址会使当前的整字事实失效。未能完整证明的地址和长度保留精确的区间读取。捕获调用者现场、输出完整轨迹或压实超过 32 条活动定义的历史时，可以物化字节数组。压实后，后续读取仍可从该数组取得字节。路径切片最多向前追踪 6 个块，每处最多保存 4 份分支方案，单份方案最多拼接 512 字节。这些预算限制静态显示的精度。无论预算如何，源程序原有的计费、MSIZE、越界和异常检查都在相应 PC 生效。定理的参照是仓库固定的 Osaka 执行帧模型。[资源边界与后备路径](Decompiler/Memory/Analysis.lean) · [解释器](Decompiler/IR/Activation.lean)

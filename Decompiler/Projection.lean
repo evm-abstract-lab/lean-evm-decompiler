@@ -1,5 +1,6 @@
 import Decompiler.Graph.Flow
 import Decompiler.Memory.Text
+import Decompiler.Memory.Presentation
 import Decompiler.Region
 import Decompiler.Simplify
 import Decompiler.IR.Mask
@@ -38,6 +39,7 @@ structure View where
   flow : IR.DefUse := {}
   memoryMode : IR.MemoryMode := .concrete
   memoryWriters : Std.HashSet Nat := {}
+  memoryDisplay : MemoryPresentation.Plan := {}
   rows : Std.HashMap Nat Line := {}
   names : Std.HashMap Ref String := {}
   regionSources : Std.HashMap Nat Reading.Operand.WordSources := {}
@@ -65,6 +67,9 @@ structure View where
   hashInputs : Std.HashMap Nat (List (IR.Flow.Operand ⊕ Expr)) := {}
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
+
+def View.memoryRule (v : View) (pc : Nat) : IR.Flow.Rule :=
+  if v.memoryDisplay.memory.contains pc then {} else v.memoryMode.ruleAt pc
 
 def expr (v : View) (r : Ref) : Expr :=
   match r with
@@ -154,13 +159,17 @@ private def escaping (v : View) (img : Graph.Image) : Std.HashSet Ref := Id.run 
   return used
 
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
-    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {}) : View := Id.run do
+    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
+    (ranges : Option MemoryRangeFlow.Plan := none) : View := Id.run do
   let code := lines.map (·.instruction)
   let start := (lines[0]?.map (·.pc)).getD 0
-  let img := Graph.indexAt start ⟨(code.toList.flatMap Instr.encode).toArray⟩ code.toList
+  let source : ByteArray := ⟨(code.toList.flatMap Instr.encode).toArray⟩
+  let img := Graph.indexAt start source code.toList
+  let memoryDisplay := MemoryPresentation.build source lines mode ranges
+  let flow := memoryDisplay.flow source lines mode flow
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
-  let mut v : View := {flow,memoryMode := mode, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
+  let mut v : View := {flow,memoryMode := mode,memoryDisplay, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
   for b in img.blocks do
     v := {v with blockEnds := v.blockEnds.insert b.pc b.nextPC}
     if let some last := b.lines.back? then
@@ -172,7 +181,7 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   v := {v with live := keepExportedWords img v.live}
   for l in lines do
     let opc := l.instruction.opcode
-    let rule := mode.ruleAt l.pc
+    let rule := v.memoryRule l.pc
     if let some rhs := flow.copies[l.pc]? then
       if !flow.liveOut.contains l.pc then
         v := {v with values := v.values.insert l.pc (expr v rhs,1)}
@@ -277,7 +286,7 @@ def opcodeParam (v : View) (pc d : Nat) : String :=
 def refName (v : View) : Ref → String
   | r@(.entry b d) => v.names.getD r (entryParam v b d)
   | .word pc => Id.run do
-    if let some w := (v.memoryMode.ruleAt pc).word then
+    if let some w := (v.memoryRule pc).word then
       unless w matches .argument _ do return w.text
     return ((v.rows[pc]?).bind fun l => environment l.instruction.opcode).getD s!"v{pc}"
 
@@ -577,21 +586,34 @@ def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8
 def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
-  let rule := v.memoryMode.ruleAt l.pc
+  let rule := v.memoryRule l.pc
   if v.flow.dead.contains l.pc && !v.locals.contains l.pc then return none
   if v.values.contains l.pc && (v.flow.copies.contains l.pc || op == 0x20 || op == 0x35 || IR.DefUse.ordered op) then return none
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
-  if op == 0x52 && rule.internalStore && !v.memoryWriters.contains l.pc then return none
+  if op == 0x52 && rule.internalStore && !v.memoryWriters.contains l.pc &&
+      !v.memoryDisplay.stores.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
+  if let some offset := v.memoryDisplay.loads[l.pc]? then
+    return some (lhs ++ s!"mem{offset}")
+  if let some offset := v.memoryDisplay.stores[l.pc]? then
+    return some (s!"mem{offset} = " ++ (args[1]?.getD "?"))
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
-    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true) fun idx w =>
+    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true)
+      (explicitMemory := v.memoryDisplay.memory.contains l.pc) fun idx w =>
       let ref := if op == 0x51 then v.flow.copies[l.pc]? else (v.flow.byteRefs.getD l.pc [])[idx]?.join
       (ref.map fun r => formatExpr v (expr v r)).getD w.text
-  return if let some line := specialized then some line
-  else if op == 0x5b then some s!"L{l.pc}:"
+  if let some line := specialized then
+    if v.memoryDisplay.memory.contains l.pc then
+      if op == 0x52 && v.memoryDisplay.writers.contains l.pc then
+        return some (line ++ s!"  // @{l.pc}")
+      if let some origins := v.memoryDisplay.origins[l.pc]? then
+        let sites := String.intercalate ", " (origins.map fun pc => s!"@{pc}")
+        return some (line ++ "  // reaching writes: " ++ sites)
+    return some line
+  return if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then
     some (haltText halt (fun n => args[n]?.getD "?") (v.payloadCases.getD l.pc []))
   else if op == 0x56 || op == 0x57 then

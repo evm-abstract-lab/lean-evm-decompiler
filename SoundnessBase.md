@@ -27,6 +27,8 @@ structure Program extends toHIR : HIR.Program where
   memoryHints : Std.HashMap Nat IR.MemoryHint := {}
   memoryReport : Option MemoryValue.Report := none
   valueFlow : IR.DefUse := {}
+  memoryRanges : Option MemoryRangeFlow.Plan := none
+  memoryRangeReport : Option MemoryRangeFlow.Report := none
 ```
 
 `.toHIR` 是实际存储的语义产物，不是再次运行一个旁路反编译器。
@@ -38,6 +40,13 @@ structure Program extends toHIR : HIR.Program where
 `IR.Optimized.Values`、块调度和 `IR.Optimized.Runtime` 也属于实现层，
 使用同一个固定 `IR.Body`，没有定义另一套指令语言。值计划在调用者暂停时保存，
 进入子代码时使用空计划，返回时恢复调用者自己的计划。
+
+`Pass.propagateMemoryRanges` 只更新阅读所需的范围与来源计划。它不修改实际 `.toHIR`、
+执行内存证书或值流计划，`prepare` 的结果也保持不变。
+范围原语的算术证明及 `MemoryRangeFlow.Plan.entry/closed` 的抽象固定点闭合证明，
+不等同于整项分析到 EVM 的具体化证明。后者和最终文本的语义证明仍未完成，
+不能把新阅读分析的来源提示称为原有已验证执行优化的扩展。
+回归同时检查来源精度、别名反例、显示区域一致性和实际逐检查点执行。
 
 CLI、批量 worker 和网页继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
 及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。

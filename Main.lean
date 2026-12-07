@@ -61,5 +61,7 @@ def main (args : List String) : IO UInt32 := do
       IO.println (reprStr (listingCounts text))
       IO.println (reprStr (memoryCounts p))
       if let some report := p.memoryReport then IO.println (reprStr report)
+      if let some report := p.memoryRangeReport then
+        IO.println s!"Reading memory ranges: {reprStr report}"
     else IO.println text
     return 0

@@ -21,7 +21,14 @@ run_cmd do
       ``SSA.Stack.argument_live, ``SSA.Stack.parallel_argument, ``SSA.Origins.join_covers, ``SSA.common?,
       ``Reading.detached_barrier, ``Reading.detached_no_target, ``SSA.choose_group, ``validRing_edge, ``selectWord_cons, ``Failure.closed_ends_in_revert, ``Payload.forwarded_byte, ``Payload.exact_sound, ``Graph.Words.accepts_iff_contains, ``Graph.Words.finiteTransfer_sound, ``Graph.Words.join_sound, ``Graph.Words.widen_sound,
       ``Graph.Heap.merge_word_sound, ``Graph.Heap.merge_byte_sound, ``Graph.Address.eval_add, ``Graph.Address.disjoint_sound,
-      ``Graph.Aliases.outside_write_sound, ``Graph.writeReturn_outside] do
+      ``Graph.Aliases.outside_write_sound, ``Graph.writeReturn_outside,
+      ``MemoryRange.Range.add_sound, ``MemoryRange.Range.sub_sound, ``MemoryRange.Range.mul_sound,
+      ``MemoryRange.Range.div_sound, ``MemoryRange.Range.land_sound, ``MemoryRange.Range.lt_sound,
+      ``MemoryRange.Range.eq_sound, ``MemoryRange.Range.isZero_sound,
+      ``MemoryRange.Range.refineLt_sound, ``MemoryRange.Range.refineLe_sound,
+      ``MemoryRange.Range.disjoint_sound, ``MemoryRange.Range.widen_contains,
+      ``MemoryRange.allocation32_value, ``MemoryRange.allocation32_header_disjoint,
+      ``MemoryRangeFlow.Plan.entry, ``MemoryRangeFlow.Plan.closed] do
     let deps ← collectAxioms name
     unless deps.all allowed.contains do throwError "unexpected axioms in {name}: {deps}"
 
@@ -131,6 +138,21 @@ private def definedLocals (listing : String) : Bool := Id.run do
       for name in names lhs do defined := defined.insert name
   return live.toList.all defined.contains
 
+/-- A retained scalar memory field needs a visible assignment. In particular,
+    a raw MSTORE or a source-PC annotation cannot define a later `mem64` use.
+    Reuse the real corpus listings so this also checks budgeted analysis. -/
+private def definedMemoryFields (listing : String) : Bool := Id.run do
+  let mut reads : Std.HashSet Nat := {}
+  let mut definitions : Std.HashSet Nat := {}
+  for line in listing.splitOn "\n" do
+    let code := (((line.splitOn "/*").head!).splitOn "//").head!
+    for tail in (code.splitOn "mem").drop 1 do
+      let (digits,rest) := tail.toList.span Char.isDigit
+      if let some offset := (String.ofList digits).toNat? then
+        reads := reads.insert offset
+        if [' ','=',' '].isPrefixOf rest then definitions := definitions.insert offset
+  return reads.toList.all definitions.contains
+
 def corpus : IO Unit := do
   for (name,minimumGuards,digest) in [
       ("weth9",14,"d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"),
@@ -163,6 +185,7 @@ def corpus : IO Unit := do
       check "Router02 still prints indexed operand reads in the structured view"
         (!listing.contains "in@" && !listing.contains "stack@" && !listing.contains "stack[")
     check (name ++ " printed an undefined source word") (definedWords listing && definedLocals listing)
+    check (name ++ " printed a memory field without a visible producing assignment") (definedMemoryFields listing)
     check (name ++ " block arguments or metadata did not use the intended view") (sourceListing.printedPhis > 0 && visible.printedPhis == 0 && visible.metadataRanges == 1)
     check (name ++ " unbounded display expansion") (visible.lines ≤ 4*sourceListing.lines)
     if name == "weth9" then

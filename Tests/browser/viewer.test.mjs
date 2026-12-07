@@ -12,6 +12,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
 const router = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
 const indirect = "0x" + "11".repeat(20);
+const joined = "0x" + "22".repeat(20);
+const joinedCode = "36600c5760606040526013565b5f5f356040525b60405100";
 const header = "0x" + "b5".repeat(32);
 const fixture = "Tests/Fixtures/weth9.hex";
 
@@ -71,7 +73,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
         }
         codeReads++;
         result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode :
-          params[0] === indirect ? "0x5f3556" + "5b".repeat(129) : "0x";
+          params[0] === indirect ? "0x5f3556" + "5b".repeat(129) :
+          params[0] === joined ? "0x" + joinedCode : "0x";
         break;
       default: res.writeHead(400).end(); return;
     }
@@ -121,7 +124,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(fullText, /log2\(be32\(msg\.value\),/);
   const withdraw = fullText.split("0x2e1a7d4d => {")[1].split("stop")[0];
   assert.ok(withdraw.includes("log2(be32(v598),"));
-  assert.match(withdraw, /evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_offset=0x60,\s+input_size=0,\s+output_offset=0x60,\s+output_size=0\s+\)/);
+  assert.ok(withdraw.includes("v2716 = mload(0x40)"));
+  assert.match(withdraw, /evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_offset=v2716,\s+input_size=0,\s+output_offset=v2716,\s+output_size=0\s+\)/);
   const callRow = page.locator(".line").filter({hasText: "v2724 = evm.call("});
   const outputSize = page.locator(".line code").filter({hasText: /^\s*output_size=0$/}).first();
   await callRow.getByRole("button").click();
@@ -130,9 +134,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await callRow.getByRole("button").click();
   assert.ok(await outputSize.isVisible());
   assert.doesNotMatch(withdraw, /word@|otherwise|cell\[/);
-  const writer = page.locator(".line").filter({hasText: "word@1288 = "}).getByText("word@1288", {exact: true});
-  await writer.click();
-  assert.match(await page.locator("#symbol-help").textContent(), /PC 1288.*32 字节/);
+  const pointer = page.locator(".line").filter({hasText: "v1282 = mload(0x40)"}).getByText("v1282", {exact: true});
+  await pointer.click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 1282/);
   const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
@@ -179,10 +183,6 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(routerOutput, /v12118 = [^\n]+\n\s+require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2,/);
   assert.match(routerOutput, /if 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 != msg\.sender \{\n\s+invalid\(0xfe\)\n/);
   assert.doesNotMatch(routerOutput, /evm \{ invalid\(/);
-  const memJoin = page.locator(".line").filter({hasText: "v11785 = mem64"}).first();
-  await memJoin.scrollIntoViewIfNeeded();
-  await memJoin.getByText("mem64", {exact: true}).click();
-  assert.match(await page.locator("#symbol-help").textContent(), /偏移 64.*当前路径/);
   const invalid = page.locator(".line").filter({hasText: "invalid(0xfe)"}).first();
   await invalid.scrollIntoViewIfNeeded();
   await invalid.locator(".kw", {hasText: /^invalid$/}).waitFor();
@@ -193,6 +193,18 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     await signature.getByText(formal[2], {exact: true}).click();
     assert.ok((await page.locator("#symbol-help").textContent()).includes("PC " + formal[1]));
   }
+  // A complete scalar region has visible producing assignments. Keep its
+  // tooltip coverage independent of Router's conservative memory fallback.
+  await page.locator("#address").fill(joined);
+  await page.locator("#address").press("Enter");
+  await page.waitForFunction((address) => !document.querySelector("#listing").hidden &&
+    document.querySelector("#meta-address").textContent === address &&
+    document.querySelector("#editor").getAttribute("aria-busy") === "false", joined);
+  const scalarOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  assert.ok(scalarOutput.includes("mem64 = 0x60") && scalarOutput.includes("mem64 = evm.calldataload(0)"));
+  const memJoin = page.locator(".line").filter({hasText: "v22 = mem64"});
+  await memJoin.getByText("mem64", {exact: true}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /偏移 64.*当前路径/);
   await page.locator("#address").fill(indirect);
   await page.locator("#address").press("Enter");
   await page.getByText("反编译已完成 · 内存值分析未完成", {exact: true}).waitFor();

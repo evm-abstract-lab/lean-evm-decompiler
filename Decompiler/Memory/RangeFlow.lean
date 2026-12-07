@@ -1,0 +1,450 @@
+import Decompiler.Memory.Range
+import Decompiler.IR.Body
+import Std.Data.HashMap
+
+namespace Decompiler.MemoryRangeFlow
+open EvmSemantics IR MemoryRange
+
+/-- A byte window records bounds for its start and length. Window ends use
+    natural arithmetic: a memory access does not wrap at the word modulus. -/
+structure Window where
+  start : Range := Range.top
+  size : Range := Range.top
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+def Window.disjoint (a b : Window) : Bool :=
+  a.start.disjoint a.size.hi b.start b.size.hi
+
+/-- The public per-instruction summary is a must-summary over all admitted
+    contexts. An empty source list means no unconditional forwarding claim. -/
+structure Row where
+  offset : Option Nat := none
+  size : Option Nat := none
+  range : Range := Range.top
+  storedRange : Range := Range.top
+  sources : List Nat := []
+  reads : List Window := []
+  writes : List Window := []
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+inductive TestKind where
+  | less | equal
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+structure Test where
+  kind : TestKind
+  left : Option Nat
+  right : Option Nat
+  leftRange : Range
+  rightRange : Range
+  negated : Bool := false
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+/-- Identities denote the current dynamic production of a source PC. Before
+    that PC produces again, every old identity and dependent predicate is
+    forgotten. Equal ranges alone never justify refining another value. -/
+structure Value where
+  range : Range := Range.top
+  origin : Option Nat := none
+  test : Option Test := none
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+structure Cell where
+  offset : Nat
+  value : Value
+  sources : List Nat
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+structure State where
+  stack : List Value := []
+  cells : List Cell := []
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+private def exact? (r : Range) : Option Nat := if r.lo == r.hi then some r.lo else none
+private def valueAt (s : State) (i : Nat) := s.stack[i]?.getD {}
+private def rangeAt (s : State) (i : Nat) := (valueAt s i).range
+private def cellAt (s : State) (p : Nat) := s.cells.find? (·.offset == p)
+
+private def forgetValue (pc : Nat) (v : Value) : Value :=
+  {v with origin := v.origin.filter (· != pc)
+          test := v.test.filter fun t => t.left != some pc && t.right != some pc}
+
+private def State.forget (s : State) (pc : Nat) : State :=
+  {stack := s.stack.map (forgetValue pc)
+   cells := s.cells.map fun c => {c with value := forgetValue pc c.value}}
+
+private def scalarRange (f : Scalar) (args : List Value) : Range := Id.run do
+  let values := args.map (·.range)
+  if let some ns := values.mapM exact? then
+    let xs := ns.map UInt256.ofNat
+    match f,xs with
+    | .unary op,[a] => return Range.exact (op.apply a).toNat
+    | .binary op,[a,b] => return Range.exact (op.apply a b).toNat
+    | .ternary op,[a,b,c] => return Range.exact (op.apply a b c).toNat
+    | _,_ => pure ()
+  match f,values with
+  | .binary .add,[a,b] => return a.add b
+  | .binary .sub,[a,b] => return a.sub b
+  | .binary .mul,[a,b] => return a.mul b
+  | .binary .div,[a,b] => return a.div b
+  | .binary .lt,[a,b] => return a.lt b
+  | .binary .gt,[a,b] => return b.lt a
+  | .binary .eq,[a,b] => return a.eq b
+  | .binary .and,[a,b] => return a.land b
+  | .binary .byte,_ => return ⟨0,255⟩
+  | .binary .slt,_ | .binary .sgt,_ => return Range.boolean
+  | .unary .isZero,[a] => return a.isZero
+  | .unary .leadingZeros,_ => return ⟨0,256⟩
+  | _,_ => return Range.top
+
+private def comparison (f : Scalar) (args : List Value) : Option Test :=
+  match f,args with
+  | .binary .lt,[a,b] => some ⟨.less,a.origin,b.origin,a.range,b.range,false⟩
+  | .binary .gt,[a,b] => some ⟨.less,b.origin,a.origin,b.range,a.range,false⟩
+  | .binary .eq,[a,b] => some ⟨.equal,a.origin,b.origin,a.range,b.range,false⟩
+  | .unary .isZero,[a] =>
+    if let some t := a.test then some {t with negated := !t.negated}
+    else some ⟨.equal,a.origin,none,a.range,Range.exact 0,false⟩
+  | _,_ => none
+
+private def result (b : Body) (pc : Nat) (s : State) (i : Instruction) : Value :=
+  let args := s.stack.take i.required
+  let basic : Value := {origin := some pc}
+  match i.action with
+  | .constant n => {basic with range := Range.exact n.toNat}
+  | .expression f => {basic with range := scalarRange f args, test := comparison f args}
+  | .state .memoryLoad =>
+    match (exact? (rangeAt s 0)).bind (cellAt s) with
+    | some c => {basic with range := c.value.range}
+    | none => basic
+  | .state .sourcePC => {basic with range := Range.exact (UInt256.ofNat pc).toNat}
+  | .environment .CODESIZE => {basic with range := Range.exact (UInt256.ofNat b.image.source.size).toNat}
+  | _ => basic
+
+private def window (s : State) (start length : Nat) : Window := ⟨rangeAt s start,rangeAt s length⟩
+private def fixedWindow (s : State) (start width : Nat) : Window := ⟨rangeAt s start,Range.exact width⟩
+
+/-- Effects include all byte consumers, not only MLOAD. An unknown length
+    remains an arbitrary word length, never a guessed finite candidate. -/
+def observe (s : State) (i : Instruction) : Row := Id.run do
+  let mut reads := []
+  let mut writes := []
+  match i.action with
+  | .state .memoryLoad => reads := [fixedWindow s 0 32]
+  | .state .memoryStore => writes := [fixedWindow s 0 32]
+  | .state .memoryByte => writes := [fixedWindow s 0 1]
+  | .state .memoryCopy => reads := [window s 1 2]; writes := [window s 0 2]
+  | .hash | .log _ | .system .RETURN | .system .REVERT => reads := [window s 0 1]
+  | .environment .CALLDATACOPY | .environment .CODECOPY | .environment .RETURNDATACOPY =>
+    writes := [window s 0 2]
+  | .environment .EXTCODECOPY => writes := [window s 1 3]
+  | .system .CALL | .system .CALLCODE => reads := [window s 3 4]; writes := [window s 5 6]
+  | .system .DELEGATECALL | .system .STATICCALL => reads := [window s 2 3]; writes := [window s 4 5]
+  | .system .CREATE | .system .CREATE2 => reads := [window s 1 2]
+  | .state .memorySize =>
+    -- A word offset plus a word length can extend beyond the word modulus.
+    -- MSIZE observes that extent too, not just byte addresses below 2^256.
+    reads := [⟨Range.exact 0,Range.exact (2*UInt256.size+32)⟩]
+  | _ => pure ()
+  let range := (reads.head? <|> writes.head?).map (·.start) |>.getD Range.top
+  let size := (reads.head? <|> writes.head?).bind (fun w => exact? w.size)
+  let sources := if i.action == .state .memoryLoad then
+    ((exact? (rangeAt s 0)).bind (cellAt s)).map (·.sources) |>.getD [] else []
+  return {offset := exact? range, size, range, storedRange := rangeAt s 1, sources, reads, writes}
+
+private def nextCells (s : State) (pc : Nat) (i : Instruction) : List Cell := Id.run do
+  let effects := observe s i
+  let mut kept := s.cells.filter fun c =>
+    effects.writes.all fun w => w.disjoint ⟨Range.exact c.offset,Range.exact 32⟩
+  if i.action == .state .memoryStore then
+    -- A repeated writing PC gives a new dynamic definition. Do not offer an
+    -- older cell under the same printed source name at another address.
+    kept := kept.filter fun c => !c.sources.contains pc
+    if let some p := exact? (rangeAt s 0) then
+      kept := (⟨p,{valueAt s 1 with test := none},[pc]⟩ :: kept).take 32
+  return kept
+
+def transfer (b : Body) (pc : Nat) (s : State) : State :=
+  let i := b.atPC (UInt256.ofNat pc)
+  let port := i.specialize s.stack
+  let cells := nextCells s pc i
+  match i.action with
+  | .checkpoint _ => ⟨port.parallel.getD [],cells⟩
+  | _ =>
+    let state := State.forget ⟨port.remaining,cells⟩ pc
+    if i.produced == 1 then
+      let v := result b pc s i
+      let v := {v with test := v.test.filter fun t => t.left != some pc && t.right != some pc}
+      {state with stack := v :: state.stack}
+    else state
+
+private def refineValue (id : Option Nat) (bound : Range) (v : Value) : Value :=
+  if id.isSome && v.origin == id then {v with range := v.range.meet bound} else v
+
+private def State.refine (s : State) (id : Option Nat) (bound : Range) : State :=
+  {stack := s.stack.map (refineValue id bound)
+   cells := s.cells.map fun c => {c with value := refineValue id bound c.value}}
+
+private def assume (s : State) (condition : Value) (yes : Bool) : Option State := do
+  if yes then guard (condition.range.hi != 0) else guard (condition.range.accepts 0)
+  let mut state := s
+  if let some t := condition.test then
+    let taken := yes != t.negated
+    let (left,right) := match t.kind with
+      | .less => if taken then t.leftRange.refineLt t.rightRange else
+        let (r,l) := t.rightRange.refineLe t.leftRange
+        (l,r)
+      | .equal => if taken then
+          let both := t.leftRange.meet t.rightRange
+          (both,both)
+        else (t.leftRange,t.rightRange)
+    guard (!left.isEmpty && !right.isEmpty)
+    state := (state.refine t.left left).refine t.right right
+  guard (state.stack.all (fun v => !v.range.isEmpty))
+  return state
+
+abbrev Point := Nat × State
+
+/-- Successful local control successors. Unknown jumps cover every legal
+    destination; gas and exceptional execution can only remove successors. -/
+def outgoing (b : Body) (q : Point) : List Point := Id.run do
+  let (pc,s) := q
+  let i := b.atPC (UInt256.ofNat pc)
+  if s.stack.length < i.required || s.stack.length-i.required+i.produced > 1024 then return []
+  let next := ((UInt256.ofNat pc)+UInt256.ofNat i.span).toNat
+  let after := transfer b pc s
+  let inside := fun (p : Nat) (state : State) => if p < b.statements.size then [(p,state)] else []
+  match i.action with
+  | .stop | .invalid | .unavailable | .system .RETURN | .system .REVERT
+  | .system .SELFDESTRUCT | .system .INVALID => return []
+  | .branch conditional =>
+    let targets := match exact? (rangeAt s 0) with
+      | some n => if b.image.targets.accepts n then [n] else []
+      | none => b.image.targets.pcs
+    if !conditional then return targets.flatMap (fun p => inside p after)
+    let cond := valueAt s 1
+    let falls := (assume after cond false).map (inside next) |>.getD []
+    let taken := (assume after cond true).map (fun st => targets.flatMap (fun p => inside p st)) |>.getD []
+    return falls ++ taken
+  | _ => return inside next after
+
+private def mergeSources (a b : List Nat) : List Nat :=
+  if a.isEmpty || b.isEmpty then [] else
+  let all := (a++b).eraseDups.mergeSort
+  if all.length ≤ 8 then all else []
+
+private def Test.join (a b : Test) (wide : Bool) (thresholds : List Nat) : Option Test :=
+  if a.kind == b.kind && a.left == b.left && a.right == b.right && a.negated == b.negated then
+    -- Predicates retain captured numeric facts too. Widen these on the same
+    -- back edge as ordinary values, otherwise an ascending chain can bypass
+    -- widening through a saved test and be reintroduced by branch refinement.
+    some {a with
+      leftRange := if wide then a.leftRange.widen thresholds b.leftRange else a.leftRange.join b.leftRange
+      rightRange := if wide then a.rightRange.widen thresholds b.rightRange else a.rightRange.join b.rightRange}
+  else none
+
+private def Test.subset (a b : Test) : Bool :=
+  a.kind == b.kind && a.left == b.left && a.right == b.right && a.negated == b.negated &&
+    a.leftRange.subset b.leftRange && a.rightRange.subset b.rightRange
+
+private def Value.join (a b : Value) (wide : Bool) (thresholds : List Nat) : Value :=
+  {range := if wide then a.range.widen thresholds b.range else a.range.join b.range
+   origin := if a.origin == b.origin then a.origin else none
+   test := do (← a.test).join (← b.test) wide thresholds}
+
+def State.join (a b : State) (wide : Bool) (thresholds : List Nat) : State :=
+  {stack := (a.stack.zip b.stack).map fun (x,y) => x.join y wide thresholds
+   cells := a.cells.filterMap fun x => do
+     let y ← b.cells.find? (·.offset == x.offset)
+     return ⟨x.offset,x.value.join y.value wide thresholds,mergeSources x.sources y.sources⟩}
+
+private def Value.subset (a b : Value) : Bool :=
+  a.range.subset b.range && (b.origin.isNone || a.origin == b.origin) &&
+    (b.test.isNone || a.test.any (fun x => b.test.any (x.subset ·)))
+
+/-- Missing cells are unknown, while a known source list must include every
+    incoming definition. This order is also used by the certificate checker. -/
+def State.subset (a b : State) : Bool :=
+  a.stack.length == b.stack.length && (a.stack.zip b.stack).all (fun (x,y) => x.subset y) &&
+  b.cells.all fun y => (a.cells.find? (·.offset == y.offset)).any fun x =>
+    x.value.subset y.value && (y.sources.isEmpty || (!x.sources.isEmpty && x.sources.all y.sources.contains))
+
+structure Context where
+  height : Nat
+  continuations : List (Nat × Nat)
+  deriving BEq, DecidableEq, Hashable, Repr, Inhabited
+
+abbrev Key := Nat × Context
+
+def key (b : Body) (q : Point) : Key :=
+  (q.1,⟨q.2.stack.length,q.2.stack.zipIdx.filterMap fun (v,k) => do
+    let p ← exact? v.range
+    guard (b.image.targets.accepts p)
+    return (k,p)⟩)
+
+abbrev Certificate := Std.HashMap Key State
+
+private def validRange (r : Range) : Bool := r.lo ≤ r.hi && r.hi < UInt256.size
+
+private def validValue (size : Nat) (v : Value) : Bool :=
+  validRange v.range && (v.origin.all (· < size)) && v.test.all fun t =>
+    validRange t.leftRange && validRange t.rightRange &&
+    t.left.all (· < size) && t.right.all (· < size)
+
+private def validState (b : Body) (s : State) : Bool :=
+  s.stack.all (validValue b.statements.size) && s.cells.all fun c =>
+    c.offset < UInt256.size && validValue b.statements.size c.value &&
+    c.sources.all (fun pc => pc < b.statements.size &&
+      (b.atPC (UInt256.ofNat pc)).action == .state .memoryStore)
+
+/-- Recheck the whole fixed point independently of scheduling and widening.
+    No claims are exposed for a partial search or an unclosed successor. -/
+def validates (b : Body) (states : Certificate) : Bool :=
+  b.statements == (Body.compile b.image b.fork).statements &&
+  (states[key b (0,{})]?).any (fun s => ({} : State).subset s) &&
+  states.toList.all fun (k,s) =>
+    k.1 < b.statements.size && k.1 < UInt256.size && validState b s &&
+    key b (k.1,s) == k && s.stack.length ≤ 96 &&
+    (outgoing b (k.1,s)).all fun q => (states[key b q]?).any (q.2.subset ·)
+
+inductive Visit (b : Body) : Point → Prop
+  | entry : Visit b (0,{})
+  | step {q d} : Visit b q → d ∈ outgoing b q → Visit b d
+
+private def Window.join (a b : Window) : Window := ⟨a.start.join b.start,a.size.join b.size⟩
+
+private def Row.join (a b : Row) : Row :=
+  {offset := if a.offset == b.offset then a.offset else none
+   size := if a.size == b.size then a.size else none
+   range := a.range.join b.range
+   storedRange := a.storedRange.join b.storedRange
+   sources := mergeSources a.sources b.sources
+   reads := (a.reads.zip b.reads).map fun (x,y) => x.join y
+   writes := (a.writes.zip b.writes).map fun (x,y) => x.join y}
+
+def summaries (b : Body) (states : Certificate) : Array Row × Array (List Nat) := Id.run do
+  let mut rows : Array (Option Row) := Array.replicate b.statements.size none
+  let mut edges := Array.replicate b.statements.size ([] : List Nat)
+  for (k,s) in states.toList do
+    let pc := k.1
+    let row := observe s (b.atPC (UInt256.ofNat pc))
+    rows := rows.setIfInBounds pc (some ((rows[pc]?.join).map (·.join row) |>.getD row))
+    let destinations := (outgoing b (pc,s)).map Prod.fst
+    edges := edges.modify pc fun old => ((old ++ destinations).eraseDups).mergeSort
+  return (rows.map (·.getD {}),edges)
+
+structure Plan where
+  source : ByteArray
+  fork : Fork
+  statements : Array Instruction
+  states : Certificate
+  checked : validates ⟨Code.compile source,fork,statements⟩ states = true
+
+def Plan.matchesBody (p : Plan) (b : Body) : Bool :=
+  p.source == b.image.source && p.fork == b.fork && p.statements == b.statements
+
+def Plan.body (p : Plan) : Body := ⟨Code.compile p.source,p.fork,p.statements⟩
+
+/-- These are certificate-closure statements. They deliberately do not claim
+    that the final printed strings have an independently defined semantics. -/
+theorem Plan.entry (p : Plan) :
+    ∃ s, p.states[key p.body (0,{})]? = some s ∧ ({} : State).subset s = true := by
+  have valid := p.checked
+  simp only [validates,Bool.and_eq_true,List.all_eq_true] at valid
+  have h := valid.1.2
+  change (p.states[key p.body (0,{})]?).any (fun s => ({} : State).subset s) = true at h
+  cases hs : p.states[key p.body (0,{})]? with
+  | none => simp [hs] at h
+  | some s =>
+    refine ⟨s,rfl,?_⟩
+    simpa only [hs,Option.any_some] using h
+
+theorem Plan.closed (p : Plan) {k : Key} {s : State}
+    (member : (k,s) ∈ p.states.toList) {q : Point} (edge : q ∈ outgoing p.body (k.1,s)) :
+    ∃ next, p.states[key p.body q]? = some next ∧ q.2.subset next = true := by
+  have valid := p.checked
+  simp only [validates,Bool.and_eq_true,List.all_eq_true] at valid
+  have h := (valid.2 (k,s) member).2 q edge
+  change (p.states[key p.body q]?).any (q.2.subset ·) = true at h
+  cases hs : p.states[key p.body q]? with
+  | none => simp [hs] at h
+  | some next =>
+    refine ⟨next,rfl,?_⟩
+    simpa only [hs,Option.any_some] using h
+
+def Plan.rows (p : Plan) : Array Row := (summaries ⟨Code.compile p.source,p.fork,p.statements⟩ p.states).1
+def Plan.edges (p : Plan) : Array (List Nat) := (summaries ⟨Code.compile p.source,p.fork,p.statements⟩ p.states).2
+
+inductive Status where
+  | complete | budget | stackLimit | rejected
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+structure Report where
+  status : Status
+  visits : Nat
+  contexts : Nat
+  /-- MLOAD sites with complete reaching-write information. This is a
+      reading-analysis count, not a count of eliminated runtime loads. -/
+  linkedLoads : Nat
+  deriving BEq, DecidableEq, Repr, Inhabited
+
+/-- Thresholds are only convergence landmarks. Even a malicious threshold
+    choice cannot strengthen a range: `Range.widen_contains` covers both inputs. -/
+private def thresholds (b : Body) : List Nat :=
+  let constants := b.statements.toList.filterMap fun i => match i.action with
+    | .constant v => some v.toNat | _ => none
+  (([0,1,32,UInt256.size-1] ++ constants ++ constants.map (·+32)).eraseDups).mergeSort
+
+def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.run do
+  let fixed : Body := ⟨Code.compile b.image.source,b.fork,b.statements⟩
+  if fixed.statements.isEmpty then return (none,⟨.complete,0,0,0⟩)
+  if fixed.statements != (Body.compile fixed.image fixed.fork).statements then
+    return (none,⟨.rejected,0,0,0⟩)
+  let first := key fixed (0,{})
+  let mut states : Certificate := ({} : Certificate).insert first {}
+  let mut pending := [first]
+  let mut queued := ({} : Std.HashSet Key).insert first
+  let mut landmarks := thresholds fixed
+  let mut landmarkSet := landmarks.foldl (fun (seen : Std.HashSet Nat) n => seen.insert n) {}
+  let mut sampled := ({} : Std.HashSet Nat)
+  let mut visits := 0
+  for _ in [:budget] do
+    let k :: rest := pending | break
+    pending := rest
+    queued := queued.erase k
+    let s := states[k]!
+    visits := visits+1
+    if s.stack.length > 96 then return (none,⟨.stackLimit,visits,states.size,0⟩)
+    -- Capture range landmarks once per instruction; do not turn every new
+    -- loop induction value into a fresh threshold that prevents convergence.
+    if !sampled.contains k.1 then
+      sampled := sampled.insert k.1
+      let mut added := false
+      for v in s.stack do
+        if v.range.lo != v.range.hi then
+          for n in [v.range.lo,v.range.hi] do
+            unless landmarkSet.contains n do
+              landmarkSet := landmarkSet.insert n
+              landmarks := n :: landmarks
+              added := true
+      -- Keep exactly the previous sorted set of landmarks. Most source
+      -- instructions contribute no new bound, so avoid repeatedly sorting
+      -- and quadratically deduplicating the entire list at those points.
+      if added then landmarks := landmarks.mergeSort
+    for q in outgoing fixed (k.1,s) do
+      let dest := key fixed q
+      let joined := if let some prior := states[dest]? then
+        prior.join q.2 (q.1 ≤ k.1) landmarks else q.2
+      if states[dest]? != some joined then
+        states := states.insert dest joined
+        unless queued.contains dest do
+          pending := dest :: pending
+          queued := queued.insert dest
+  if !pending.isEmpty then return (none,⟨.budget,visits,states.size,0⟩)
+  if h : validates fixed states then
+    let plan : Plan := ⟨b.image.source,b.fork,b.statements,states,h⟩
+    let linked := plan.rows.foldl (fun n r => n + (!r.sources.isEmpty).toNat) 0
+    return (some plan,⟨.complete,visits,states.size,linked⟩)
+  return (none,⟨.rejected,visits,states.size,0⟩)
+
+end Decompiler.MemoryRangeFlow
