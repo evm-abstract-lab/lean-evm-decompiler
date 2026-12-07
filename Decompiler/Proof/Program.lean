@@ -1,5 +1,5 @@
 import Decompiler.Semantics
-import Decompiler.Pass
+import Decompiler.Proof.MemoryPass
 import Decompiler.Proof.Successors
 
 namespace Decompiler.Proof
@@ -50,24 +50,15 @@ private theorem reachable_compiled {a r : Runtime} (path : a.Reaches r) (ready :
   | initial => exact ready
   | step _ _ ih => exact step_keeps ih
 
-theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
-    {α : Type} (observe : List State → Option α) :
-    SoundFor observe source (recoverProgram source strategy) := by
-  let p := recoverProgram source strategy
-  have encoded : assemble p = some source := assemble_recoverProgram source strategy
-  have image : p.executable = Body.ofBytes source := recover_executable source strategy
-  have fork : p.executable.fork = .Osaka := image ▸ rfl
-  have prepared : ∃ m, prepare p = some m ∧ m.body = Body.ofBytes source := by
-    simp [prepare, encoded, fork, guard]
-    exact image
-  obtain ⟨m,hm,body⟩ := prepared
-  have code : m.runtime = source := by simp [Machine.runtime, Machine.code, body, Body.ofBytes, Body.compile, Code.compile]
+private theorem canonicalMachine {p : Program} {source : ByteArray} {α : Type}
+    (observe : List State → Option α) (m : Machine) (hm : prepare p = some m)
+    (code : m.runtime = source) (canonical : m.body.Canonical) : SoundFor observe source p := by
   have start (entry : Invocation) : (m.start entry).observe = entry.start source := by
     change entry.start m.runtime = _
     rw [code]
   have ready (entry : Invocation) : Compiled (m.start entry).erase  := by
     change Compiled (Runtime.start m.body entry)
-    exact compiled_start _ _ (body ▸ Body.compile_canonical _)
+    exact compiled_start _ _ canonical
   refine ⟨⟨m,hm,code⟩,?_,?_⟩
   · intro entry out
     constructor
@@ -93,18 +84,40 @@ theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
     have depth' : r.erase.callers.length = r.erase.step.callers.length := Memory.step_eq r ▸ (show r.erase.callers.length = r.step.erase.callers.length from depth)
     exact successor_mem _ r.erase.observe r.erase.step.observe (active_image r.erase).1 edge running live' (by simpa [Runtime.observe] using depth'.symm)
 
+theorem recovered (source : ByteArray) (strategy : Structure.Strategy)
+    {α : Type} (observe : List State → Option α) :
+    SoundFor observe source (recoverProgram source strategy) := by
+  let p := recoverProgram source strategy
+  have encoded : assemble p = some source := assemble_recoverProgram source strategy
+  have image : p.executable = Body.ofBytes source := recover_executable source strategy
+  have fork : p.executable.fork = .Osaka := image ▸ rfl
+  have prepared : ∃ m, prepare p = some m ∧ m.body = Body.ofBytes source := by
+    simp [prepare, encoded, fork, guard]
+    exact image
+  obtain ⟨m,hm,body⟩ := prepared
+  have code : m.runtime = source := by simp [Machine.runtime, Machine.code, body, Body.ofBytes, Body.compile, Code.compile]
+  exact canonicalMachine observe m hm code (body ▸ Body.compile_canonical _)
+
+/-- Install a register representation on an admitted canonical body. The
+    register readback and frame simulation quantify over the entire use plan. -/
+theorem valueFlow_preserves {α : Type} {observe : List State → Option α} {code : ByteArray} {p : Program}
+    (sound : SoundFor observe code p) (flow : DefUse)
+    (same : p.executable.statements = (Body.compile p.code p.executable.fork).statements) :
+    SoundFor observe code (p.withValueFlow flow) := by
+  obtain ⟨m,prepared,source⟩ := sound.installed
+  have data : m = machine p ∧ prepare (p.withValueFlow flow) = some (machine (p.withValueFlow flow)) := by
+    unfold prepare at prepared ⊢
+    change _ ∧ (do
+      guard (p.executable.fork = EvmSemantics.Fork.Osaka)
+      let _ ← assemble p
+      pure (machine (p.withValueFlow flow))) = _
+    cases h : guard (p.executable.fork = EvmSemantics.Fork.Osaka) (f := Option) <;>
+      cases a : assemble p <;> simp_all [Bind.bind,Option.bind]
+  obtain ⟨rfl,hm⟩ := data
+  apply canonicalMachine observe _ hm source
+  intro pc
+  change p.executable.statements[pc.toNat]?.getD _ = _
+  rw [same]
+  exact Body.compile_canonical _ _ pc
+
 end Decompiler.Proof
-
-namespace Decompiler
-
-open EvmSemantics.EVM
-
-theorem Pass.fold_sound {α : Type} {observe : List State → Option α} {code : ByteArray}
-    {ir : Program} (sound : SoundFor observe code ir) (passes : List (Pass observe)) :
-    SoundFor observe code (passes.foldl (fun p pass => pass.run code p) ir) := by
-  apply List.foldlRecOn (motive := SoundFor observe code) passes
-  · exact sound
-  · intro p ih pass _
-    exact pass.preserves code p ih
-
-end Decompiler

@@ -5,7 +5,7 @@ namespace Decompiler.Proof.Memory
 open EvmSemantics EVM IR
 
 theorem commit_eq (mode : MemoryMode) (r : Runtime) (m : MemoryRegisters) (s : Meter)
-    (next : UInt256) (ports : Plan (Fin r.values.definitions.size)) (cmd : MemoryCommand) (use : MemoryUse) (hint : MemoryHint) :
+    (next : UInt256) (ports : Plan (ValueId r.values.definitions.size)) (cmd : MemoryCommand) (use : MemoryUse) (hint : MemoryHint) :
     (Activation.mk (r.commit next ports (cmd.virtual s r.world m r.pc.toNat use hint).1) (cmd.virtual s r.world m r.pc.toNat use hint).2 mode [] none).erase =
       (r.withBytes m.bytes).commit next ports (cmd.eager s (r.withBytes m.bytes).world) := by
   have write (p : Nat) (f : Fragment) : (m.define p f r.pc.toNat).heap.bytes =
@@ -18,7 +18,7 @@ theorem commit_eq (mode : MemoryMode) (r : Runtime) (m : MemoryRegisters) (s : M
 
 set_option linter.unusedSimpArgs false in
 private theorem event_commit (r : Runtime) (m : MemoryRegisters) (s : Meter) (pc : UInt256)
-    (ports : Plan (Fin r.values.definitions.size)) (e : Flow.Event) (use : MemoryUse) (hint : MemoryHint)
+    (ports : Plan (ValueId r.values.definitions.size)) (e : Flow.Event) (use : MemoryUse) (hint : MemoryHint)
     (cs : Flow.Cells UInt256 AccountAddress) (valid : ValueCells.Holds cs m.bytes) (bound : e.Operands m.bytes) :
     let out := e.run s r.world m r.pc.toNat use hint cs valid bound
     (r.commit pc ports out.motion.toUpdate).withBytes out.memory.bytes =
@@ -77,7 +77,7 @@ theorem executeFlow_eq (a : Activation) (i : Instruction)
   let pick := r.body.select r.pc i r.values.names r.scheduled
   have inputs : tags.map Flow.Word.raw = r.values.read pick.ports.inputs := by
     have h : Proof.mapPlan Flow.Word.raw (i.specialize f.frame.stack) =
-        Proof.mapPlan (r.values.definitions[·]) pick.ports := by
+        Proof.mapPlan (r.values.word) pick.ports := by
       rw [← Proof.specialize_map,f.stack_ok,pick.agrees]
       exact Proof.specialize_map i _ _
     exact congrArg (·.inputs) h

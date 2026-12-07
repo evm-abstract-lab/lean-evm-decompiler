@@ -40,16 +40,24 @@ def Word.fold {α β} : Scalar → List (Word α β) → Option (Word α β)
   | .ternary op, [.lit a,.lit b,.lit c] => some (.lit (op.apply a b c))
   | _, _ => none
 
-abbrev Cells (α β : Type) := List (Nat × Word α β)
+/-- Static signatures erase the writer payload. Executable cells retain the
+    actual defining store without splitting abstract contexts by site. -/
+structure Cell (α β : Type) where
+  offset : Nat
+  value : Word α β
+  writer : Option α := none
+  deriving DecidableEq, Hashable, Inhabited, Repr
+
+abbrev Cells (α β : Type) := List (Cell α β)
 
 def Cells.find {α β} (cs : Cells α β) (p : Nat) : Option (Word α β) :=
-  (cs.find? (fun c => c.1 == p)).map Prod.snd
+  (cs.find? (fun c => c.offset == p)).map Cell.value
 
-def Cells.store {α β} (cs : Cells α β) (p v : Word α β) : Cells α β :=
+def Cells.store {α β} (cs : Cells α β) (p v : Word α β) (writer : Option α := none) : Cells α β :=
   match p.number with
   | none => []
   | some addr =>
-    (⟨addr.toNat,v⟩ :: cs.filter (fun c => c.1+32 ≤ addr.toNat || addr.toNat+32 ≤ c.1)).take 32
+    (⟨addr.toNat,v,writer⟩ :: cs.filter (fun c => c.offset+32 ≤ addr.toNat || addr.toNat+32 ≤ c.offset)).take 32
 
 def Cells.load {α β} (cs : Cells α β) (p : Word α β) := p.number.bind fun a => Cells.find cs a.toNat
 
@@ -97,7 +105,7 @@ def Window.ofArgs {α β} (args : List (Word α β)) (index : Nat) : Window :=
   ⟨at_ index,at_ (index+1)⟩
 
 def Cells.outside {α β} (cs : Cells α β) (w : Window) : Cells α β :=
-  cs.filter fun c => w.disjoint c.1 32
+  cs.filter fun c => w.disjoint c.offset 32
 
 structure CallWindows where
   input : Window
@@ -121,6 +129,8 @@ structure Rule where
   size : Option Nat := none
   stored : Option Operand := none
   call : Option CallWindows := none
+  wordSource : Option Nat := none
+  byteSources : List (Option Nat) := []
   internalStore : Bool := false
   parameters : List Nat := []
   deriving BEq, DecidableEq, Repr, Inhabited

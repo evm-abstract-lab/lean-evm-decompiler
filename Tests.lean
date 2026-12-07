@@ -4,6 +4,7 @@ import Regression.Stackless
 import Regression.MemoryDomains
 import Regression.CertifiedValues
 import Regression.CallWindows
+import Regression.ValueFlow
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -55,6 +56,14 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Machine.step_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Machine.step_eq_reference
+
+/-- info: 'Decompiler.Proof.valueFlow_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.valueFlow_preserves
+
+/-- info: 'Decompiler.Expr.propagateMasks_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Expr.propagateMasks_sound
 
 /-- The empty prefix already witnesses a behavior. A pass that corrupts the DSL
     so that preparation fails cannot supply the proof required by the pipeline. -/
@@ -132,7 +141,7 @@ private def testBranches : IO Unit := do
     {dirty with memory := wordBytes 2} (.Exception .BadJumpDestination)
   let guardCode := bytes "5f35600d5760425f5360015ffd5b00"
   let (p, m) ← machineFor guardCode
-  assertThat "literal guard missing" (hasGuard p && (render p).contains "require(v1 != 0, failure_data = 0x42)")
+  assertThat "literal guard missing" (hasGuard p && (render p).contains "require(evm.calldataload(0) != 0, failure_data = 0x42)")
   let _ ← expectRun "literal failure" m (initial guardCode) .Reverted (bytes "42")
   let _ ← expectRun "literal success" m (initial guardCode (arg := 1)) .Success
   let _ ← expectRun "guard still charges gas" m (initial guardCode (gas := 1)) (.Exception .OutOfGas)
@@ -297,7 +306,7 @@ private def testEdgeArguments : IO Unit := do
   let show_ := render p
   assertThat "distinct incoming values lost their respective arms"
     (show_.contains "local1 = 2" && show_.contains "local1 = 1" &&
-     show_.contains "mem0 = local1  // memory[0, length=32]" && show_.contains "return_bytes(be32(mem0))" && !show_.contains " = phi(")
+     show_.contains "return_bytes(be32(local1))" && !show_.contains "mem0" && !show_.contains " = phi(")
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
@@ -666,7 +675,7 @@ where
     assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
     assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
     assertThat "diamond lost the assignments on its two incoming edges"
-      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains " = local1  // memory[0, length=32]" && !(s.contains " = phi("))
+      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains "return_bytes(be32(local1))" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -737,6 +746,7 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))

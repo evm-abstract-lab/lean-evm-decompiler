@@ -16,7 +16,7 @@ private def joins (entry : Invocation) : IO Unit := do
   check ((p.memoryMode.hintAt 22).values == [96] && (p.memoryMode.ruleAt 22).word == some (.argument 64))
     "a nonexhaustive singleton became a constant at the join"
   let text := render p
-  check (text.contains "mem64 = 0x60" && text.contains "mem64 = v15" && text.contains "v22 = mem64" &&
+  check (text.contains "mem64 = 0x60" && text.contains "mem64 = evm.calldataload(0)" && text.contains "v22 = mem64" &&
     !(text.contains "v22 = 0x60") && (renderIR p).contains "...params19, mem64)")
     "the chosen path must supply the scalar block parameter"
   for (data,w) in [(ByteArray.empty,Word.lit 96),(be32 7,Word.input 0 7),(be32 96,Word.input 0 96)] do

@@ -21,6 +21,9 @@ def Program.source (p : Program) := p.code.source
 
 def Program.successors (p : Program) (pc : EvmSemantics.UInt256) := p.executable.successors pc
 
+def Program.withValueFlow (p : Program) (flow : IR.DefUse) : Program :=
+  {p with executable := {p.executable with valueFlow := flow}}
+
 /-- Admission ties the layout and the SSA operands to this exact image. -/
 def assemble (p : Program) : Option ByteArray := do
   let ops ← p.layout.lower 0

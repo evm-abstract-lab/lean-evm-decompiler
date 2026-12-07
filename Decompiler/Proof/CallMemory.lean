@@ -109,7 +109,7 @@ theorem returned {cs : Cells UInt256 AccountAddress} (m : MemoryRegisters) (ok :
 
 /-- Only an immediate return to the caller can reuse its active memory.
     A newly entered frame receives its own empty bank. -/
-def immediateCells (r : Runtime) (pc : UInt256) (ports : Plan (Fin r.values.definitions.size))
+def immediateCells (r : Runtime) (pc : UInt256) (ports : Plan (ValueId r.values.definitions.size))
     (i : Instruction) (op : Operation.SystemOps) (arity : Nat) (args : List UInt256) (read : Nat → Nat → ByteArray)
     (cs : Cells UInt256 AccountAddress) (valid : ValueCells.Holds cs r.world.memory)
     (update : Update) (run : i.message op r.world arity args read = .ok update) :

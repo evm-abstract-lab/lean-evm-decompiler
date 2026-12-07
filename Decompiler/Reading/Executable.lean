@@ -98,6 +98,7 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
   let mut header := 0
   let mut needed := 0
   let mut started := false
+  let mut storeValues : Std.HashMap Nat String := {}
   let mut inputNames : Std.HashMap Nat String := {}
   let closedEntry (at_ : Nat) := at_ == 0 && !b.image.targets.accepts 0
   let signature (at_ count : Nat) :=
@@ -120,6 +121,7 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
         out := out.set! header (signature head needed)
         if let some (fall,args) := last then out := out.push s!"    enter @{fall}{pack args fall}"
       inputNames := {}
+      storeValues := {}
       head := pc
       needed := 0
       names := ⟨pc,0,[]⟩
@@ -141,8 +143,10 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
     let rule := mode.ruleAt pc
     let memoryText := if i.action matches .expression _ then
       rule.word.map fun w => s!"v{pc} = {w.text}"
-    else mode.accessText writers opc pc args s!"v{pc} = " fun w =>
-      match w with | .input p => inputNames.getD p w.text | _ => w.text
+    else mode.accessText writers opc pc args s!"v{pc} = " fun idx w =>
+      let site := if opc == 0x51 then rule.wordSource else rule.byteSources[idx]?.join
+      if let some original := site.bind (storeValues[·]?) then original else match w with | .input p => inputNames.getD p w.text | _ => w.text
+    if opc == 0x52 then storeValues := storeValues.insert pc (args[1]?.getD "absent")
     inputNames := rule.recordInput args inputNames
     let text := memoryText.getD <| statementText pc i args (b.image.padding[pc]?.getD 0)
     names := nextNames i pc names

@@ -35,8 +35,7 @@ lake test
 这段代码读取 calldata 的第一个字。结果为零时走失败分支，构造一个字节的回退数据。若执行到 REVERT，返回 `0x42`。如果在构造数据时耗尽 gas，DSL 也保留该异常。命令的输出如下。
 
 ```text
-v1 = evm.calldataload(0)
-require(v1 != 0, failure_data = 0x42)
+require(evm.calldataload(0) != 0, failure_data = 0x42)
 L13:
 stop
 ```

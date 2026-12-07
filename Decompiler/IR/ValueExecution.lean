@@ -8,10 +8,12 @@ open EvmSemantics EVM
 structure WordAt (b : ByteArray) (p : Nat) where
   val : BoundWord
   property : val.raw = MachineState.readWord b p
+  source : Option Nat := none
 
 structure WordsAt (b : ByteArray) (p n : Nat) where
   val : List BoundWord
   property : pack val = MachineState.readPadded b p n
+  sources : List (Option Nat) := []
 
 /-- Instantiate a block argument or a literal from its *static type*. An
     opaque word equal to 96 cannot instantiate the literal operand 96. -/
@@ -35,7 +37,7 @@ def directWord (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.V
       let x ← operand.bind p.toNat w
       return ⟨x.val,by
         change x.val.raw = MachineState.readWord b p.toNat
-        rw [x.property,MachineState.readWord,Proof.ValueCells.found ok h,Proof.Memory.decode_be32]⟩
+        rw [x.property,MachineState.readWord,Proof.ValueCells.found ok h,Proof.Memory.decode_be32],none⟩
   | _ => none
 
 def bindWords (p : Nat) : (xs : List BoundWord) → List Operand →
@@ -54,7 +56,61 @@ def directBytes (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.
   | none => none
   | some words =>
     let xs ← bindWords (← p.number).toNat words formals
-    return ⟨xs.val,xs.property.trans (Proof.ValueCells.words ok h)⟩
+    return ⟨xs.val,xs.property.trans (Proof.ValueCells.words ok h),[]⟩
+
+/-- Select the SSA argument sampled by this dynamic store. Both identity
+    and address are checked before constructing the byte-equality witness. -/
+private def storedOperand (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.ValueCells.Holds cs b)
+    (p : Nat) (op : Operand) (site : Option Nat) :
+    Option {v : BoundWord // be32 v.raw = MachineState.readPadded b p 32} := do
+  let matches_ := fun (c : Cell UInt256 AccountAddress) =>
+    c.offset == p && (site.isNone || c.writer == site.map UInt256.ofNat)
+  match h : cs.find? matches_ with
+  | none => none
+  | some cell =>
+    have address : cell.offset = p := by
+      have hit := List.find?_some h
+      exact beq_iff_eq.mp (Bool.and_eq_true_iff.mp hit).1
+    let v ← op.bind p cell.value
+    return ⟨v.val,by
+      rw [v.property,← address]
+      exact (ok cell (List.mem_of_find?_eq_some h)).symm⟩
+
+private def sourceWord (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.ValueCells.Holds cs b)
+    (address : BoundWord) (r : Rule) : Option (WordAt b address.raw.toNat) :=
+  match address with
+  | .lit p => do
+    let site ← r.wordSource
+    let v ← storedOperand b cs ok p.toNat (← r.word) (some site)
+    return ⟨v.val,by
+      change v.val.raw = MachineState.readWord b p.toNat
+      exact (Proof.Memory.decode_be32 v.val.raw).symm.trans
+        (congrArg (fun data => UInt256.ofNat (Data.Bytes.bytesToBigEndianNat data)) v.property),some site⟩
+  | _ => none
+
+private def sourceParts (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.ValueCells.Holds cs b)
+    (p : Nat) : (ops : List Operand) → List (Option Nat) →
+    Option {xs : List BoundWord // pack xs = MachineState.readPadded b p (32*ops.length)}
+  | [],[] => some ⟨[],by simp [pack]⟩
+  | op::rest,site::sites => do
+    let x ← storedOperand b cs ok p op site
+    let xs ← sourceParts b cs ok (p+32) rest sites
+    return ⟨x.val :: xs.val,by
+      simp only [pack,List.length_cons,show 32*(rest.length+1) = 32+32*rest.length by omega,
+        Proof.Memory.split_slice,x.property,xs.property]⟩
+  | _,_ => none
+
+private def sourceBytes (b : ByteArray) (cs : Cells UInt256 AccountAddress) (ok : Proof.ValueCells.Holds cs b)
+    (address size : BoundWord) (r : Rule) : Option (WordsAt b address.raw.toNat size.raw.toNat) :=
+  match address,size with
+  | .lit p,.lit n => do
+    guard (!r.byteSources.isEmpty)
+    let ops ← r.bytes
+    if h : 32*ops.length = n.toNat then
+      let xs ← sourceParts b cs ok p.toNat ops r.byteSources
+      return ⟨xs.val,by simpa only [Word.raw,h] using xs.property,r.byteSources⟩
+    else none
+  | _,_ => none
 
 private def arg (xs : List BoundWord) (i : Nat) := xs[i]?.getD (.param 0)
 
@@ -83,10 +139,14 @@ def Evidence.link {stack bytes} (e : Evidence stack bytes) (i : Instruction) (ru
   match i.action with
   | .state .memoryLoad =>
     let local_ := if rule.word.isSome then rule else e.frame.rule i
-    {e with next := {word := directWord bytes e.frame.cells e.cells_ok (arg xs 0) local_}}
+    let word := sourceWord bytes e.frame.cells e.cells_ok (arg xs 0) local_ <|>
+      directWord bytes e.frame.cells e.cells_ok (arg xs 0) local_
+    {e with next := {word}}
   | .hash | .log _ | .system .RETURN | .system .REVERT =>
     let local_ := if rule.bytes.isSome then rule else e.frame.rule i
-    {e with next := {words := directBytes bytes e.frame.cells e.cells_ok (arg xs 0) (arg xs 1) local_}}
+    let words := sourceBytes bytes e.frame.cells e.cells_ok (arg xs 0) (arg xs 1) local_ <|>
+      directBytes bytes e.frame.cells e.cells_ok (arg xs 0) (arg xs 1) local_
+    {e with next := {words}}
   | _ => {e with next := {}}
 
 def Event.Operands (b : ByteArray) : Event → Type
@@ -172,7 +232,7 @@ def Event.run (e : Event) (s : Meter) (w : World) (m : MemoryRegisters) (pc : Na
   | .native c,_ => fallback c
   | .bind v,_ => ⟨.advance paid (some v),m,cs,valid⟩
   | .store p v,_ =>
-    ⟨.advance paid none,m.store p.raw.toNat v.raw pc,Cells.store cs p v,Proof.ValueCells.store m valid p v pc⟩
+    ⟨.advance paid none,m.store p.raw.toNat v.raw pc,Cells.store cs p v (some (UInt256.ofNat pc)),Proof.ValueCells.store m valid p v pc⟩
   | .load p,bound =>
     match bound with
     | some binding =>

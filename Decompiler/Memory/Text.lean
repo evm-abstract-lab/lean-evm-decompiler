@@ -49,7 +49,7 @@ private def pieceText (p : BytePiece) :=
 /-- Source-site names refer to dynamic definitions carried by the current
     memory argument. 'otherwise' covers a missing, overlapping or stale origin. -/
 def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc : UInt8)
-    (pc : Nat) (args : List String) (lhs : String) (showWord : Flow.Operand → String := Flow.Operand.text)
+    (pc : Nat) (args : List String) (lhs : String) (showWord : Nat → Flow.Operand → String := fun _ => Flow.Operand.text)
     (multilineCalls := false) : Option String := Id.run do
   let p := args[0]?.getD "?"
   let v := args[1]?.getD "?"
@@ -83,10 +83,10 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
       if writers.contains pc then notes := notes ++ [s!"bytes@{pc} = returned prefix"]
       return some (lhs ++ call ++ (if notes.isEmpty then "" else "  // " ++ String.intercalate ", " notes))
   if opc == 0x51 then
-    if let some ref := rule.word then return some (lhs ++ ref.text)
+    if let some ref := rule.word then return some (lhs ++ showWord 0 ref)
   if let some source := rule.bytes then
     let data := if source.isEmpty then "empty" else
-      String.intercalate " ++ " (source.map fun x => "be32(" ++ showWord x ++ ")")
+      String.intercalate " ++ " (source.zipIdx.map fun (x,k) => "be32(" ++ showWord k x ++ ")")
     if opc == 0x20 then return some (lhs ++ "keccak256(" ++ data ++ ")")
     if opc == 0xf3 || opc == 0xfd then return some ((if opc == 0xf3 then "return_bytes(" else "revert_bytes(") ++ data ++ ")")
     if 0xa0 ≤ opc && opc ≤ 0xa4 then

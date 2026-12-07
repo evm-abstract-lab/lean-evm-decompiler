@@ -37,7 +37,7 @@ theorem pad_eq (r next : Runtime) : (r.pad next).observe = Osaka.padFinalPush r.
         cases names : next.values.names with
         | nil => simp [Runtime.observe,Values.observe,Values.read,names]
         | cons id rest =>
-          have stack : next.observe.stack = next.values.definitions[id] :: next.values.read rest := by
+          have stack : next.observe.stack = (next.values.word id) :: next.values.read rest := by
             simp [Runtime.observe, Values.observe, Values.read, names]
           rw [stack]
           simp only [Runtime.observe,Values.observe_bind]

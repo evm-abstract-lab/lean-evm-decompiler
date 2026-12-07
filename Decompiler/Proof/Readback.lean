@@ -40,8 +40,8 @@ private theorem invoke_eq (r : Runtime) (v : Values) (w : World) (q : CallReques
     (r.invoke v w q).observe = q.launch {r.observe with toSharedState := w} v.observe := by
   cases q <;> rfl
 
-private theorem commit_eq (r : Runtime) (pc : UInt256) (p : Plan (Fin r.values.definitions.size)) (u : Update) :
-    (r.commit pc p u).observe = observeUpdate r.observe pc (mapPlan (r.values.definitions[·]) p) u := by
+private theorem commit_eq (r : Runtime) (pc : UInt256) (p : Plan (ValueId r.values.definitions.size)) (u : Update) :
+    (r.commit pc p u).observe = observeUpdate r.observe pc (mapPlan (r.values.word) p) u := by
   cases u with
   | advance _ v =>
     cases v <;> simp only [Runtime.commit, follow_eq, observeUpdate, mapPlan]
@@ -59,7 +59,7 @@ theorem execute_observe (r : Runtime) (i : Instruction) :
     (r.execute i).observe = checkpoint r.body.image r.observe i := by
   unfold Runtime.execute checkpoint
   simp only [Selection.agrees]
-  have plan := specialize_map i (r.values.definitions[·]) r.values.names
+  have plan := specialize_map i (r.values.word) r.values.names
   have arity : r.observe.stack.length = r.values.names.length := by
     simp [Runtime.observe, Values.observe, Values.read]
   change i.specialize r.observe.stack = _ at plan
@@ -71,7 +71,7 @@ theorem execute_observe (r : Runtime) (i : Instruction) :
     | .ok u => ({r with scheduled := (r.body.select r.pc i r.values.names r.scheduled).rest} : Runtime).commit (r.pc + UInt256.ofNat i.span) ports u).observe =
     match result with
     | .error e => {r.observe with halt := .Exception e}
-    | .ok u => observeUpdate r.observe (r.pc + UInt256.ofNat i.span) (mapPlan (r.values.definitions[·]) ports) u
+    | .ok u => observeUpdate r.observe (r.pc + UInt256.ofNat i.span) (mapPlan (r.values.word) ports) u
   cases result with
   | error => rfl
   | ok u => exact commit_eq {r with scheduled := (r.body.select r.pc i r.values.names r.scheduled).rest} _ ports u

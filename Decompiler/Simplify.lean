@@ -37,7 +37,7 @@ private def boolean : Expr → Bool
 private theorem boolean_result (env : SSA.Ref → UInt256) (x : Expr) (hb : boolean x = true)
     {v : UInt256} (ev : x.eval env = some v) : v = 0 ∨ v = 1 := by
   cases x with
-  | ref | lit | ternary => simp [boolean] at hb
+  | ref | lit | ternary | sampledUnary | sampledHash => simp [boolean] at hb
   | unary opc a =>
     by_cases hop : opc = 0x15
     · subst opc

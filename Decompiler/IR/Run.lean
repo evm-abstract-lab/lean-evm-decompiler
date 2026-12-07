@@ -62,7 +62,7 @@ def Runtime.done (r : Runtime) := !r.running && r.callers.isEmpty
 
 def Runtime.follow (r : Runtime) (pc : UInt256) (values : Values) (endBlock := false) : Runtime :=
   let entry := endBlock || r.body.image.targets.accepts pc.toNat
-  {r with pc, values := if entry then values.enter else values, scheduled := if entry then [] else r.scheduled}
+  {r with pc, values := if entry then values.enter pc.toNat (r.body.valueFlow.entries.getD pc.toNat #[]) else values, scheduled := if entry then [] else r.scheduled}
 
 def Runtime.active (r : Runtime) : Body :=
   r.body.resolve r.world.executionEnv
@@ -114,11 +114,11 @@ def Runtime.invoke (r : Runtime) (remaining : Values) (world : World) (request :
     ⟨body,child.toSharedState,0,{},.Running,saved :: r.callers,r.execLength,[]⟩
   | [] => {r with halt := .Exception .InvalidInstruction}
 
-def Runtime.commit (r : Runtime) (next : UInt256) (p : Plan (Fin r.values.definitions.size)) :
+def Runtime.commit (r : Runtime) (next : UInt256) (p : Plan (ValueId r.values.definitions.size)) :
     Update → Runtime
   | .advance w value =>
     let values := match value with
-      | some result => r.values.bind p.remaining result
+      | some result => r.values.bindAt r.body.valueFlow r.pc.toNat p.inputs p.remaining result
       | none => r.values.pass p.remaining
     ({r with world := w} : Runtime).follow next values
   | .parallel w => ({r with world := w} : Runtime).follow next (r.values.pass (p.parallel.getD []))
@@ -157,7 +157,7 @@ def Runtime.pad (r next : Runtime) : Runtime := Id.run do
   if Precompile.isPrecompileWithConfig env.precompileConfig env.fork env.codeAddr then return next
   match next.values.names with
   | id :: rest =>
-    let value := UInt256.ofNat (next.values.definitions[id].toNat <<< (8*missing))
+    let value := UInt256.ofNat ((next.values.word id).toNat <<< (8*missing))
     return {next with values := next.values.bind rest value}
   | [] => return next
 

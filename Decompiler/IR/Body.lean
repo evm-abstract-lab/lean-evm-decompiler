@@ -2,7 +2,7 @@ import Decompiler.IR.Code
 import Decompiler.IR.Values
 import Decompiler.IR.Scalar
 import Decompiler.IR.Calls
-import Decompiler.SSA
+import Decompiler.IR.DefUse
 
 namespace Decompiler.IR
 
@@ -117,6 +117,7 @@ structure Body where
   image : Code
   fork : Fork
   statements : Array Instruction
+  valueFlow : DefUse := {}
 
 def Body.compile (image : Code) (fork : Fork := .Osaka) : Body where
   fork := fork

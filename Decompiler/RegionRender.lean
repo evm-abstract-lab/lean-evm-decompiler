@@ -177,7 +177,7 @@ private def loopEntry (v : View) (pc depth : Nat) (out : Array String) : Array S
   else out
 
 private def edgeView (v : View) (pc : Nat) (pred : Option Nat) : View :=
-  if v.edgeMoves then v.atEdge pc pred else v
+  if v.edgeMoves then (v.atEdge pc pred).atBlock pc else v
 
 def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array String
   | .payloadCases _ body => renderAt v pc depth out body
@@ -189,7 +189,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       | _ => v
     let entry := if !v.edgeMoves then v else if assignsJoin a then v.afterMoves next (normalOrigins pc a)
       else boundary.atOrigins next (normalOrigins pc a)
-    renderAt entry next depth (renderAt v pc depth out a) b
+    renderAt (entry.atBlock next) next depth (renderAt v pc depth out a) b
   | .switchWord _ cases => Id.run do
     let selector := formatExpr v (operand v pc 0)
     let mut out := emit (argsAt v pc depth out) depth ("match " ++ selector ++ " {")
@@ -354,8 +354,8 @@ def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection
     Reading.executableRows (IR.Body.ofBytes bytes)
   else String.intercalate "\n" result.toList
 
-def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) : String := Id.run do
-  let view := Projection.build tree lines (mode := mode)
+def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {}) : String := Id.run do
+  let view := Projection.build tree lines (mode := mode) (flow := flow)
   if !edgeMoves then return sourceRegionText tree lines view
   let view := {view.withReadingNames lines with edgeMoves := true}
   return view.emitArguments (fun v => BlockArguments.fragments (sourceRegionText tree lines v))

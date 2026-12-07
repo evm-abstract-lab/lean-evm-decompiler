@@ -2,6 +2,7 @@ import Decompiler.Graph.Flow
 import Decompiler.Memory.Text
 import Decompiler.Region
 import Decompiler.Simplify
+import Decompiler.IR.Mask
 import Decompiler.Opcode
 import Decompiler.Phi
 import Decompiler.Payload
@@ -33,11 +34,14 @@ structure Incoming where
   stack : Stack
 
 structure View where
+  flow : IR.DefUse := {}
   memoryMode : IR.MemoryMode := .concrete
   memoryWriters : Std.HashSet Nat := {}
   rows : Std.HashMap Nat Line := {}
   names : Std.HashMap Ref String := {}
+  regionSources : Std.HashMap Nat Reading.Operand.WordSources := {}
   escapingParams : Std.HashSet Ref := {}
+  demanded : Std.HashSet Ref := {}
   incoming : Std.HashMap Nat (Array Incoming) := {}
   jumpStacks : Std.HashMap Nat Stack := {}
   live : Std.HashSet Ref := {}
@@ -57,7 +61,7 @@ structure View where
   bindings : Std.HashMap Ref Expr := {}
   owners : Std.HashMap Nat Nat := {}
   blockEnds : Std.HashMap Nat Nat := {}
-  inputAliases : Std.HashMap (Nat × Nat) Ref := {}
+  hashInputs : Std.HashMap Nat (List (IR.Flow.Operand ⊕ Expr)) := {}
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
 
@@ -130,8 +134,8 @@ private def keepExportedWords (img : Graph.Image) (live : Std.HashSet Ref) : Std
 
 private def Expr.entryRefs : Expr → List Ref
   | .ref r@(.entry ..) => [r]
-  | .ref _ | .lit _ => []
-  | .unary _ a => Expr.entryRefs a
+  | .ref _ | .lit _ | .sampledHash _ => []
+  | .unary _ a | .sampledUnary _ _ a => Expr.entryRefs a
   | .binary _ a b => Expr.entryRefs a ++ Expr.entryRefs b
   | .ternary _ a b c => Expr.entryRefs a ++ Expr.entryRefs b ++ Expr.entryRefs c
 
@@ -149,13 +153,13 @@ private def escaping (v : View) (img : Graph.Image) : Std.HashSet Ref := Id.run 
   return used
 
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
-    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) : View := Id.run do
+    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {}) : View := Id.run do
   let code := lines.map (·.instruction)
   let start := (lines[0]?.map (·.pc)).getD 0
   let img := Graph.indexAt start ⟨(code.toList.flatMap Instr.encode).toArray⟩ code.toList
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
-  let mut v : View := {memoryMode := mode, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
+  let mut v : View := {flow,memoryMode := mode, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
   for b in img.blocks do
     v := {v with blockEnds := v.blockEnds.insert b.pc b.nextPC}
     if let some last := b.lines.back? then
@@ -165,25 +169,33 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   for line in lines do v := {v with rows := v.rows.insert line.pc line}
   v := demand v lines discharged
   v := {v with live := keepExportedWords img v.live}
-  let mut owner := none
-  let mut inputNames : Std.HashMap Nat Ref := {}
   for l in lines do
     let opc := l.instruction.opcode
-    let block := v.owners[l.pc]?
-    if block.isNone || block != owner then inputNames := {}
-    owner := block
     let rule := mode.ruleAt l.pc
-    for operand in rule.bytes.getD [] do
-      if let .input p := operand then
-        if let some r := inputNames[p]? then v := {v with inputAliases := v.inputAliases.insert (l.pc,p) r}
-    inputNames := rule.recordInput l.inputs inputNames
+    if let some rhs := flow.copies[l.pc]? then
+      if !flow.liveOut.contains l.pc then
+        v := {v with values := v.values.insert l.pc (expr v rhs,1)}
+        continue
+    let deadHere := flow.enabled && flow.dead.contains l.pc
+    if opc == 0x20 && flow.single.contains l.pc then
+      if let some ops := rule.bytes then
+        let refs := flow.byteRefs.getD l.pc []
+        let parts := ops.zipIdx.map fun (op,k) => match refs[k]?.join with
+          | some ref => Sum.inr (expr v ref)
+          | none => Sum.inl op
+        v := {v with hashInputs := v.hashInputs.insert l.pc parts,values := v.values.insert l.pc (.sampledHash l.pc,1)}
+        continue
+    if (opc == 0x35 || IR.DefUse.ordered opc) && flow.single.contains l.pc then
+      if let [r] := l.inputs then
+        v := {v with values := v.values.insert l.pc (.sampledUnary l.pc opc (expr v r),2)}
+        continue
     if pureWord opc || opc == 0x51 then
       if let some w := rule.word then
         if let .literal n := w then v := {v with values := v.values.insert l.pc (.lit n,1)}
         continue
     if literal opc then
       v := {v with values := v.values.insert l.pc (.lit (UInt256.ofNat l.instruction.pushedValue),1)}
-    else if pureWord opc && (v.allLive || v.live.contains (.word l.pc)) then
+    else if pureWord opc && (v.allLive || v.live.contains (.word l.pc)) && !deadHere then
       let args := l.inputs.map (expr v)
       let cost := 1 + l.inputs.foldl (fun n r => n + match r with
         | .word pc => (v.values[pc]?.map (·.2)).getD 1
@@ -193,8 +205,25 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
         | [a,b] => (Expr.reduceBinary opc a b).val
         | [a,b,c] => Expr.foldTernary opc a b c
         | _ => Expr.ref (.word l.pc)
+      let rec orderedSampleOK : Nat → Nat → Expr → Bool
+        | 0,_,_ => false
+        | _+1,_,(.ref _) | _+1,_,(.lit _) => true
+        | n+1,limit,(.sampledHash pc) =>
+          (v.hashInputs[pc]?.getD []).all fun
+            | .inl _ => true
+            | .inr a => orderedSampleOK n limit a
+        | n+1,limit,(.sampledUnary site op a) =>
+          (!IR.DefUse.ordered op || limit ≤ site) && orderedSampleOK n limit a
+        | n+1,limit,(.unary _ a) => orderedSampleOK n limit a
+        | n+1,limit,(.binary _ a b) => orderedSampleOK n limit a && orderedSampleOK n limit b
+        | n+1,limit,(.ternary _ a b c) =>
+          orderedSampleOK n limit a && orderedSampleOK n limit b && orderedSampleOK n limit c
+      let ownerEffect := (v.owners[l.pc]?.bind (flow.blockEffect[·]?)).getD 0
+      let edgeSingle := !v.allLive && cost ≤ 12 && v.uses.getD (.word l.pc) 0 ≤ 1 &&
+        flow.localUses.getD l.pc 0 == 0 && flow.exportUses.getD l.pc 0 ≤ 1 && !flow.captured.contains l.pc &&
+        orderedSampleOK (v.hashInputs.size + 16) ownerEffect e
       if let .lit _ := e then v := {v with values := v.values.insert l.pc (e,1)}
-      else if !v.allLive && cost ≤ 12 && v.uses.getD (.word l.pc) 0 ≤ 1 then
+      else if (if flow.enabled then flow.single.contains l.pc || edgeSingle else !v.allLive && cost ≤ 12 && v.uses.getD (.word l.pc) 0 ≤ 1) then
         v := {v with values := v.values.insert l.pc (e,cost)}
       else v := {v with locals := v.locals.insert l.pc e}
   return {v with escapingParams := escaping v img}
@@ -254,15 +283,17 @@ def refName (v : View) : Ref → String
 private def numeral (v : UInt256) : String :=
   if v.toNat < 10 then toString v.toNat else "0x" ++ (String.ofList (Nat.toDigits 16 v.toNat)).toLower
 
-private def printExpr (v : View) : Expr → String
+private def printWith (v : View) (hash : Nat → String) : Expr → String
   | .ref r => refName v r
   | .lit n => numeral n
+  | .sampledHash site => hash site
+  | .sampledUnary _ op a => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++ printWith v hash a ++ ")"
   | .unary op a =>
-    if op == 0x15 then "iszero(" ++ printExpr v a ++ ")"
-    else (instrName ⟨op,[]⟩).toLower ++ "(" ++ printExpr v a ++ ")"
+    if op == 0x15 then "iszero(" ++ printWith v hash a ++ ")"
+    else (instrName ⟨op,[]⟩).toLower ++ "(" ++ printWith v hash a ++ ")"
   | .binary op a b =>
-    let x := printExpr v a
-    let y := printExpr v b
+    let x := printWith v hash a
+    let y := printWith v hash b
     let infixOp : Option String := match op with
       | 0x01 => some "+" | 0x02 => some "*" | 0x03 => some "-"
       | 0x10 => some "<" | 0x11 => some ">" | 0x14 => some "=="
@@ -272,27 +303,47 @@ private def printExpr (v : View) : Expr → String
     | some sym => "(" ++ x ++ " " ++ sym ++ " " ++ y ++ ")"
     | none => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++ x ++ ", " ++ y ++ ")"
   | .ternary op a b c => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++
-      String.intercalate ", " [printExpr v a,printExpr v b,printExpr v c] ++ ")"
+      String.intercalate ", " [printWith v hash a,printWith v hash b,printWith v hash c] ++ ")"
 
 /-- Pin a pure producer only if an occurrence actually needs to refer to its
     result later. Loads and CALLs already have one source-addressed binding. -/
 def View.pinWord (v : View) (pc : Nat) : View :=
-  match v.values[pc]? with
-  | some (.lit _,_) | none => v
-  | some (e,_) => {v with values := v.values.erase pc,locals := v.locals.insert pc e}
+  let rec go : Nat → Nat → View
+    | 0,_ => v
+    | n+1,p => match v.values[p]? with
+      | some (.lit _,_) | none => v
+      | some (.ref (.word src),_) => if src == p then v else go n src
+      | some (.ref _,_) => v
+      | some (e,_) => {v with values := v.values.erase p,locals := v.locals.insert p e}
+  go 8 pc
 
 def View.sourceExpr (v : View) : Reading.Operand.WordSource → Option Expr
   | .literal w => some (.lit w)
   | .producer pc => do
     if let some (e,_) := v.values[pc]? then
-      if e matches .lit _ then return e
+      if e matches .lit _ | .ref _ then return e
       failure
     let row ← v.rows[pc]?
     guard (row.output == some (.word pc) && (!pureWord row.instruction.opcode || v.locals.contains pc))
     return .ref (.word pc)
 
 private def boundExpr (v : View) (e : Expr) :=
-  if v.bindings.isEmpty then e else e.substitute (v.bindings[·]?)
+  let rhs := if v.bindings.isEmpty then e else e.substitute (v.bindings[·]?)
+  rhs.propagateMasks v.flow.refMask
+
+/-- Hash arguments belong to the same physical block. Expanding a sampled
+    hash only formats its captured operands. Each nested hash precedes its use. -/
+private def printExpr (v : View) (e : Expr) : String :=
+  let rec show_ : Nat → Expr → String
+    | 0,x => printWith v (fun p => s!"v{p}") x
+    | n+1,x => printWith v (fun pc => Id.run do
+        let some parts := v.hashInputs[pc]? | return s!"v{pc}"
+        let data := parts.map fun
+          | .inl op => op.text
+          | .inr expr_ => show_ n (boundExpr v expr_)
+        let bytes := if data.isEmpty then "empty" else String.intercalate " ++ " (data.map ("be32(" ++ · ++ ")"))
+        return "keccak256(" ++ bytes ++ ")") x
+  show_ (v.hashInputs.size+1) e
 
 def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
 
@@ -300,6 +351,8 @@ private def reusable (start stop : Nat) : Expr → Nat
   | .ref (.entry b _) => if start == b then 100 else 1
   | .ref (.word pc) => if start ≤ pc && pc < stop then 100 else 1
   | .lit _ => 1
+  | .sampledHash _ => 100
+  | .sampledUnary _ op a => (if IR.DefUse.ordered op then 100 else 1)+reusable start stop a
   | .unary _ a => 1+reusable start stop a
   | .binary _ a b => 1+reusable start stop a+reusable start stop b
   | .ternary _ a b c => 1+reusable start stop a+reusable start stop b+reusable start stop c
@@ -373,7 +426,11 @@ def View.demandArguments (v : View) (params : Std.HashSet BlockArguments.Paramet
       v := {v with
         names := v.names.insert ref s!"value{v.nextValue}"
         escapingParams := v.escapingParams.insert ref
+        demanded := v.demanded.insert ref
         nextValue := v.nextValue+1}
+      changed := true
+    else if !v.demanded.contains ref then
+      v := {v with escapingParams := v.escapingParams.insert ref, demanded := v.demanded.insert ref}
       changed := true
   return if changed then some v else none
 
@@ -404,12 +461,15 @@ def View.withSources (v : View) (pc : Nat) (words : Reading.Operand.WordSources)
     let some e := src.bind v.sourceExpr | continue
     let r := Ref.entry pc d
     v := {v with sources := v.sources.insert r e, arguments := v.arguments.insert d e}
-    if reusable pc stop e == 1 && !(v.names.contains r && v.escapingParams.contains r) then
+    if reusable pc stop e == 1 && !v.demanded.contains r then
       v := {v with bindings := v.bindings.insert r e}
   return v
 
+def View.atBlock (v : View) (pc : Nat) : View :=
+  v.withSources pc (v.regionSources.getD pc #[])
+
 def View.afterMoves (v : View) (pc : Nat) (from_ : Origins) : View :=
-  {v.generic.atOrigins pc from_ with assigned := some pc}
+  {(v.generic.atOrigins pc from_).atBlock pc with assigned := some pc}
 
 private def tuple : List String → String
   | [x] => x
@@ -517,6 +577,8 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let rule := v.memoryMode.ruleAt l.pc
+  if v.flow.dead.contains l.pc && !v.locals.contains l.pc then return none
+  if v.values.contains l.pc && (v.flow.copies.contains l.pc || op == 0x20 || op == 0x35 || IR.DefUse.ordered op) then return none
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
@@ -524,10 +586,9 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
-    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true) fun w =>
-      match w with
-      | .input p => (v.inputAliases[(l.pc,p)]?).map (fun r => formatExpr v (expr v r)) |>.getD w.text
-      | _ => w.text
+    else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true) fun idx w =>
+      let ref := if op == 0x51 then v.flow.copies[l.pc]? else (v.flow.byteRefs.getD l.pc [])[idx]?.join
+      (ref.map fun r => formatExpr v (expr v r)).getD w.text
   return if let some line := specialized then some line
   else if op == 0x5b then some s!"L{l.pc}:"
   else if let some halt := HaltOp.decode? op then

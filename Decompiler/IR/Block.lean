@@ -10,15 +10,15 @@ structure Point where
   pc : UInt256
   instruction : Instruction
   registers : Nat
-  incoming : List (Fin registers)
-  ports : Plan (Fin registers)
+  incoming : List (ValueId registers)
+  ports : Plan (ValueId registers)
   agrees : ports = instruction.specialize incoming
 
-def Point.bind (pc : UInt256) (i : Instruction) (n : Nat) (names : List (Fin n)) : Point :=
+def Point.bind (pc : UInt256) (i : Instruction) (n : Nat) (names : List (ValueId n)) : Point :=
   ⟨pc,i,n,names,i.specialize names,rfl⟩
 
-private def Point.use? (p : Point) (pc : UInt256) (i : Instruction) {n : Nat} (names : List (Fin n)) :
-    Option {ports : Plan (Fin n) // ports = i.specialize names} := by
+private def Point.use? (p : Point) (pc : UInt256) (i : Instruction) {n : Nat} (names : List (ValueId n)) :
+    Option {ports : Plan (ValueId n) // ports = i.specialize names} := by
   obtain ⟨at_,op,k,input,ports,cert⟩ := p
   if size : k = n then
     subst k
@@ -27,12 +27,13 @@ private def Point.use? (p : Point) (pc : UInt256) (i : Instruction) {n : Nat} (n
     else exact none
   else exact none
 
-private def Point.nextSignature (p : Point) : Option (Σ n, List (Fin n)) :=
+private def Point.nextSignature (p : Point) (flow : DefUse) : Option (Σ n, List (ValueId n)) :=
   match p.instruction.action with
   | .branch _ | .system _ | .stop | .invalid | .unavailable => none
   | .checkpoint _ => p.ports.parallel.map (⟨p.registers,·⟩)
   | _ => if p.instruction.produced == 1 then
-      some ⟨p.registers+1, Fin.last p.registers :: p.ports.remaining.map Fin.castSucc⟩
+      if flow.single.contains p.pc.toNat || flow.masks.contains p.pc.toNat || flow.copies.contains p.pc.toNat then none else
+        some ⟨p.registers+1, .reg (Fin.last p.registers) (some p.pc.toNat) :: p.ports.remaining.map (ValueId.map Fin.castSucc)⟩
     else some ⟨p.registers,p.ports.remaining⟩
 
 /-- Compile a straight-line region in advance. Fuel bounds speculative
@@ -40,18 +41,18 @@ private def Point.nextSignature (p : Point) : Option (Σ n, List (Fin n)) :=
 def Body.continuation (b : Body) (p : Point) : Nat → List Point
   | 0 => []
   | fuel+1 => Id.run do
-    let some ⟨arity,names⟩ := p.nextSignature | return []
+    let some ⟨arity,names⟩ := p.nextSignature b.valueFlow | return []
     let pc := p.pc + UInt256.ofNat p.instruction.span
     if b.image.targets.accepts pc.toNat || pc.toNat ≥ b.image.source.size then return []
     let next := Point.bind pc (b.atPC pc) arity names
     return next :: b.continuation next fuel
 
-structure Selection (i : Instruction) {n : Nat} (names : List (Fin n)) where
-  ports : Plan (Fin n)
+structure Selection (i : Instruction) {n : Nat} (names : List (ValueId n)) where
+  ports : Plan (ValueId n)
   rest : List Point
   agrees : ports = i.specialize names
 
-def Body.select (b : Body) (pc : UInt256) (i : Instruction) {n : Nat} (names : List (Fin n))
+def Body.select (b : Body) (pc : UInt256) (i : Instruction) {n : Nat} (names : List (ValueId n))
     (scheduled : List Point) : Selection i names := Id.run do
   if let p :: tail := scheduled then
     if let some checked := p.use? pc i names then

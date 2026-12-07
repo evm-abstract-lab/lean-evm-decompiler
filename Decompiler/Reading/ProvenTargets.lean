@@ -83,53 +83,84 @@ private def Transfers.branchKnown (t : Transfers) (pc j target : Nat) (s : WordS
   (k matches .literal _) ||
     lookup (t.span pc j s) 0 == some (.literal (EvmSemantics.UInt256.ofNat target))
 
-private def Transfers.after (t : Transfers) (loops : Nat) (pc : Nat) (f : WordSources) : Region → Option WordSources
-  | .payloadCases _ b => t.after loops pc f b
-  | .seq a b => (t.after loops pc f a).bind (fun s => t.after loops (pc+a.size) s b)
-  | .ops ops => Id.run do
-    let mut next := pc
-    for i in ops do
-      if SSA.boundaryAfter i then
-        return if terminalAt t.src.bytes next then none else some #[]
-      next := next+i.size
-    return some (t.span pc next f true)
-  | .require_ k fail =>
+/-- Entry witnesses belong to this occurrence of a region. Only normally
+    continuing edges participate in a meet; loop probes never publish facts. -/
+private abbrev Entries := Std.HashMap Nat WordSources
+
+private def Transfers.remember (t : Transfers) (track : Bool) (pc : Nat) (f : WordSources) : StateM Entries Unit := do
+  if track && t.heads.contains pc then
+    modify fun table => table.insert pc ((table[pc]?.map (meet f)).getD f)
+
+private def Transfers.region (t : Transfers) (track : Bool) (loops : Nat) (pc : Nat) (f : WordSources) :
+    Region → StateM Entries (Option WordSources)
+  | .payloadCases _ b => t.region track loops pc f b
+  | .seq a b => do
+    let some s ← t.region track loops pc f a | return none
+    t.region track loops (pc+a.size) s b
+  | .ops ops => do
+    let some lo := t.src.index[pc]? | return some #[]
+    let mut values := f
+    for (op,k) in ops.toList.zipIdx do
+      let some site := t.offsets[lo+k]? | return some #[]
+      t.remember track site values
+      if SSA.boundaryAfter op then return if terminalAt t.src.bytes site then none else some #[]
+      values := transferWords site t.effects[lo+k]! true values
+    return some values
+  | .require_ k fail => do
+    t.remember track pc f
     let j := pc+k.bytes
-    if t.branchKnown pc j (j+instrBytes fail+2) f k then some (t.span pc (j+1) f) else some #[]
-  | .failPath k body =>
+    return if t.branchKnown pc j (j+instrBytes fail+2) f k then some (t.span pc (j+1) f) else some #[]
+  | .failPath k body => do
+    t.remember track pc f
     let j := pc+k.bytes
-    if t.branchKnown pc j (j+1+body.size) f k then some (t.span pc (j+1) f) else some #[]
-  | .sharedGuard w _ => some (t.span pc (pc+w+2) f)
-  | .single k b => Id.run do
+    return if t.branchKnown pc j (j+1+body.size) f k then some (t.span pc (j+1) f) else some #[]
+  | .sharedGuard w _ => do
+    t.remember track pc f
+    return some (t.span pc (pc+w+2) f)
+  | .single k b => do
+    t.remember track pc f
     let start := pc+k.bytes+1
     unless t.branchKnown pc (start-1) (start+b.size) f k do return some #[]
     let entered := t.span pc start f
-    return normalJoin (some entered) (t.after loops start entered b)
-  | .diamond k w no yes => Id.run do
+    let out := normalJoin (some entered) (← t.region track loops start entered b)
+    if let some values := out then t.remember track (start+b.size) values
+    return out
+  | .diamond k w no yes => do
+    t.remember track pc f
     let start := pc+k.bytes+1
     let noEnd := start+no.size
     let yesPC := noEnd+w+2
     unless t.branchKnown pc (start-1) yesPC f k do return some #[]
     let entered := t.span pc start f
-    let noExit := (t.after loops start entered no).map (fun s => t.span noEnd yesPC s)
-    return normalJoin noExit (t.after loops (yesPC+1) (t.span yesPC (yesPC+1) entered) yes)
-  | .preLoop test k w body => Id.run do
+    let noExit := (← t.region track loops start entered no).map (fun s => t.span noEnd yesPC s)
+    t.remember track yesPC entered
+    let out := normalJoin noExit (← t.region track loops (yesPC+1) (t.span yesPC (yesPC+1) entered) yes)
+    if let some values := out then t.remember track (yesPC+1+yes.size) values
+    return out
+  | .preLoop test k w body => do
     if loops == 0 || !(k matches .literal _) then return some #[]
     let bodyPC := pc+1+instrBytes test+k.bytes+1
     let testExit := fun head => t.span pc bodyPC head
-    let back := fun head => ((t.after (loops-1) bodyPC (testExit head) body).map fun s =>
+    let back := fun head => (((t.region false (loops-1) bodyPC (testExit head) body).run' {}).map fun s =>
       t.span (bodyPC+body.size) (bodyPC+body.size+w+2) s).getD head
-    return some (testExit (invariant f back).val)
-  | .postLoop k body => Id.run do
+    let head := (invariant f back).val
+    t.remember track pc head
+    if track then discard <| t.region true (loops-1) bodyPC (testExit head) body
+    return some (testExit head)
+  | .postLoop k body => do
     if loops == 0 || !(k matches .literal _) then return some #[]
     let jump := pc+1+body.size
-    let round := fun head => (t.after (loops-1) (pc+1) (t.span pc (pc+1) head) body).map
+    let round := fun head => ((t.region false (loops-1) (pc+1) (t.span pc (pc+1) head) body).run' {}).map
       (fun s => t.span jump (jump+k.bytes+1) s)
-    return round (invariant f (fun head => (round head).getD head)).val
-  | _ => some #[]
+    let head := (invariant f (fun h => (round h).getD h)).val
+    t.remember track pc head
+    if track then discard <| t.region true (loops-1) (pc+1) (t.span pc (pc+1) head) body
+    return round head
+  | _ => pure (some #[])
 
 structure OperandEvidence where
   targets : Std.HashMap Nat Nat := {}
+  interior : Std.HashMap Nat Entries := {}
   entries : Std.HashMap Nat WordSources := {}
   operands : Std.HashMap Nat WordSource := {}
   arms : Std.HashMap (Nat × Nat) WordSources := {}
@@ -183,7 +214,10 @@ private def visit (c : TargetContext) (route : Route) (entry : WordSources) (pen
           modify fun st => {st with arms := st.arms.insert (id,i) f}
         visit c r f scope fuel
       match piece.exit with
-      | .halt | .island .. => pure ()
+      | .island .. => pure ()
+      | .halt =>
+        let (_,entries) := (c.t.region true 2 p.pc f piece.body).run {}
+        unless entries.isEmpty do modify fun s => {s with interior := s.interior.insert id entries}
       | .table cs _ =>
         let mut stack := f
         let mut pc := p.pc
@@ -194,7 +228,9 @@ private def visit (c : TargetContext) (route : Route) (entry : WordSources) (pen
           pc := pc+key.size
         if let some arm := arms[cs.size]? then walk cs.size arm stack
       | .fall _ =>
-        if let some out := c.t.after 2 p.pc f piece.body then
+        let (out,entries) := (c.t.region true 2 p.pc f piece.body).run {}
+        unless entries.isEmpty do modify fun s => {s with interior := s.interior.insert id entries}
+        if let some out := out then
           for (arm,i) in p.arms.zipIdx do walk i arm out
       | e =>
         let site := match e with
