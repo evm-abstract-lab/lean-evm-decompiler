@@ -28,7 +28,8 @@ private def scalarName : Scalar → String
 def statementText (pc : Nat) (i : Instruction) (args : List String) (padding := 0) : String :=
   let call (f : String) := f ++ "(" ++ String.intercalate ", " args ++ ")"
   let bind (value : String) := s!"v{pc} = {value}"
-  let effect (f : String) := if i.produced == 1 then bind (call f) else call f
+  let output (text : String) := if i.produced == 1 then bind text else text
+  let effect (f : String) := output (call f)
   match i.action with
   | .constant value => bind (numeral (UInt256.ofNat (value.toNat <<< (8*padding))))
   | .expression op => bind (call (scalarName op))
@@ -40,7 +41,7 @@ def statementText (pc : Nat) (i : Instruction) (args : List String) (padding := 
   | .log n => call s!"log{n}"
   | .stop => "stop"
   | .invalid | .unavailable | .system .INVALID => "fault(InvalidInstruction)"
-  | .system op => effect (tag op)
+  | .system op => output ((namedCall op args).getD (call (tag op)))
   | .branch c =>
     let match_ := matchDestination (args[0]?.getD "absent")
     if c then "if " ++ args[1]?.getD "absent" ++ " != 0 { " ++ match_ ++ " }" else match_
@@ -97,6 +98,7 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
   let mut header := 0
   let mut needed := 0
   let mut started := false
+  let mut inputNames : Std.HashMap Nat String := {}
   let closedEntry (at_ : Nat) := at_ == 0 && !b.image.targets.accepts 0
   let signature (at_ count : Nat) :=
     if closedEntry at_ then s!"block @{at_}()" else
@@ -117,6 +119,7 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
       if started then
         out := out.set! header (signature head needed)
         if let some (fall,args) := last then out := out.push s!"    enter @{fall}{pack args fall}"
+      inputNames := {}
       head := pc
       needed := 0
       names := ⟨pc,0,[]⟩
@@ -134,10 +137,14 @@ def executableRows (b : Body) (mode : MemoryMode := .concrete) : String := Id.ru
       | .environment .EXTCODECOPY => 0x3c | .environment .RETURNDATACOPY => 0x3e | .system .REVERT => 0xfd
       | .system .RETURN => 0xf3 | .system .CREATE => 0xf0 | .system .CALL => 0xf1 | .system .CALLCODE => 0xf2
       | .system .DELEGATECALL => 0xf4 | .system .CREATE2 => 0xf5 | .system .STATICCALL => 0xfa | .log n => UInt8.ofNat (0xa0+n) | _ => 0
+    let args := refs.map term
+    let rule := mode.ruleAt pc
     let memoryText := if i.action matches .expression _ then
-      (mode.ruleAt pc).word.map fun w => s!"v{pc} = {w.text}"
-    else mode.accessText writers opc pc (refs.map term) s!"v{pc} = "
-    let text := memoryText.getD <| statementText pc i (refs.map term) (b.image.padding[pc]?.getD 0)
+      rule.word.map fun w => s!"v{pc} = {w.text}"
+    else mode.accessText writers opc pc args s!"v{pc} = " fun w =>
+      match w with | .input p => inputNames.getD p w.text | _ => w.text
+    inputNames := rule.recordInput args inputNames
+    let text := memoryText.getD <| statementText pc i args (b.image.padding[pc]?.getD 0)
     names := nextNames i pc names
     expected := ((UInt256.ofNat pc) + UInt256.ofNat i.span).toNat
     let statement := match i.action with
