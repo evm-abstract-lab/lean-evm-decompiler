@@ -76,10 +76,10 @@ def Pass.simplifyValues {α : Type} (observe : List State → Option α) : Pass 
     · exact Proof.valueFlow_preserves sound _
     · exact sound
 
-/-- Range and reaching-definition facts are implementation-owned reading
-    metadata. A closed certificate may improve the presentation; a failed
-    analysis keeps explicit memory operations. The actual stored language
-    object and the executable operand certificate stay the same. -/
+/-- Explicitly prepare range and reaching-definition reading metadata.
+    Ordinary reading views prepare this on demand instead of imposing the
+    cost on every decompilation. Failure leaves the executable operand
+    certificate available; the stored language object is unchanged. -/
 def Pass.propagateMemoryRanges {α : Type} (observe : List State → Option α) : Pass observe where
   run := fun _ p =>
     let (plan,report) := MemoryRangeFlow.analyze p.executable
@@ -90,8 +90,7 @@ def Pass.propagateMemoryRanges {α : Type} (observe : List State → Option α) 
     exact (Proof.LanguageBoundary.soundFor_iff observe code p).mp sound
 
 def Pass.pipeline {α : Type} (observe : List State → Option α) (additional : List (Pass observe)) (contextLimit : Option Nat := none) :=
-  Pass.specializeMemory observe :: Pass.propagateValues observe contextLimit :: Pass.simplifyValues observe ::
-    Pass.propagateMemoryRanges observe :: additional
+  Pass.specializeMemory observe :: Pass.propagateValues observe contextLimit :: Pass.simplifyValues observe :: additional
 
 def decompile {α : Type} (observe : List State → Option α) (runtime : ByteArray)
     (passes : List (Pass observe) := []) (strategy : Structure.Strategy := .dispatcher)

@@ -15,6 +15,12 @@ example (source : ByteArray) (p : Program) :
 example (source : ByteArray) (p : Program) :
     prepare ((Pass.propagateMemoryRanges fullTrace).run source p) = prepare p := rfl
 
+example (p : Program) (budget : Nat) :
+    (prepareReading p budget).program.toHIR = p.toHIR := rfl
+
+example (p : Program) (budget : Nat) :
+    prepare (prepareReading p budget).program = prepare p := rfl
+
 /-- Fixture labels are assembled independently of the analysis. All PUSHes
     use PUSH2 so inserting a block cannot accidentally keep a special PC. -/
 private inductive Item where
@@ -88,7 +94,8 @@ private def callOutput : Fixture := assemble [
   .op 0xf1, .op 0x50, .push 96, .site "load" 0x51, .op 0x00]
 
 private def planFor (p : Program) : IO MemoryRangeFlow.Plan := do
-  let some plan := p.memoryRanges | throw (IO.userError "missing public memory-range plan")
+  let prepared := prepareReading p
+  let some plan := prepared.program.memoryRanges | throw (IO.userError "missing on-demand memory-range plan")
   check (plan.matchesBody p.executable) "range plan does not match the actual HIR body"
   return plan
 
@@ -185,6 +192,8 @@ private def wethStrings (entry : Invocation) : IO Unit := do
 private def invalidation : IO Unit := do
   let fixture := allocation 96
   let p := decompile fullTrace fixture.code
+  check (p.memoryRanges.isNone && p.memoryRangeReport.isNone)
+    "execution/IR/SSA preparation ran the reading-only range analysis"
   let plan ← planFor p
   let changedStatements := p.executable.statements.modify 0 (fun i => {i with action := .constant 0})
   let changed := {p.executable with statements := changedStatements}
@@ -192,6 +201,10 @@ private def invalidation : IO Unit := do
   let (limited,report) := MemoryRangeFlow.analyze p.executable 1
   check (limited.isNone && report.status == .budget)
     "an unfinished range search published an unconditional forwarding plan"
+  let prepared := prepareReading p (rangeBudget := 0)
+  check (prepared.program.memoryRanges.isNone &&
+    prepared.program.memoryRangeReport.any (·.status == .budget))
+    "a zero reading budget ran a full search or retained partial range facts"
 
 def run (entry : Invocation) : IO Unit := do
   genericForwarding entry

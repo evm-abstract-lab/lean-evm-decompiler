@@ -17,7 +17,8 @@ structure Program extends toHIR : HIR.Program where
   valueFlow : IR.DefUse := {}
   /-- Source-bound range/provenance analysis for the reading projection.
       This is separate from the executable memory operand certificate:
-      neither its success nor its precision changes the stored HIR. -/
+      neither its success nor its precision changes the stored HIR.
+      Default decompilation leaves it empty; reading preparation fills it. -/
   memoryRanges : Option MemoryRangeFlow.Plan := none
   memoryRangeReport : Option MemoryRangeFlow.Report := none
 

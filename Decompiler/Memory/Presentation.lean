@@ -6,15 +6,19 @@ import Decompiler.Memory.Text
 namespace Decompiler.MemoryPresentation
 open EvmSemantics IR MemoryRange MemoryRangeFlow
 
-/-- A representation decision belongs to a connected group of memory uses,
-    not to an isolated instruction. `memory` includes every access in a group
-    with a residual byte consumer. Other groups may retain their scalar view. -/
+/-- Read forwarding and materializing a memory effect are separate decisions.
+    `loads` reads a value captured at every reaching store in `stores`.
+    A store may both capture that value and belong to `memory`: later byte
+    consumers still need its physical effect. Neither decision invalidates
+    an existing checked word/byte operand at another instruction. -/
 structure Plan where
   memory : Std.HashSet Nat := {}
   loads : Std.HashMap Nat Nat := {}
   stores : Std.HashMap Nat Nat := {}
+  hiddenStores : Std.HashSet Nat := {}
   origins : Std.HashMap Nat (List Nat) := {}
   writers : Std.HashSet Nat := {}
+  aligned : Bool := true
   complete : Bool := true
   deriving Inhabited
 
@@ -25,17 +29,15 @@ private structure Access where
   writes : List Window
   sources : List Nat
   offset : Option Nat
-  scalarRead : Bool
   valueRead : Bool
-  valueWrite : Bool
   deriving Inhabited
 
 private def single (r : Range) : Option Nat := if r.lo == r.hi then some r.lo else none
 
 private def nonempty (windows : List Window) : List Window := windows.filter (·.size.hi != 0)
 
-private def overlaps (a b : List Window) : Bool :=
-  a.any fun x => b.any fun y => !x.disjoint y
+private def flowWindow (w : Flow.Window) : Window :=
+  ⟨(w.offset.map Range.exact).getD Range.top,(w.size.map Range.exact).getD Range.top⟩
 
 /-- Missing range certificates preserve the original conservative byte
     representation. Literal source operands and existing checked operands
@@ -57,6 +59,12 @@ private def fallback (body : Body) (lines : Array SSA.Line) (mode : MemoryMode) 
         row := {row with offset := some p,range := Range.exact p,reads := [⟨Range.exact p,Range.exact 32⟩]}
       if i.action == .state .memoryStore then
         row := {row with offset := some p,range := Range.exact p,writes := [⟨Range.exact p,Range.exact 32⟩]}
+      if i.action == .hash || i.action == .system .RETURN || i.action == .system .REVERT ||
+          (0xa0 ≤ line.instruction.opcode && line.instruction.opcode ≤ 0xa4) then
+        let width := (rule.size.map Range.exact).getD ((row.reads.head?.map (·.size)).getD Range.top)
+        row := {row with offset := some p,range := Range.exact p,reads := [⟨Range.exact p,width⟩]}
+    if let some call := rule.call then
+      row := {row with reads := [flowWindow call.input],writes := [flowWindow call.output]}
     rows := rows.setIfInBounds line.pc row
     -- SSA inputs are uses, not a physical stack prefix: DUP has one input
     -- and SWAP has two even when their stack-depth requirement is larger.
@@ -84,42 +92,62 @@ private def fallback (body : Body) (lines : Array SSA.Line) (mode : MemoryMode) 
       if let some n := value then constants := constants.insert out n
   return (rows,edges)
 
-private def connect (graph : Array (List Nat)) (a b : Nat) : Array (List Nat) :=
-  if a == b then graph else
-  let graph := if (graph[a]?.getD []).contains b then graph else graph.modify a (b :: ·)
-  if (graph[b]?.getD []).contains a then graph else graph.modify b (a :: ·)
-
-private def allMemory (accesses : Array Access) : Plan :=
-  {memory := Std.HashSet.ofList (accesses.toList.map (·.pc)),complete := false}
-
 private def memoryOpcode (op : UInt8) : Bool :=
   [0x20,0x37,0x39,0x3c,0x3e,0x51,0x52,0x53,0x59,0x5e,
    0xa0,0xa1,0xa2,0xa3,0xa4,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains op
 
-/-- Close possible byte dependencies through the complete source control
-    graph. A residual read makes its reaching writes explicit; a scalar read
-    connected to one of those writers becomes explicit too. This prevents a
-    hidden mutable-memory edge from crossing an apparent pure-value region.
+/-- Residual byte uses and MSIZE have different lifetimes. A full overwrite
+    can kill a byte demand, but cannot undo the memory extent observed by
+    MSIZE. Joining different windows widens to all bytes, so each point can
+    grow only three times (first window, all bytes, and extent). -/
+private structure Demand where
+  bytes : Option Window := none
+  extent : Bool := false
+  deriving BEq, Inhabited
 
-    We intentionally do not stop at an intervening store: two aliases are
-    kept in one display region even when only the latest writer is live.
-    Proven disjoint windows remain independent. Budget exhaustion selects
-    explicit memory for the affected listing rather than a partial closure. -/
+private def Demand.join (a b : Demand) : Demand :=
+  {bytes := match a.bytes,b.bytes with
+    | none,w | w,none => w
+    | some x,some y => some (if x == y then x else {})
+   extent := a.extent || b.extent}
+
+private def Demand.before (a : Access) (d : Demand) : Demand :=
+  -- Only MSTORE is used as a must-overwrite here. In particular, a CALL's
+  -- output capacity is an upper bound, not a promise to write that many
+  -- bytes. COPY operations conservatively retain their predecessor demand;
+  -- their own source reads are seeded independently below.
+  if a.opcode != 0x52 then d else
+  let bytes := d.bytes.filter fun wanted => !(a.offset.any fun p =>
+    p ≤ wanted.start.lo && wanted.start.hi+wanted.size.hi ≤ p+32)
+  {d with bytes}
+
+private def Demand.observes (d : Demand) (writes : List Window) : Bool :=
+  !writes.isEmpty && (d.extent || d.bytes.any fun read => writes.any fun w => !read.disjoint w)
+
+/-- Preserve all old pointwise operands, then add captures for validated
+    reaching definitions. Only unresolved byte consumers propagate a demand
+    backwards through the directed control graph. A complete overwrite cuts
+    older byte dependencies; there is no undirected region closure that can
+    turn an already known word or byte sequence back into a memory read.
+
+    Running out of the display budget retains every store, while preserving
+    the old operands and the independently checked new captures. -/
 def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     (ranges : Option MemoryRangeFlow.Plan := none) : Plan := Id.run do
   -- Standalone source slices keep absolute PCs. They have no whole-program
   -- certificate and must not index a zero-based byte array by those PCs.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then
     return {memory := Std.HashSet.ofList ((lines.toList.filter (fun l => memoryOpcode l.instruction.opcode)).map (·.pc)),
-            complete := false}
+            aligned := false,complete := false}
   let fork := (ranges.map (·.fork)).getD .Osaka
   let body := Body.compile (Code.compile source) fork
   let (oldRows,oldEdges) := fallback body lines mode
   let (rows,edges) := match ranges with
-    | some p => if p.matchesBody body then summaries body p.states else (oldRows,oldEdges)
+    | some p => if p.matchesBody body then (p.rows,p.edges) else (oldRows,oldEdges)
     | none => (oldRows,oldEdges)
   let n := body.statements.size
   let mut known : Std.HashMap Nat Row := {}
+  let mut opcodes : Std.HashMap Nat UInt8 := {}
   for line in lines do
     let r := rows[line.pc]?.getD {}
     let old := oldRows[line.pc]?.getD {}
@@ -127,91 +155,102 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     -- print their real memory effects rather than inheriting an empty row.
     let r := if r.reads.isEmpty && r.writes.isEmpty then old else r
     known := known.insert line.pc r
+    opcodes := opcodes.insert line.pc line.instruction.opcode
   let scalarSources := fun (r : Row) =>
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
-      (known[pc]?).any fun w => w.offset == r.offset && w.writes.any (·.size == Range.exact 32)
-  let mut producers : Std.HashSet Nat := {}
+      opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
+        w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
+  let mut plan : Plan := {}
+  -- Old .argument operands also need real assignments, even if the same
+  -- store is needed by a raw byte consumer. A visible mstore alone does not
+  -- define the printed scalar name.
+  for line in lines do
+    let rule := mode.ruleAt line.pc
+    if line.instruction.opcode == 0x52 then
+      if let some p := rule.offset then
+        if (mode.ruleAt (line.pc+1)).parameters.contains p then
+          plan := {plan with stores := plan.stores.insert line.pc p}
   for line in lines do
     let r := known.getD line.pc {}
     if line.instruction.opcode == 0x51 && (mode.ruleAt line.pc).word.isNone && scalarSources r then
-      for pc in r.sources do producers := producers.insert pc
+      if let some p := r.offset then
+        -- Every dynamic occurrence of each writer must have this one fixed
+        -- offset. A PC reused at another address cannot name this field.
+        if r.sources.all (fun pc => (plan.stores[pc]?).all (· == p)) then
+          plan := {plan with loads := plan.loads.insert line.pc p}
+          for pc in r.sources do plan := {plan with stores := plan.stores.insert pc p}
   let mut accesses := #[]
   for line in lines do
     let r := known.getD line.pc {}
     let reads := nonempty r.reads
     let writes := nonempty r.writes
-    if reads.isEmpty && writes.isEmpty then continue
     let op := line.instruction.opcode
+    if !memoryOpcode op then continue
     let rule := mode.ruleAt line.pc
-    let scalarRead := op == 0x51 && rule.word.isNone && scalarSources r
-    let valueRead := reads.isEmpty || (op == 0x51 && (rule.word.isSome || scalarRead)) ||
+    let knownValue := (op == 0x51 && (rule.word.isSome || plan.loads.contains line.pc)) ||
       ((op == 0x20 || op == 0xf3 || op == 0xfd || (0xa0 ≤ op && op ≤ 0xa4)) && rule.bytes.isSome)
-    let named := rule.offset.any fun p => (mode.ruleAt (line.pc+1)).parameters.contains p
-    let valueWrite := writes.isEmpty || (op == 0x52 && (rule.internalStore || named || producers.contains line.pc))
-    accesses := accesses.push ⟨line.pc,op,reads,writes,r.sources,r.offset,scalarRead,valueRead,valueWrite⟩
+    let valueRead := reads.isEmpty || knownValue
+    accesses := accesses.push ⟨line.pc,op,reads,writes,r.sources,r.offset,valueRead⟩
+    -- Non-word effects use explicit memory syntax. Known word/byte operands
+    -- keep their value syntax, irrespective of which stores stay visible.
+    if op != 0x52 && !knownValue then
+      plan := {plan with memory := plan.memory.insert line.pc}
+    if op == 0x51 && !valueRead && !r.sources.isEmpty then
+      plan := {plan with origins := plan.origins.insert line.pc r.sources}
+      for writer in r.sources do plan := {plan with writers := plan.writers.insert writer}
   let mut byPC : Array (Option Access) := Array.replicate n none
   let mut parents := Array.replicate n ([] : List Nat)
+  let mut successors := Array.replicate n ([] : List Nat)
   for a in accesses do byPC := byPC.setIfInBounds a.pc (some a)
   for pc in [:n] do
     let next := if (edges[pc]?.getD []).isEmpty then oldEdges[pc]?.getD [] else edges[pc]?.getD []
+    successors := successors.set! pc next
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
-  let mut graph := Array.replicate n ([] : List Nat)
+  let mut needs := Array.replicate n ({} : Demand)
+  let mut pending := []
+  for a in accesses do
+    if a.valueRead then continue
+    let demand := if a.opcode == 0x59 then {extent := true : Demand} else
+      a.reads.foldl (fun d w => d.join {bytes := some w}) ({} : Demand)
+    needs := needs.set! a.pc demand
+    pending := a.pc :: pending
   let mut spent := 0
   let budget := max 100000 (min 8000000 (512*lines.size+1024))
-  for a in accesses do
-    let rule := mode.ruleAt a.pc
-    for writer in a.sources ++ rule.wordSource.toList ++ rule.byteSources.filterMap id do
-      if writer < n then graph := connect graph a.pc writer
-    if a.reads.isEmpty then continue
-    let mut pending := parents[a.pc]!
-    let mut seen : Std.HashSet Nat := Std.HashSet.ofList pending
-    for _ in [:n+1] do
-      let pc :: rest := pending | break
-      pending := rest
-      spent := spent+1
-      if spent > budget then return allMemory accesses
-      if let some writer := byPC[pc]?.join then
-        if (!writer.writes.isEmpty && a.opcode == 0x59) || overlaps a.reads writer.writes then
-          graph := connect graph a.pc pc
-      for pred in parents[pc]! do
-        unless seen.contains pred do
-          seen := seen.insert pred
-          pending := pred :: pending
-    if !pending.isEmpty then return allMemory accesses
-  let mut pending := (accesses.toList.filter fun a => !a.valueRead || !a.valueWrite).map (·.pc)
-  let mut memory : Std.HashSet Nat := Std.HashSet.ofList pending
-  for _ in [:2*n+1] do
+  for _ in [:4*n+1] do
     let pc :: rest := pending | break
     pending := rest
-    for next in graph[pc]! do
-      unless memory.contains next do
-        memory := memory.insert next
-        pending := next :: pending
-  if !pending.isEmpty then return allMemory accesses
-  let mut plan : Plan := {memory}
+    if spent > budget then
+      plan := {plan with complete := false}
+      break
+    for pred in parents[pc]! do
+      spent := spent+1
+      let before := (byPC[pred]!).map (fun a => Demand.before a needs[pc]!) |>.getD needs[pc]!
+      let joined := needs[pred]!.join before
+      if joined != needs[pred]! then
+        needs := needs.set! pred joined
+        pending := pred :: pending
+  if !pending.isEmpty then plan := {plan with complete := false}
   for a in accesses do
-    if a.opcode == 0x51 && memory.contains a.pc && !a.sources.isEmpty then
-      plan := {plan with origins := plan.origins.insert a.pc a.sources}
-      for writer in a.sources do plan := {plan with writers := plan.writers.insert writer}
-    if a.scalarRead && !memory.contains a.pc then
-      if let some p := a.offset then
-        plan := {plan with loads := plan.loads.insert a.pc p}
-        for writer in a.sources do plan := {plan with stores := plan.stores.insert writer p}
+    if a.opcode != 0x52 then continue
+    let visible := !plan.complete || successors[a.pc]!.any fun pc =>
+      (needs[pc]?).any (·.observes a.writes)
+    if visible then plan := {plan with memory := plan.memory.insert a.pc}
+    else if !plan.stores.contains a.pc then
+      plan := {plan with hiddenStores := plan.hiddenStores.insert a.pc}
   return plan
 
-/-- Recompute presentation uses when a group falls back to memory. Keeping
-    the old scalar def-use graph could hide the address/RHS of a now visible
-    store, or silently substitute a load which the listing prints explicitly.
+/-- Keep captured RHS values and raw-store operands live. Forwarded loads
+    remain read-point snapshots (`vPC = memN`): substituting a mutable memN
+    name at a later consumer could read a subsequent capture instead.
     The actual executable's `Program.valueFlow` is not changed here. -/
 def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
     (mode : MemoryMode) (old : DefUse) : DefUse :=
   -- DefUse.compile is indexed from byte zero. A standalone absolute-PC
   -- slice must retain its definitions rather than reuse mismatched indices.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then {} else
-  let writers := mode.writers
   let at_ := fun pc =>
-    let r := if plan.memory.contains pc then ({} : Flow.Rule) else mode.ruleAt pc
+    let r := mode.ruleAt pc
     let parts := r.bytes.map fun xs => xs.zipIdx.map fun (op,k) =>
       (r.byteSources[k]?.join,match op with | .input n => some n | _ => none)
     let stable := r.bytes.any fun xs => xs.zipIdx.all fun (op,k) => match op with
@@ -220,8 +259,7 @@ def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
     {word := if plan.loads.contains pc then none else r.wordSource
      bytes := parts, immutableBytes := stable
      inputWrite := r.stored.bind fun op => match op with | .input n => some n | _ => none
-     hiddenStore := !plan.memory.contains pc && !plan.stores.contains pc &&
-       r.internalStore && !writers.contains pc : MemoryUses}
+     hiddenStore := plan.hiddenStores.contains pc : MemoryUses}
   if old.enabled then DefUse.compile source (lines.toList.map (·.instruction)) old.entries at_ else old
 
 end Decompiler.MemoryPresentation

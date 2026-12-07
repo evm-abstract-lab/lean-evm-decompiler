@@ -69,7 +69,7 @@ structure View where
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
 
 def View.memoryRule (v : View) (pc : Nat) : IR.Flow.Rule :=
-  if v.memoryDisplay.memory.contains pc then {} else v.memoryMode.ruleAt pc
+  if v.memoryDisplay.aligned then v.memoryMode.ruleAt pc else {}
 
 def expr (v : View) (r : Ref) : Expr :=
   match r with
@@ -160,13 +160,17 @@ private def escaping (v : View) (img : Graph.Image) : Std.HashSet Ref := Id.run 
 
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
-    (ranges : Option MemoryRangeFlow.Plan := none) : View := Id.run do
+    (ranges : Option MemoryRangeFlow.Plan := none)
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : View := Id.run do
   let code := lines.map (·.instruction)
   let start := (lines[0]?.map (·.pc)).getD 0
   let source : ByteArray := ⟨(code.toList.flatMap Instr.encode).toArray⟩
   let img := Graph.indexAt start source code.toList
-  let memoryDisplay := MemoryPresentation.build source lines mode ranges
-  let flow := memoryDisplay.flow source lines mode flow
+  let (memoryDisplay,flow) := match display with
+    | some prepared => prepared
+    | none =>
+      let plan := MemoryPresentation.build source lines mode ranges
+      (plan,plan.flow source lines mode flow)
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
   let mut v : View := {flow,memoryMode := mode,memoryDisplay, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
@@ -592,14 +596,19 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
-  if op == 0x52 && rule.internalStore && !v.memoryWriters.contains l.pc &&
-      !v.memoryDisplay.stores.contains l.pc then return none
+  if op == 0x52 && v.memoryDisplay.hiddenStores.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
   if let some offset := v.memoryDisplay.loads[l.pc]? then
     return some (lhs ++ s!"mem{offset}")
   if let some offset := v.memoryDisplay.stores[l.pc]? then
-    return some (s!"mem{offset} = " ++ (args[1]?.getD "?"))
+    -- Capture the value exactly once at the writing occurrence. If raw byte
+    -- consumers still need the memory effect, write that capture rather than
+    -- evaluating the RHS (which may contain SLOAD) for a second time.
+    let capture := s!"mem{offset} = " ++ (args[1]?.getD "?")
+    let effect := if v.memoryDisplay.memory.contains l.pc then
+      "\nmstore(" ++ (args[0]?.getD "?") ++ s!", mem{offset})" else ""
+    return some (capture ++ effect)
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
     else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true)
       (explicitMemory := v.memoryDisplay.memory.contains l.pc) fun idx w =>

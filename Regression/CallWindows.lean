@@ -16,12 +16,11 @@ private def singleLine (text : String) :=
 private def withdraw (entry : Invocation) : IO Unit := do
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let arm := (((render p).splitOn "0x2e1a7d4d => {")[1]!.splitOn "stop").head!
-  -- The pointer field shares its initial write with residual byte regions.
-  -- Its explicit read supplies both empty windows; the log payload still
-  -- has a complete, independent scalar representation.
+  -- A residual memory user elsewhere cannot erase the known pointer at
+  -- this call. Both empty windows retain their certified constant offset.
   check (arm.contains "v598 = evm.calldataload(4)" && arm.contains "log2(be32(v598)," &&
-    arm.contains "v2716 = mload(0x40)" &&
-    (singleLine arm).contains "evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_offset=v2716,input_size=0,output_offset=v2716,output_size=0)" &&
+    !arm.contains "v2716 = mload(" &&
+    (singleLine arm).contains "evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_offset=0x60,input_size=0,output_offset=0x60,output_size=0)" &&
     !arm.contains "word@" && !arm.contains "otherwise" && !arm.contains "cell[") "withdraw contains an unexplained memory temporary"
   let ir := renderIR p
   check (ir.contains "@2800 v2800 = 0x60" && ir.contains "@2813 v2813 = 0x60" &&

@@ -7,19 +7,65 @@ open EvmSemantics
 /-- Actual executable SSA templates, including the complete destination table. -/
 def renderIR (program : Program) := Reading.executableText program.executable (program.memoryMode.forBody program.executable)
 
-def renderSourceOrder (program : Program) : String :=
-  if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
+private def readingDisplay (program : Program) : Option (MemoryPresentation.Plan × IR.DefUse) :=
+  if !program.layoutRecovered || !Reading.sourceLayoutApplies program then none
+  else
+    let source : ByteArray := ⟨(program.sourceSSA.toList.flatMap (·.instruction.encode)).toArray⟩
+    let mode := program.memoryMode.forBody program.executable
+    let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
+    let display := MemoryPresentation.build source program.sourceSSA mode ranges
+    some (display,display.flow source program.sourceSSA mode program.valueFlow)
+
+/-- A preparation belongs to one exact implementation program. Both reading
+    orders reuse its memory representation and display-only def-use plan.
+    The equality prevents changing the stored program while retaining a stale
+    cache; it has no runtime cost. This is not another executable IR. -/
+structure Reading.Prepared where
+  program : Program
+  display : Option (MemoryPresentation.Plan × IR.DefUse)
+  checked : display = readingDisplay program
+
+/-- Run reading-only range discovery when a reading view is requested.
+    `decompile`, physical SSA/IR views and execution do not pay for this pass.
+    A successful source-bound plan may be reused; a failed report alone is
+    not a cache key for another body. Keep this value to emit several views
+    without repeating either analysis or display preparation. -/
+def prepareReading (program : Program) (rangeBudget : Nat := 200000) : Reading.Prepared :=
+  let applicable := program.layoutRecovered && Reading.sourceLayoutApplies program
+  let existing := program.memoryRanges.filter (·.matchesBody program.executable)
+  let (ranges,report) :=
+    if applicable then
+      match existing with
+      | some plan => (some plan,program.memoryRangeReport)
+      | none =>
+        let (plan,report) := MemoryRangeFlow.analyze program.executable rangeBudget
+        (plan,some report)
+    else (none,none)
+  let program := {program with memoryRanges := ranges,memoryRangeReport := report}
+  ⟨program,readingDisplay program,rfl⟩
+
+@[simp] theorem prepareReading_hir (program : Program) (rangeBudget : Nat) :
+    (prepareReading program rangeBudget).program.toHIR = program.toHIR := rfl
+
+def Reading.Prepared.renderSourceOrder (prepared : Reading.Prepared) : String :=
+  let program := prepared.program
+  if prepared.display.isNone then renderIR program
   else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
     (program.memoryMode.forBody program.executable) program.valueFlow
-    (program.memoryRanges.filter (·.matchesBody program.executable))) program.code.targets
+    (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display) program.code.targets
 
-def render (program : Program) : String :=
-  if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
+def Reading.Prepared.render (prepared : Reading.Prepared) : String :=
+  let program := prepared.program
+  if prepared.display.isNone then renderIR program
   else
     let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
-      (program.memoryRanges.filter (·.matchesBody program.executable))
+      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display
     if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
     else Reading.withDestinations text program.code.targets
+
+def renderSourceOrder (program : Program) : String := (prepareReading program).renderSourceOrder
+
+def render (program : Program) : String := (prepareReading program).render
 
 structure ListingCounts where
   lines : Nat := 0

@@ -339,6 +339,10 @@ structure Plan where
   statements : Array Instruction
   states : Certificate
   checked : validates ⟨Code.compile source,fork,statements⟩ states = true
+  /-- The checked fixed point is summarized once. The equality prevents a
+      cached row from describing a different set of admitted states. -/
+  summary : Array Row × Array (List Nat)
+  summarized : summary = summaries ⟨Code.compile source,fork,statements⟩ states
 
 def Plan.matchesBody (p : Plan) (b : Body) : Bool :=
   p.source == b.image.source && p.fork == b.fork && p.statements == b.statements
@@ -372,8 +376,8 @@ theorem Plan.closed (p : Plan) {k : Key} {s : State}
     refine ⟨next,rfl,?_⟩
     simpa only [hs,Option.any_some] using h
 
-def Plan.rows (p : Plan) : Array Row := (summaries ⟨Code.compile p.source,p.fork,p.statements⟩ p.states).1
-def Plan.edges (p : Plan) : Array (List Nat) := (summaries ⟨Code.compile p.source,p.fork,p.statements⟩ p.states).2
+def Plan.rows (p : Plan) : Array Row := p.summary.1
+def Plan.edges (p : Plan) : Array (List Nat) := p.summary.2
 
 inductive Status where
   | complete | budget | stackLimit | rejected
@@ -388,12 +392,28 @@ structure Report where
   linkedLoads : Nat
   deriving BEq, DecidableEq, Repr, Inhabited
 
-/-- Thresholds are only convergence landmarks. Even a malicious threshold
-    choice cannot strengthen a range: `Range.widen_contains` covers both inputs. -/
-private def thresholds (b : Body) : List Nat :=
-  let constants := b.statements.toList.filterMap fun i => match i.action with
-    | .constant v => some v.toNat | _ => none
-  (([0,1,32,UInt256.size-1] ++ constants ++ constants.map (·+32)).eraseDups).mergeSort
+/-- Widening landmarks are local to one control context and fixed when its
+    first changing back edge is joined. A loop may use its saved interval or
+    comparison bound, including a nearby word boundary. Unrelated exact
+    stack values (return labels, selectors, addresses) are not landmarks:
+    they otherwise turn a growing pointer into a walk through the contract.
+
+    Do not resample this table on later visits: adding each new induction
+    value would defeat widening. The endpoints are scheduling hints only;
+    `Range.widen_contains` covers both inputs for every choice of landmarks. -/
+private def thresholds (s : State) : List Nat := Id.run do
+  let mut bounds := [0,1,32,UInt256.size-1]
+  let values := s.stack ++ s.cells.map (·.value)
+  for v in values do
+    let ranges := v.range :: (v.test.toList.flatMap fun t => [t.leftRange,t.rightRange])
+    for r in ranges do
+      if r.lo == r.hi && v.test.isNone then continue
+      for n in [r.lo,r.hi] do
+        bounds := n :: bounds
+        -- A 32-byte copy advances past the last admissible start. Retaining
+        -- that boundary avoids widening a bounded allocator to word-top.
+        if n+32 < UInt256.size then bounds := (n+32) :: bounds
+  return (Std.HashSet.ofList bounds).toList.mergeSort
 
 def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.run do
   let fixed : Body := ⟨Code.compile b.image.source,b.fork,b.statements⟩
@@ -404,9 +424,7 @@ def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.ru
   let mut states : Certificate := ({} : Certificate).insert first {}
   let mut pending := [first]
   let mut queued := ({} : Std.HashSet Key).insert first
-  let mut landmarks := thresholds fixed
-  let mut landmarkSet := landmarks.foldl (fun (seen : Std.HashSet Nat) n => seen.insert n) {}
-  let mut sampled := ({} : Std.HashSet Nat)
+  let mut landmarks : Std.HashMap Key (List Nat) := {}
   let mut visits := 0
   for _ in [:budget] do
     let k :: rest := pending | break
@@ -415,26 +433,19 @@ def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.ru
     let s := states[k]!
     visits := visits+1
     if s.stack.length > 96 then return (none,⟨.stackLimit,visits,states.size,0⟩)
-    -- Capture range landmarks once per instruction; do not turn every new
-    -- loop induction value into a fresh threshold that prevents convergence.
-    if !sampled.contains k.1 then
-      sampled := sampled.insert k.1
-      let mut added := false
-      for v in s.stack do
-        if v.range.lo != v.range.hi then
-          for n in [v.range.lo,v.range.hi] do
-            unless landmarkSet.contains n do
-              landmarkSet := landmarkSet.insert n
-              landmarks := n :: landmarks
-              added := true
-      -- Keep exactly the previous sorted set of landmarks. Most source
-      -- instructions contribute no new bound, so avoid repeatedly sorting
-      -- and quadratically deduplicating the entire list at those points.
-      if added then landmarks := landmarks.mergeSort
     for q in outgoing fixed (k.1,s) do
       let dest := key fixed q
-      let joined := if let some prior := states[dest]? then
-        prior.join q.2 (q.1 ≤ k.1) landmarks else q.2
+      let mut joined := q.2
+      if let some prior := states[dest]? then
+        -- Covered incoming states add no constraint. Avoid rebuilding the
+        -- same stack, cells and source lists at unchanged merge points.
+        if q.2.subset prior then continue
+        let wide := q.1 ≤ k.1
+        -- Straight-line points need no widening table. Freeze the table
+        -- only when a changing back edge first needs it, then reuse it.
+        if wide && !(landmarks.contains dest) then
+          landmarks := landmarks.insert dest (thresholds prior)
+        joined := prior.join q.2 wide (landmarks.getD dest [])
       if states[dest]? != some joined then
         states := states.insert dest joined
         unless queued.contains dest do
@@ -442,7 +453,8 @@ def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.ru
           queued := queued.insert dest
   if !pending.isEmpty then return (none,⟨.budget,visits,states.size,0⟩)
   if h : validates fixed states then
-    let plan : Plan := ⟨b.image.source,b.fork,b.statements,states,h⟩
+    let summary := summaries fixed states
+    let plan : Plan := ⟨b.image.source,b.fork,b.statements,states,h,summary,rfl⟩
     let linked := plan.rows.foldl (fun n r => n + (!r.sources.isEmpty).toNat) 0
     return (some plan,⟨.complete,visits,states.size,linked⟩)
   return (none,⟨.rejected,visits,states.size,0⟩)

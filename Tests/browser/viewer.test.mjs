@@ -124,8 +124,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(fullText, /log2\(be32\(msg\.value\),/);
   const withdraw = fullText.split("0x2e1a7d4d => {")[1].split("stop")[0];
   assert.ok(withdraw.includes("log2(be32(v598),"));
-  assert.ok(withdraw.includes("v2716 = mload(0x40)"));
-  assert.match(withdraw, /evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_offset=v2716,\s+input_size=0,\s+output_offset=v2716,\s+output_size=0\s+\)/);
+  assert.ok(!withdraw.includes("v2716 = mload("));
+  assert.match(withdraw, /evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_offset=0x60,\s+input_size=0,\s+output_offset=0x60,\s+output_size=0\s+\)/);
   const callRow = page.locator(".line").filter({hasText: "v2724 = evm.call("});
   const outputSize = page.locator(".line code").filter({hasText: /^\s*output_size=0$/}).first();
   await callRow.getByRole("button").click();
@@ -134,9 +134,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await callRow.getByRole("button").click();
   assert.ok(await outputSize.isVisible());
   assert.doesNotMatch(withdraw, /word@|otherwise|cell\[/);
-  const pointer = page.locator(".line").filter({hasText: "v1282 = mload(0x40)"}).getByText("v1282", {exact: true});
-  await pointer.click();
-  assert.match(await page.locator("#symbol-help").textContent(), /PC 1282/);
+  const storageWord = page.locator(".line").filter({hasText: "v1249 = evm.sload(0)"}).getByText("v1249", {exact: true});
+  await storageWord.click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 1249/);
   const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
@@ -173,6 +173,11 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
   assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，64 个可直接取值/);
   const routerOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
+    "residual memory erased the existing Router constant returns");
+  const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
+  assert.ok(capturedSites.size >= 49,
+    "new range facts did not become actual read-point value substitutions");
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
   await largeBlock.click();
   assert.ok(await page.locator(".line[hidden]").count() > 768);

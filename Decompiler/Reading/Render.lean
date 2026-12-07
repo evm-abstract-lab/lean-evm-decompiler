@@ -230,13 +230,14 @@ end Decompiler.Reading
 namespace Decompiler
 
 def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
-    (ranges : Option MemoryRangeFlow.Plan := none) : String := Id.run do
+    (ranges : Option MemoryRangeFlow.Plan := none)
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : String := Id.run do
   if let some src := Reading.source? tree lines then
     if let some layout := Reading.layout? src then
       let evidence := layout.val.operandEvidence src
       let known := evidence.targets
       let folded := layout.val.dischargedSites src known
-      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges
+      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges display
       let emit (view : Projection.View) := Id.run do
         let mut result := view
         for (id,words) in evidence.entries.toList do
@@ -252,6 +253,6 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
         return BlockArguments.fragments (Reading.listing src layout result evidence)
       let view := view.withReadingNames lines
       return view.emitArguments emit
-  return renderSourceRegion tree lines true mode flow ranges
+  return renderSourceRegion tree lines true mode flow ranges display
 
 end Decompiler

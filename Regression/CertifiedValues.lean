@@ -91,11 +91,11 @@ private def deposit (entry : Invocation) : IO Unit := do
     "WETH9 deposit lost its pointer, length or SSA operands"
   let text := render weth
   let ir := renderIR weth
-  -- The initial free-pointer store also reaches residual byte regions in
-  -- other selectors. The reading view keeps that shared field explicit,
-  -- while the complete log payload retains its independent value view.
+  -- An explicit write needed by another selector must not invalidate the
+  -- certified value at these earlier reads. Keep the original precision
+  -- assertion: constant pointer reads disappear from the reading view.
   check (text.contains "v1152 = keccak256(be32(msg.sender) ++ be32(3))" &&
-    text.contains "log2(be32(msg.value)," && text.contains "v1225 = mload(0x40)" && text.contains "v1238 = mload(0x40)" &&
+    text.contains "log2(be32(msg.value)," && !text.contains "v1225 = " && !text.contains "v1238 = " &&
     ir.contains "v1225 = 0x60" && ir.contains "v1238 = 0x60" && ir.contains "v1241 = 0x20")
     "the executable listing and reading view disagree about the deposit operands"
   for (hex,n) in ["","ff","abcd","123456","d0e30db0"].zipIdx do

@@ -28,7 +28,7 @@ run_cmd do
       ``MemoryRange.Range.refineLt_sound, ``MemoryRange.Range.refineLe_sound,
       ``MemoryRange.Range.disjoint_sound, ``MemoryRange.Range.widen_contains,
       ``MemoryRange.allocation32_value, ``MemoryRange.allocation32_header_disjoint,
-      ``MemoryRangeFlow.Plan.entry, ``MemoryRangeFlow.Plan.closed] do
+      ``MemoryRangeFlow.Plan.entry, ``MemoryRangeFlow.Plan.closed, ``prepareReading_hir] do
     let deps ← collectAxioms name
     unless deps.all allowed.contains do throwError "unexpected axioms in {name}: {deps}"
 
@@ -153,6 +153,17 @@ private def definedMemoryFields (listing : String) : Bool := Id.run do
         if [' ','=',' '].isPrefixOf rest then definitions := definitions.insert offset
   return reads.toList.all definitions.contains
 
+/-- Count actual read-point value substitutions by source PC, independently
+    of layout duplication. Candidate preimages with a memory fallback are
+    not unconditional value substitutions and must not inflate this count. -/
+private def capturedMemoryReads (listing : String) : Std.HashSet Nat := Id.run do
+  let mut sites := {}
+  for line in listing.splitOn "\n" do
+    let [lhs,rhs] := line.trimAscii.toString.splitOn " = mem" | continue
+    if !lhs.startsWith "v" || (rhs.toList.takeWhile Char.isDigit).isEmpty then continue
+    if let some pc := lhs.drop 1 |>.toString.toNat? then sites := sites.insert pc
+  return sites
+
 def corpus : IO Unit := do
   for (name,minimumGuards,digest) in [
       ("weth9",14,"d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"),
@@ -172,9 +183,39 @@ def corpus : IO Unit := do
     let n := counts p
     check (name ++ " structured branches and loops") (n.single ≥ 2 && n.diamond ≥ 1 && n.preLoop+n.postLoop ≥ 1)
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)
-    let listing := render p
-    let sourceListing := listingCounts (renderSourceOrder p)
+    let prepared := prepareReading p
+    let listing := prepared.render
+    let sourceListing := listingCounts prepared.renderSourceOrder
     let visible := listingCounts listing
+    -- A completed soundness check does not establish reading precision.
+    -- Router's old 1298 be32 occurrences included 1296 conditional preimage
+    -- candidates; only two were unconditional byte expressions. Preserve
+    -- certified operands and measure real read substitutions separately.
+    let byteExpressions := (listing.splitOn "be32(").length - 1
+    check (name ++ " lost previously recovered byte expressions")
+      (byteExpressions ≥ (if name == "weth9" then 69 else 2))
+    let displayView := Projection.build tree lines
+      (mode := p.memoryMode.forBody p.executable) (flow := p.valueFlow) (display := prepared.display)
+    check (name ++ " discarded an existing certified read operand")
+      (lines.all fun line =>
+        let old := p.memoryMode.ruleAt line.pc
+        let displayed := displayView.memoryRule line.pc
+        old.word == displayed.word && old.bytes == displayed.bytes)
+    check (name ++ " spent the reading budget without a closed range plan")
+      (prepared.program.memoryRangeReport.any fun r => r.status == .complete && r.linkedLoads > 0)
+    if name == "router02" then
+      let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
+      let captures := capturedMemoryReads listing
+      check "Router did not retain the old 11 captures and add 38 real read sites"
+        (captures.size ≥ 49 && oldCaptures.all captures.contains)
+      -- Exercise actual failure as well: even without any new range facts,
+      -- the old byte-expression and scalar-argument evidence must survive.
+      let fallback := prepareReading p (rangeBudget := 0)
+      let fallbackText := fallback.render
+      check "Router range-budget failure erased existing precision"
+        (fallback.program.memoryRanges.isNone &&
+         (fallbackText.splitOn "be32(").length - 1 ≥ 2 &&
+         oldCaptures.all (capturedMemoryReads fallbackText).contains && definedMemoryFields fallbackText)
     check (name ++ " misplaced source transfer count") (sourceListing.printedGotos == (if name == "weth9" then 38 else 188))
     check (name ++ " entry-ordered view retained nominal transfers") (visible.printedGotos == 0)
     if name == "weth9" then

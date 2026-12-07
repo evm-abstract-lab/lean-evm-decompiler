@@ -84,7 +84,8 @@ structure Listing where
 
 private def listing (runtime : ByteArray) : Listing :=
   let program := decompile fullTrace runtime
-  ⟨render program,renderSourceOrder program,renderSSA program,
+  let reading := prepareReading program
+  ⟨reading.render,reading.renderSourceOrder,renderSSA program,
     "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program⟩
 
 private structure Entry where

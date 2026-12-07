@@ -50,12 +50,13 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
-    let p := decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
-    let text := match o.view with
-      | "ir" => renderIR p
-      | "ssa" => renderSSA p
-      | "source" => renderSourceOrder p
-      | _ => render p
+    let program := decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
+    let (p,text) := match o.view with
+      | "ir" => (program,renderIR program)
+      | "ssa" => (program,renderSSA program)
+      | _ =>
+        let reading := prepareReading program
+        (reading.program,if o.view == "source" then reading.renderSourceOrder else reading.render)
     if o.stats then
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))

@@ -107,7 +107,7 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
-  if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节具名值。定义和使用在本区域内显式连接；取值见当前路径最近一次赋值。";
+  if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节捕获值。取值见当前路径最近一次显式赋值；使用此变量不读取内存，仍需保留的内存写入另由 mstore 等操作表示。";
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");

@@ -65,8 +65,9 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
   let start := input.map arg |>.getD p
   let count := input.map (fun i => arg (i+1)) |>.getD v
   let range := s!"memory[{start}, length={count}]"
-  -- A residual-memory region has one vocabulary for both ends of the
-  -- dependency. Never disguise an observable store as a pure word binding.
+  -- A residual access uses ordinary memory syntax. The reading planner
+  -- separately keeps checked operands at other PCs and emits a capture plus
+  -- mstore when a value also has to be materialized for later byte consumers.
   if explicitMemory then
     if let some op := system then
       if let some call := namedCall op args multilineCalls then return some (lhs ++ call)
