@@ -8,9 +8,9 @@ autoImplicit = false
 warningAsError = true
 
 [[require]]
-name = "evm_semantics"
-git = "https://github.com/powdr-labs/evm-semantics"
-rev = "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+name = "lean_evm_decompiler_base"
+git = "https://github.com/evm-abstract-lab/lean-evm-decompiler-base"
+rev = "7981f0fc8b22dae8444665e783d025f0c547679b"
 
 [[lean_lib]]
 name = "Decompiler"

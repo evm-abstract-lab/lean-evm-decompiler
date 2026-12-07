@@ -1,3 +1,4 @@
+import DecompilerBase.Pass
 import Decompiler.Proof.MemoryPass
 import Decompiler.Recovery
 import Decompiler.Memory.Analysis
@@ -5,11 +6,6 @@ import Decompiler.Memory.Analysis
 namespace Decompiler
 
 open EvmSemantics.EVM
-
-/-- Every pass preserves admission, the chosen finite observations and CFG coverage. -/
-structure Pass {α : Type} (observe : List State → Option α) where
-  run : ByteArray → Program → Program
-  preserves : ∀ code ir, SoundFor observe code ir → SoundFor observe code (run code ir)
 
 def Pass.promoteMemory {α : Type} (observe : List State → Option α) : Pass observe where
   run := fun _ p => {p with memoryMode := .words (MemoryAnalysis.analyze p.source p.sourceSSA), memoryReport := none}

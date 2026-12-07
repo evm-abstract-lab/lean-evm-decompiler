@@ -2,6 +2,19 @@
 
 用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、网页和批量 worker 使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
 
+## 独立的 soundness 基础层
+
+EVM 适配层、入口状态、IR 执行语义、`fullTrace` 和 `SoundFor` 来自独立的
+[`lean-evm-decompiler-base`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base)
+依赖。`lakefile.toml` 和 `lake-manifest.json` 固定同一个完整提交；这些语义的旧模块路径仅保留兼容导入。
+本仓库继续维护分析、恢复、优化和实际的 `decompile`，并在
+[`decompile_correct`](Decompiler/Contract.lean) 中证明所有配置满足基础层固定的
+`DecompilerBase.Correct`，也提供携带该证明的 `certifiedDecompiler` 接口。
+
+基础层的升级需要单独审查。普通实现改进只改变算法及其证明，并继续满足已经批准的契约。
+仓库分离本身不代替权限隔离或独立验收；具体边界和验证方式见
+[固定契约与验收](SoundnessBase.md)。
+
 ## 定理保证什么
 
 `decompile_sound` 量化任意字节串、两种结构恢复策略及任意已验证优化序列。每次普通 Osaka 调用从 PC 0、空操作数栈和空内存开始。调用环境、gas、账户和既有存储由调用方提供。对同一调用输入，源模型与独立 IR 解释器具有相同的有限可观察轨迹。每次可达的、正常的帧内转移都属于相应代码镜像的 `successors`。进入子帧和恢复调用者也属于完整轨迹。[顶层定理](Decompiler/Soundness.lean) · [正确性契约](Decompiler/Semantics.lean) · [新帧输入](Decompiler/Invocation.lean)
