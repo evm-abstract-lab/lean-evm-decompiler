@@ -9,6 +9,85 @@ private def check (condition : Bool) (message : String) : IO Unit :=
 
 private def program (hex : String) := decompile fullTrace (Hex.hexToBytes hex)
 
+/-- Installing a value-flow plan changes implementation metadata only. This
+    checks the actual inherited language object, including edited input bodies,
+    rather than only comparing its attached source bytes. -/
+example (source : ByteArray) (p : Program) :
+    ((Pass.simplifyValues fullTrace).run source p).toHIR = p.toHIR := by
+  dsimp only [Pass.simplifyValues]
+  split <;> rfl
+
+private def metadataBoundary : IO Unit := do
+  let p := program "5f35600d5760425f5360015ffd5b00"
+  let withoutPlan : Program := {p with valueFlow := {}}
+  check (p.valueFlow.enabled && p.valueFlow.single.contains 1)
+    "single-use calldata analysis was not installed in implementation metadata"
+  check ((render p).contains "require(evm.calldataload(0) != 0, failure_data = 0x42)" &&
+    (render withoutPlan).contains "v1 = evm.calldataload(0)")
+    "the reading view did not consume the program's implementation-owned value-flow plan"
+
+/-- Exercise the public optimized entry against the fixed interpretation of
+    its actual HIR. The ADD result is captured for its sole SSTORE consumer:
+    observing fewer allocated definitions distinguishes real execution from
+    merely attaching an unused analysis plan to the output. -/
+private def compactValues (entry : Invocation) : IO Unit := do
+  let p := program "600160020160005500"
+  check (p.valueFlow.single[4]? == some 7)
+    "ADD-to-SSTORE fixture did not acquire its expected single-use plan"
+  let some actualMachine := prepare p | throw (IO.userError "compact-value program rejected")
+  let mut actual := actualMachine.start entry
+  let mut reference := (HIR.machine p.toHIR).start entry
+  let mut sawCompactBank := false
+  for tick in [:12] do
+    let a := actual.observe
+    let b := reference.observe
+    check (a.pc == b.pc && a.stack == b.stack && a.execLength == b.execLength &&
+      a.gasAvailable == b.gasAvailable && a.halt == b.halt &&
+      a.memory == b.memory && a.activeWords == b.activeWords &&
+      a.returnData == b.returnData && a.hReturn == b.hReturn &&
+      a.callStack.length == b.callStack.length &&
+      a.executionEnv.code == b.executionEnv.code &&
+      a.substate.refundBalance == b.substate.refundBalance &&
+      a.substate.accessedStorageKeys == b.substate.accessedStorageKeys &&
+      (a.accountMap entry.environment.address).storage 0 ==
+        (b.accountMap entry.environment.address).storage 0)
+      s!"compact-value checkpoint diverged at step {tick}"
+    if tick == 3 then
+      check (a.pc == 5 && a.stack == [3] &&
+        actual.values.definitions.size == 2 && reference.values.definitions.size == 3)
+        "the public executor did not eliminate the single-use ADD register"
+      sawCompactBank := true
+    if actual.done then
+      check (reference.done && sawCompactBank && actual.halt == .Success &&
+        (actual.world.accountMap entry.environment.address).storage 0 == 3)
+        "the captured ADD result did not reach SSTORE through the actual runtime"
+      return
+    actual := actual.step
+    reference := reference.step
+  throw (IO.userError "compact-value fixture exceeded its checkpoint budget")
+
+/-- The public optimized machine must execute the stored HIR statements even
+    when their source image and implementation plan were produced before an
+    edit. Recompiling the attached bytecode here would incorrectly push 7. -/
+private def editableCheckpoint (entry : Invocation) : IO Unit := do
+  let p := program "600700"
+  let edited := {p with executable := {p.executable with
+    statements := p.executable.statements.modify 0 (fun i => {i with action := .constant 9})}}
+  check (p.source == edited.source && edited.valueFlow.enabled)
+    "editable fixture changed the source or discarded its attached value-flow plan"
+  let some original := prepare p | throw (IO.userError "original optimized program rejected")
+  let some changed := prepare edited | throw (IO.userError "edited optimized program rejected")
+  let some fixed := HIR.prepare edited.toHIR | throw (IO.userError "edited reference program rejected")
+  let before := (original.start entry).step.observe
+  let after := (changed.start entry).step.observe
+  let reference := (fixed.start entry).step.observe
+  check (before.stack == [7] && after.stack == [9] && after.stack == reference.stack &&
+    after.pc == 2 && after.pc == reference.pc &&
+    after.gasAvailable == before.gasAvailable && after.gasAvailable == reference.gasAvailable &&
+    after.execLength == reference.execLength && after.halt == reference.halt &&
+    after.memory == reference.memory)
+    "optimized execution ignored the edited HIR statement or changed its checkpoint"
+
 private def sectionBetween (text startTag stopTag : String) : IO String := do
   let parts := text.splitOn startTag
   let some tail := parts[1]? | throw (IO.userError s!"missing section {startTag}")
@@ -101,11 +180,11 @@ private def orderingAndMasks (entry : Invocation) : IO Unit := do
   -- Idempotent 160-bit mask collapses, while distinct mask widths are both preserved.
   let maskHex := "73ffffffffffffffffffffffffffffffffffffffff"
   let idempotent := program ("5f35" ++ maskHex ++ "16" ++ maskHex ++ "165f5260205ff3")
-  check (((render idempotent).splitOn "&").length == 2 && idempotent.executable.valueFlow.copies.contains 45)
+  check (((render idempotent).splitOn "&").length == 2 && idempotent.valueFlow.copies.contains 45)
     "idempotent 160-bit mask was not simplified"
   let distinct := program "5f3561ffff1660ff165f5260205ff3"
   check ((render distinct).contains "(0xff & (0xffff & evm.calldataload(0)))" &&
-    distinct.executable.valueFlow.copies.isEmpty)
+    distinct.valueFlow.copies.isEmpty)
     "distinct narrower mask was conflated with an outer mask"
   let maskIn := {entry with environment := {entry.environment with calldata := be32 0x123456}}
   Regression.Stackless.compare idempotent.executable maskIn
@@ -134,7 +213,7 @@ private def localStoresAndLoops (entry : Invocation) : IO Unit := do
   -- Converged cross-block EntryFlow propagates masked producer across a diamond join.
   let maskHex := "73ffffffffffffffffffffffffffffffffffffffff"
   let converged := program ("5f35" ++ maskHex ++ "1634602057806022565b805b" ++ maskHex ++ "165f5260205ff3")
-  check (converged.executable.valueFlow.entries.contains 34 &&
+  check (converged.valueFlow.entries.contains 34 &&
     ((render converged).splitOn "&").length == 2)
     "converged cross-block address mask was not propagated through EntryFlow"
   for wei in ([0, 1] : List UInt256) do
@@ -152,6 +231,9 @@ private def localStoresAndLoops (entry : Invocation) : IO Unit := do
     "loop inline SLOAD reused an earlier iteration's value"
 
 def run (entry : Invocation) : IO Unit := do
+  metadataBoundary
+  compactValues entry
+  editableCheckpoint entry
   wethTransfers entry
   orderingAndMasks entry
   localStoresAndLoops entry

@@ -74,7 +74,13 @@ private def family (entry : Invocation) : IO Unit := do
                                  environment := {entry.environment with calldata := be32 dynamic}}
         let seen ← IO.mkRef false
         let fin ← Regression.MemorySSA.execute p input (visit := fun a => do
+          -- Child bytecode must not inherit a plan indexed by caller PCs;
+          -- the saved caller plan becomes active again after RETURN/REVERT.
+          if a.shell.running && !a.callers.isEmpty then
+            check (!a.shell.flow.enabled) s!"caller value-flow plan leaked into {name} child code"
           if a.shell.running && a.callers.isEmpty && a.pc.toNat == loadPC then
+            check (a.shell.flow.enabled == p.valueFlow.enabled)
+              s!"caller value-flow plan was not restored after {name}"
             check ((word a).isSome == actualWord) s!"return prefix clobber for {name}"
             seen.set true)
         check ((← seen.get) && fin.values.observe == [value] && fin.world.returnData == Hex.hexToBytes "7f")

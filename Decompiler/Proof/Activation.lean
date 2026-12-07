@@ -6,7 +6,7 @@ import Decompiler.Proof.ReturnMemory
 namespace Decompiler.Proof.Memory
 open EvmSemantics EVM Decompiler.IR
 
-@[simp] theorem erase_pack (mode : MemoryMode) (r : Runtime) : (Activation.pack mode r).erase = r := by
+@[simp] theorem erase_pack (mode : MemoryMode) (r : Optimized.Runtime) : (Activation.pack mode r).erase = r := by
   rfl
 
 private theorem executeWith_eq (a : Activation) (i : Instruction)
@@ -14,11 +14,11 @@ private theorem executeWith_eq (a : Activation) (i : Instruction)
     (agrees : ∀ n args, i.eval a.erase.body.image.targets a.erase.pc a.erase.world n args =
       (compute n args).map fun x => x.2.eager x.1 a.erase.world) :
     (a.executeWith i compute).erase = a.erase.execute i := by
-  unfold Activation.executeWith Runtime.execute
+  unfold Activation.executeWith Optimized.Runtime.execute
   dsimp only
   rw [agrees]
   let r := a.shell
-  let pick := r.body.select r.pc i r.values.names r.scheduled
+  let pick := Optimized.select r.body r.flow r.pc i r.values.names r.scheduled
   let result := compute r.values.names.length (r.values.read pick.ports.inputs)
   change Activation.erase (match result with | .error e => _ | .ok (s,c) => _) =
     match result.map (fun x => x.2.eager x.1 a.erase.world) with | .error e => _ | .ok u => _
@@ -65,7 +65,7 @@ private theorem message_eq (a : Activation) (i : Instruction) (op : Operation.Sy
     obtain ⟨act,fee,need,produced,span⟩ := i
     obtain rfl := at_
     cases op <;> rfl
-  unfold Activation.message Runtime.execute
+  unfold Activation.message Optimized.Runtime.execute
   dsimp only
   split <;> rename_i x step
   all_goals
@@ -74,11 +74,11 @@ private theorem message_eq (a : Activation) (i : Instruction) (op : Operation.Sy
     rw [selected]
     first | rfl | (split <;> rfl)
 
-private theorem normal_step (r : Runtime) (running : r.running = true)
+private theorem normal_step (r : Optimized.Runtime) (running : r.running = true)
     (pre : Precompile.isPrecompileWithConfig r.world.executionEnv.precompileConfig r.world.executionEnv.fork
       r.world.executionEnv.codeAddr = false) (pad : r.active.image.padding[r.pc.toNat]?.getD 0 = 0) :
-    r.step = ({r with body := r.active} : Runtime).execute (r.active.atPC r.pc) := by
-  simp [Runtime.step, Runtime.pad,Runtime.rawStep, running,pre,pad]
+    r.step = ({r with body := r.active, flow := r.activeFlow} : Optimized.Runtime).execute (r.active.atPC r.pc) := by
+  simp [Optimized.Runtime.step, Optimized.Runtime.pad,Optimized.Runtime.rawStep, running,pre,pad]
 
 /-- Reification commutes with every checkpoint for any editable body, including
     exceptional exits and transitions between activations. -/

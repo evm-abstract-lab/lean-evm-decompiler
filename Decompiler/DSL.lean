@@ -1,19 +1,19 @@
-import Decompiler.Region
-import Decompiler.IR.Body
+import EvmIR.DSL
 import Decompiler.IR.Memory
+import Decompiler.IR.DefUse
 
 namespace Decompiler
 
-/-- One code image, its structured control regions and the SSA definitions
-    used by those regions. Source bytes remain available to CODESIZE/CODECOPY. -/
-structure Program where
-  executable : IR.Body
-  layout : Region
-  sourceSSA : Array SSA.Line
-  layoutRecovered : Bool := true
+/-- The exact HIR object interpreted by the fixed language. Optimization and
+    analysis metadata stay in this implementation wrapper; they cannot redefine
+    the inherited program's reference meaning. -/
+structure Program extends toHIR : HIR.Program where
   memoryMode : IR.MemoryMode := .concrete
   memoryHints : Std.HashMap Nat IR.MemoryHint := {}
   memoryReport : Option MemoryValue.Report := none
+  /-- A value-representation plan for the implementation executor and reading
+      projection. The inherited HIR contains only the fixed language object. -/
+  valueFlow : IR.DefUse := {}
 
 def Program.code (p : Program) := p.executable.image
 
@@ -22,7 +22,7 @@ def Program.source (p : Program) := p.code.source
 def Program.successors (p : Program) (pc : EvmSemantics.UInt256) := p.executable.successors pc
 
 def Program.withValueFlow (p : Program) (flow : IR.DefUse) : Program :=
-  {p with executable := {p.executable with valueFlow := flow}}
+  {p with valueFlow := flow}
 
 /-- Admission ties the layout and the SSA operands to this exact image. -/
 def assemble (p : Program) : Option ByteArray := do

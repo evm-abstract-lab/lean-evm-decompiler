@@ -275,7 +275,7 @@ structure Plan where
   fork : Fork
   statements : Array Instruction
   rows : Array Rule
-  checked : Certified ⟨Code.compile source,fork,statements,{}⟩ rows
+  checked : Certified ⟨Code.compile source,fork,statements⟩ rows
   deriving DecidableEq
 
 instance : BEq Plan := ⟨fun a b => decide (a = b)⟩
@@ -284,7 +284,7 @@ instance : Repr Plan where reprPrec p n := reprPrec p.rows n
 def defaultBudget (b : Body) := min 384000 (20*b.statements.size+128)
 
 def Plan.withReport (b : Body) (contextLimit : Option Nat := none) : Plan × Report :=
-  let result := analyze ⟨Code.compile b.image.source,b.fork,b.statements,{}⟩ (contextLimit.getD (defaultBudget b))
+  let result := analyze ⟨Code.compile b.image.source,b.fork,b.statements⟩ (contextLimit.getD (defaultBudget b))
   (⟨b.image.source,b.fork,b.statements,result.table.val,result.table.property⟩,result.report)
 
 def Plan.build (b : Body) : Plan := (Plan.withReport b).1

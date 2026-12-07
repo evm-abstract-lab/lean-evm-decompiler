@@ -3,6 +3,7 @@ import Decompiler.Memory.Text
 import Decompiler.Region
 import Decompiler.Simplify
 import Decompiler.IR.Mask
+import Decompiler.IR.DefUse
 import Decompiler.Opcode
 import Decompiler.Phi
 import Decompiler.Payload

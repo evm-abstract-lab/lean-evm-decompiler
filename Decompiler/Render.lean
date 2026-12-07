@@ -9,12 +9,12 @@ def renderIR (program : Program) := Reading.executableText program.executable (p
 
 def renderSourceOrder (program : Program) : String :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
-  else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false (program.memoryMode.forBody program.executable) program.executable.valueFlow) program.code.targets
+  else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false (program.memoryMode.forBody program.executable) program.valueFlow) program.code.targets
 
 def render (program : Program) : String :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then renderIR program
   else
-    let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.executable.valueFlow
+    let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
     if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
     else Reading.withDestinations text program.code.targets
 

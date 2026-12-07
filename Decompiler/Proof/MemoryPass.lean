@@ -13,9 +13,9 @@ theorem traces (a : Activation) (xs : List State) : a.Trace xs ↔ a.erase.Trace
       cases path with
       | step active rest =>
         have h := (ih a.step).mp rest
-        change Runtime.Trace a.step.erase tail at h
+        change Optimized.Runtime.Trace a.step.erase tail at h
         rw [step_eq] at h
-        have out := Runtime.Trace.step (r := a.erase) active h
+        have out := Optimized.Runtime.Trace.step (r := a.erase) active h
         simpa only [Activation.observe,step_eq] using out
     · intro path
       cases path with
@@ -29,7 +29,7 @@ theorem reaches {a r : Activation} (path : a.Reaches r) : a.erase.Reaches r.eras
   | initial => exact .initial
   | step _ live ih => rw [step_eq]; exact .step ih live
 
-private theorem lift_reaches {a : Activation} {r : Runtime} (path : a.erase.Reaches r) :
+theorem lift_reaches {a : Activation} {r : Optimized.Runtime} (path : a.erase.Reaches r) :
     ∃ r' : Activation, a.Reaches r' ∧ r'.erase = r := by
   induction path with
   | initial => exact ⟨a,.initial,rfl⟩
@@ -66,10 +66,10 @@ theorem preserves {α} {observe : List State → Option α} {code : ByteArray} {
     have erased : (m.start entry).erase.Reaches r.erase := reaches (a := m'.start entry) path
     obtain ⟨s,hs,eq⟩ := lift_reaches erased
     have next : s.step.erase = r.step.erase := by rw [step_eq,eq,step_eq]
-    have halts := congrArg Runtime.halt eq
-    have nextH := congrArg Runtime.halt next
-    have here := congrArg (fun x : Runtime => x.callers.length) eq
-    have there := congrArg (fun x : Runtime => x.callers.length) next
+    have halts := congrArg Optimized.Runtime.halt eq
+    have nextH := congrArg Optimized.Runtime.halt next
+    have here := congrArg (fun x : Optimized.Runtime => x.callers.length) eq
+    have there := congrArg (fun x : Optimized.Runtime => x.callers.length) next
     have edge := edges m ready entry s hs (halts.trans live) (nextH.trans normal)
       (here.trans (depth.trans there.symm))
     change s.step.erase.pc.toNat ∈ s.erase.active.successors s.erase.pc at edge

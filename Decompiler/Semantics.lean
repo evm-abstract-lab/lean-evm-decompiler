@@ -1,3 +1,4 @@
+import EvmIR.Semantics
 import Decompiler.DSL
 import Decompiler.IR.Activation
 import Decompiler.Observation
@@ -12,16 +13,20 @@ structure Machine where
   suggestions : Std.HashMap Nat DispatchInfo
   payloads : Std.HashMap Nat (List (List UInt8)) := {}
   memoryMode : IR.MemoryMode := .concrete
+  valueFlow : IR.DefUse := {}
 
 def Machine.code (m : Machine) := m.body.image
 
-def Machine.start (m : Machine) (input : Invocation) := IR.Activation.pack (m.memoryMode.forBody m.body) (IR.Runtime.start m.body input)
+def Machine.start (m : Machine) (input : Invocation) :=
+  IR.Activation.pack (m.memoryMode.forBody m.body)
+    (IR.Optimized.Runtime.start m.body input m.valueFlow)
 
 def Machine.runtime (m : Machine) : ByteArray := m.code.source
 
 def machine (program : Program) : Machine :=
   let hints := (program.layout.encode 0).map (·.dispatch) |>.getD #[]
-  ⟨program.executable, Std.HashMap.ofList hints.toList, Std.HashMap.ofList program.layout.payloads, program.memoryMode⟩
+  ⟨program.executable, Std.HashMap.ofList hints.toList,
+    Std.HashMap.ofList program.layout.payloads, program.memoryMode, program.valueFlow⟩
 
 def Machine.revertView (m : Machine) (s : State) (returned : ByteArray) : Payload.Matched :=
   let cases := if s.executionEnv.code == m.runtime then m.payloads.getD s.pc.toNat [] else []
@@ -38,16 +43,6 @@ def prepare (program : Program) : Option Machine := do
 /-- Compatibility entry for a single externally supplied checkpoint. -/
 def Machine.step (m : Machine) (s : State) : State :=
   ((IR.Runtime.ofState m.body s).step).observe
-
-/-- Finite observations are emitted by the actual register interpreter. -/
-inductive IR.Runtime.Trace : IR.Runtime → List State → Prop where
-  | nil (r) : IR.Runtime.Trace r []
-  | step {r tail} (active : ¬r.done) (rest : IR.Runtime.Trace r.step tail) :
-    IR.Runtime.Trace r (r.step.observe :: tail)
-
-inductive IR.Runtime.Reaches (start : IR.Runtime) : IR.Runtime → Prop where
-  | initial : IR.Runtime.Reaches start start
-  | step {r} : IR.Runtime.Reaches start r → ¬r.done → IR.Runtime.Reaches start r.step
 
 inductive IR.Activation.Trace : IR.Activation → List State → Prop where
   | nil (a) : IR.Activation.Trace a []

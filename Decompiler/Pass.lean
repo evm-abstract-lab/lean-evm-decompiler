@@ -1,4 +1,4 @@
-import Decompiler.Proof.Program
+import Decompiler.Proof.ValueFlow
 import Decompiler.Recovery
 import Decompiler.Memory.Analysis
 import Decompiler.Memory.Text
@@ -12,6 +12,15 @@ open EvmSemantics.EVM
 structure Pass {α : Type} (observe : List State → Option α) where
   run : ByteArray → Program → Program
   preserves : ∀ code ir, SoundFor observe code ir → SoundFor observe code (run code ir)
+
+theorem Pass.fold_sound {α : Type} {observe : List State → Option α} {code : ByteArray}
+    {ir : Program} (sound : SoundFor observe code ir) (passes : List (Pass observe)) :
+    SoundFor observe code (passes.foldl (fun p pass => pass.run code p) ir) := by
+  apply List.foldlRecOn (motive := SoundFor observe code) passes
+  · exact sound
+  · intro p ih pass _
+    exact pass.preserves code p ih
+
 
 def Pass.promoteMemory {α : Type} (observe : List State → Option α) : Pass observe where
   run := fun _ p => {p with memoryMode := .words (MemoryAnalysis.analyze p.source p.sourceSSA), memoryReport := none}
@@ -64,7 +73,7 @@ def Pass.simplifyValues {α : Type} (observe : List State → Option α) : Pass 
     intro code p sound
     dsimp only
     split
-    · exact Proof.valueFlow_preserves sound _ (by assumption)
+    · exact Proof.valueFlow_preserves sound _
     · exact sound
 
 def Pass.pipeline {α : Type} (observe : List State → Option α) (additional : List (Pass observe)) (contextLimit : Option Nat := none) :=
@@ -76,12 +85,5 @@ def decompile {α : Type} (observe : List State → Option α) (runtime : ByteAr
   (Pass.pipeline observe passes memoryContexts).foldl
     (fun ir pass => pass.run runtime ir) (recoverProgram runtime strategy)
 
-theorem Pass.fold_sound {α : Type} {observe : List State → Option α} {code : ByteArray}
-    {ir : Program} (sound : SoundFor observe code ir) (passes : List (Pass observe)) :
-    SoundFor observe code (passes.foldl (fun p pass => pass.run code p) ir) := by
-  apply List.foldlRecOn (motive := SoundFor observe code) passes
-  · exact sound
-  · intro p ih pass _
-    exact pass.preserves code p ih
 
 end Decompiler

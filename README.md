@@ -2,6 +2,26 @@
 
 用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、网页和批量 worker 使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
 
+## 独立的 soundness 基础层
+
+IR 的语法、结构化区域和参考执行语义由
+[`lean-evm-ir`](https://github.com/evm-abstract-lab/lean-evm-ir) 定义；
+[`lean-evm-decompiler-base`](https://github.com/evm-abstract-lab/lean-evm-decompiler-base)
+固定 EVM 适配层、`fullTrace`、来源绑定和双向正确性契约。
+外部模型使用组织内的 [`evm-semantics`](https://github.com/evm-abstract-lab/evm-semantics) fork，
+保留原已验证的上游提交。各依赖均固定完整提交，不跟随移动分支。
+
+本仓库维护分析、恢复、优化、优化执行器及其证明。公共 `decompile` 返回
+`Program`：其中 `.toHIR` 是独立语言包定义的实际语义对象，其余字段是实现自己的
+内存计划、值流计划、提示和报告。没有引入新的 Core IR。
+[`decompile_correct`](Decompiler/Contract.lean) 约束这个实际输出的 HIR；
+`decompile_execution_correct` 还证明实际优化执行器与它的固定参考语义具有相同轨迹。
+这两个目标均由 base 的独立验收检查，`certifiedDecompiler` 提供携带 HIR 正确性证明的接口。
+
+基础层的升级需要单独审查。普通实现改进只改变算法及其证明，并继续满足已经批准的契约。
+仓库分离本身不代替权限隔离或独立验收；具体边界和验证方式见
+[固定契约与验收](SoundnessBase.md)。
+
 ## 定理保证什么
 
 `decompile_sound` 量化任意字节串、两种结构恢复策略及任意已验证优化序列。每次普通 Osaka 调用从 PC 0、空操作数栈和空内存开始。调用环境、gas、账户和既有存储由调用方提供。对同一调用输入，源模型与独立 IR 解释器具有相同的有限可观察轨迹。每次可达的、正常的帧内转移都属于相应代码镜像的 `successors`。进入子帧和恢复调用者也属于完整轨迹。[顶层定理](Decompiler/Soundness.lean) · [正确性契约](Decompiler/Semantics.lean) · [新帧输入](Decompiler/Invocation.lean)
@@ -19,6 +39,24 @@
 默认 pass 将整字写入提升为 SSA 值，将打包内存恢复成字节串。WETH9 的 PC 1469 能直接使用两个大端字构造哈希输入。Router02 的 PC 16682 拼接两个 20 字节地址，PC 21331 还可以跨块恢复外部调用的 4 字节输入。终结、调用和内存扩展仍按原始检查点计费并产生异常。静态候选不匹配时，执行器读取真实内存版本。[方法、实测和范围](Memory.md) · [独立证明](Decompiler/Proof/Activation.lean)
 
 阅读版中的 `evm.call`、`evm.callcode`、`evm.delegatecall` 和 `evm.staticcall` 按名字列出 gas、目标和输入输出的偏移与字节数。前两种另有显式 `value`。网页可以折叠调用参数。若已恢复调用的输入数据，行末注释显示字节来源。[调用窗口与 WETH9 取款示例](Memory.md#什么时候可以直接使用一个值)
+
+### 值流化简与固定语言
+
+`Pass.simplifyValues` 分析单次使用、跨块来源、同块内存写读和重复掩码，
+将计划存入实现层的 `Program.valueFlow`。它保持实际 `.toHIR` 不变。
+阅读版据此内联单次使用的表达式、减少搬运参数和内存中转；共享结果仍可保留具名绑定。
+
+实际执行器使用本仓库的 `IR.Optimized.Runtime` 和 `ValueId` 保存这些值。
+`inlineAt` 携带的是在原检查点已经计算的字值；计费、异常和源状态检查点仍逐步保留。
+固定语言的 `IR.Body`、`IR.Values` 和 `IR.Runtime` 没有改变。
+新的状态对应证明保留完整观察、实际指令体和暂停调用者的指令体，
+再与内存表示证明组合，得到实际执行器到固定 HIR 的双向轨迹对应。
+[优化运行时](Decompiler/IR/Optimized/Run.lean) ·
+[对应关系](Decompiler/Proof/Optimized/Relation.lean) ·
+[轨迹证明](Decompiler/Proof/Optimized/Simulation.lean)
+
+局部表达式变换各有适用条件；可执行 IR 的定理不自动覆盖最终打印字符串按普通语言语义重新执行的结果。
+阅读视图仍通过具体回归检查，固定契约继续约束实际 HIR 对象及实际执行器。
 
 ## 运行
 
@@ -147,6 +185,6 @@ Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任
 
 ## 参考语义与验证
 
-当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/powdr-labs/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
+当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，使用组织内保留同一提交的 fork，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/evm-abstract-lab/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
 
 `lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [阅读版与真实执行路径的对照](Regression/Reading.lean) · [算法回归与公理检查](Regression/Analysis.lean)
