@@ -2,6 +2,7 @@ import Decompiler.Memory.ByteImageFacts
 import Decompiler.Memory.ByteScatterFacts
 import Decompiler.Memory.ByteImageResolveFacts
 import Regression.ByteContent
+import Regression.ByteLoops
 
 namespace Regression.ByteImages
 
@@ -78,6 +79,12 @@ private def wethCases (entry : Invocation) : IO Unit := do
   noExplicitMemory prepared.renderSourceOrder
   let some display := prepared.display | throw (IO.userError "WETH reading plan missing")
   let display := display.1
+  -- Every retained recurrence must visibly build the payload that downstream
+  -- ABI copying/RETURN consumes. In particular storage extraction may not
+  -- become a whole-buffer helper followed by a loop with no byte production.
+  for (listing,sourceOrder) in [(prepared.render,false),(prepared.renderSourceOrder,true)] do
+    for (header,summary) in display.content.loops.toList do
+      Regression.ByteLoops.checkBuilder listing header (summary.sourceKind == .storage) sourceOrder
   -- Both getter sites must have actual byte-value operands; a printer-only
   -- substitution would pass token checks but fail this and the trace checks.
   let returns := p.sourceSSA.filter fun row => row.instruction.opcode == 0xf3
@@ -108,11 +115,15 @@ private def wethCases (entry : Invocation) : IO Unit := do
           gas := 10000000
           environment := {entry.environment with calldata := Hex.hexToBytes selector,weiValue := 0}
           accounts := entry.accounts.set entry.environment.address account}
-        let fin ← Regression.MemorySSA.execute p input 4096
+        let (builderVisit,builderFinish) ← Regression.ByteLoops.monitorBuilders
+          (display.content.loops.toList.map (·.2))
+        let fin ← Regression.MemorySSA.execute p input 4096 builderVisit
         let expected := IR.be32 32 ++ IR.be32 (UInt256.ofNat length) ++
           MachineState.readPadded payload 0 (((length+31)/32)*32)
         check (fin.halt == .Returned && fin.observe.hReturn == expected)
           s!"WETH getter returned wrong bytes for slot={slot}, length={length}, flag={longFlag}"
+        check ((← builderFinish) > 0)
+          "WETH getter byte builders were not compared with actual per-iteration reads"
         check ((← Regression.ByteContent.inspect p display.content input) > 0)
           "WETH recovered byte values were not checked at actual source checkpoints"
 

@@ -180,7 +180,7 @@ private def loopEntry (v : View) (pc depth : Nat) (out : Array String) : Array S
 private def edgeView (v : View) (pc : Nat) (pred : Option Nat) : View :=
   if v.edgeMoves then (v.atEdge pc pred).atBlock pc else v
 
-/-- A collapsed recurrence still defines its final scalar cursors. Updates
+/-- A recovered byte-producing recurrence still defines its final scalar cursors. Updates
     are simultaneous so the new destination cannot change a source expression
     that must be evaluated using the old loop-entry stack. -/
 private def loopFinalValues (v : View) (summary : MemoryByteLoops.Summary)
@@ -194,9 +194,72 @@ private def loopFinalValues (v : View) (summary : MemoryByteLoops.Summary)
   | _ => emit out depth ("(" ++ String.intercalate ", " (changes.map Prod.fst) ++ ") = (" ++
       String.intercalate ", " (changes.map Prod.snd) ++ ")")
 
+/-- Only source snapshots made at this loop's entry can become direct SLOADs
+    in its displayed body. A conditional capture is kept as a conditional
+    producer, rather than eagerly reading both alternatives before the loop. -/
+private def storageBuilderValue (header : Nat) : MemoryBytes.Value → Bool
+  | .storageWords site _ _ => site == header
+  | .select _ yes no => storageBuilderValue header yes && storageBuilderValue header no
+  | _ => false
+
 private def collapsible (v : View) (summary : MemoryByteLoops.Summary) : Bool :=
   !v.memoryDisplay.memory.contains summary.writePC &&
-    !v.memoryDisplay.buffers.captures.contains summary.writePC
+    !v.memoryDisplay.buffers.captures.contains summary.writePC &&
+    (v.memoryDisplay.content.captures[summary.header]?).any fun value =>
+      summary.sourceKind == .memory || storageBuilderValue summary.header value
+
+/-- A storage sequence is built by the visible loop itself. The summary
+    admits no intervening storage mutation, so these per-iteration reads use
+    exactly its entry storage state. Keys retain their modular arithmetic;
+    the admitted count is a non-wrapping number of complete 32-byte words. -/
+private def storageBuilder (v : View) (header depth : Nat) (out : Array String) :
+    MemoryBytes.Value → Array String
+  | .select condition yes no =>
+    let out := emit out depth ("if " ++ byteScalarText v condition ++ " != 0 {")
+    let out := storageBuilder v header (depth+1) out yes
+    let out := emit out depth "} else {"
+    let out := storageBuilder v header (depth+1) out no
+    emit out depth "}"
+  | .storageWords _ firstKey count =>
+    let key := s!"firstKey{header}"
+    let words := s!"wordCount{header}"
+    let index := s!"i{header}"
+    let bytes := s!"bytes{header}"
+    let chunk := s!"chunk{header}"
+    let out := emit out depth (key ++ " = " ++ byteScalarText v firstKey)
+    let out := emit out depth (words ++ " = " ++ byteScalarText v count)
+    let out := emit out depth (bytes ++ " = empty")
+    let out := emit out depth ("for (" ++ index ++ " = 0; " ++ index ++ " < " ++ words ++ "; " ++ index ++ " += 1) {")
+    let out := emit out (depth+1) (chunk ++ " = be32(evm.sload(add256(" ++ key ++ ", " ++ index ++ ")))")
+    let out := emit out (depth+1) (bytes ++ " = " ++ bytes ++ " ++ " ++ chunk)
+    emit out depth "}"
+  | _ => out -- `collapsible` rejects every other storage capture shape.
+
+/-- Replace materialization with a loop-carried immutable byte value, not
+    with a precomputed whole-loop result followed by an empty loop shell.
+    Memory-copy summaries already checked that earlier writes cannot clobber
+    future reads. Capture their source once, then append each 32-byte slice.
+    Its exact length is 32*count, including a post-test loop's mandatory first
+    iteration. Destination placement/wrap remains in downstream byte values. -/
+private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
+    (depth : Nat) (out : Array String) : Array String :=
+  match v.memoryDisplay.content.captures[summary.header]? with
+  | none => out
+  | some value =>
+    if summary.sourceKind == .storage then storageBuilder v summary.header depth out value
+    else
+      let source := s!"sourceBytes{summary.header}"
+      let words := s!"wordCount{summary.header}"
+      let index := s!"i{summary.header}"
+      let bytes := s!"bytes{summary.header}"
+      let chunk := s!"chunk{summary.header}"
+      let out := emit out depth (source ++ " = " ++ byteText v value)
+      let out := emit out depth (words ++ " = length(" ++ source ++ ") / 32")
+      let out := emit out depth (bytes ++ " = empty")
+      let out := emit out depth ("for (" ++ index ++ " = 0; " ++ index ++ " < " ++ words ++ "; " ++ index ++ " += 1) {")
+      let out := emit out (depth+1) (chunk ++ " = pad_slice(" ++ source ++ ", 32 * " ++ index ++ ", 32)")
+      let out := emit out (depth+1) (bytes ++ " = " ++ bytes ++ " ++ " ++ chunk)
+      emit out depth "}"
 
 /-- The final tuple has already advanced the header cursors by the complete
     recurrence. A post-loop's physical exit stack names the *last iteration's*
@@ -412,15 +475,15 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
     if let some summary := v.memoryDisplay.content.loops[pc]? then
       if !v.edgeMoves then out := moveAt v (some summary.entryPC) pc depth out true
-      -- The generated byte value is sampled once at entry. It describes the
-      -- whole checked recurrence; putting it inside the repeated header would
-      -- re-sample storage and change its meaning.
-      if let some capture := byteCapture v pc then out := emit out depth capture
       if collapsible v summary then
         -- The checker preserves every other stack value. Keep the final
-        -- induction value for downstream SSA edge arguments, even when the
-        -- physical memory materialization has no remaining consumer.
-        return loopFinalValues v summary depth out
+        -- induction value for downstream SSA edge arguments after the
+        -- visible value-building loop has produced its captured bytes.
+        return loopFinalValues v summary depth (byteBuilder v summary depth out)
+      -- A still-materializing loop needs the complete entry snapshot for its
+      -- per-iteration recovered reads. Do not turn that auxiliary capture
+      -- into a second set of runtime storage reads inside the original loop.
+      if let some capture := byteCapture v pc then out := emit out depth capture
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := bodyRows v (pc+1) (depth+1) test out
@@ -441,9 +504,9 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
     if let some summary := v.memoryDisplay.content.loops[pc]? then
       if !v.edgeMoves then out := moveAt v (some summary.entryPC) pc depth out true
-      if let some capture := byteCapture v pc then out := emit out depth capture
       if collapsible v summary then
-        return loopFinalValues v summary depth out
+        return loopFinalValues v summary depth (byteBuilder v summary depth out)
+      if let some capture := byteCapture v pc then out := emit out depth capture
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := renderAt v (pc+1) (depth+1) out body

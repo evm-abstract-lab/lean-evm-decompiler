@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
+const words = new Set("if else for let require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
@@ -63,14 +63,22 @@ function tokenClass(word) {
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
        "pad_slice","zero_bytes","byte","byte_at","storage_words_at",
-       "bytes_generate","word_scatter_index","nat","length",
+       "bytes_generate","word_scatter_index","nat","length","add256",
        "return_data_slice","check_return_data_range"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
 
 const roles = {
-  bytes: "在标记位置取得的字节值快照。后续使用不会重新读取内存、storage 或已经变化的 returndata。bytes_generate(n, i => ...) 按公式给出第 i 个字节，仅使用已保存的值；word_scatter_index 计算循环地址回绕后的来源索引，单个字的字节地址不回绕。pad_slice 对超出字节值长度的部分补零；return_data_slice 保留 returndata 的越界异常检查。",
+  bytes: "在此处构造或采样的字节值。循环里的 bytesN = bytesN ++ chunkN 表示每轮追加一个片段，循环退出后使用完整结果。引用这个值不会重新读取内存、storage 或已经变化的 returndata。bytes_generate(n, i => ...) 仅用已保存的值计算第 i 个字节；pad_slice 对超出字节值长度的部分补零。",
+  firstKey: "这个字节构造循环的初始 storage key，在进入循环时绑定。add256 保留 EVM 的 256 位加法回绕。",
+  wordCount: "这个字节构造循环需要产生的 32 字节片段数，在循环前绑定；后测源循环的次数已包含至少一次迭代。",
+  i: "当前循环或字节生成式的局部索引，从 0 开始。iN 是构造循环的迭代编号，bytes_generate 中的 i 是结果字节的索引。",
+  chunk: "当前这一轮产生的字节片段，随后通过 ++ 追加到循环的结果值。",
+  sourceBytes: "复制循环开始前已经采样的不可变源字节值。每轮读取它的一段，目标写入和后续调用不会改变这个源快照。",
+  byteAddress: "当前字节查询中的自然数地址公式，局部绑定一次后供条件表达式复用；引用它不会读取内存。",
+  byteStart: "当前已知写入的自然数起点，只在这个局部字节选择表达式内使用。",
+  byteOffset: "当前查询字节相对于已知写入起点的自然数偏移，在区间条件成立时用于索引捕获的字节值。",
   lastWord: "复制循环最近一轮实际写入的 32 字节值。循环出口的尾字读取使用这个捕获值；引用变量本身不会再次读取内存。",
   returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
   revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",

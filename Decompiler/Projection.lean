@@ -366,13 +366,19 @@ private def printExpr (v : View) (e : Expr) : String :=
 
 def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
 
+/-- Scalars embedded in captured byte values use the original producer
+    substitutions as well as the surrounding edge/block bindings. Keep the
+    convention shared by ordinary byte captures and explicit byte builders. -/
+def byteScalarText (v : View) (value : Expr) : String :=
+  formatExpr v (value.substitute fun r =>
+    match r with | .word pc => (v.values[pc]?).map (·.1) | _ => none)
+
 /-- Byte operands use the same scalar bindings as the surrounding listing.
     Source arrays are mentioned only at their capture checkpoint; subsequent
     consumers name the saved value, so a CALL cannot change an old returndata
     expression underneath a later use. -/
 def byteText (v : View) (value : MemoryBytes.Value) : String :=
-  let showScalar := fun e => formatExpr v (e.substitute fun r =>
-    match r with | .word pc => (v.values[pc]?).map (·.1) | _ => none)
+  let showScalar := byteScalarText v
   let rec show_ : MemoryBytes.Value → String
     | .source .returndata _ offset size =>
       -- RETURNDATACOPY has a source bounds check even when size is zero.

@@ -1,4 +1,5 @@
 import Regression.MemorySSA
+import Regression.ByteLoops
 import Decompiler.Memory.BytePostFacts
 import Decompiler.Memory.ByteCopyFacts
 
@@ -123,7 +124,9 @@ private def shapesAndExecution (entry : Invocation) : IO Unit := do
       let input := {entry with environment := {entry.environment with calldata := IR.be32 (UInt256.ofNat size)}}
       let initial ← IO.mkRef (none : Option (List UInt256))
       let reached ← IO.mkRef false
+      let (builderVisit,builderFinish) ← Regression.ByteLoops.monitorBuilders [s]
       let final ← Regression.MemorySSA.execute p input 2048 fun activation => do
+        builderVisit activation
         let state := activation.observe
         if state.pc.toNat == s.header && (← initial.get).isNone then
           initial.set (some state.stack)
@@ -143,6 +146,7 @@ private def shapesAndExecution (entry : Invocation) : IO Unit := do
             check (MachineState.readWord state.memory (c.destination+32*k) == UInt256.ofNat (42+k))
               "post-test word generation differs from source execution"
       check (← reached.get) "post-test fixture did not reach its exit"
+      check ((← builderFinish) == 1) "post-test append builder was not checked at its actual exit"
       if c.returnOutput then
         let expected := (List.range count).foldl (fun bytes k => bytes ++ IR.be32 (UInt256.ofNat (42+k))) ByteArray.empty
         check (final.halt == .Returned && final.observe.hReturn == expected)
@@ -177,9 +181,9 @@ private def wrappedCopies : IO Unit := do
   check (memory 64 == 3 && overwritesLow 64 == 4)
     "wrapped writes were incorrectly assumed to preserve low-address metadata"
 
-/-- The original header/exit stacks have distinct SSA names. Once a checked
-    recurrence is collapsed, both reading orders must bind its entry values
-    and consume its final cursors without retaining single-iteration producers. -/
+/-- The original header/exit stacks have distinct SSA names. Replacing its
+    memory recurrence with a byte builder must still bind entry values and
+    final cursors in both reading orders, including an enclosing diamond. -/
 private def rendererBindingsFor (f : Fixture) (direct : Bool) : IO Unit := do
   let p := decompile fullTrace f.code
   let found := summaries p
@@ -200,15 +204,16 @@ private def rendererBindingsFor (f : Fixture) (direct : Bool) : IO Unit := do
     | .word pc => some pc
     | _ => none
   check (updated.length == 2) "renderer fixture lost its two single-step ADD producers"
-  for edgeMoves in [false,true] do
-    let text := if edgeMoves then renderRegion p.layout p.sourceSSA mode flow ranges (some (display,flow))
-      else renderSourceRegion p.layout p.sourceSSA false mode flow ranges (some (display,flow))
-    check (text.contains s!"bytes{s.header} = " && !text.contains "for (;;) {" &&
+  for (text,sourceOrder) in [
+      (renderRegion p.layout p.sourceSSA mode flow ranges (some (display,flow)),false),
+      (renderSourceRegion p.layout p.sourceSSA false mode flow ranges (some (display,flow)),true)] do
+    Regression.ByteLoops.checkBuilder text s.header (s.sourceKind == .storage) sourceOrder
+    check (text.contains s!"bytes{s.header} = empty" && !text.contains "for (;;) {" &&
       updated.all (fun pc => !text.contains s!"v{pc}"))
-      "collapsed loop retained deleted ADD producers or lost its sampled bytes"
+      "byte builder retained deleted ADD producers or lost its accumulated bytes"
     check (!text.contains s!"phi(@{s.backPC}:")
       "collapsed exit still refers to the deleted backedge's phi arm"
-    if !edgeMoves then
+    if sourceOrder then
       let initial := s!"(in@{s.header}[0], in@{s.header}[1], in@{s.header}[2]) = (0xa0, 7, "
       let final := s!"(in@{s.header}[0], in@{s.header}[1]) = "
       let lines := text.splitOn "\n"

@@ -148,10 +148,29 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const byteValue = page.locator(".line code").filter({hasText: /^\s*bytes\d+ =/}).first();
   await byteValue.scrollIntoViewIfNeeded();
   await byteValue.locator(".reg", {hasText: /^bytes\d+$/}).first().click();
-  assert.match(await page.locator("#symbol-help").textContent(), /字节值快照/);
+  assert.match(await page.locator("#symbol-help").textContent(), /字节值/);
+  // The loop must produce its result inside the displayed body. A prebuilt
+  // storage_words_at followed by an otherwise empty loop is not sufficient.
+  assert.doesNotMatch(fullText, /storage_words_at\(/);
+  const byteLoopHeaders = fullText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || [];
+  assert.equal(byteLoopHeaders.length, 4);
+  const byteLoop = page.locator(".line").filter({hasText: "for (i1366 ="});
+  const wordChunk = page.locator(".line code").filter({hasText: /^\s*chunk1366 = be32\(evm\.sload\(add256\(firstKey1366, i1366\)\)\)$/});
+  const appended = page.locator(".line code").filter({hasText: /^\s*bytes1366 = bytes1366 \+\+ chunk1366$/});
+  await byteLoop.scrollIntoViewIfNeeded();
+  assert.ok(await wordChunk.isVisible());
+  assert.ok(await appended.isVisible());
+  await byteLoop.getByRole("button").click();
+  assert.ok(await wordChunk.isHidden());
+  assert.ok(await appended.isHidden());
+  await byteLoop.getByRole("button").click();
+  await appended.locator(".reg", {hasText: /^chunk1366$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /当前这一轮产生/);
   await page.locator("#tab-sourceOrder").click();
   const sourceText = await expectListing("sourceOrder", ["--source-order"]);
   assert.doesNotMatch(sourceText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
+  assert.doesNotMatch(sourceText, /storage_words_at\(/);
+  assert.equal((sourceText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || []).length, 4);
   await page.locator("#tab-sourceOrder").press("ArrowRight");
   await expectListing("ssa", ["--ssa"]);
   assert.equal(await page.locator(".fold").count(), 0);
@@ -231,7 +250,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.doesNotMatch(byteOutput, /calldatacopy\(|memory\[/);
   await page.locator(".line code").filter({hasText: /^return_bytes\(bytes\d+\)$/})
     .locator(".reg", {hasText: /^bytes\d+$/}).click();
-  assert.match(await page.locator("#symbol-help").textContent(), /字节值快照.*不会重新读取/);
+  assert.match(await page.locator("#symbol-help").textContent(), /字节值.*不会重新读取/);
   await page.locator("#address").fill(indirect);
   await page.locator("#address").press("Enter");
   await page.getByText("反编译已完成 · 内存值分析未完成", {exact: true}).waitFor();

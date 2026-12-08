@@ -1,6 +1,7 @@
 import Regression.MemorySSA
 import Regression.ByteContent
 import Decompiler.Memory.ByteLoops
+import Decompiler.Memory.ByteBuilderFacts
 
 namespace Regression.ByteLoops
 
@@ -8,6 +9,121 @@ open Decompiler EvmSemantics EVM
 
 private def check (ok : Bool) (message : String) : IO Unit :=
   unless ok do throw (IO.userError message)
+
+/-- A builder is a visible producer, not a precomputed whole value followed
+    by an empty loop. Check every conditional instance independently: its
+    payload starts empty, its chunk and append are inside the counted loop,
+    and a later expression actually consumes the completed payload. Concrete
+    execution checks below separately establish the produced byte contents. -/
+def checkBuilder (text : String) (header : Nat) (storage : Bool)
+    (sourceOrder : Bool := false) : IO Unit := do
+  let payload := s!"bytes{header}"
+  let initial := payload ++ " = empty"
+  let count := s!"wordCount{header} = "
+  let loop := s!"for (i{header} = 0; i{header} < wordCount{header}; i{header} += 1) " ++ "{"
+  let chunk := s!"chunk{header} = "
+  let append := s!"{payload} = {payload} ++ chunk{header}"
+  let lines := (text.splitOn "\n").map (·.trimAscii.toString)
+  let starts := (List.range lines.length).filter fun i => lines[i]? == some initial
+  check (!starts.isEmpty && !text.contains "storage_words_at(")
+    s!"builder {header} precomputed storage contents or never initialized its payload"
+  for first in starts do
+    let before := lines.take first
+    let after := lines.drop (first+1)
+    let forIndex := after.findIdx (· == loop)
+    let body := after.drop (forIndex+1)
+    let closeIndex := body.findIdx (· == "}")
+    let chunkIndex := body.findIdx (·.startsWith chunk)
+    let appendIndex := body.findIdx (· == append)
+    check (before.any (·.startsWith count) && forIndex < after.length &&
+      chunkIndex < appendIndex && appendIndex < closeIndex && closeIndex < body.length)
+      s!"builder {header} does not produce and append chunks inside its counted loop"
+    let expected := if storage then
+        s!"be32(evm.sload(add256(firstKey{header}, i{header})))"
+      else s!"pad_slice(sourceBytes{header}, 32 * i{header}, 32)"
+    check ((body[chunkIndex]?.getD "").contains expected)
+      s!"builder {header} has no per-iteration source operation"
+    let source := if storage then s!"firstKey{header} = " else s!"sourceBytes{header} = "
+    check (before.any (·.startsWith source))
+      s!"builder {header} uses an unbound source snapshot or first key"
+    -- Physical bytecode order can place a CFG consumer before its producer
+    -- loop in the source-order listing. Structured listings must still show
+    -- the consumer after production; both views require a genuine read of
+    -- the payload, separately from initialization and loop accumulation.
+    let consumers := if sourceOrder then lines else body.drop (closeIndex+1)
+    check (consumers.any fun line =>
+      line.contains payload && line != initial && line != append)
+      s!"builder {header} has no downstream payload consumer"
+
+private structure BuilderRun where
+  expected : ByteArray
+  destination : Nat
+  produced : ByteArray := .empty
+  reads : Nat := 0
+  exited : Bool := false
+
+/-- Execute the mathematical append builder on the first real loop-entry
+    snapshot, then independently collect every word read by EVM execution.
+    At exit, its accumulated payload must equal both those read chunks and
+    the actual destination bytes. This covers zero iterations, post-test
+    mandatory iterations and modular storage keys without trusting text.
+    A later invocation of the same physical loop starts a fresh builder. -/
+def monitorBuilders (summaries : List MemoryByteLoops.Summary) :
+    IO ((IR.Activation → IO Unit) × IO Nat) := do
+  let runs ← IO.mkRef ({} : Std.HashMap Nat BuilderRun)
+  let completed ← IO.mkRef (0 : Nat)
+  let visit : IR.Activation → IO Unit := fun activation => do
+    if !activation.shell.running || !activation.callers.isEmpty then return
+    let state := activation.observe
+    let pc := state.pc.toNat
+    for s in summaries do
+      if pc == s.header && ((← runs.get)[s.header]?).all (·.exited) then
+        let env : SSA.Ref → UInt256 := fun ref => match ref with
+          | .entry header depth => if header == s.header then state.stack[depth]?.getD 0 else 0
+          | _ => 0
+        let some count := s.count.eval env | throw (IO.userError "builder count failed at actual loop entry")
+        let some source := s.source.eval env | throw (IO.userError "builder source failed at actual loop entry")
+        let some destination := s.destination.eval env | throw (IO.userError "builder destination failed at actual loop entry")
+        check (count.toNat ≤ 32) "builder regression unexpectedly materialized more than 1024 bytes"
+        let value := match s.sourceKind with
+          | .storage => MemoryBytes.Builder.storage
+              (state.accountMap state.executionEnv.address).storage source count.toNat
+          | .memory => MemoryBytes.Builder.copy
+              (MemoryBytes.Sequence.ofBytes (MachineState.readPadded state.memory source.toNat (32*count.toNat)))
+              count.toNat
+        runs.modify (·.insert s.header {expected := value.toBytes,destination := destination.toNat})
+      if pc == s.readPC then
+        let some run := (← runs.get)[s.header]? |
+          throw (IO.userError "byte builder read occurred before initialization")
+        let source := state.stack.head?.getD 0
+        let word := match s.sourceKind with
+          | .storage => (state.accountMap state.executionEnv.address).storage source
+          | .memory => MachineState.readWord state.memory source.toNat
+        let chunk := IR.be32 word
+        runs.modify (·.insert s.header {run with produced := run.produced ++ chunk,reads := run.reads+1})
+      if pc == s.writePC then
+        let some run := (← runs.get)[s.header]? |
+          throw (IO.userError "byte builder write occurred before initialization")
+        check (run.reads > 0 && IR.be32 (state.stack[1]?.getD 0) ==
+          run.produced.extract (32*(run.reads-1)) (32*run.reads))
+          "physical loop write did not consume its most recently appended chunk"
+      if pc == s.exitPC then
+        if let some run := (← runs.get)[s.header]? then
+          if !run.exited then
+            check (run.produced == run.expected && 32*run.reads == run.expected.size)
+              s!"append builder differs from actual EVM reads at loop {s.header}"
+            -- The concrete fixtures have finite nonwrapping destinations.
+            -- Wrapped placements are independently checked by scatter tests.
+            if run.destination+run.expected.size ≤ UInt256.size then
+              check (MachineState.readPadded state.memory run.destination run.expected.size == run.expected)
+                s!"append builder differs from actual destination contents at loop {s.header}"
+            runs.modify (·.insert s.header {run with exited := true})
+            completed.modify (·+1)
+  let finish : IO Nat := do
+    check ((← runs.get).toList.all fun (_,run) => run.exited)
+      "an entered byte builder never reached its checked exit"
+    completed.get
+  return (visit,finish)
 
 private inductive Item where
   | op (byte : UInt8)
@@ -117,7 +233,9 @@ private def checkExecution (entry : Invocation) : IO Unit := do
       let words := if c.wordIndex then effectiveLimit else (effectiveLimit+31)/32
       let reached ← IO.mkRef false
       let initialStack ← IO.mkRef (none : Option (List UInt256))
+      let (builderVisit,builderFinish) ← monitorBuilders [s]
       let final ← Regression.MemorySSA.execute p input 2048 fun activation => do
+        builderVisit activation
         let state := activation.observe
         if state.pc.toNat == s.header && (← initialStack.get).isNone then
           initialStack.set (some state.stack)
@@ -135,6 +253,7 @@ private def checkExecution (entry : Invocation) : IO Unit := do
             check (MachineState.readWord state.memory (c.destination+32*k) == UInt256.ofNat (42+k))
               "summarized content differs from actual byte/storage loop execution"
       check (← reached.get) "loop fixture never reached the summarized exit"
+      check ((← builderFinish) == 1) "pre-test byte builder was not checked at its actual exit"
       if c.returnOutput then
         let expected := (List.range words).foldl (fun acc k => acc ++ IR.be32 (UInt256.ofNat (42+k))) ByteArray.empty
         let size := if c.wordIndex then 32*effectiveLimit else effectiveLimit
@@ -196,7 +315,7 @@ private def overlappingIsSequential : IO Unit := do
 
 /-- The same summaries must feed actual byte consumers, not just exist as
     unused analysis metadata. Compare the recovered RETURN content with every
-    corresponding concrete execution and keep captures outside collapsed loops. -/
+    corresponding concrete execution and retain explicit byte production. -/
 private def integratedConsumers (entry : Invocation) : IO Unit := do
   for c in [({limitMask := some 63,returnOutput := true} : Config),
       {source := 0,destination := 224,padding := 3,limitMask := some 63,returnOutput := true},
@@ -211,11 +330,11 @@ private def integratedConsumers (entry : Invocation) : IO Unit := do
     let returning := f.sites.getD "return" 0
     check (plan.loops.contains header && plan.captures.contains header && plan.consumers.contains returning)
       "generic loop summary was not connected to its dynamic RETURN byte value"
-    let text := render p
-    check (text.contains s!"bytes{header} = " && !text.contains "for (;;) {" &&
-      !text.contains "mload(" && !text.contains "mstore(" && !text.contains "return_bytes(memory[" &&
-      !text.contains "lastWord")
-      "resolved loop still materialized memory or lost/misplaced its captured byte value"
+    for (text,sourceOrder) in [(render p,false),(renderSourceOrder p,true)] do
+      checkBuilder text header c.storage sourceOrder
+      check (!text.contains "for (;;) {" && !text.contains "mload(" && !text.contains "mstore(" &&
+        !text.contains "return_bytes(memory[" && !text.contains "lastWord")
+        "resolved loop retained physical memory or lost its explicit byte production"
     for n in (if c.wordIndex then [0,1,2,3] else [0,1,31,32,33,63]) do
       let input := {entry with environment := {entry.environment with calldata := IR.be32 (UInt256.ofNat n)}}
       check ((← Regression.ByteContent.inspect p plan input) > 0)

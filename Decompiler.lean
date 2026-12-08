@@ -6,3 +6,4 @@ import Decompiler.Memory.ByteTransfer
 import Decompiler.Memory.BytePostFacts
 import Decompiler.Memory.ByteScatterFacts
 import Decompiler.Memory.ByteImageResolveFacts
+import Decompiler.Memory.ByteBuilderFacts

@@ -52,7 +52,11 @@ IR 的语法、结构化区域和参考执行语义由
 
 新增通用字节内容域，将动态复制、部分覆盖、切片、拼接和互补分支合流恢复成带明确语义的字节值。`bytesN` 在生产位置保存值，后续引用不会重新读取 storage 或已变化的 returndata。RETURN、REVERT、HASH、LOG、CALL 输入和 CREATE initcode 共用同一查询器；受检查的 memory/storage 生成循环可以直接提供整个字节序列。仍需物理内存的路径保留显式读写。这些是实现仓库的分析表达式，无须修改固定 HIR 或引入 Core IR。[通用内容恢复、证明边界与实测](ByteContent.md)
 
-后续的闭合内容工作队列、完整字节图和后测循环摘要已使 WETH9 的两个阅读视图都不再包含显式内存读写或原始内存 RETURN。普通向后控制流、空/短/长内容合流、尾字覆盖及 256 位地址回绕都进入同一套通用分析。部分极端情况仍显示较长的纯字节生成式；消除内存不等于已经恢复成简短的 Solidity。实际 HIR 与执行器的固定 soundness 目标保持原样，最终打印文本仍有单独的证明边界。[本轮实现、验证和代价](MemoryValues.md)
+后续的闭合内容工作队列、完整字节图和后测循环摘要已使 WETH9 的两个阅读视图都不再包含显式内存读写或原始内存 RETURN。普通向后控制流、空/短/长内容合流、尾字覆盖及 256 位地址回绕都进入同一套通用分析。[内容分析、验证和代价](MemoryValues.md)
+
+阅读版保留实际构造字节值的循环：先令 `bytesN = empty`，存储来源每轮计算 `be32(evm.sload(add256(firstKey, i)))` 再追加；复制来源先捕获一次 `sourceBytesN`，每轮追加其 32 字节切片。下游直接引用循环结果。两个 WETH 视图各显示四个累积循环，无预先生成的 `storage_words_at`；后测至少一次、条件捕获惰性和原游标退出值保持原有约束。字节图中的局部共享减少重复表达式，目标回绕和覆盖仍保留精确表示，尚未变成 Solidity 级别的 `return string`。[循环展示](MemoryValues.md#保留显式的字节累积循环)
+
+[ByteBuilderFacts](Decompiler/Memory/ByteBuilderFacts.lean) 证明累积器的局部字节结果，前提包含源读取与快照一致、复制源具有完整整字长度。它不证明整个识别器或最终文本解释器。固定 HIR/base/EVM 与 `fullTrace` 界面保持原样，实际执行 soundness 和阅读文本的验证边界仍分别记录。
 
 `prepareReading` 按需运行范围与来源分析；`Pass.propagateMemoryRanges` 也可显式调用。
 WETH9 的 PC 774、783 能关联回 PC 2914，并实际显示为该写入处捕获的值，即使中间有动态分配写入和长字符串循环。

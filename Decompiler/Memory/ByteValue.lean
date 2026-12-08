@@ -210,7 +210,14 @@ partial def Value.text (showExpr : Expr → String) : Value → String
   | .select e a b => "(" ++ showExpr e ++ " != 0 ? " ++ a.text showExpr ++ " : " ++ b.text showExpr ++ ")"
   | .imageSlice previous p n =>
       let address := "(nat(" ++ showExpr p ++ ") + i)"
-      "bytes_generate(" ++ showExpr n ++ ", i => " ++ previous.atText showExpr address ++ ")"
+      -- Keep a large address formula local to this byte query. Repeating it
+      -- in every older write made a single returned byte expand into a long
+      -- expression tree. The binding stays inside the selected path/lambda;
+      -- it never evaluates captures from an untaken branch.
+      let body := if address.length > 32 then
+          "(let byteAddress = " ++ address ++ "; " ++ previous.atText showExpr "byteAddress" ++ ")"
+        else previous.atText showExpr address
+      "bytes_generate(" ++ showExpr n ++ ", i => " ++ body ++ ")"
   | .imageWrite previous p words data =>
       let value := Value.imageWrite previous p words data
       "bytes_generate(max(length(" ++ previous.text showExpr ++ "), " ++
@@ -229,9 +236,15 @@ partial def Value.atText (showExpr : Expr → String) (address : String) : Value
         "(let j = word_scatter_index(" ++ showExpr p ++ ", length(" ++ data ++ "), " ++ address ++
         "); j != none ? byte_at(" ++ data ++ ", j) : " ++ rest ++ ")"
       else
-        let offset := "(" ++ address ++ " - nat(" ++ showExpr p ++ "))"
-        "(nat(" ++ showExpr p ++ ") <= " ++ address ++ " && " ++ offset ++ " < length(" ++ data ++
-        ") ? byte_at(" ++ data ++ ", " ++ offset ++ ") : " ++ rest ++ ")"
+        let start := showExpr p
+        if start.length > 24 then
+          "(let byteStart = nat(" ++ start ++ "); let byteOffset = " ++ address ++
+          " - byteStart; byteStart <= " ++ address ++ " && byteOffset < length(" ++ data ++
+          ") ? byte_at(" ++ data ++ ", byteOffset) : " ++ rest ++ ")"
+        else
+          let offset := "(" ++ address ++ " - nat(" ++ start ++ "))"
+          "(nat(" ++ start ++ ") <= " ++ address ++ " && " ++ offset ++ " < length(" ++ data ++
+          ") ? byte_at(" ++ data ++ ", " ++ offset ++ ") : " ++ rest ++ ")"
   | .select condition yes no =>
       "(" ++ showExpr condition ++ " != 0 ? " ++ yes.atText showExpr address ++ " : " ++ no.atText showExpr address ++ ")"
   | value => "byte_at(" ++ value.text showExpr ++ ", " ++ address ++ ")"
