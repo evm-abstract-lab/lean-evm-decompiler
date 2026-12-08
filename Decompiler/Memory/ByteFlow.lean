@@ -128,8 +128,53 @@ private def simplify (facts : List Fact) : Expr → Expr
       let c := simplify facts c
       exactUnder facts ((scalar op [a,b,c]).getD (.ternary op a b c))
 
+/-- Query one complete word from the newest captured word run. Starts use
+    UInt256 arithmetic, but each word occupies its ordinary 32-byte natural
+    window. We deliberately do not look through a later write or select:
+    doing so would need a separate proof that it cannot cover this query.
+
+    The partial-tail case recognizes `(D+L)-(L&31)` as the last emitted word
+    of a rounded run. Its path fact must establish a nonzero remainder; an
+    aligned length addresses the word *after* the run and is not admitted.
+    Totality is checked on the original expressions before path simplification:
+    a candidate must not discard a failed older producer, unsupported scalar,
+    or the original whole-word length check. `ByteWordQueryFacts` proves the
+    modular address and byte-slice bridges; correctness of this full frontend
+    checker, including path facts and simplification, remains a separate task. -/
+def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Expr) :
+    Option Value := do
+  guard (ByteQuery.scalarTotal start && ByteQuery.scalarTotal size)
+  guard (simplify facts size == numeral 32)
+  let .imageWrite previous destination true data := image.value | none
+  let .saved _ width := data | none
+  guard (ByteQuery.total previous && ByteQuery.scalarTotal destination &&
+    ByteQuery.scalarTotal width && ByteQuery.wordSized data)
+  let destination := simplify facts destination
+  let start := simplify facts start
+  let width := simplify facts width
+  if let some d := constant destination then
+    if let some p := constant start then
+      if let some n := constant width then
+        let offset := (p+UInt256.size-d)%UInt256.size
+        guard (n%32 == 0 && n < UInt256.size && offset%32 == 0 && offset+32 ≤ n)
+        return .slice data (numeral offset) (numeral 32)
+  let .binary 3 summed remainder := start | none
+  let length ← match remainder with
+    | .binary 0x16 a b =>
+      if a == numeral 31 then some b else if b == numeral 31 then some a else none
+    | _ => none
+  guard (0 < (boundsWith facts remainder).lo)
+  guard (summed == simplify facts (add destination length) ||
+    summed == simplify facts (add length destination))
+  let upper := (boundsWith facts length).hi
+  guard (upper+31 < UInt256.size && ((upper+31)/32)*32 < UInt256.size)
+  let rounded := simplify facts (.binary 2 (.binary 4 (add length (numeral 31)) (numeral 32)) (numeral 32))
+  guard (width == rounded)
+  return .slice data (simplify facts (.binary 3 width (numeral 32))) (numeral 32)
+
 private def FlowState.resolve (s : FlowState) (p n : Expr) : Option Value :=
-  s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolve image p n)
+  s.image.bind (fun image => wordRunQuery (pathFacts s.guards) image p n) <|>
+    s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
 
 private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
   {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}

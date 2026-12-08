@@ -1,4 +1,5 @@
 import Decompiler.Reading.Render
+import Decompiler.Reading.TextLayout
 
 namespace Decompiler
 
@@ -51,19 +52,21 @@ def prepareReading (program : Program) (rangeBudget : Nat := 200000) : Reading.P
 
 def Reading.Prepared.renderSourceOrder (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  if prepared.display.isNone then renderIR program
-  else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
-    (program.memoryMode.forBody program.executable) program.valueFlow
-    (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display) program.code.targets
+  Reading.TextLayout.render <|
+    if prepared.display.isNone then renderIR program
+    else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
+      (program.memoryMode.forBody program.executable) program.valueFlow
+      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display) program.code.targets
 
 def Reading.Prepared.render (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  if prepared.display.isNone then renderIR program
-  else
-    let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
-      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display
-    if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
-    else Reading.withDestinations text program.code.targets
+  Reading.TextLayout.render <|
+    if prepared.display.isNone then renderIR program
+    else
+      let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
+        (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display
+      if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
+      else Reading.withDestinations text program.code.targets
 
 def renderSourceOrder (program : Program) : String := (prepareReading program).renderSourceOrder
 

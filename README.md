@@ -56,6 +56,8 @@ IR 的语法、结构化区域和参考执行语义由
 
 阅读版保留实际构造字节值的循环：先令 `bytesN = empty`，存储来源每轮计算 `be32(evm.sload(add256(firstKey, i)))` 再追加；复制来源先捕获一次 `sourceBytesN`，每轮追加其 32 字节切片。下游直接引用循环结果。两个 WETH 视图各显示四个累积循环，无预先生成的 `storage_words_at`；后测至少一次、条件捕获惰性和原游标退出值保持原有约束。字节图中的局部共享减少重复表达式，目标回绕和覆盖仍保留精确表示，尚未变成 Solidity 级别的 `return string`。[循环展示](MemoryValues.md#保留显式的字节累积循环)
 
+长查询现在先裁剪已证明无关或被覆盖的写入历史，并把满足范围条件的尾字读取改为循环结果切片。阅读打印器按表达式结构共享重复公式，用分支和局部字节生成器展示复杂选择，普通代码以 160 列排版；保留采样位置、分支惰性与回绕条件。`ByteQuery.prune_query` 证明裁剪保持查询的成功/失败结果，新增字偏移定理与回归检查其他局部规则；最终文本仍没有端到端 Lean 语义定理。[长表达式修复](MemoryValues.md#长表达式的分析与显示修复)
+
 [ByteBuilderFacts](Decompiler/Memory/ByteBuilderFacts.lean) 证明累积器的局部字节结果，前提包含源读取与快照一致、复制源具有完整整字长度。它不证明整个识别器或最终文本解释器。固定 HIR/base/EVM 与 `fullTrace` 界面保持原样，实际执行 soundness 和阅读文本的验证边界仍分别记录。
 
 `prepareReading` 按需运行范围与来源分析；`Pass.propagateMemoryRanges` 也可显式调用。

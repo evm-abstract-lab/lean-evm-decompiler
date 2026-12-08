@@ -15,6 +15,7 @@ import Regression.ByteLoops
 import Regression.ByteRegions
 import Regression.BytePostLoops
 import Regression.ByteImages
+import Regression.ByteReadability
 import Regression.ByteWorklist
 import Regression.DetachedSource
 import Decompiler.Proof.ValueOperands
@@ -792,6 +793,7 @@ def main : IO Unit := do
   Regression.ByteRegions.run
   Regression.BytePostLoops.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteImages.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteReadability.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))
   Regression.DetachedSource.run
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))

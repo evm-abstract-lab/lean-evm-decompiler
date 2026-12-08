@@ -253,7 +253,7 @@ private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
       let index := s!"i{summary.header}"
       let bytes := s!"bytes{summary.header}"
       let chunk := s!"chunk{summary.header}"
-      let out := emit out depth (source ++ " = " ++ byteText v value)
+      let out := emit out depth (byteAssignment v summary.header value source)
       let out := emit out depth (words ++ " = length(" ++ source ++ ") / 32")
       let out := emit out depth (bytes ++ " = empty")
       let out := emit out depth ("for (" ++ index ++ " = 0; " ++ index ++ " < " ++ words ++ "; " ++ index ++ " += 1) {")

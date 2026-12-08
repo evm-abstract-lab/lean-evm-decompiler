@@ -12,6 +12,7 @@ import Decompiler.Payload
 import Decompiler.Reading.WordSources
 import Decompiler.BlockArguments
 import Decompiler.Reading.Destinations
+import Decompiler.Reading.ByteText
 
 namespace Decompiler.Projection
 
@@ -369,9 +370,12 @@ def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
 /-- Scalars embedded in captured byte values use the original producer
     substitutions as well as the surrounding edge/block bindings. Keep the
     convention shared by ordinary byte captures and explicit byte builders. -/
-def byteScalarText (v : View) (value : Expr) : String :=
-  formatExpr v (value.substitute fun r =>
+def byteScalarExpr (v : View) (value : Expr) : Expr :=
+  boundExpr v (value.substitute fun r =>
     match r with | .word pc => (v.values[pc]?).map (·.1) | _ => none)
+
+def byteScalarText (v : View) (value : Expr) : String :=
+  printExpr v (byteScalarExpr v value)
 
 /-- Byte operands use the same scalar bindings as the surrounding listing.
     Source arrays are mentioned only at their capture checkpoint; subsequent
@@ -397,12 +401,35 @@ def byteText (v : View) (value : MemoryBytes.Value) : String :=
     | other => other.text showScalar
   show_ value
 
-def byteCapture (v : View) (pc : Nat) : Option String :=
-  (v.memoryDisplay.content.captures[pc]?).map fun value => s!"bytes{pc} = " ++ byteText v value
+private def byteContext (v : View) : Reading.ByteText.Context := {
+    prepare := byteScalarExpr v
+    scalarText := printExpr v
+    legacyText := byteText v
+    sourceText := fun kind site offset size =>
+      match kind with
+      | .returndata => "return_data_slice(" ++ offset ++ ", " ++ size ++ ")"
+      | _ =>
+        let source := match kind with
+          | .externalCode =>
+            let address := (v.rows[site]?.bind (·.inputs[0]?)).map
+              (fun r => byteScalarText v (expr v r)) |>.getD "?"
+            "code_at(" ++ address ++ ")"
+          | _ => kind.text
+        source ++ "[" ++ offset ++ ", length=" ++ size ++ "]"
+  }
 
-private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
-    (lhs : String) (value : MemoryBytes.Value) : Option String := do
-  let data := byteText v value
+def byteCode (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.ByteText.Code :=
+  Reading.ByteText.render (byteContext v) pc value
+
+def byteAssignment (v : View) (pc : Nat) (value : MemoryBytes.Value) (target : String) : String :=
+  Reading.ByteText.renderAssignment (byteContext v) pc value target
+
+def byteCapture (v : View) (pc : Nat) : Option String :=
+  (v.memoryDisplay.content.captures[pc]?).map fun value =>
+    byteAssignment v pc value s!"bytes{pc}"
+
+private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List String)
+    (lhs data : String) : Option String := do
   let arg (i : Nat) := args[i]?.getD "?"
   if op == 0x20 then return lhs ++ "keccak256(" ++ data ++ ")"
   if op == 0xf3 || op == 0xfd then
@@ -427,6 +454,11 @@ private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (if i == 3 then ["value=" ++ arg 2] else []) ++
     ["input_data=" ++ data,"output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)]
   return lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
+
+private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
+    (lhs : String) (value : MemoryBytes.Value) : Option String := do
+  let code := byteCode v pc value
+  return code.finish (← byteConsumerWith v pc op args lhs code.value)
 
 private def reusable (start stop : Nat) : Expr → Nat
   | .ref (.entry b _) => if start == b then 100 else 1
@@ -670,7 +702,8 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
   if let some value := v.memoryDisplay.content.loads[l.pc]? then
-    return some (lhs ++ "decode32(" ++ byteText v value ++ ")")
+    let code := byteCode v l.pc value
+    return some (code.finish (lhs ++ "decode32(" ++ code.value ++ ")"))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
     if let some line := byteConsumer v l.pc op args lhs value then return some line
   if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then

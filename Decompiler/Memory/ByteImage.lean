@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteState
+import Decompiler.Memory.ByteQuery
 
 namespace Decompiler.MemoryBytes.ByteImage
 
@@ -50,6 +51,13 @@ def resolve (image : Image) (start size : Expr) : Option Value := do
   let value := Value.imageSlice image.value start size
   guard (value.nodes ≤ 128)
   return value
+
+/-- Discard history that cannot contribute to this particular query before
+    using the existing resolver. The persistent image itself remains intact;
+    another query may observe bytes outside this window. The pruning checker
+    also preserves failed evaluation of discarded byte producers. -/
+def resolvePruned (image : Image) (start size : Expr) : Option Value :=
+  resolve ⟨ByteQuery.prune image.value start size⟩ start size
 
 def substitute (image : Image) (bind : SSA.Ref → Option Expr) : Image :=
   ⟨image.value.substitute bind⟩

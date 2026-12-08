@@ -7,3 +7,5 @@ import Decompiler.Memory.BytePostFacts
 import Decompiler.Memory.ByteScatterFacts
 import Decompiler.Memory.ByteImageResolveFacts
 import Decompiler.Memory.ByteBuilderFacts
+import Decompiler.Memory.ByteQueryFacts
+import Decompiler.Memory.ByteWordQueryFacts

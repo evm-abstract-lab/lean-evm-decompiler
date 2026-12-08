@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for let require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
+const words = new Set("if else for let yield require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
@@ -79,6 +79,11 @@ const roles = {
   byteAddress: "当前字节查询中的自然数地址公式，局部绑定一次后供条件表达式复用；引用它不会读取内存。",
   byteStart: "当前已知写入的自然数起点，只在这个局部字节选择表达式内使用。",
   byteOffset: "当前查询字节相对于已知写入起点的自然数偏移，在区间条件成立时用于索引捕获的字节值。",
+  byteScalar: "当前计算点共享的标量表达式。只在已经进入的分支中定义，后续引用复用这个值。",
+  bytePart: "由已捕获的值计算出的字节片段。分支在对应路径上赋值，汇合后直接使用结果。",
+  byteIndex: "bytes_generate 内从 0 开始的局部字节索引；yield 给出这一位置的结果字节。",
+  byteChoice: "当前字节查询的结果。条件分支按写入覆盖关系选中来源，随后由 yield 交给生成式。",
+  byteSource: "按模地址字起点计算的来源索引；none 表示这次写入没有覆盖当前查询字节。",
   lastWord: "复制循环最近一轮实际写入的 32 字节值。循环出口的尾字读取使用这个捕获值；引用变量本身不会再次读取内存。",
   returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
   revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",
@@ -93,7 +98,7 @@ const roles = {
   value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
 };
 function roleName(word) {
-  const name = word.replace(/\d+$/, "");
+  const name = word.replace(/\d+(?:_\d+)?$/, "");
   return Object.hasOwn(roles, name) ? roles[name] : "";
 }
 // Read the sparse SSA signatures printed alongside this very listing.
@@ -103,11 +108,11 @@ function declaredInputs(listing) {
   const header = "\nsource parameters {\n";
   const start = listing.lastIndexOf(header);
   if (start < 0) return inputs;
-  for (const line of listing.slice(start + header.length).split("\n")) {
-    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(line);
-    if (!site) continue;
+  function record(declaration) {
+    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(declaration);
+    if (!site) return;
     let position = 0;
-    for (const column of site[3].split(", ")) {
+    for (const column of site[3].split(/,\s*/)) {
       const skip = /^skip\((\d+)\)$/.exec(column);
       if (skip) { position += Number(skip[1]); continue; }
       ++position;
@@ -116,6 +121,22 @@ function declaredInputs(listing) {
       inputs.set(column, "PC " + site[2] + " · " + point + position + " 个操作数。");
     }
   }
+  // Reading layout may wrap a long signature. Reassemble only its indented
+  // continuation lines; do not infer argument positions from displayed rows.
+  let declaration = "";
+  for (const line of listing.slice(start + header.length).split("\n")) {
+    if (/^    (?:block|instruction) @\d+\(/.test(line)) {
+      record(declaration);
+      declaration = line;
+    } else if (declaration && /^ {8}\S/.test(line)) {
+      declaration += " " + line.trim();
+    } else {
+      record(declaration);
+      declaration = "";
+      if (line === "}") break;
+    }
+  }
+  record(declaration);
   return inputs;
 }
 
@@ -182,7 +203,7 @@ function foldRanges(rows) {
       const heading = open.pop();
       const head = rows[heading.index].trimEnd();
       const end = content.trimEnd();
-      const closes = heading.indent === indent && ((end === "}" && head.endsWith("{")) ||
+      const closes = heading.indent === indent && ((/^\}\)?$/.test(end) && head.endsWith("{")) ||
         (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)));
       ends.set(heading.index, closes ? index : previous);
     }

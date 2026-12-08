@@ -18,6 +18,15 @@ private def unambiguous (text : String) :=
   !text.contains "word@" && !text.contains "bytes@" && !text.contains "cell[" &&
   !text.contains "word_at(" && !text.contains "otherwise = memory"
 
+/-- A multiline byte generator is bound before its consumer. Check that the
+    consumer uses that exact result, rather than requiring the former inline
+    spelling or accepting an unrelated generator somewhere in the listing. -/
+private def usesGenerated (text consumer : String) : Bool :=
+  (text.splitOn "\n").any fun line =>
+    match line.trimAscii.toString.splitOn " = bytes_generate(" with
+    | [name,_] => !name.isEmpty && text.contains (consumer ++ "(" ++ name ++ ")")
+    | _ => false
+
 private def partialWrite (entry : Invocation) : IO Unit := do
   -- The final byte is overwritten. The exact byte-content domain now joins
   -- the old 31-byte prefix with the new byte, each captured at its write.
@@ -37,7 +46,8 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
   let p := program "602a60605260095f355260605100"
   let plan := contentPlan p
   let text := render p
-  check (plan.closed && plan.loads.contains 12 && text.contains "decode32(bytes_generate(" &&
+  check (plan.closed && plan.loads.contains 12 && usesGenerated text "v12 = decode32" &&
+    text.contains "byte_at(bytes9," && text.contains "byte_at(bytes4," &&
     !text.contains "mstore(" && !text.contains "mload(" && unambiguous text)
     "a dynamic alias lost its exact immutable byte selection"
   for offset in ([0,64,65,95,96,97,127,128,160] : List Nat) do
@@ -71,7 +81,7 @@ private def residualPayload (entry : Invocation) : IO Unit := do
   let text := render p
   check (plan.closed && plan.consumers.contains (p.source.size-1) &&
     !text.contains "mstore(" && !text.contains "mload(" && !text.contains "memory[" &&
-    text.contains "evm.sstore(1," && text.contains "return_bytes(bytes_generate(" && unambiguous text)
+    text.contains "evm.sstore(1," && usesGenerated text "return_bytes" && unambiguous text)
     "a dynamic byte consumer lost its known word and fresh zero suffix"
   for n in ([0,1,31,32,33,64] : List Nat) do
     let input := {entry with environment :=
