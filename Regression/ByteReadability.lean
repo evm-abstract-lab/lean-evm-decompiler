@@ -2,6 +2,7 @@ import Regression.ByteLoops
 import Decompiler.Memory.ByteQuery
 import Decompiler.Memory.ByteQueryFacts
 import Decompiler.Memory.ByteWordQueryFacts
+import Decompiler.Memory.ByteScalarFacts
 import Decompiler.Reading.ByteText
 
 namespace Regression.ByteReadability
@@ -198,7 +199,7 @@ private def prettyContext : Reading.ByteText.Context := {
 
 /-- This checks the actual public formatter's binding scopes, not only the
     abstract byte values. Each branch has a source unavailable in the other;
-    each generator must define its own index-dependent local expressions. -/
+    both inline and statement conditionals must leave those sources lazy. -/
 private def prettyScopes : IO Unit := do
   let condition := Expr.ref (.word 1)
   let complex := Expr.binary 1 (.ref (.word 700)) (.ref (.word 701))
@@ -212,6 +213,10 @@ private def prettyScopes : IO Unit := do
   for (yes,no,left,right) in arms do
     let code := Reading.ByteText.render prettyContext 900 (.select condition yes no)
     let lines := code.lines.toList
+    if lines.isEmpty then
+      check (code.value.contains "condition != 0 ? " && code.value.contains left && code.value.contains right)
+        "a compact conditional lost its lazy branch-local alternatives"
+      continue
     let first := lines.findIdx (· == "if condition != 0 {")
     let otherwise := lines.findIdx (· == "} else {")
     let finish := lines.findIdx (· == "}")
@@ -240,41 +245,46 @@ private def prettyScopes : IO Unit := do
   check (occurrences same "evm.sload(" == 1 && occurrences different "evm.sload(" == 2)
     "sharing confused one sampled operation with two different producer checkpoints"
   let code := Reading.ByteText.render prettyContext 904 (.concat
-    (.imageSlice (image 101) complex (numeral 32))
-    (.imageSlice (image 101) complex (numeral 64)))
+    (.imageSlice (image 101) (numeral 0) (numeral 32))
+    (.imageSlice (image 101) (numeral 0) (numeral 64)))
   let lines := code.lines.toList
   let starts := (List.range lines.length).filter fun i =>
-    (lines[i]?.getD "").contains " = bytes_generate("
-  check (starts.length == 2) "distinct byte-generator windows were incorrectly merged"
-  for first in starts do
-    let after := lines.drop (first+1)
-    let finish := after.findIdx (· == "})")
-    let body := after.take finish
-    check (finish < after.length &&
-      (body.filter (·.contains "already_sampled_scalar_with_long_binding_700")).length == 1 &&
-      (body.filter (·.contains "already_sampled_scalar_with_long_binding_701")).length == 1)
-      "a generator reused another lambda's private scalar binding"
-  check ((lines.take (starts.head?.getD 0)).all fun line =>
-    !line.contains "already_sampled_scalar_with_long_binding_")
-    "a generator's private scalar binding escaped its local scope"
+    (lines[i]?.getD "").contains " = overlay_slice("
+  check (starts.length == 2) "distinct immutable byte windows were incorrectly merged"
+  let text := code.assign "windows"
+  check (text.contains "length=32" && text.contains "length=64" &&
+    occurrences text "already_sampled_scalar_with_long_binding_700" == 1 &&
+    occurrences text "already_sampled_scalar_with_long_binding_701" == 1)
+    "finite windows lost their distinct lengths or repeated an immutable scalar"
   let saved := Value.saved 7 (numeral 32)
   let covered := Value.imageSlice
     (.imageWrite .empty (numeral 100) false saved) (numeral 107) (numeral 16)
   let compact := (Reading.ByteText.render prettyContext 905 covered).assign "covered"
-  check (!compact.contains "if " && compact.contains "byte_at(bytes7,")
+  check (!compact.contains "if " && compact.contains "pad_slice(bytes7, 7, 16)")
     "a proved covered window retained an unnecessary per-byte history decision"
-  let natural := Value.imageSlice
+  let naturalValue := Value.imageSlice
     (.imageWrite .empty (numeral (UInt256.size-16)) false saved)
     (numeral (UInt256.size-1)) (numeral 16)
-  let natural := (Reading.ByteText.render prettyContext 906 natural).assign "natural"
-  check (natural.contains "nat(" && natural.contains "byte_at(bytes7, 15 + " && !natural.contains "add256(" &&
-    !natural.contains "word_scatter_index(")
+  let natural := (Reading.ByteText.render prettyContext 906 naturalValue).assign "natural"
+  -- A linear placement may extend past the word modulus. The checked layout
+  -- can conservatively retain that placement instead of taking its bounded
+  -- fast path; neither representation may turn it into a wrapping word run.
+  check ((natural.contains "pad_slice(bytes7, 15, 16)" ||
+      (natural.contains "overlay_slice(" && natural.contains "linear(at=" &&
+        natural.contains "data=bytes7")) &&
+    !natural.contains "add256(" && !natural.contains "word_starts_wrap(")
     "a contiguous query offset acquired machine-word address wrapping"
+  let expected := (environment.saved 7).extract 15 31
+  let some naturalWindow := Reading.ByteLift.lower? naturalValue |
+    throw (IO.userError "above-modulus linear query lost its exact finite window")
+  check (((naturalValue.eval environment).map (·.toBytes)) == some expected &&
+    ((naturalWindow.evaluate environment).map (·.toBytes)) == some expected)
+    "above-modulus linear query changed its payload suffix"
   let wrapped := Value.imageSlice
     (.imageWrite .empty (numeral (UInt256.size-16)) true (.saved 7 (numeral 64)))
     (numeral 0) (numeral 32)
   let wrapped := (Reading.ByteText.render prettyContext 907 wrapped).assign "wrapped"
-  check (wrapped.contains "word_scatter_index(")
+  check (wrapped.contains "word_starts_wrap(")
     "a wrapping placement incorrectly used the contiguous-window formatting shortcut"
   let failed := Value.imageWrite .empty (numeral 512) false
     (.source .returndata 77 (numeral 1) (numeral 1))
@@ -283,7 +293,7 @@ private def prettyScopes : IO Unit := do
       Value.imageSlice (.imageWrite .empty (numeral 100) false
         (.source .returndata 77 (numeral 1) (numeral 32))) (numeral 107) (numeral 16)] do
     let text := (Reading.ByteText.render prettyContext 908 value).assign "partial"
-    check (text.contains "return_data_slice_at(" && text.contains "if ")
+    check (text.contains "source_77(" && text.contains "overlay_slice(")
       "covered-window formatting discarded a possibly failing source or older history"
 
 private def repeatedScalar (padding : Nat) : Fixture := assemble <|
@@ -453,6 +463,40 @@ private def wordQueryBoundaries : IO Unit := do
     check ((wordRunQuery facts image start size).isNone)
       "path simplification concealed an unsupported original word-query operand"
 
+/-- The range transfer and the scalar rewrite must agree on the same checked
+    path. Exercise different mask widths and the boundary just outside each
+    mask, rather than baking the string layout's AND 31 into the analysis. -/
+private def pathMaskRanges : IO Unit := do
+  let input := Expr.ref (.word 1)
+  for bits in [1,2,3,4,5,8,160] do
+    let mask := 2^bits-1
+    let range : MemoryRange.Range := ⟨1,mask⟩
+    let facts : List Fact := [(input,range)]
+    for (left,right) in [(input,numeral mask),(numeral mask,input)] do
+      let masked := Expr.binary 0x16 left right
+      check (maskUnder facts left right == input)
+        "a proved bounded scalar retained a redundant low-bit mask"
+      check ((boundsWith facts masked) == range &&
+        ((boundsWith facts masked).meet (.exact 0)).isEmpty)
+        "a nonzero bounded mask invented an impossible zero-remainder path"
+      for value in [1,min 7 mask,mask] do
+        let env := (environment value).words
+        check ((maskUnder facts left right).eval env == masked.eval env)
+          "bounded-mask simplification changed an actual word value"
+    let uncertain : List Fact := [(input,⟨1,mask+1⟩)]
+    check (maskUnder uncertain input (numeral mask) != input &&
+      (boundsWith uncertain (.binary 0x16 input (numeral mask))).lo == 0)
+      "a low-bit mask was removed without proving that the operand fits"
+    check (((maskUnder uncertain input (numeral mask)).eval (environment (mask+1)).words) == some 0)
+      "the wrap-to-zero mask boundary was discarded"
+  let notLow : List Fact := [(input,⟨1,5⟩)]
+  check (maskUnder notLow input (numeral 5) != input &&
+    ((maskUnder notLow input (numeral 5)).eval (environment 3).words) == some 1)
+    "a sparse bit mask was incorrectly treated as consecutive low one-bits"
+  let unsupported := Expr.unary 0xff input
+  check (((maskUnder [] unsupported (numeral 31)).eval environment.words).isNone)
+    "mask simplification concealed a failed scalar evaluation"
+
 private def wethReading : IO Unit := do
   let source := Hex.hexToBytes (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let p := decompile fullTrace source
@@ -466,12 +510,15 @@ private def wethReading : IO Unit := do
       check (!text.contains token) s!"WETH readability restored hidden or explicit memory: {token}"
     for (header,summary) in content.loops.toList do
       Regression.ByteLoops.checkBuilder text header (summary.sourceKind == .storage) sourceOrder
-    check (occurrences text " = bytes" ≥ 4) "WETH byte builders no longer append their produced chunks"
+    check (occurrences text " = bytes" ≥ 2) "WETH storage builders no longer append their produced chunks"
+    check (occurrences text "for (i" == 2 && !text.contains "sourceBytes")
+      "whole-word copies were not removed while preserving both storage-producing loops"
 
 def runContent (entry : Invocation) : IO Unit := do
   windowQueries
   failedAndLazyQueries
   wordQueryBoundaries
+  pathMaskRanges
   tailSources entry
 
 def runSnapshots (entry : Invocation) : IO Unit := do

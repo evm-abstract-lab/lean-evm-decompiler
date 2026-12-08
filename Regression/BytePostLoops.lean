@@ -181,9 +181,60 @@ private def wrappedCopies : IO Unit := do
   check (memory 64 == 3 && overwritesLow 64 == 4)
     "wrapped writes were incorrectly assumed to preserve low-address metadata"
 
+/-- Check the names actually retained by demand analysis. A byte-only
+    continuation need not keep the old source cursor or its final update;
+    imposing the physical three-parameter/two-result tuple would test dead
+    syntax rather than availability. Every remaining initial name must still
+    be bound before sampling, and any final updates must follow the complete
+    builder and use a simultaneous assignment when they share old operands.
+
+    The enclosing-diamond fixture really stores both final cursors. For that
+    fixture both updates and their downstream uses remain mandatory. -/
+private def sourceCursorBindings (text : String) (s : MemoryByteLoops.Summary)
+    (direct : Bool) : IO Unit := do
+  let lines := (text.splitOn "\n").map (·.trimAscii.toString)
+  let indices := List.range lines.length
+  let source := lines.findIdx (·.startsWith s!"firstKey{s.header} = ")
+  let loop := lines.findIdx (·.startsWith s!"for (i{s.header} = ")
+  let close := loop+1+(lines.drop (loop+1)).findIdx (· == "}")
+  check (source < loop && loop < close && close < lines.length)
+    "source-order cursor check could not locate the complete byte builder"
+  let lhs := fun (line : String) => (line.splitOn " = ").headD ""
+  let assignments := fun (name : String) => indices.filter fun i =>
+    let line := lines[i]?.getD ""
+    line.contains " = " && (lhs line).contains name
+  let mut finalLines : List Nat := []
+  for depth in [:s.exitStack.length] do
+    let name := s!"in@{s.header}[{depth}]"
+    if !text.contains name then continue
+    let first :: updates := assignments name |
+      throw (IO.userError "a retained loop-header parameter has no source-order binding")
+    let initial := lines[first]?.getD ""
+    let rhs := String.intercalate " = " ((initial.splitOn " = ").drop 1)
+    check (first == lines.findIdx (·.contains name) && first < source &&
+      !rhs.contains s!"in@{s.header}[")
+      "source-order capture or final value reads an unbound loop-entry parameter"
+    check (updates.all (close < ·) && updates.length ≤ 1 &&
+      (s.changedDepths.contains depth || updates.isEmpty))
+      "a retained cursor was updated before byte production or an unchanged parameter was overwritten"
+    finalLines := finalLines ++ updates
+  check (finalLines.eraseDups.length ≤ 1)
+    "final cursor assignments lost their simultaneous old-entry semantics"
+  if direct then
+    check (text.contains s!"firstKey{s.header} = 7")
+      "the reduced direct builder lost its actual initial storage key"
+  else
+    for depth in s.changedDepths do
+      let name := s!"in@{s.header}[{depth}]"
+      let [_,final] := assignments name |
+        throw (IO.userError "the enclosing join lost a required final cursor definition")
+      check ((lines.drop (final+1)).any (·.contains name))
+        "the enclosing join no longer consumes its required final cursor"
+
 /-- The original header/exit stacks have distinct SSA names. Replacing its
-    memory recurrence with a byte builder must still bind entry values and
-    final cursors in both reading orders, including an enclosing diamond. -/
+    memory recurrence with a byte builder must still bind every needed entry
+    value and final cursor in both reading orders, including an enclosing
+    diamond whose two stored final results cannot be discarded. -/
 private def rendererBindingsFor (f : Fixture) (direct : Bool) : IO Unit := do
   let p := decompile fullTrace f.code
   let found := summaries p
@@ -214,14 +265,7 @@ private def rendererBindingsFor (f : Fixture) (direct : Bool) : IO Unit := do
     check (!text.contains s!"phi(@{s.backPC}:")
       "collapsed exit still refers to the deleted backedge's phi arm"
     if sourceOrder then
-      let initial := s!"(in@{s.header}[0], in@{s.header}[1], in@{s.header}[2]) = (0xa0, 7, "
-      let final := s!"(in@{s.header}[0], in@{s.header}[1]) = "
-      let lines := text.splitOn "\n"
-      if direct then
-        check (text.contains initial &&
-          lines.findIdx (·.contains initial) < lines.findIdx (·.contains s!"bytes{s.header} = ") &&
-          lines.findIdx (·.contains s!"bytes{s.header} = ") < lines.findIdx (·.contains final))
-          "source-order capture or final tuple used an unbound/updated header parameter"
+      sourceCursorBindings text s direct
       check (!text.contains s!"in@{s.exitPC}[")
         "post-loop exit retained an unbound block parameter from the removed backedge"
 

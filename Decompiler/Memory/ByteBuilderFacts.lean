@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteFacts
+import Decompiler.Memory.ByteQueryFacts
 
 namespace Decompiler.MemoryBytes
 
@@ -172,6 +173,15 @@ theorem copy_byLength (source : Sequence) (wholeWords : source.size%32 = 0) :
     (copy source (source.size/32)).Equivalent source := by
   apply copy_complete
   omega
+
+/-- Connect the actual syntactic guard used by the reading projection to
+    the copy identity. Source evaluation still occurs at the old capture;
+    this theorem only eliminates reconstructing the same immutable bytes. -/
+theorem copy_checked {env : Environment} {value : Value} {source : Sequence}
+    (checked : ByteQuery.wordSized value = true)
+    (evaluated : value.eval env = some source) :
+    (copy source (source.size/32)).Equivalent source :=
+  copy_byLength source (ByteQuery.wordSized_sound value checked evaluated)
 
 /-- Materialized byte equality, suitable for concrete consumer regressions. -/
 theorem storage_bytes (snapshot : UInt256 → UInt256) (firstKey : UInt256)

@@ -10,8 +10,11 @@ open Decompiler EvmSemantics EVM
 private def check (ok : Bool) (message : String) : IO Unit :=
   unless ok do throw (IO.userError message)
 
-/-- A builder is a visible producer, not a precomputed whole value followed
-    by an empty loop. Check every conditional instance independently: its
+/-- A storage builder is a visible producer, not a precomputed whole value
+    followed by an empty loop. A checked whole-word copy may be represented
+    directly by its captured source; concrete checks below compare that source
+    with every original read and with the original loop's destination bytes.
+    Check every remaining conditional loop instance independently: its
     payload starts empty, its chunk and append are inside the counted loop,
     and a later expression actually consumes the completed payload. Concrete
     execution checks below separately establish the produced byte contents. -/
@@ -24,6 +27,14 @@ def checkBuilder (text : String) (header : Nat) (storage : Bool)
   let chunk := s!"chunk{header} = "
   let append := s!"{payload} = {payload} ++ chunk{header}"
   let lines := (text.splitOn "\n").map (·.trimAscii.toString)
+  if !storage && !text.contains loop then
+    let definitions := lines.filter (·.startsWith (payload ++ " = "))
+    check (!definitions.isEmpty && !text.contains s!"sourceBytes{header} = " &&
+      !text.contains s!"wordCount{header} = " && !text.contains s!"chunk{header} = ")
+      s!"identity copy {header} retained a redundant accumulator or lost its source value"
+    check (lines.any fun line => line.contains payload && !line.startsWith (payload ++ " = "))
+      s!"identity copy {header} has no downstream payload consumer"
+    return
   let starts := (List.range lines.length).filter fun i => lines[i]? == some initial
   check (!starts.isEmpty && !text.contains "storage_words_at(")
     s!"builder {header} precomputed storage contents or never initialized its payload"

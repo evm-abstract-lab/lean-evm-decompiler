@@ -13,15 +13,32 @@ structure MaskUse where
 /-- Semantic uses supplied by the verified memory pass. A linked use reads
     the RHS sampled at that store. The meter still has the original operands. -/
 structure MemoryUses where
+  /-- A reading analysis may identify this result with an already sampled
+      source word. It is a value identity, not permission to re-execute the
+      source operation. Executable compilation leaves this empty. -/
+  copy : Option Ref := none
+  /-- A recovered literal result has no displayed operand evaluations.
+      The original operation and its exceptional/gas behavior remain in
+      the executable; this flag only removes obsolete reading uses. -/
+  constantResult : Bool := false
   word : Option Nat := none
   bytes : Option (List (Option Nat × Option Nat)) := none
   immutableBytes : Bool := false
   inputWrite : Option Nat := none
   hiddenStore : Bool := false
+  /-- Original operand positions absent from the reading representation.
+      Executable analyses leave this empty: source stack/gas checks remain
+      part of the unchanged physical instruction in either case. -/
+  omitInputs : List Nat := []
+  /-- Original positions and `extra` that describe the same displayed
+      capture. Independent fields (for example CALL's output window) must
+      not appear here, even when they happen to reference the same word. -/
+  sharedInputs : List Nat := []
   /-- Additional sampled operands of a recovered byte expression. Reading
       analyses supply these at the original capture/consumer; the ordinary
-      executable pass leaves this list empty. They must remain definitions,
-      rather than being re-evaluated after a later storage/call effect. -/
+      executable pass leaves this list empty. They keep producers live, but
+      do not by themselves require a separate scalar name. Effectful samples
+      still need their original capture and ordering constraints. -/
   extra : List Ref := []
   deriving Inhabited
 
@@ -31,6 +48,14 @@ structure DefUse where
   enabled : Bool := false
   single : Std.HashMap Nat Nat := {}
   localUses : Std.HashMap Nat Nat := {}
+  /-- Actual operand occurrences after memory/copy projection. Reading
+      demand and sampling checks consume this same graph instead of
+      reconstructing a different graph from the physical stack operands. -/
+  operationInputs : Std.HashMap Nat (List Ref) := {}
+  /-- The first local consumer, meaningful as a unique consumer only when
+      `localUses[pc] = 1`. Unlike `single`, this does not permit inlining or
+      discard the identity of a state-dependent source sample. -/
+  localConsumer : Std.HashMap Nat Nat := {}
   exportUses : Std.HashMap Nat Nat := {}
   blockEffect : Std.HashMap Nat Nat := {}
   dead : Std.HashSet Nat := {}
@@ -73,6 +98,18 @@ private structure OperationUses where
   observable : Bool
   hashValue : Bool
   lastEffect : Nat
+
+/-- Combine two descriptions of the same capture without counting an
+    occurrence twice. Keep the larger multiplicity of every reference:
+    ADD(x,x) and a recovered slice(x,x) each still require two uses. This is
+    deliberately applied only to `sharedInputs`, not independent arguments. -/
+private def overlapUses (original recovered : List Ref) : List Ref := Id.run do
+  let mut available := original
+  let mut added := []
+  for ref in recovered do
+    if available.contains ref then available := available.erase ref
+    else added := ref :: added
+  return original ++ added.reverse
 
 /-- Count real consumers backwards after substituting copies, connecting
     verified byte uses to their stores, and propagating cross-block formal
@@ -121,7 +158,7 @@ def DefUse.compile (source : ByteArray) (code : List Instr)
     let (row,next) := SSA.bind pc stack i
     let args := row.inputs.map flow.original
     let facts := memory pc
-    let mut copy := facts.word.bind (stores[·]?)
+    let mut copy := (facts.copy.map flow.original) <|> facts.word.bind (stores[·]?)
     if literal op then literals := literals.insert pc (UInt256.ofNat i.pushedValue)
     if [0x30,0x32,0x33].contains op then flow := {flow with addresses := flow.addresses.insert pc}
     if op == 0x16 then
@@ -144,13 +181,28 @@ def DefUse.compile (source : ByteArray) (code : List Instr)
       if xs.any Option.isSome then flow := {flow with byteRefs := flow.byteRefs.insert pc xs}
     if let some index := facts.inputWrite then
       if let some rhs := args[1]? then inputs := inputs.insert index rhs
-    let operands := (if let some xs := refs then xs.filterMap id ++ args.drop 2
-      else if copy.isSome || wiring op || facts.hiddenStore then [] else args) ++ facts.extra
+    let visible := args.zipIdx.filter fun (_,k) => !facts.omitInputs.contains k
+    let omitted := copy.isSome || facts.constantResult || wiring op || facts.hiddenStore
+    let operands := if let some xs := refs then
+        xs.filterMap id ++ (visible.filterMap fun (ref,k) => if k ≥ 2 then some ref else none)
+      else if omitted then [] else
+        visible.filterMap fun (ref,k) => if facts.sharedInputs.contains k then none else some ref
+    let shared := if refs.isSome || omitted then [] else
+      visible.filterMap fun (ref,k) => if facts.sharedInputs.contains k then some ref else none
+    -- A store RHS and its byte capture describe one evaluation, whereas
+    -- CALL output_offset=x and input_data=be32(x) are independent uses.
+    -- Summing the latter is essential even though their references match.
+    let extra := facts.extra.map flow.original
+    let operands := operands ++ overlapUses shared extra
+    flow := {flow with operationInputs := flow.operationInputs.insert pc operands}
     for ref in facts.extra do
       if let .word producer := ref then
         flow := {flow with captured := flow.captured.insert producer}
+      if let .word producer := flow.original ref then
+        flow := {flow with captured := flow.captured.insert producer}
     let hashValue := op == 0x20 && facts.immutableBytes
-    let observable := copy.isNone && !wiring op && !literal op && !DefUse.immutable op && !facts.hiddenStore
+    let observable := copy.isNone && !facts.constantResult && !wiring op &&
+      !literal op && !DefUse.immutable op && !facts.hiddenStore
     let barrier := observable && !DefUse.ordered op && !hashValue
     rowIndex := rowIndex.insert pc rows.size
     rows := rows.push ⟨pc,op,operands,row.output.isSome,observable,hashValue,lastEffect⟩
@@ -248,6 +300,6 @@ def DefUse.compile (source : ByteArray) (code : List Instr)
     if DefUse.immutable r.opcode || r.hashValue || (DefUse.ordered r.opcode && barriers.getD end_ 0 ≤ r.pc) then
       single := single.insert r.pc u
       finalUse := finalUse.insert r.pc end_
-  return {flow with single,localUses := localCount,exportUses := exportCount,dead,liveOut := exported}
+  return {flow with single,localUses := localCount,localConsumer := once,exportUses := exportCount,dead,liveOut := exported}
 
 end Decompiler.IR

@@ -508,9 +508,57 @@ private def scalarRefs : Expr → List SSA.Ref
   | .binary _ a b => scalarRefs a ++ scalarRefs b
   | .ternary _ a b c => scalarRefs a ++ scalarRefs b ++ scalarRefs c
 
-def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
+def Plan.contentUses (plan : Plan) (pc : Nat) : List SSA.Ref :=
   ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
-    (plan.content.loads[pc]?).toList).flatMap (fun value => value.exprs.flatMap scalarRefs) |>.eraseDups
+    (plan.content.loads[pc]?).toList).flatMap (fun value => value.exprs.flatMap scalarRefs)
+
+def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
+  (plan.contentUses pc).eraseDups
+
+/-- Source readers can have an implicit operand in addition to Value.exprs.
+    `code_at(address)` obtains its address from the EXTCODECOPY source row.
+    Keep each occurrence, including a source nested inside a recovered query. -/
+def Plan.contentUsesWithRows (plan : Plan) (pc : Nat)
+    (rowAt : Nat → Option SSA.Line) : List SSA.Ref :=
+  plan.contentUses pc ++
+    ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
+      (plan.content.loads[pc]?).toList).flatMap fun value =>
+        value.sourceSites.filterMap fun site => do
+          let row ← rowAt site
+          guard (row.instruction.opcode == 0x3c)
+          row.inputs[0]?
+
+/-- Original operands replaced by the actual reading representation. A CALL
+    still prints its output offset and capacity; LOG topics and CREATE's
+    value/salt likewise survive. Hidden source copies still need their source
+    offset/length, and EXTCODECOPY's address is an implicit `code_at` operand
+    of ByteText.sourceText even though it is absent from Value.exprs. -/
+def Plan.omitInputs (plan : Plan) (pc : Nat) (op : UInt8) : List Nat :=
+  if plan.content.loads.contains pc || plan.loads.contains pc || plan.buffers.loads.contains pc then [0]
+  else if plan.content.consumers.contains pc then
+    ((MemoryBytes.consumerIndex op).map fun i => [i,i+1]).getD []
+  else if !plan.memory.contains pc && plan.content.captures.contains pc then
+    if [0x52,0x53,0x37,0x39,0x3e].contains op then [0]
+    else if op == 0x3c then [1]
+    else if op == 0x5e then [0,1,2]
+    else []
+  else if plan.hiddenStores.contains pc && op == 0x3e then [0]
+  else []
+
+/-- The capture replaces these original operand uses, rather than adding a
+    second evaluation. Visible source-copy operations retain an independent
+    set of arguments: their explicit copy and their byte snapshot are both
+    printed. Word stores instead write the one captured byte value, except
+    for the printer's safe literal/already-sampled-word shortcut. -/
+private def Plan.sharedInputs (plan : Plan) (pc : Nat) (op : UInt8) : List Nat :=
+  if !plan.content.captures.contains pc || plan.content.consumers.contains pc ||
+      plan.content.loads.contains pc then []
+  else if op == 0x52 || op == 0x53 then [1]
+  else if !plan.memory.contains pc then
+    if [0x37,0x39,0x3e].contains op then [1,2]
+    else if op == 0x3c then [0,2,3]
+    else []
+  else []
 
 /-- Keep captured RHS values and raw-store operands live. Forwarded loads
     remain read-point snapshots (`vPC = memN`): substituting a mutable memN
@@ -521,6 +569,7 @@ def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
   -- DefUse.compile is indexed from byte zero. A standalone absolute-PC
   -- slice must retain its definitions rather than reuse mismatched indices.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then {} else
+  let rows := Std.HashMap.ofList (lines.toList.map fun row => (row.pc,row))
   let at_ := fun pc =>
     let r := mode.ruleAt pc
     let parts := r.bytes.map fun xs => xs.zipIdx.map fun (op,k) =>
@@ -528,23 +577,48 @@ def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
     let stable := r.bytes.any fun xs => xs.zipIdx.all fun (op,k) => match op with
       | .argument _ => (r.byteSources[k]?.join).isSome
       | _ => true
-    {word := if plan.loads.contains pc || plan.buffers.loads.contains pc then none else r.wordSource
+    {copy := (plan.content.scalarAliases[pc]?).bind fun
+       | .ref r@(.word _) => some r
+       | _ => none
+     constantResult := (plan.content.scalarAliases[pc]?).any fun e => e matches .lit _
+     word := if plan.loads.contains pc || plan.buffers.loads.contains pc then none else r.wordSource
      bytes := parts, immutableBytes := stable
      inputWrite := r.stored.bind fun op => match op with | .input n => some n | _ => none
      hiddenStore := plan.hiddenStores.contains pc && !plan.buffers.captures.contains pc &&
        !plan.content.captures.contains pc && source[pc]?.getD 0 != 0x3e
-     extra := plan.contentRefs pc : MemoryUses}
+     omitInputs := plan.omitInputs pc (source[pc]?.getD 0)
+     sharedInputs := plan.sharedInputs pc (source[pc]?.getD 0)
+     extra := plan.contentUsesWithRows pc (rows[·]?) : MemoryUses}
   if old.enabled then Id.run do
     let mut result := DefUse.compile source (lines.toList.map (·.instruction)) old.entries at_
-    -- A saved byte value may outlive later storage/call effects. Never turn
-    -- its original scalar capture back into a sampled expression at the use.
-    for line in lines do
-      for ref in plan.contentRefs line.pc do
-        if let .word producer := ref then
+    -- A proven repeated storage read names a word that was sampled earlier.
+    -- Keep that source sample as a binding even when the old graph used to
+    -- inline it only once: the new alias can survive another effect or a
+    -- block interface. Pure/literal source values need no new sampling.
+    for (_,alias) in plan.content.scalarAliases.toList do
+      if let .ref ref := alias then
+        if let .word producer := result.original ref then
           result := {result with
-            single := result.single.erase producer
+            single := if DefUse.immutable (source[producer]?.getD 0) then result.single
+              else result.single.erase producer
             dead := result.dead.erase producer
             captured := result.captured.insert producer}
+    -- A saved byte value may outlive later storage/call effects. Such a
+    -- sample must stay at its source checkpoint. Pure computations over
+    -- captured operands, however, may still inline into their one consumer:
+    -- keeping a producer live is not a reason to force an extra scalar name.
+    for line in lines do
+      for ref in (plan.contentUsesWithRows line.pc (rows[·]?)).eraseDups do
+        -- Counted dependencies use the canonical copy source. Preserve its
+        -- sampling restriction as well as the source-addressed alias that
+        -- still appears in a captured byte expression.
+        for ref in [ref,result.original ref].eraseDups do
+          if let .word producer := ref then
+            result := {result with
+              single := if DefUse.immutable (source[producer]?.getD 0) then result.single
+                else result.single.erase producer
+              dead := result.dead.erase producer
+              captured := result.captured.insert producer}
     return result
   else old
 

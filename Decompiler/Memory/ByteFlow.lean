@@ -1,5 +1,8 @@
 import Decompiler.Memory.ByteState
+import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.ByteImage
+import Decompiler.Memory.ByteNormalize
+import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
 import Decompiler.Graph.Flow
@@ -14,6 +17,14 @@ structure FlowPlan where
   consumers : Std.HashMap Nat Value := {}
   loads : Std.HashMap Nat Value := {}
   captures : Std.HashMap Nat Value := {}
+  /-- Repeated reads and complex pure computations may reuse a previously
+      evaluated word. These are scalar identities, not new evaluations:
+      consumers retain the original producer's sampling point. -/
+  scalarAliases : Std.HashMap Nat Expr := {}
+  /-- Pure expressions known to equal existing source definitions at each
+      byte claim. Only common incoming identities survive merging. They are
+      applied after closure, never to the heap used for range reasoning. -/
+  scalarNames : Std.HashMap Nat ScalarNames.Names := {}
   writes : Std.HashSet Nat := {}
   loops : Std.HashMap Nat MemoryByteLoops.Summary := {}
   complete : Bool := true
@@ -63,6 +74,10 @@ structure FlowState where
   image : Option ByteImage.Image := none
   stack : List Expr := []
   storage : List (Expr × Expr) := []
+  /-- Availability of actual pure producers, capped to bound comparison and
+      join cost. Unknown cyclic entries clear the whole relation, so a PC
+      alone never identifies values from successive dynamic iterations. -/
+  scalarNames : ScalarNames.Names := []
   saved : List (Nat × Value) := []
   guards : List PathGuard := []
   branch : Option BranchEdge := none
@@ -121,12 +136,35 @@ private def simplify (facts : List Fact) : Expr → Expr
   | .binary op a b =>
       let a := simplify facts a
       let b := simplify facts b
-      exactUnder facts ((scalar op [a,b]).getD (.binary op a b))
+      let reduced := if op == 0x16 then maskUnder facts a b
+        else (scalar op [a,b]).getD (.binary op a b)
+      exactUnder facts reduced
   | .ternary op a b c =>
       let a := simplify facts a
       let b := simplify facts b
       let c := simplify facts c
       exactUnder facts ((scalar op [a,b,c]).getD (.ternary op a b c))
+
+/-- Arithmetic/address/length formulas can benefit from a source name.
+    Predicates keep their expression spelling, even when their operands are
+    large: naming every boolean intermediate makes guards harder to read. -/
+private def namingShape : Expr → Bool
+  | .unary op _ => op == 0x19
+  | .binary op _ _ => ![0x10,0x11,0x12,0x13,0x14].contains op
+  | .ternary .. => true
+  | _ => false
+
+private def availableNames (state : FlowState) (site : Nat) : ScalarNames.Names :=
+  let facts := pathFacts state.guards
+  -- Availability follows the executed CFG, not numeric PC order. A helper
+  -- at an earlier byte address can consume a value computed by its caller
+  -- at a larger PC. Cyclic/unknown inputs already clear the relation; only
+  -- a self-reference at this exact checkpoint must be excluded here.
+  let original := state.scalarNames.filter fun (_,pc) => pc != site
+  let refined := original.filterMap fun (e,pc) =>
+    let refined := simplify facts e
+    if refined != e && namingShape refined then some (refined,pc) else none
+  original ++ refined
 
 /-- Query one complete word from the newest captured word run. Starts use
     UInt256 arithmetic, but each word occupies its ordinary 32-byte natural
@@ -173,8 +211,12 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
   return .slice data (simplify facts (.binary 3 width (numeral 32))) (numeral 32)
 
 private def FlowState.resolve (s : FlowState) (p n : Expr) : Option Value :=
-  s.image.bind (fun image => wordRunQuery (pathFacts s.guards) image p n) <|>
+  let result := s.image.bind (fun image => wordRunQuery (pathFacts s.guards) image p n) <|>
     s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
+  -- Normalize the recovered value before scalar recovery and def-use analysis.
+  -- Merely cleaning printed strings would leave obsolete captures alive and
+  -- would not let a later load reuse the simplified byte result.
+  result.map (ByteNormalize.normalizeUnder (pathFacts s.guards))
 
 private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
   {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}
@@ -258,7 +300,17 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
         heap := s.heap.write a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
-    if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then result := v
+    if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then
+      result := v
+      -- Publish only identities with an explicit earlier sample (or a
+      -- literal). Arbitrary expressions and loop-entry parameters remain
+      -- internal facts; they do not establish a reading-scope definition.
+      match v with
+      | .ref (.word producer) =>
+        if producer < line.pc then
+          p := {p with scalarAliases := p.scalarAliases.insert line.pc v}
+      | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc v}
+      | _ => pure ()
     else s := {s with storage := ((a,result) :: s.storage).take 32}
   else if op == 0x55 then
     let kept := s.storage.filter fun (key,_) =>
@@ -282,6 +334,19 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
     result := numeral line.instruction.pushedValue
   else if let some value := scalar op args then
     result := boundedExpr result (simplify facts value)
+    if namingShape result && 5 ≤ exprNodes 24 result then
+      -- The ordinary scalar projection is built in physical source order,
+      -- unlike byte consumers. Keep its alias rule limited to earlier PCs;
+      -- the byte-name relation below supports backward helper calls too.
+      if let some producer := ScalarNames.lookup
+          ((availableNames state line.pc).filter fun (_,pc) => pc < line.pc) result then
+        -- Keep the expanded abstract result. Replacing it in state.stack or
+        -- the heap would hide arithmetic bounds from later byte queries.
+        p := {p with scalarAliases := p.scalarAliases.insert line.pc (.ref (.word producer))}
+      else
+        s := {s with scalarNames := ((result,line.pc) :: s.scalarNames).take 32}
+  if p.captures.contains line.pc || p.consumers.contains line.pc || p.loads.contains line.pc then
+    p := {p with scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc)}
   return (s,p,result)
 
 private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
@@ -363,6 +428,11 @@ private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
   let plan : FlowPlan := {
     captures := ({} : Std.HashMap Nat Value).insert summary.header value
     loads := ({} : Std.HashMap Nat Value).insert summary.readPC copiedWord
+    -- A macro can use names computed before entering it, but publishes no
+    -- names for per-iteration arithmetic whose dynamic identity it hides.
+    scalarNames := ({} : Std.HashMap Nat ScalarNames.Names)
+      |>.insert summary.header (availableNames state summary.header)
+      |>.insert summary.readPC (availableNames state summary.header)
     loops := ({} : Std.HashMap Nat MemoryByteLoops.Summary).insert summary.header summary
     writes := ({} : Std.HashSet Nat).insert summary.writePC}
   return (after,plan)
@@ -429,6 +499,7 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    image := if a.image == b.image then a.image else none
    stack
    storage := a.storage.filter b.storage.contains
+   scalarNames := a.scalarNames.filter b.scalarNames.contains
    saved := a.saved.filter b.saved.contains
    guards}
 
@@ -491,10 +562,20 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   guard (plans.all fun (_,plan) => plan.captures.toList.all fun (pc,_) => captures.contains pc)
   let consumers := mergeValues plans (·.consumers)
   let loads := mergeValues plans (·.loads)
+  -- An alias is available only when every reached incoming state agrees on
+  -- the same sampled producer. Unlike byte values, aliases cannot be lifted
+  -- through a conditional because that would change definition scope.
+  let aliases := (plans.head?.map (·.2.scalarAliases)).getD {}
+  let scalarAliases := Std.HashMap.ofList (aliases.toList.filter fun (pc,value) =>
+    plans.all fun (_,plan) => plan.scalarAliases[pc]? == some value)
+  let names := (plans.head?.map (·.2.scalarNames)).getD {}
+  let scalarNames := Std.HashMap.ofList (names.toList.map fun (pc,available) =>
+    (pc,available.filter fun name =>
+      plans.all fun (_,plan) => (plan.scalarNames[pc]?).any (·.contains name)))
   let writes := plans.foldl (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
-  return {consumers,loads,captures,writes,loops}
+  return {consumers,loads,captures,scalarAliases,scalarNames,writes,loops}
 
 private def transferBlock (source : ByteArray) (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan := Id.run do
@@ -534,6 +615,7 @@ private def transfer (source : ByteArray) (block : Graph.Block)
       heap := {}
       image := none
       storage := []
+      scalarNames := []
       saved := []
       branch := none
       jump := none
@@ -560,6 +642,10 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     consumers := part.consumers.fold (fun result pc value => result.insert pc value) all.consumers
     loads := part.loads.fold (fun result pc value => result.insert pc value) all.loads
     captures := part.captures.fold (fun result pc value => result.insert pc value) all.captures
+    scalarAliases := part.scalarAliases.fold
+      (fun result pc value => result.insert pc value) all.scalarAliases
+    scalarNames := part.scalarNames.fold
+      (fun result pc names => result.insert pc names) all.scalarNames
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 
@@ -704,6 +790,16 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
         else joinAlternatives pc reached incoming
       if reached != expected then return {complete := false}
     plan := appendPlan plan claims
-  return retainCaptures {plan with closed := true}
+  -- Merging path alternatives can expose another identity choice or complete
+  -- slice. The cleanup uses structured byte expressions and is followed by
+  -- capture liveness, so removed dependencies cannot leave redundant names.
+  let simplifyValues (values : Std.HashMap Nat Value) :=
+    Std.HashMap.ofList (values.toList.map fun (pc,value) =>
+      (pc,ScalarNames.value (plan.scalarNames.getD pc []) (ByteNormalize.normalize value)))
+  return retainCaptures {plan with
+    closed := true
+    captures := simplifyValues plan.captures
+    consumers := simplifyValues plan.consumers
+    loads := simplifyValues plan.loads}
 
 end Decompiler.MemoryBytes

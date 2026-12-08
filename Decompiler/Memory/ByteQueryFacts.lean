@@ -287,7 +287,7 @@ theorem imageWrite_at (previous data : Sequence) (start address : Nat) (words : 
           omega
       simp [Sequence.imageWrite,Sequence.at,inside,beyond,none]
 
-private theorem scatter_linear (modulus start length address : Nat)
+theorem scatter_linear (modulus start length address : Nat)
     (positive : 0 < modulus) (wordModulus : modulus%32 = 0)
     (wordLength : length%32 = 0)
     (fits : start+length ≤ modulus) :

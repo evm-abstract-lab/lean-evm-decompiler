@@ -59,7 +59,8 @@ private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat Byt
 /-- Compare every claimed value with the real memory at the consuming EVM
     checkpoint. Keep source/capture versions separate, including across child
     calls; this detects an accidentally re-sampled returndata or SLOAD value. -/
-def inspect (p : Program) (plan : FlowPlan) (input : Invocation) : IO Nat := do
+def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
+    (checkValue : Nat → Value → Environment → ByteArray → IO Unit := fun _ _ _ _ => pure ()) : IO Nat := do
   let words ← IO.mkRef ({} : Std.HashMap SSA.Ref UInt256)
   let saved ← IO.mkRef ({} : Std.HashMap Nat ByteArray)
   let sources ← IO.mkRef ([] : List ((Source × Nat) × ByteArray))
@@ -117,6 +118,7 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation) : IO Nat := do
         else MachineState.readPadded state.memory address size
       check (seq.toBytes == expected)
         s!"byte content disagrees with actual EVM memory at {pc}"
+      checkValue pc value env expected
       count.modify (·+1)
   return ← count.get
 

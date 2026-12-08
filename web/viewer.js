@@ -64,15 +64,18 @@ function tokenClass(word) {
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
        "pad_slice","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
-       "return_data_slice","check_return_data_range"].includes(word)) return "prim";
+       "return_data_slice","check_return_data_range","overlay_slice","linear","word_starts_wrap"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
 
 const roles = {
+  storageHead: "实际 SLOAD 采样的 32 字节存储头。后续低位判断和长度计算复用此值，不会重新读取 storage。",
+  length: "从存储头按原指令的掩码和除法计算出的字节长度。后续短、长内容路径仍由显示的条件决定。",
+  paddedLength: "向上对齐到 32 字节的字节跨度，供布局和长度检查复用；保留原指令中的 256 位算术。",
   bytes: "在此处构造或采样的字节值。循环里的 bytesN = bytesN ++ chunkN 表示每轮追加一个片段，循环退出后使用完整结果。引用这个值不会重新读取内存、storage 或已经变化的 returndata。bytes_generate(n, i => ...) 仅用已保存的值计算第 i 个字节；pad_slice 对超出字节值长度的部分补零。",
   firstKey: "这个字节构造循环的初始 storage key，在进入循环时绑定。add256 保留 EVM 的 256 位加法回绕。",
-  wordCount: "这个字节构造循环需要产生的 32 字节片段数，在循环前绑定；后测源循环的次数已包含至少一次迭代。",
+  wordCount: "按原长度表达式计算出的 32 字节片段数，或字节构造循环在入口绑定的迭代数；后测源循环的摘要计数包含至少一次迭代。",
   i: "当前循环或字节生成式的局部索引，从 0 开始。iN 是构造循环的迭代编号，bytes_generate 中的 i 是结果字节的索引。",
   chunk: "当前这一轮产生的字节片段，随后通过 ++ 追加到循环的结果值。",
   sourceBytes: "复制循环开始前已经采样的不可变源字节值。每轮读取它的一段，目标写入和后续调用不会改变这个源快照。",
@@ -97,8 +100,16 @@ const roles = {
   local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。",
   value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
 };
+const primitiveHelp = {
+  overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
+  linear: "将已捕获的字节片段从 at 指定的自然数地址连续放置；字节地址不回绕。",
+  word_starts_wrap: "逐个放置 32 字节片段，各片段的起点按 2^256 回绕；同一个片段内部仍使用连续自然数地址，不把越过 2^256 的尾字节绕回零。"
+};
 function roleName(word) {
   const name = word.replace(/\d+(?:_\d+)?$/, "");
+  // The generated lengthN value is a register; length(...) remains the
+  // byte-length primitive, with its own syntax highlighting.
+  if (["storageHead", "length", "paddedLength"].includes(name) && !/\d+$/.test(word)) return "";
   return Object.hasOwn(roles, name) ? roles[name] : "";
 }
 // Read the sparse SSA signatures printed alongside this very listing.
@@ -145,6 +156,8 @@ function symbolHelp(word) {
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");
+  const storageValue = /^(storageHead|length|paddedLength)(\d+)$/.exec(word);
+  if (storageValue) return "PC " + storageValue[2] + " 的源指令产生的值。" + roles[storageValue[1]];
   if (inputOrigins.has(word)) return inputOrigins.get(word);
   const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
   if (ref) {
@@ -162,6 +175,7 @@ function span(parent, value, category) {
   el.className = category;
   el.textContent = value;
   if (category === "reg") el.title = symbolHelp(value);
+  else if (Object.hasOwn(primitiveHelp, value)) el.title = primitiveHelp[value];
   parent.append(el);
 }
 
@@ -204,7 +218,8 @@ function foldRanges(rows) {
       const head = rows[heading.index].trimEnd();
       const end = content.trimEnd();
       const closes = heading.indent === indent && ((/^\}\)?$/.test(end) && head.endsWith("{")) ||
-        (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)));
+        (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)) ||
+        (head.endsWith("[") && /^\],?(?:\s*\/\/.*)?$/.test(end)));
       ends.set(heading.index, closes ? index : previous);
     }
     if (previous >= 0 && previousIndent < indent) open.push({index: previous, indent: previousIndent});
@@ -444,7 +459,7 @@ for (const [i, tab] of tabs.entries()) {
 }
 
 $("lines").addEventListener("click", (e) => {
-  const token = e.target.closest(".reg[title]");
+  const token = e.target.closest(".reg[title], .prim[title]");
   const help = $("symbol-help");
   help.hidden = !token;
   if (token) help.textContent = token.textContent + " · " + token.title;

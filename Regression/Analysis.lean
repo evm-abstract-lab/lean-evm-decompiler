@@ -243,8 +243,13 @@ def corpus : IO Unit := do
       check "WETH approve return no longer forwards true"
         (approval.contains "return_bytes(be32(1))" && !approval.contains "stack@1644" &&
          (renderSSA p).contains "@1644 JUMP in@1403[2]")
-      check "WETH getter lost its final cursor assignments"
-        (listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277")
+      -- The old returnEnd assignments only fed memory address operands.
+      -- Complete byte consumers no longer require that reader interface;
+      -- both getters must return their actual recovered byte result instead.
+      -- ReadableReturns checks their lengths and contents against execution.
+      check "WETH getter lost its recovered return value"
+        (listing.contains "return_bytes(bytePart326_0)" &&
+         listing.contains "return_bytes(bytePart879_0)")
       -- Complete byte values replace the old memory[offset, length=...]
       -- operand. Require real consumer claims at both getters; ByteImages
       -- compares their contents and lengths at actual EVM checkpoints.

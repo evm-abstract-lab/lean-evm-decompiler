@@ -349,7 +349,13 @@ theorem bounds_bounded (e : Expr) : (bounds e).hi < UInt256.size := by
     split
     · exact positive
     · split <;> exact bit
-  | case9 a b ih jh => exact Nat.lt_of_le_of_lt (Nat.min_le_left ..) ih
+  | case9 a b ih jh =>
+    unfold MemoryRange.Range.land
+    split
+    · exact ih
+    · split
+      · exact jh
+      · exact Nat.lt_of_le_of_lt (Nat.min_le_left ..) ih
   | case10 shift a large => exact positive
   | case11 shift a small ih => exact Nat.lt_of_le_of_lt (Nat.div_le_self ..) ih
   | case12 => exact top

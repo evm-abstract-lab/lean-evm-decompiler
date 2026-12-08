@@ -42,8 +42,38 @@ function checkReadingWidth(text, view) {
   }
 }
 
-async function checkByteLocalHelp(page) {
+function checkSampleBindings(text, view) {
+  // This is a necessary definition-presence check, not a scope or semantics
+  // proof. In particular it catches old block interfaces referring to words
+  // whose definitions were removed after byte-valued memory replacement.
+  const code = text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  const names = value => value.match(/\b(?:v|bytes|storageHead|length|wordCount|paddedLength)\d+\b/g) || [];
+  const defined = new Set();
+  for (const match of code.matchAll(/^\s*(\w+|\(\s*\w+(?:\s*,\s*\w+)*\s*\))\s*=(?!=)/gm)) {
+    for (const name of names(match[1])) defined.add(name);
+  }
+  // Source signatures can span lines and contain nested skip(...) fields.
+  // They declare parameters rather than assigning them in a statement.
+  for (const match of code.matchAll(/\b(?:block|instruction) @\d+\(/g)) {
+    const start = match.index + match[0].length;
+    let depth = 1, end = start;
+    for (; end < code.length && depth; end++) {
+      if (code[end] === "(") depth++;
+      if (code[end] === ")") depth--;
+    }
+    assert.equal(depth, 0, `${view} has an unterminated source signature`);
+    for (const name of names(code.slice(start, end - 1))) defined.add(name);
+  }
+  assert.deepEqual([...new Set(names(code))].filter(name => !defined.has(name)), [],
+    `${view} references a word or byte sample with no producing definition`);
+}
+
+async function checkByteLocalHelp(page, text) {
   for (const [role, description] of [
+    ["storageHead", /PC \d+.*SLOAD.*存储头.*不会重新读取/],
+    ["length", /PC \d+.*存储头.*字节长度/],
+    ["wordCount", /32 字节片段数.*迭代数/],
+    ["paddedLength", /PC \d+.*对齐到 32 字节.*256 位算术/],
     ["byteScalar", /共享的标量表达式/],
     ["bytePart", /字节片段.*对应路径/],
     ["byteIndex", /局部字节索引.*yield/],
@@ -52,48 +82,82 @@ async function checkByteLocalHelp(page) {
     ["byteChoice", /字节查询的结果.*yield/],
     ["byteSource", /来源索引.*none/]
   ]) {
+    // A more precise byte value can remove generator-only temporaries.
+    // Inspect every role that the real output still defines; do not demand
+    // dead byteIndex/byteChoice bindings just to exercise their tooltips.
+    if (!new RegExp(`\\b${role}\\d+(?:_\\d+)?\\b`).test(text)) continue;
     // Rows exist before their offscreen tokens are highlighted. Scroll the
     // raw-text row first, then wait for its interactive register token.
-    const row = page.locator(".line").filter({hasText: new RegExp(`\\b${role}\\d+_\\d+\\b`)}).first();
+    const row = page.locator(".line").filter({hasText: new RegExp(`\\b${role}\\d+(?:_\\d+)?\\b`)}).first();
     await row.scrollIntoViewIfNeeded();
-    const symbol = row.locator(".reg").filter({hasText: new RegExp(`^${role}\\d+_\\d+$`)}).first();
+    const symbol = row.locator(".reg").filter({hasText: new RegExp(`^${role}\\d+(?:_\\d+)?$`)}).first();
     await symbol.click();
     assert.match(await page.locator("#symbol-help").textContent(), description,
       `${role} is missing its byte-value explanation`);
   }
 }
 
-async function checkGeneratorFolding(page, text) {
+async function checkOverlayFolding(page, text) {
   const lines = text.split("\n");
-  const start = lines.findIndex(line => /^\s*bytePart\d+_\d+ = bytes_generate\(0x20, byteIndex\d+_\d+ => \{$/.test(line));
-  assert.ok(start >= 0, "the fixed-width byte query must have a visible generator body");
+  const start = lines.findIndex(line => /^\s*\w+ = overlay_slice\($/.test(line));
+  assert.ok(start >= 0, "the unresolved alias path must retain its finite exact overlay");
   const indent = lines[start].length - lines[start].trimStart().length;
-  const end = lines.findIndex((line, index) => index > start && line.trim() === "})" &&
+  const end = lines.findIndex((line, index) => index > start && line.trim() === ")" &&
     line.length - line.trimStart().length === indent);
-  assert.ok(end > start + 1, "generator is missing its matching }) at the original indentation");
-  const yielded = lines.findIndex((line, index) => index > start && index < end && /^\s*yield byteChoice\d+_\d+$/.test(line));
-  assert.ok(yielded > start, "generator must yield its selected byte");
+  assert.ok(end > start + 1, "overlay is missing its matching ) at the original indentation");
+  const writes = lines.findIndex((line, index) => index > start && index < end && /writes=\[$/.test(line));
+  assert.ok(writes > start, "overlay must expose the ordered placement list");
+  const writesIndent = lines[writes].length - lines[writes].trimStart().length;
+  const writesEnd = lines.findIndex((line, index) => index > writes && index < end && line.trim() === "]" &&
+    line.length - line.trimStart().length === writesIndent);
+  assert.ok(writesEnd > writes, "overlay placement list is missing its matching ]");
+  const placement = lines.findIndex((line, index) => index > writes && index < writesEnd && /word_starts_wrap\(/.test(line));
+  assert.ok(placement > writes, "overlay must retain explicit word-start wrapping in the alias path");
   const row = index => page.locator(`.line[data-n="${index + 1}"]`);
   const heading = row(start);
   const closing = row(end);
   const following = row(end + 1);
   await heading.scrollIntoViewIfNeeded();
-  assert.ok(await row(yielded).isVisible());
+  assert.ok(await row(placement).isVisible());
   assert.ok(await closing.isVisible());
   assert.ok(await following.isVisible());
+  // Folding the placement list consumes its ] without hiding the enclosing
+  // query's ) or the next statement. Folding the query consumes both.
+  await row(writes).getByRole("button").click();
+  assert.ok(await row(placement).isHidden());
+  assert.ok(await row(writesEnd).isHidden(), "folded placements left the closing ] visible");
+  assert.ok(await closing.isVisible());
+  await row(writes).getByRole("button").click();
   await heading.getByRole("button").click();
   assert.equal(await heading.getByRole("button").getAttribute("aria-expanded"), "false");
-  assert.ok(await row(yielded).isHidden());
-  assert.ok(await closing.isHidden(), "folded byte generator left its closing }) visible");
-  assert.ok(await following.isVisible(), "folding a byte generator hid the following assignment");
+  assert.ok(await row(placement).isHidden());
+  assert.ok(await row(writesEnd).isHidden());
+  assert.ok(await closing.isHidden(), "folded overlay left its closing ) visible");
+  assert.ok(await following.isVisible(), "folding an overlay hid the following statement");
   await heading.getByRole("button").click();
-  assert.ok(await row(yielded).isVisible());
+  assert.ok(await row(placement).isVisible());
+  assert.ok(await row(writesEnd).isVisible());
   assert.ok(await closing.isVisible());
+  for (const [name, explanation] of [
+    ["overlay_slice", /从旧到新.*最后覆盖.*不重新读取/],
+    ["linear", /自然数地址.*不回绕/],
+    ["word_starts_wrap", /起点按 2\^256 回绕.*尾字节绕回零/]
+  ]) {
+    const placementRow = page.locator(".line").filter({hasText: new RegExp(`\\b${name}\\(`)}).first();
+    await placementRow.scrollIntoViewIfNeeded();
+    const token = placementRow.locator(".prim", {hasText: new RegExp(`^${name}$`)}).first();
+    await token.click();
+    assert.match(await page.locator("#symbol-help").textContent(), explanation);
+  }
 }
 
 async function checkFolding(page, fullText) {
   const rowWith = (text) => page.locator(".line").filter({hasText: text});
-  const thenArm = rowWith("if 0x1f < v1318 {").getByRole("button");
+  const thenIndex = fullText.split("\n").findIndex(line => /^\s*if 0x1f < length\d+ \{$/.test(line));
+  assert.ok(thenIndex >= 0, "the storage-length branch must retain its own foldable body");
+  // The full row also includes the gutter's line number. Match the source
+  // text first, then address the row so an anchored regex stays exact.
+  const thenArm = page.locator(`.line[data-n="${thenIndex + 1}"]`).getByRole("button");
   const hash = rowWith("v1364 = keccak256(");
   assert.equal(await hash.count(), 1);
   assert.ok(await hash.isVisible());
@@ -176,11 +240,15 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  const expectListing = async (view, args) => {
+  const expectListing = async (view, args, selectedFixture = fixture) => {
     await page.waitForFunction((id) => document.querySelector("#tab-" + id).getAttribute("aria-selected") === "true" &&
       document.querySelector("#editor").getAttribute("aria-busy") === "false" && !document.querySelector("#listing").hidden, view);
     const actual = (await page.locator(".line code").allTextContents()).join("\n");
-    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", fixture], {cwd: root, encoding: "utf8"});
+    // The Router listing exceeds Node's default one-megabyte stdout cap.
+    // Preserve the complete CLI text so this comparison cannot pass on a
+    // truncated listing or lose later producing assignments.
+    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", selectedFixture],
+      {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
     assert.equal(actual + "\n", expected);
     return actual;
   };
@@ -190,6 +258,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const metadata = await (await firstResult).json();
   const fullText = await expectListing("structured", []);
   checkReadingWidth(fullText, "WETH structured");
+  checkSampleBindings(fullText, "WETH structured");
   assert.doesNotMatch(fullText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   assert.equal(await page.locator("#block-hash").textContent(), header);
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
@@ -198,8 +267,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
   assert.match(await page.locator("#analysis-detail").textContent(), /38 个 MLOAD 中，26 个可直接取值/);
   await checkFolding(page, fullText);
-  await checkByteLocalHelp(page);
-  await checkGeneratorFolding(page, fullText);
+  assert.match(fullText, /^\s*storageHead\d+ = evm\.sload\(/m);
+  assert.match(fullText, /^\s*length\d+ = /m);
+  assert.match(fullText, /^\s*wordCount\d+ = /m);
+  assert.match(fullText, /^\s*paddedLength\d+ = /m);
+  assert.doesNotMatch(fullText, /bytes_generate\(/);
+  await checkByteLocalHelp(page, fullText);
+  await checkOverlayFolding(page, fullText);
   assert.match(fullText, /evm\.sstore\(keccak256\(be32\(v368\) \+\+ be32\(keccak256\(be32\(msg\.sender\) \+\+ be32\(4\)\)\)\), v377\)/);
   assert.match(fullText, /v499 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
   assert.match(fullText, /log2\(be32\(msg\.value\),/);
@@ -215,13 +289,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await callRow.getByRole("button").click();
   assert.ok(await outputSize.isVisible());
   assert.doesNotMatch(withdraw, /word@|otherwise|cell\[/);
-  const storageWord = page.locator(".line").filter({hasText: "v1249 = evm.sload(0)"}).getByText("v1249", {exact: true});
+  const storageWord = page.locator(".line").filter({hasText: "storageHead1249 = evm.sload(0)"}).getByText("storageHead1249", {exact: true});
   await storageWord.click();
   assert.match(await page.locator("#symbol-help").textContent(), /PC 1249/);
-  const end = page.locator(".line").filter({hasText: "returnEnd = (0x20 + v290)"});
-  await end.scrollIntoViewIfNeeded();
-  await end.locator(".reg", {hasText: /^returnEnd$/}).click();
-  assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
   const byteValue = page.locator(".line code").filter({hasText: /^\s*bytes\d+ =/}).first();
   await byteValue.scrollIntoViewIfNeeded();
   await byteValue.locator(".reg", {hasText: /^bytes\d+$/}).first().click();
@@ -230,7 +300,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   // storage_words_at followed by an otherwise empty loop is not sufficient.
   assert.doesNotMatch(fullText, /storage_words_at\(/);
   const byteLoopHeaders = fullText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || [];
-  assert.equal(byteLoopHeaders.length, 4);
+  // Storage reads construct new values; copying a complete immutable value
+  // is the identity and must not reintroduce a second accumulator loop.
+  assert.equal(byteLoopHeaders.length, 2);
+  assert.doesNotMatch(fullText, /sourceBytes\d+ =|chunk(?:241|794) =/);
   const byteLoop = page.locator(".line").filter({hasText: "for (i1366 ="});
   const wordChunk = page.locator(".line code").filter({hasText: /^\s*chunk1366 = be32\(evm\.sload\(add256\(firstKey1366, i1366\)\)\)$/});
   const appended = page.locator(".line code").filter({hasText: /^\s*bytes1366 = bytes1366 \+\+ chunk1366$/});
@@ -246,10 +319,14 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.locator("#tab-sourceOrder").click();
   const sourceText = await expectListing("sourceOrder", ["--source-order"]);
   checkReadingWidth(sourceText, "WETH source order");
+  checkSampleBindings(sourceText, "WETH source order");
   assert.doesNotMatch(sourceText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   assert.doesNotMatch(sourceText, /storage_words_at\(/);
-  assert.equal((sourceText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || []).length, 4);
-  await checkGeneratorFolding(page, sourceText);
+  assert.equal((sourceText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || []).length, 2);
+  assert.doesNotMatch(sourceText, /sourceBytes\d+ =|chunk(?:241|794) =/);
+  assert.doesNotMatch(sourceText, /bytes_generate\(/);
+  await checkByteLocalHelp(page, sourceText);
+  await checkOverlayFolding(page, sourceText);
   await page.locator("#tab-sourceOrder").press("ArrowRight");
   await expectListing("ssa", ["--ssa"]);
   assert.equal(await page.locator(".fold").count(), 0);
@@ -279,8 +356,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     document.querySelector("#editor").getAttribute("aria-busy") === "false");
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
   assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，64 个可直接取值/);
-  const routerOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  const routerOutput = await expectListing("structured", [], "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerOutput, "Router structured");
+  checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
   const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
@@ -292,6 +370,15 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok(await page.locator(".line").filter({hasText: "if 0xc45a0155 > v18 {"}).isVisible());
   await largeBlock.press("Enter");
   assert.doesNotMatch(routerOutput, /(?:stack|in)@\d+\[/);
+  // Exercise the scalar/byte boundary on the real regression reported by the
+  // reader. Generic Lean fixtures separately test aliases, use multiplicity,
+  // physical GAS adjacency, and return-data changes across every call family.
+  assert.match(routerOutput, /bytes20278 = be32\(v3374\)/);
+  assert.match(routerOutput, /mstore\(0x84, v3374\)/);
+  assert.match(routerOutput, /bytes20286 = be32\(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2\)/);
+  assert.match(routerOutput, /v20373 = evm\.staticcall\(\n\s+gas=evm\.gas\(\),/);
+  assert.match(routerOutput, /require\(evm\.returndatasize\(\) >= 0x20, failure_data = empty\)/);
+  assert.doesNotMatch(routerOutput, /^\s*v(?:20273|20281|20372|20398) =/m);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
   assert.match(routerOutput, /v12118 = [^\n]+\n\s+require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2,/);
   assert.match(routerOutput, /if 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 != msg\.sender \{\n\s+invalid\(0xfe\)\n/);
@@ -306,6 +393,11 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     await signature.getByText(formal[2], {exact: true}).click();
     assert.ok((await page.locator("#symbol-help").textContent()).includes("PC " + formal[1]));
   }
+  await page.locator("#tab-sourceOrder").click();
+  const routerSource = await expectListing("sourceOrder", ["--source-order"], "Tests/Fixtures/router02.hex");
+  checkReadingWidth(routerSource, "Router source order");
+  checkSampleBindings(routerSource, "Router source order");
+  await page.locator("#tab-structured").click();
   // A complete scalar region has visible producing assignments. Keep its
   // tooltip coverage independent of Router's conservative memory fallback.
   await page.locator("#address").fill(joined);
@@ -347,7 +439,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok(("    block @700(" + [...blockFirst, "arg19", "skip(3)", "arg20", "_", "arg21"].join(", ") + ")").length > 160);
   assert.ok(("    instruction @701(" + [...instructionFirst, "skip(2)", "operand15"].join(", ") + ")").length > 160);
   const signatureText = [
-    "v900 = arg20", "v901 = operand15", "", "source parameters {",
+    "v900 = arg20", "v901 = operand15", "returnEnd = 0x80", "", "source parameters {",
     "    block @700(" + blockFirst.join(", ") + ",",
     "        arg19, skip(3), arg20, _, arg21)",
     "    instruction @701(" + instructionFirst.join(", ") + ",",
@@ -372,6 +464,11 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.locator(".line code").filter({hasText: /^v901 = operand15$/})
     .locator(".reg", {hasText: /^operand15$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /PC 701.*第 15 个操作数/);
+  // Byte-valued RETURN may remove the old end-pointer variable entirely.
+  // Keep this tooltip regression on an explicit synthetic producer instead.
+  await page.locator(".line code").filter({hasText: /^returnEnd = 0x80$/})
+    .locator(".reg", {hasText: /^returnEnd$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
   await page.unroute(route);
   assert.deepEqual(errors, []);
 });

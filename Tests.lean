@@ -5,6 +5,8 @@ import Regression.MemoryDomains
 import Regression.CertifiedValues
 import Regression.CallWindows
 import Regression.ValueFlow
+import Regression.ReadingValueFlow
+import Regression.ReadingLoopDemand
 import Regression.MemoryRanges
 import Regression.MemoryPresentation
 import Regression.MemoryLoopRanges
@@ -16,6 +18,14 @@ import Regression.ByteRegions
 import Regression.BytePostLoops
 import Regression.ByteImages
 import Regression.ByteReadability
+import Regression.ByteNormalization
+import Regression.ByteWindows
+import Regression.ByteLift
+import Regression.ByteLiftGuards
+import Regression.ReadableReturns
+import Regression.ByteScalarNames
+import Regression.ByteTextScopes
+import Regression.ScalarCancellation
 import Regression.ByteWorklist
 import Regression.DetachedSource
 import Decompiler.Proof.ValueOperands
@@ -359,8 +369,20 @@ private def testEdgeArguments : IO Unit := do
   let path ← expectRun "two loop variables swap simultaneously" m (initial swap) .Returned (wordBytes 2)
   let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
   assertThat "loop assigned an argument before sampling its neighbor"
+    (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]])
+  assertThat "loop byte recovery changed the final swapped value"
+    ((render p).contains "return_bytes(be32(2))")
+  -- The recovered final bytes make the old memory addresses dead in the
+  -- reader. Keep both swapped values observable at every iteration in this
+  -- companion fixture, so the display must still use a parallel assignment.
+  let visibleSwap := bytes "6002600160035b8183558015601957919091600190036006565b505f5260205ff3"
+  let (p,m) ← machineFor visibleSwap
+  let path ← expectRun "visible loop variables swap simultaneously" m (initial visibleSwap)
+    .Returned (wordBytes 2)
+  let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
+  assertThat "visible loop arguments were assigned sequentially"
     (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]] &&
-     (render p).contains "(local1, local2, memoryOffset) = ((local1 - 1), memoryOffset, local2)")
+     (render p).contains "(local1, local2, storageKey) = ((local1 - 1), storageKey, local2)")
   let dynamic := bytes "346009576001600f565b60025f35565b5f5260205ff3"
   let (p,m) ← machineFor dynamic
   let (src,layout) ← Regression.Reading.prepareLayout p
@@ -783,6 +805,8 @@ def main : IO Unit := do
   testNumericTransfer
   testGenerated
   Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ReadingValueFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ReadingLoopDemand.run
   Regression.MemoryRanges.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryPresentation.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryLoopRanges.run (Regression.Stackless.invocation (initial .empty))
@@ -794,6 +818,14 @@ def main : IO Unit := do
   Regression.BytePostLoops.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteImages.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteReadability.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteNormalization.run
+  Regression.ByteWindows.run
+  Regression.ByteLift.run
+  Regression.ByteLiftGuards.run
+  Regression.ReadableReturns.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteScalarNames.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteTextScopes.run
+  Regression.ScalarCancellation.run
   Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))
   Regression.DetachedSource.run
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))

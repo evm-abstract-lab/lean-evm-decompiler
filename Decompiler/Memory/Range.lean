@@ -43,7 +43,15 @@ def div (a b : Range) : Range :=
   else if 0 < b.lo then ⟨a.lo / b.hi, a.hi / b.lo⟩
   else ⟨0,a.hi⟩
 
-def land (a b : Range) : Range := ⟨0,min a.hi b.hi⟩
+/-- A low-bit mask preserves an already bounded value. In particular, a
+    positive length below 32 stays positive after AND 31. Forgetting that
+    lower bound invents a zero-remainder branch on short byte sequences. -/
+def lowMask (n : Nat) : Bool := n+1 == 2^((n+1).log2)
+
+def land (a b : Range) : Range :=
+  if b.lo == b.hi && lowMask b.hi && a.hi ≤ b.hi then a
+  else if a.lo == a.hi && lowMask a.hi && b.hi ≤ a.hi then b
+  else ⟨0,min a.hi b.hi⟩
 
 def lt (a b : Range) : Range :=
   if a.hi < b.lo then exact 1 else if b.hi ≤ a.lo then exact 0 else boolean
@@ -184,15 +192,54 @@ theorem div_sound {a b : Range} {x y : UInt256} (hx : a.holds x) (hy : b.holds y
     · simp only [holds,contains,div_value]
       exact ⟨Nat.zero_le _,Nat.le_trans (Nat.div_le_self ..) hx.2⟩
 
+theorem and_lowMask {x mask : Nat} (small : x ≤ mask) (checked : lowMask mask = true) :
+    x &&& mask = x := by
+  have power : mask+1 = 2^((mask+1).log2) := by simpa [lowMask] using checked
+  have shape : mask = 2^((mask+1).log2)-1 := by omega
+  rw [shape]
+  exact Nat.and_two_pow_sub_one_of_lt_two_pow (by omega)
+
 theorem land_sound {a b : Range} {x y : UInt256} (hx : a.holds x) (hy : b.holds y) :
     (a.land b).holds (UInt256.land x y) := by
-  simp only [holds,contains] at hx hy
-  have left : x.toNat &&& y.toNat ≤ x.toNat := Nat.and_le_left
-  have right : x.toNat &&& y.toNat ≤ y.toNat := Nat.and_le_right
-  have rem := Nat.mod_le (x.toNat &&& y.toNat) UInt256.size
-  change 0 ≤ (x.toNat &&& y.toNat) % UInt256.size ∧
-    (x.toNat &&& y.toNat) % UInt256.size ≤ min a.hi b.hi
-  omega
+  unfold land
+  split
+  · rename_i checked
+    simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at checked
+    have same : y.toNat = b.hi := by
+      have := hy
+      simp only [holds,contains] at this
+      omega
+    have masked : x.toNat &&& y.toNat = x.toNat := by
+      rw [same]
+      exact and_lowMask (Nat.le_trans hx.2 checked.2) checked.1.2
+    change a.lo ≤ (x.toNat &&& y.toNat)%UInt256.size ∧
+      (x.toNat &&& y.toNat)%UInt256.size ≤ a.hi
+    have small : x.toNat < UInt256.size := x.val.isLt
+    rw [masked,Nat.mod_eq_of_lt small]
+    exact hx
+  · split
+    · rename_i checked
+      simp only [Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at checked
+      have same : x.toNat = a.hi := by
+        have := hx
+        simp only [holds,contains] at this
+        omega
+      have masked : x.toNat &&& y.toNat = y.toNat := by
+        rw [Nat.and_comm,same]
+        exact and_lowMask (Nat.le_trans hy.2 checked.2) checked.1.2
+      change b.lo ≤ (x.toNat &&& y.toNat)%UInt256.size ∧
+        (x.toNat &&& y.toNat)%UInt256.size ≤ b.hi
+      have small : y.toNat < UInt256.size := y.val.isLt
+      rw [masked,Nat.mod_eq_of_lt small]
+      exact hy
+    ·
+      simp only [holds,contains] at hx hy
+      have left : x.toNat &&& y.toNat ≤ x.toNat := Nat.and_le_left
+      have right : x.toNat &&& y.toNat ≤ y.toNat := Nat.and_le_right
+      have rem := Nat.mod_le (x.toNat &&& y.toNat) UInt256.size
+      change 0 ≤ (x.toNat &&& y.toNat) % UInt256.size ∧
+        (x.toNat &&& y.toNat) % UInt256.size ≤ min a.hi b.hi
+      omega
 
 theorem byte_sound (index value : UInt256) :
     (⟨0,255⟩ : Range).holds (UInt256.byteAt index value) := by

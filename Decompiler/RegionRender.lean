@@ -3,6 +3,7 @@ import Decompiler.Payload
 import Decompiler.DSL
 import Decompiler.Reading.Executable
 import Decompiler.Reading.Auxdata
+import Decompiler.Reading.LoopDemand
 
 namespace Decompiler.RegionText
 
@@ -185,7 +186,9 @@ private def edgeView (v : View) (pc : Nat) (pred : Option Nat) : View :=
     that must be evaluated using the old loop-entry stack. -/
 private def loopFinalValues (v : View) (summary : MemoryByteLoops.Summary)
     (depth : Nat) (out : Array String) : Array String :=
+  let needed := v.loopResults.map (·.getD summary.header []) |>.getD summary.changedDepths
   let changes := summary.changedDepths.filterMap fun d => do
+    guard (needed.contains d)
     let value ← summary.exitStack[d]?
     return (refName v (.entry summary.header d),formatExpr v value)
   match changes with
@@ -235,18 +238,21 @@ private def storageBuilder (v : View) (header depth : Nat) (out : Array String) 
     emit out depth "}"
   | _ => out -- `collapsible` rejects every other storage capture shape.
 
-/-- Replace materialization with a loop-carried immutable byte value, not
-    with a precomputed whole-loop result followed by an empty loop shell.
-    Memory-copy summaries already checked that earlier writes cannot clobber
-    future reads. Capture their source once, then append each 32-byte slice.
-    Its exact length is 32*count, including a post-test loop's mandatory first
-    iteration. Destination placement/wrap remains in downstream byte values. -/
+/-- A storage loop still produces its bytes one read at a time. A pure copy
+    of a complete, immutable whole-word value instead has the value of its
+    source: `ByteQuery.wordSized_sound` supplies the length premise of
+    `Builder.copy_byLength`. This removes an identity copy, not the source's
+    producing loop. The checked source snapshot, destination placement/wrap,
+    final stack and physical EVM effects remain in their existing analyses.
+    An unproved length retains the explicit append loop below. -/
 private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
     (depth : Nat) (out : Array String) : Array String :=
   match v.memoryDisplay.content.captures[summary.header]? with
   | none => out
   | some value =>
     if summary.sourceKind == .storage then storageBuilder v summary.header depth out value
+    else if MemoryBytes.ByteQuery.wordSized (byteAnalysisValue v summary.header value) then
+      emit out depth (byteAssignment v summary.header value s!"bytes{summary.header}")
     else
       let source := s!"sourceBytes{summary.header}"
       let words := s!"wordCount{summary.header}"
@@ -269,7 +275,8 @@ private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View
   let mut result := v
   if summary.kind == .post then
     if let some edge := v.edge? summary.exitPC summary.backPC then
-      for depth in summary.changedDepths do
+      let needed := v.loopResults.map (·.getD summary.header []) |>.getD summary.changedDepths
+      for depth in summary.changedDepths.filter needed.contains do
         let final := SSA.Ref.entry summary.header depth
         match edge.stack.peek depth with
         | .word pc => result := {result with values := result.values.insert pc (.ref final,1)}
@@ -279,7 +286,8 @@ private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View
   -- handles an enclosing diamond's implicit JUMP, whose block parameters
   -- otherwise refer to definitions in the now absent loop body.
   let exitDepths := v.depths.getD summary.exitPC []
-  let needed := (v.depths.getD summary.header [] ++ exitDepths ++ summary.changedDepths).eraseDups
+  let needed := if v.loopResults.isSome then v.depths.getD summary.header [] else
+    (v.depths.getD summary.header [] ++ exitDepths ++ summary.changedDepths).eraseDups
   result := {result with depths := (result.depths.erase summary.exitPC).insert summary.header needed}
   for depth in exitDepths do
     let name := refName v (.entry summary.header depth)
@@ -327,6 +335,18 @@ def withCollapsedExits (v : View) : View := Id.run do
     -- No partially traversed dependency graph authorizes deleting them.
     let memory := summaries.foldl (fun set (_,s) => set.insert s.writePC) v.memoryDisplay.memory
     return {v with memoryDisplay := {v.memoryDisplay with memory}}
+  if let some demand := Reading.LoopDemand.analyze result (summaries.map Prod.snd) then
+    let mut depths := result.depths
+    for (pc,needed) in demand.entries.toList do
+      depths := depths.insert pc ((depths.getD pc [] ++ needed).eraseDups)
+    -- Only transformed loop interfaces shrink. Other reading pieces keep
+    -- their declared inputs, which the demand traversal treated as roots.
+    for (_,summary) in summaries do
+      depths := (depths.insert summary.header (demand.entries.getD summary.header [])).insert
+        summary.exitPC (demand.entries.getD summary.exitPC [])
+    result := {result with depths,loopResults := some demand.results}
+    for (_,summary) in summaries do result := afterCollapsed result summary
+    return result
   for (_,summary) in summaries do result := afterCollapsed result summary
   return result
 where

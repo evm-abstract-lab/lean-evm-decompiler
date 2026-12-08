@@ -18,12 +18,12 @@ private def unambiguous (text : String) :=
   !text.contains "word@" && !text.contains "bytes@" && !text.contains "cell[" &&
   !text.contains "word_at(" && !text.contains "otherwise = memory"
 
-/-- A multiline byte generator is bound before its consumer. Check that the
+/-- A multiline immutable byte window is bound before its consumer. Check that the
     consumer uses that exact result, rather than requiring the former inline
     spelling or accepting an unrelated generator somewhere in the listing. -/
 private def usesGenerated (text consumer : String) : Bool :=
   (text.splitOn "\n").any fun line =>
-    match line.trimAscii.toString.splitOn " = bytes_generate(" with
+    match line.trimAscii.toString.splitOn " = overlay_slice(" with
     | [name,_] => !name.isEmpty && text.contains (consumer ++ "(" ++ name ++ ")")
     | _ => false
 
@@ -47,7 +47,7 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
   let plan := contentPlan p
   let text := render p
   check (plan.closed && plan.loads.contains 12 && usesGenerated text "v12 = decode32" &&
-    text.contains "byte_at(bytes9," && text.contains "byte_at(bytes4," &&
+    text.contains "data=bytes9" && text.contains "data=bytes4" &&
     !text.contains "mstore(" && !text.contains "mload(" && unambiguous text)
     "a dynamic alias lost its exact immutable byte selection"
   for offset in ([0,64,65,95,96,97,127,128,160] : List Nat) do
@@ -243,8 +243,8 @@ private def storageString : IO Unit := do
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let prepared := prepareReading p
   let text := prepared.render
-  for listing in [text,prepared.renderSourceOrder] do
-    check (listing.contains "mem96 = v2885" && !listing.contains "mstore(" &&
+  for (listing,lengthName) in [(text,"length2885"),(prepared.renderSourceOrder,"v2885")] do
+    check (listing.contains ("mem96 = " ++ lengthName) && !listing.contains "mstore(" &&
       !listing.contains "mload(" && !listing.contains "memory[" &&
       listing.contains "v774 = mem96" && listing.contains "v783 = mem96" &&
       !listing.contains "v774 = mload(" && !listing.contains "v783 = mload(" && unambiguous listing)
