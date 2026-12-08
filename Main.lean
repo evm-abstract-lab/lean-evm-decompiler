@@ -66,6 +66,8 @@ def main (args : List String) : IO UInt32 := do
       if let some report := p.memoryRangeReport then
         IO.println s!"Reading memory ranges: {reprStr report}"
       if let some display := display then
+        if let some report := display.cooperation then
+          IO.println s!"Reading cooperation: {reprStr report}"
         IO.println s!"Reading memory presentation (physical sites): complete={display.complete}, loop-tail loads={display.buffers.loads.size}, loop captures={display.buffers.captures.size}, hidden memory writes={display.hiddenStores.size}"
         IO.println s!"Generic byte content (physical sites): complete={display.content.complete}, consumers={display.content.consumers.size}, loads={display.content.loads.size}, captures={display.content.captures.size}, loops={display.content.loops.size}"
     else IO.println text

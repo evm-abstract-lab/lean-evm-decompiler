@@ -27,8 +27,26 @@ private def scalarForms : IO Unit := do
 /-- Inspect the selected byte-value arm at its *real* EVM consumer. Every
     admitted normal layout must take the concatenation/preserved-value path;
     merely printing a conditional whose guard is always false is a failure. -/
-private def inspectLift (plan : FlowPlan) (successes : IO.Ref Nat) (pc : Nat) (value : Value)
+private def inspectLift (display : MemoryPresentation.Plan) (successes : IO.Ref Nat) (pc : Nat) (value : Value)
     (env : Environment) (expected : ByteArray) : IO Unit := do
+  let plan := display.content
+  -- Layout theorems are conditional on the source facts and sample scope.
+  -- This checks that the production adapter supplies those premises at the
+  -- actual execution checkpoint, including its selected fast/fallback arm.
+  let rec usesFallback : Reading.LayoutFacts.Plan → IO Bool
+    | .fallback _ => pure true
+    | .value _ => pure false
+    | .slice value _ _ => usesFallback value
+    | .concat left right => return (← usesFallback left) || (← usesFallback right)
+    | .select condition yes no => do
+      let some result := condition.eval env.words | throw (IO.userError "undefined prepared layout branch")
+      if result.toNat == 0 then usesFallback no else usesFallback yes
+    | .guarded tests yes no =>
+      if tests.all (Reading.ByteLift.Test.eval env) then usesFallback yes else usesFallback no
+  let prepared := display.layout? pc value
+  if let some prepared := prepared then
+    let some bytes := prepared.eval env | throw (IO.userError s!"prepared layout failed at {pc}")
+    check (bytes.toBytes == expected) s!"prepared cooperative layout changed source bytes at {pc}"
   let rec selected : Value → IO Value
     | .select condition yes no => do
       let some result := condition.eval env.words | throw (IO.userError "undefined byte guard")
@@ -45,6 +63,8 @@ private def inspectLift (plan : FlowPlan) (successes : IO.Ref Nat) (pc : Nat) (v
     let fast := ByteNormalize.normalize (candidate.fast window)
     let some result := fast.eval env | throw (IO.userError "lifted bytes failed at their real consumer")
     check (result.toBytes == expected) s!"lifted return bytes differ from actual EVM memory at {pc}"
+    if let some prepared := prepared then
+      check (!(← usesFallback prepared)) s!"normal WETH byte layout selected its fallback at {pc}"
     successes.modify (·+1)
 
 private def bytes (n : Nat) : ByteArray :=
@@ -78,7 +98,7 @@ def run (entry : Invocation) : IO Unit := do
         accounts := entry.accounts.set entry.environment.address account
         environment := {entry.environment with calldata := Hex.hexToBytes selector}}
       let successes ← IO.mkRef 0
-      let _ ← Regression.ByteContent.inspect p plan input (inspectLift plan successes)
+      let _ ← Regression.ByteContent.inspect p plan input (inspectLift display.1 successes)
       if size > 31 then
         check ((← successes.get) ≥ 1) "long WETH getter never exercised its readable byte layout"
       let actual ← Regression.MemorySSA.execute p input 4096

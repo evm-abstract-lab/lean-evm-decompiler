@@ -91,6 +91,10 @@ private def relaysAndExternalAddresses : IO Unit := do
   let result ← demand captured
   check (finalDepths result == [1])
     "code_at(address) lost the cursor used as EXTCODECOPY's external address"
+  let removed := {captured with readingDeadCaptures := captured.readingDeadCaptures.insert 40}
+  let result ← demand removed
+  check ((finalDepths result).isEmpty && (Projection.byteCapture removed 40).isNone)
+    "an omitted byte capture revived its obsolete external-address cursor"
   let called := {view with
     rows := view.rows.insert 40 (row 40 0xfa
       [.word 10,.word 11,.entry 30 0,.word 12,.entry 30 1,.word 12] true)

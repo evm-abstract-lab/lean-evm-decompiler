@@ -272,7 +272,7 @@ private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
     ADD producers. Bind those values to the final cursor instead of inlining
     another single-step ADD against the already updated header variable. -/
 private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View := Id.run do
-  let mut result := v
+  let mut result := {v with collapsed := v.collapsed.insert summary.header summary}
   if summary.kind == .post then
     if let some edge := v.edge? summary.exitPC summary.backPC then
       let needed := v.loopResults.map (·.getD summary.header []) |>.getD summary.changedDepths
@@ -289,9 +289,9 @@ private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View
   let needed := if v.loopResults.isSome then v.depths.getD summary.header [] else
     (v.depths.getD summary.header [] ++ exitDepths ++ summary.changedDepths).eraseDups
   result := {result with depths := (result.depths.erase summary.exitPC).insert summary.header needed}
-  for depth in exitDepths do
-    let name := refName v (.entry summary.header depth)
-    result := {result with names := result.names.insert (.entry summary.exitPC depth) name}
+  -- `View.entryRef` resolves the removed exit through `collapsed` in both
+  -- dependency analysis and printing. A stale string name is not evidence
+  -- that this physical exit still has its own materialized interface.
   return result
 
 /-- Prepare every actually collapsed recurrence before either listing walks
@@ -299,6 +299,7 @@ private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View
     through nested branches and independently placed reading pieces as well
     as ordinary sequential regions. Physical loops retain their original SSA. -/
 def withCollapsedExits (v : View) : View := Id.run do
+  if v.readingFallback then return v
   let summaries := v.memoryDisplay.content.loops.toList.filter (fun (_,s) => collapsible v s)
   if summaries.isEmpty then return v
   let mut result := v
@@ -320,35 +321,50 @@ def withCollapsedExits (v : View) : View := Id.run do
     if spent > budget then break
     match ref with
     | .entry pc depth =>
-      if depth ≥ 1024 then continue
+      if depth ≥ 1024 && !result.sourceBoundary pc depth then
+        return {v with readingFallback := true,finalizeReport := {v.finalizeReport with
+          status := .incomplete,limited := true,unresolved := 1}}
       let ds := result.depths.getD pc []
       if !ds.contains depth then result := {result with depths := result.depths.insert pc (depth::ds)}
-      for edge in result.incoming.getD pc #[] do
+      let some sources := result.entrySources pc depth |
+        return {v with readingFallback := true,finalizeReport := {v.finalizeReport with
+          status := .incomplete,limited := true,unresolved := 1}}
+      for source in sources do
         spent := spent+1
         if spent > budget then break
-        todo := edge.stack.peek depth :: todo
+        todo := source :: todo
     | .word pc =>
       let value := (result.values[pc]?.map Prod.fst) <|> result.locals[pc]?
       if let some value := value then todo := scalarRefs value ++ todo
   if !todo.isEmpty || spent > budget then
-    -- Budget exhaustion keeps the original materializing loops visible.
-    -- No partially traversed dependency graph authorizes deleting them.
-    let memory := summaries.foldl (fun set (_,s) => set.insert s.writePC) v.memoryDisplay.memory
-    return {v with memoryDisplay := {v.memoryDisplay with memory}}
-  if let some demand := Reading.LoopDemand.analyze result (summaries.map Prod.snd) then
-    let mut depths := result.depths
+    -- No partially traversed graph authorizes deleting a loop or retaining a
+    -- byte consumer whose producer would disappear. Select one complete plan.
+    return {v with readingFallback := true,finalizeReport := {v.finalizeReport with
+      status := .incomplete,limited := true,unresolved := 1}}
+  let original := result
+  let limit := v.rows.size+1
+  for round in [:limit] do
+    let before := result
+    let some demand := Reading.LoopDemand.analyze result (summaries.map Prod.snd) |
+      -- No unknown source value is supplied to repair a failed recurrence.
+      -- Preserve the original complete interfaces on this conservative path.
+      return {original with readingFallback := true,finalizeReport := {original.finalizeReport with
+        status := .incomplete,limited := true,rounds := round+1,unresolved := 1}}
+    let mut depths := if result.finalizeReport.status == .closed then demand.entries else result.depths
     for (pc,needed) in demand.entries.toList do
-      depths := depths.insert pc ((depths.getD pc [] ++ needed).eraseDups)
-    -- Only transformed loop interfaces shrink. Other reading pieces keep
-    -- their declared inputs, which the demand traversal treated as roots.
+      depths := depths.insert pc ((depths.getD pc [] ++ needed).eraseDups.mergeSort)
     for (_,summary) in summaries do
-      depths := (depths.insert summary.header (demand.entries.getD summary.header [])).insert
-        summary.exitPC (demand.entries.getD summary.exitPC [])
+      depths := (depths.insert summary.header ((demand.entries.getD summary.header []).mergeSort)).insert
+        summary.exitPC ((demand.entries.getD summary.exitPC []).mergeSort)
     result := {result with depths,loopResults := some demand.results}
     for (_,summary) in summaries do result := afterCollapsed result summary
-    return result
-  for (_,summary) in summaries do result := afterCollapsed result summary
-  return result
+    result := result.finalize
+    result := {result with finalizeReport := {result.finalizeReport with
+      limited := result.finalizeReport.limited || !demand.boundaries.isEmpty
+      unresolved := max result.finalizeReport.unresolved demand.boundaries.size}}
+    if result.sameFinalRelations before then return result
+  return {original with readingFallback := true,finalizeReport := {original.finalizeReport with
+    status := .incomplete,limited := true,rounds := limit,unresolved := 1}}
 where
   scalarRefs : Expr → List SSA.Ref
     | .ref ref => [ref]
@@ -593,12 +609,17 @@ private def detachedReadingSuffix (tree : Region) (lines : Array SSA.Line) :
   return (retained,data ++
     [s!"metadata [{aux.start}, {bytes.size}) " ++ "{ " ++ String.intercalate ", " aux.fields ++ " }"])
 
-def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection.View) : String :=
+def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection.View)
+    (prepared := false) : String := Id.run do
+  let view := if prepared then view else RegionText.withCollapsedExits view
+  if view.readingFallback then
+    let bytes : ByteArray := ⟨(lines.toList.flatMap (fun l => l.instruction.encode)).toArray⟩
+    return Reading.executableRows (IR.Body.ofBytes bytes)
   let start := (lines[0]?.map (·.pc)).getD 0
   let (body,annotations) := (detachedReadingSuffix tree lines).getD (tree,[])
-  let result := RegionText.renderAt (RegionText.withCollapsedExits view) start 0 #[] body
+  let result := RegionText.renderAt view start 0 #[] body
   let result := if annotations.isEmpty then result else result ++ #[""] ++ annotations.toArray
-  if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
+  return if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
     let bytes : ByteArray := ⟨(lines.toList.flatMap (fun l => l.instruction.encode)).toArray⟩
     Reading.executableRows (IR.Body.ofBytes bytes)
@@ -610,6 +631,8 @@ def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := fa
   let view := Projection.build tree lines (mode := mode) (flow := flow) (ranges := ranges) (display := display)
   if !edgeMoves then return sourceRegionText tree lines view
   let view := {view.withReadingNames lines with edgeMoves := true}
-  return view.emitArguments (fun v => BlockArguments.fragments (sourceRegionText tree lines v))
+  return view.emitArguments
+    (fun v => BlockArguments.fragments (sourceRegionText tree lines v (prepared := true)))
+    (prepare := fun v => RegionText.withCollapsedExits v.finalize)
 
 end Decompiler

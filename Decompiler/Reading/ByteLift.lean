@@ -83,12 +83,12 @@ structure Candidate where
   preserve : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
-private def concat : List Value → Value
+def concat : List Value → Value
   | [] => .empty
   | [value] => value
   | value :: rest => .concat value (concat rest)
 
-private def parts (clipTail : Bool) : List Block → List Value
+def parts (clipTail : Bool) : List Block → List Value
   | [] => []
   | [block] => [block.data]
   | [previous,last] =>
@@ -209,10 +209,47 @@ inductive Test where
   | separate (leftStart leftEnd rightStart rightEnd : Natural)
   deriving Repr, DecidableEq, Inhabited
 
-private def beginTerm (block : Block) : Natural := .word block.start
-private def endTerm (block : Block) : Natural := .add (.word block.start) (.length block.data)
+/-- Exact dependencies of a natural guard term. Lengths retain their captured
+    producer dependencies; they are not replaced by an unrelated scalar with
+    the same interval. The reading projection consumes this list after layout
+    recovery, rather than guessing dependencies from formatted text. -/
+def Natural.exprs : Natural → List Expr
+  | .word value => [value]
+  | .length value => value.exprs
+  | .literal _ => []
+  | .add left right | .sub left right => left.exprs ++ right.exprs
 
-private def adjacencyTests (clipTail : Bool) : List Block → List Test
+def Test.exprs : Test → List Expr
+  | .equal left right | .atMost left right => left.exprs ++ right.exprs
+  | .wordAligned size => size.exprs
+  | .separate a b c d => a.exprs ++ b.exprs ++ c.exprs ++ d.exprs
+
+def Natural.values : Natural → List Value
+  | .word _ | .literal _ => []
+  | .length value => [value]
+  | .add left right | .sub left right => left.values ++ right.values
+
+/-- Scalar operands evaluated strictly by a guard. Unlike `exprs`, this does
+    not descend into byte selections: their arms remain lazy value operands. -/
+def Natural.words : Natural → List Expr
+  | .word value => [value]
+  | .length _ | .literal _ => []
+  | .add left right | .sub left right => left.words ++ right.words
+
+def Test.values : Test → List Value
+  | .equal left right | .atMost left right => left.values ++ right.values
+  | .wordAligned size => size.values
+  | .separate a b c d => a.values ++ b.values ++ c.values ++ d.values
+
+def Test.words : Test → List Expr
+  | .equal left right | .atMost left right => left.words ++ right.words
+  | .wordAligned size => size.words
+  | .separate a b c d => a.words ++ b.words ++ c.words ++ d.words
+
+def beginTerm (block : Block) : Natural := .word block.start
+def endTerm (block : Block) : Natural := .add (.word block.start) (.length block.data)
+
+def adjacencyTests (clipTail : Bool) : List Block → List Test
   | [] | [_] => []
   | [left,right] =>
     if clipTail then [.atMost (beginTerm left) (beginTerm right),

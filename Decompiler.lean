@@ -13,3 +13,9 @@ import Decompiler.Memory.ByteScalarFacts
 import Decompiler.Memory.ByteNormalizeFacts
 import Decompiler.Reading.ByteLift
 import Decompiler.Reading.ScalarViews
+import Decompiler.Analysis.CooperationFacts
+import Decompiler.Reading.LayoutRange
+import Decompiler.Reading.ByteLiftFacts
+import Decompiler.Reading.LayoutFactsSound
+import Decompiler.Reading.LayoutRangeFacts
+import Decompiler.Reading.CooperativeFacts

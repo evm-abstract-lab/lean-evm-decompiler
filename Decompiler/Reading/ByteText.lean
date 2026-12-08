@@ -3,6 +3,8 @@ import Decompiler.Memory.ByteNormalize
 import Decompiler.Opcode
 import Decompiler.Reading.ByteLift
 import Decompiler.Reading.ByteLiftGuards
+import Decompiler.Reading.LayoutFacts
+import Decompiler.Reading.SharedWindow
 import Decompiler.Reading.ScalarViews
 
 namespace Decompiler.Reading.ByteText
@@ -15,8 +17,16 @@ structure Context where
   /-- Recover an already known defining expression for layout reasoning.
       The displayed scalar still uses `prepare` and its actual sampled name. -/
   analyze : Value → Value := id
+  /-- The cooperative analysis owns this already recovered expression.
+      A stand-alone renderer may compute it from `facts` as a fallback. -/
+  layout : Value → Option LayoutFacts.Plan := fun _ => none
+  facts : LayoutFacts.Context := {}
   prepare : Expr → Expr
   scalarText : Expr → String
+  /-- A reference may print an inline source sample rather than a bound name.
+      Callers that know their printer supply this exact policy; absent that
+      information, treating a reference as movable would be unjustified. -/
+  sampledRef : SSA.Ref → Bool := fun _ => true
   sourceText : Source → Nat → String → String → String
   legacyText : Value → String
   /-- Recognize an already captured offset word without re-evaluating it. -/
@@ -64,8 +74,14 @@ private def countScalar (counts : List (Expr × Nat)) (e : Expr) : List (Expr ×
     | .ternary _ a b c => countScalar (countScalar (countScalar counts a) b) c
     | _ => counts
 
+private def expressionUses (ctx : Context) (expressions : List Expr) : List (Expr × Nat) :=
+  expressions.foldl (fun counts e => countScalar counts (ctx.prepare e)) []
+
 private def scalarUses (ctx : Context) (input : Value) : List (Expr × Nat) :=
-  input.exprs.foldl (fun counts e => countScalar counts (ctx.prepare e)) []
+  expressionUses ctx input.exprs
+
+private def planUses (ctx : Context) (plan : LayoutFacts.Plan) : List (Expr × Nat) :=
+  expressionUses ctx (SharedWindow.presentationExprs plan)
 
 private def fresh (role : String) : Build String := do
   let s ← get
@@ -79,13 +95,27 @@ private def emit (line : String) : Build Unit := do
 
 /-- Branch/lambda bindings never escape their scope. Only the fresh-name
     counter and emitted statements survive; callers explicitly assign a
-    common result in every arm before using it after the join. -/
-private def inScope (body : Build Unit) : Build Unit := do
+    common result in every arm before using it after the join. A semantic
+    branch supplies its own occurrence counts: expressions in its sibling
+    cannot justify a local binding here. Existing ancestor bindings remain
+    available. Syntax-only indentation retains the current counts. -/
+private def inScope (body : Build Unit)
+    (uses : Option (List (Expr × Nat)) := none) : Build Unit := do
   let outer ← get
-  set {outer with depth := outer.depth+1}
+  set {outer with depth := outer.depth+1, uses := uses.getD outer.uses}
   body
   let inner ← get
   set {outer with next := inner.next, lines := inner.lines}
+
+/-- The actual scope operation changes only indentation and use counts on
+    entry. Every ancestor scalar/value binding is inherited; every binding
+    made by the body is discarded on exit. Counting cannot move a sampled
+    computation into the parent or make a sibling's name available. -/
+private theorem inScope_run (body : Build Unit) (outer : BuildState)
+    (uses : Option (List (Expr × Nat))) :
+    (inScope body uses).run outer =
+      let inner := (body.run {outer with depth := outer.depth+1, uses := uses.getD outer.uses}).2
+      ((), {outer with next := inner.next, lines := inner.lines}) := rfl
 
 private def unaryText (op : UInt8) (a : String) (sampled : Bool := false) : String :=
   if sampled then "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++ a ++ ")"
@@ -135,6 +165,65 @@ private def scalar (ctx : Context) (e : Expr) : Build String := do
 
 private def word (ctx : Context) (e : Expr) : Build String := scalar ctx (ctx.prepare e)
 
+/-- Total evaluation in the checkpoint environment does not make a printed
+    sampled operation movable across a failing byte producer. This predicate
+    only recognizes the existing expression syntax; it defines no new scalar
+    semantics or source identity. -/
+private def containsSample (sampledRef : SSA.Ref → Bool) : Expr → Bool
+  | .sampledHash _ | .sampledUnary _ _ _ => true
+  | .unary _ argument => containsSample sampledRef argument
+  | .binary _ left right => containsSample sampledRef left || containsSample sampledRef right
+  | .ternary _ a b c => containsSample sampledRef a || containsSample sampledRef b || containsSample sampledRef c
+  | .ref ref => sampledRef ref
+  | .lit _ => false
+
+/-- Preserve the original select's predicate before preparing shared bytes.
+    An unbound sampled predicate needs this binding even for one lazy choice:
+    a later partial common producer may fail before an inline predicate runs.
+    A pure short single-use predicate still needs no additional local. -/
+private def bindSharedCondition (ctx : Context) (prepared : Expr) (uses : Nat)
+    (condition : String) : Build String := do
+  let atom := match prepared with | .ref _ | .lit _ => true | _ => false
+  let cached := (← get).scalars.any (fun (_,name) => name == condition)
+  if cached || (!containsSample ctx.sampledRef prepared && (uses ≤ 1 || atom)) then return condition
+  let name ← fresh "byteScalar"
+  emit (name ++ " = " ++ condition)
+  modify fun s => {s with scalars := (prepared,name) :: s.scalars}
+  return name
+
+/-- This is the actual formatter state operation. For every sampled predicate
+    not already named, it appends exactly one binding before subsequent byte
+    preparation and publishes that name, independently of its use count. The
+    public formatter's callback and final text ordering remain integration
+    boundaries checked separately. -/
+private theorem bindSharedCondition_sample (ctx : Context) (state : BuildState) (prepared : Expr)
+    (uses : Nat) (condition : String) (sample : containsSample ctx.sampledRef prepared = true)
+    (uncached : state.scalars.any (fun (_,name) => name == condition) = false) :
+    (bindSharedCondition ctx prepared uses condition).run state =
+      let name := "byteScalar" ++ toString state.site ++ "_" ++ toString state.next
+      (name,{state with
+        next := state.next+1
+        lines := state.lines.push
+          (String.ofList (List.replicate (4*state.depth) ' ') ++ name ++ " = " ++ condition)
+        scalars := (prepared,name) :: state.scalars}) := by
+  simp [bindSharedCondition,sample,uncached,fresh,emit,String.append_assoc]
+  rfl
+
+/-- An operand inside a lazy list/word choice must remain an expression.
+    Existing scalar bindings can be reused, but this printer cannot emit a
+    new prerequisite outside the selected arm. -/
+private def inlineScalar (ctx : Context) (cached : List (Expr × String)) (e : Expr) : String :=
+  if let some (_,name) := cached.find? (·.1 == e) then name
+  else if (ScalarViews.packedLength? e).isSome then ctx.scalarText e
+  else match e with
+    | .ref _ | .lit _ | .sampledHash _ => ctx.scalarText e
+    | .unary op a => unaryText op (inlineScalar ctx cached a)
+    | .sampledUnary _ op a => unaryText op (inlineScalar ctx cached a) true
+    | .binary op a b => binaryText op (inlineScalar ctx cached a) (inlineScalar ctx cached b)
+    | .ternary op a b c => "evm." ++ (instrName ⟨op,[]⟩).toLower ++ "(" ++
+        String.intercalate ", " [inlineScalar ctx cached a,inlineScalar ctx cached b,
+          inlineScalar ctx cached c] ++ ")"
+
 private def bindValue (v : Value) (text : String) : Build String := do
   -- Partial leaves must be evaluated at their recursive position. A later
   -- sibling can emit a selection before the enclosing concat is printed;
@@ -145,8 +234,8 @@ private def bindValue (v : Value) (text : String) : Build String := do
   modify fun s => {s with values := (v,name) :: s.values}
   return name
 
-/-- The reading primitive denotes exact concatenation of the three
-    operands, not canonical padding, UTF-8, or inferred Solidity types. -/
+/-- This reading primitive is exact concatenation of its operands. It makes
+    no claim about canonical padding, text encoding, or a Solidity source type. -/
 private def dynamicFrame (ctx : Context) : Value → Option (Value × Value × Value)
   | .concat offset (.concat length payload)
   | .concat (.concat offset length) payload => do
@@ -154,10 +243,81 @@ private def dynamicFrame (ctx : Context) : Value → Option (Value × Value × V
     return (offset,length,payload)
   | _ => none
 
+private def dynamicPlan (ctx : Context) : LayoutFacts.Plan → Option (Value × Value × LayoutFacts.Plan)
+  | .concat (.value offset) (.concat (.value length) payload)
+  | .concat (.concat (.value offset) (.value length)) payload => do
+    guard (ctx.abiOffset offset && ByteQuery.width length == some (numeral 32))
+    return (offset,length,payload)
+  | _ => none
+
+/-- A plan containing only the original byte constructors can use the same
+    small lazy expression notation as those constructors. Layout guards and
+    exceptional overlays deliberately have no expression conversion. -/
+private def plainValue : LayoutFacts.Plan → Option Value
+  | .value bytes => some bytes
+  | .concat left right => return .concat (← plainValue left) (← plainValue right)
+  | .slice bytes offset size => return .slice (← plainValue bytes) offset size
+  | .select condition yes no => return .select condition (← plainValue yes) (← plainValue no)
+  | .guarded .. | .fallback .. => none
+
+/-- A recovered constructor tree and its original immutable byte value have
+    exactly the same evaluation. This lets a plan reuse a value prepared by
+    an ancestor guard without replaying its choice or sampled operands. -/
+private theorem plainValue_eval (plan : LayoutFacts.Plan) (bytes : Value)
+    (found : plainValue plan = some bytes) (env : Environment) :
+    bytes.eval env = plan.eval env := by
+  induction plan generalizing bytes with
+  | value input =>
+    simp only [plainValue,Option.some.injEq] at found
+    subst bytes
+    rfl
+  | concat left right ihLeft ihRight =>
+    cases leftFound : plainValue left with
+    | none => simp [plainValue,leftFound] at found
+    | some leftValue =>
+      cases rightFound : plainValue right with
+      | none => simp [plainValue,leftFound,rightFound] at found
+      | some rightValue =>
+        simp [plainValue,leftFound,rightFound] at found
+        subst bytes
+        simp only [Value.eval,LayoutFacts.Plan.eval,ihLeft _ leftFound,ihRight _ rightFound]
+  | slice source offset size ih =>
+    cases sourceFound : plainValue source with
+    | none => simp [plainValue,sourceFound] at found
+    | some sourceValue =>
+      simp [plainValue,sourceFound] at found
+      subst bytes
+      simp only [Value.eval,LayoutFacts.Plan.eval,ih _ sourceFound]
+  | select condition yes no ihYes ihNo =>
+    cases yesFound : plainValue yes with
+    | none => simp [plainValue,yesFound] at found
+    | some yesValue =>
+      cases noFound : plainValue no with
+      | none => simp [plainValue,yesFound,noFound] at found
+      | some noValue =>
+        simp [plainValue,yesFound,noFound] at found
+        subst bytes
+        simp only [Value.eval,LayoutFacts.Plan.eval,ihYes _ yesFound,ihNo _ noFound]
+  | guarded | fallback => simp [plainValue] at found
+
+private def cachedPlan (values : List (Value × String)) (plan : LayoutFacts.Plan) : Option String := do
+  -- Most plans begin without a prepared byte value. Avoid rebuilding their
+  -- constructor tree merely to search an empty lexical cache.
+  if values.isEmpty then none else
+    let bytes ← plainValue plan
+    (values.find? (·.1 == bytes)).map (·.2)
+
+private def smallPlanText (ctx : Context) (plan : LayoutFacts.Plan) : Option String := do
+  let bytes ← plainValue plan
+  guard (bytes.nodes ≤ 6)
+  let text := ctx.legacyText bytes
+  guard (text.length ≤ 88)
+  return text
+
 mutual
 /-- Large selections become branch-local assignments. Whole images become
-    pure byte generators with explicit decision blocks; they never query a
-    hidden mutable heap. Small expressions retain the established notation. -/
+    explicit finite overlays; they never query a hidden mutable heap.
+    Small expressions retain the established lazy notation. -/
 private partial def value (ctx : Context) (v : Value) : Build String := do
   if let some (_,name) := (← get).values.find? (·.1 == v) then return name
   match v with
@@ -214,6 +374,14 @@ private partial def frameText (ctx : Context) (offset length payload : Value) : 
   return "abi_dynamic_frame(offset_word=" ++ offset ++ ", length_word=" ++ length ++
     ", payload=" ++ payload ++ ")"
 
+private partial def framePlanText (ctx : Context) (offset length : Value)
+    (payload : LayoutFacts.Plan) : Build String := do
+  let offset ← value ctx offset
+  let length ← value ctx length
+  let payload ← planValue ctx payload
+  return "abi_dynamic_frame(offset_word=" ++ offset ++ ", length_word=" ++ length ++
+    ", payload=" ++ payload ++ ")"
+
 /-- The same destination is assigned in every nested arm. This avoids
     introducing a chain of aliases merely to bring a value out of branches. -/
 private partial def assignValue (ctx : Context) (target : String) (v : Value) : Build Unit := do
@@ -229,9 +397,9 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
         return
     let condition ← word ctx condition
     emit ("if " ++ condition ++ " != 0 {")
-    inScope (assignValue ctx target yes)
+    inScope (assignValue ctx target yes) (some (scalarUses ctx yes))
     emit "} else {"
-    inScope (assignValue ctx target no)
+    inScope (assignValue ctx target no) (some (scalarUses ctx no))
     emit "}"
   | .imageSlice previous start size => generate ctx target previous start size
   | .concat left right =>
@@ -251,54 +419,106 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
 private partial def generate (ctx : Context) (target : String) (previous : Value)
     (start size : Expr) : Build Unit := do
   let input := Value.imageSlice previous start size
-  let some window := ByteLift.lower? input | return
-  -- Share the real scalar/value operands before printing a guard. Every
-  -- candidate is admitted only for total input, so these immutable operands
-  -- cannot add an exceptional evaluation or execute a source read again.
-  let candidates := window.candidates
-  if let some candidate := candidates.head? then
-    let checked := ByteLiftGuards.simplify (candidate.tests window)
-    if checked.isEmpty then
-      assignValue ctx target (ByteNormalize.normalize (candidate.fast window))
-      return
-    let mut words := []
-    -- These coordinates are strict operands of the outer query/write
-    -- chain. `input.exprs` also descends into both arms of a byte selection;
-    -- visiting it here would hoist branch-private scalar names. Data values
-    -- are rendered through `value` below, which preserves their lazy arms.
-    for e in window.start :: window.size :: (window.blocks.map (·.start)) do
-      if !words.any (fun (old,_) => old == e) then
-        words := words ++ [(e,← word ctx e)]
-    let mut values := []
-    for block in window.blocks do
-      if !values.any (fun (old,_) => old == block.data) then
-        values := values ++ [(block.data,← value ctx block.data)]
-    let cached := (← get).scalars
-    -- `simplify` used normalized facts only to drop proved tests. Every
-    -- retained word/length still has its original coordinate/data boundary,
-    -- so these caches resolve the exact values prepared above. A normalized
-    -- subterm could instead re-expand an old sampled read at this consumer.
-    let showWord := fun e => ((words.find? (·.1 == e)).map (·.2)).getD
-      (((cached.find? (·.1 == ctx.prepare e)).map (·.2)).getD (ctx.scalarText (ctx.prepare e)))
-    let showValue := fun v => ((values.find? (·.1 == v)).map (·.2)).getD (ctx.legacyText v)
-    let tests := checked.map (ByteLift.Test.text showWord showValue)
-    match tests with
-    | [] => emit "if true {"
-    | [test] => emit ("if " ++ test ++ " {")
-    | _ =>
-      -- Give the browser a detail block without folding either branch.
-      let layout ← fresh "byteLayout"
-      emit (layout ++ " = layout_checks(")
-      inScope do
-        for (test,k) in tests.zipIdx do
-          emit (test ++ (if k+1 == tests.length then "" else ","))
-      emit ")"
-      emit ("if " ++ layout ++ " {")
-    inScope (assignValue ctx target (ByteNormalize.normalize (candidate.fast window)))
-    emit "} else {"
-    inScope (finiteWindow ctx target window)
-    emit "}"
-  else finiteWindow ctx target window
+  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts input)
+  assignPlan ctx target plan
+
+/-- The same structured tree supplies rendering and final dependency closure.
+    A layout condition is displayed as a pure choice with its exact fallback;
+    it never becomes a require on the source program. -/
+private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutFacts.Plan) : Build Unit := do
+  if let some name := cachedPlan (← get).values plan then
+    emit (target ++ " = " ++ name)
+    return
+  match plan with
+  | .value bytes => assignValue ctx target bytes
+  | .fallback window => finiteWindow ctx target window
+  | plan@(.concat left right) => do
+      if let some (offset,length,payload) := dynamicPlan ctx plan then
+        emit (target ++ " = " ++ (← framePlanText ctx offset length payload))
+      else
+        let left ← planValue ctx left
+        let right ← planValue ctx right
+        emit (target ++ " = (" ++ left ++ " ++ " ++ right ++ ")")
+  | .slice bytes offset size => do
+      let bytes ← planValue ctx bytes
+      let offset ← word ctx offset
+      let size ← word ctx size
+      emit (target ++ " = pad_slice(" ++ bytes ++ ", " ++ offset ++ ", " ++ size ++ ")")
+  | plan@(.select condition yes no) => do
+      if let some shared := SharedWindow.extract? plan then
+        finiteSharedWindow ctx target shared
+        return
+      if let some text := smallPlanText ctx plan then
+        emit (target ++ " = " ++ text)
+        return
+      let text ← word ctx condition
+      emit ("if " ++ text ++ " != 0 {")
+      inScope (assignPlan {ctx with facts := ctx.facts.branch condition true} target yes)
+        (some (planUses ctx yes))
+      emit "} else {"
+      inScope (assignPlan {ctx with facts := ctx.facts.branch condition false} target no)
+        (some (planUses ctx no))
+      emit "}"
+  | .guarded checked yes no => do
+      let mut words := []
+      for e in checked.flatMap ByteLift.Test.words do
+        if !words.any (fun (old,_) => old == e) then words := words ++ [(e,← word ctx e)]
+      let mut values := []
+      for bytes in checked.flatMap ByteLift.Test.values do
+        if !values.any (fun (old,_) => old == bytes) then values := values ++ [(bytes,← value ctx bytes)]
+      let cached := (← get).scalars
+      let showWord := fun e => ((words.find? (·.1 == e)).map (·.2)).getD
+        (((cached.find? (·.1 == ctx.prepare e)).map (·.2)).getD (ctx.scalarText (ctx.prepare e)))
+      let showValue := fun bytes => ((values.find? (·.1 == bytes)).map (·.2)).getD (ctx.legacyText bytes)
+      let tests := checked.map (ByteLift.Test.text showWord showValue)
+      match tests with
+      | [] => assignPlan ctx target yes
+      | _ =>
+        match tests with
+        | [] => pure ()
+        | [test] => emit ("if " ++ test ++ " {")
+        | _ =>
+          let layout ← fresh "byteLayout"
+          emit (layout ++ " = layout_checks(")
+          inScope do
+            for (test,k) in tests.zipIdx do
+              emit (test ++ (if k+1 == tests.length then "" else ","))
+          emit ")"
+          emit ("if " ++ layout ++ " {")
+        inScope (assignPlan {ctx with facts := {ctx.facts with
+          assumptions := checked ++ ctx.facts.assumptions}} target yes) (some (planUses ctx yes))
+        emit "} else {"
+        inScope (assignPlan ctx target no) (some (planUses ctx no))
+        emit "}"
+
+private partial def planValue (ctx : Context) (plan : LayoutFacts.Plan) : Build String := do
+  if let some name := cachedPlan (← get).values plan then return name
+  match plan with
+  | .value bytes => value ctx bytes
+  | plan@(.concat left right) => do
+      if let some (offset,length,payload) := dynamicPlan ctx plan then
+        return ← framePlanText ctx offset length payload
+      let left ← planValue ctx left
+      let right ← planValue ctx right
+      let text := "(" ++ left ++ " ++ " ++ right ++ ")"
+      if text.length ≤ 88 then return text
+      let name ← fresh "bytePart"
+      emit (name ++ " = " ++ text)
+      return name
+  | .slice bytes offset size => do
+      let bytes ← planValue ctx bytes
+      let offset ← word ctx offset
+      let size ← word ctx size
+      return "pad_slice(" ++ bytes ++ ", " ++ offset ++ ", " ++ size ++ ")"
+  | plan@(.select ..) => do
+      if let some text := smallPlanText ctx plan then return text
+      let name ← fresh "bytePart"
+      assignPlan ctx name plan
+      return name
+  | other => do
+      let name ← fresh "bytePart"
+      assignPlan ctx name other
+      return name
 
 /-- The exceptional representation is a finite, oldest-to-newest list of
     immutable placements. It exposes overlapping writes and word-start wrap
@@ -345,20 +565,95 @@ private partial def finiteWindow (ctx : Context) (target : String)
   emit ")"
 
 
+/-- Share an exact finite placement prefix between two windows. Query words
+    and the suffix list use the same lazy choice. Only the common producers
+    are prepared outside it; branch-private data such as a captured tail word
+    stays inside the selected list expression. SharedWindow.extract_eval
+    proves this view equals the original structured choice. -/
+private partial def finiteSharedWindow (ctx : Context) (target : String)
+    (view : SharedWindow.View) : Build Unit := do
+  let condition ← word ctx view.condition
+  let prepared := ctx.prepare view.condition
+  -- Query start, query size and the write suffix may each select an arm.
+  -- Sampled predicates retain their original position even when only the
+  -- suffix varies; repeated pure predicates still share one existing value.
+  let condition ← bindSharedCondition ctx prepared view.choiceUses condition
+  let strictWord := fun expression => do
+    let text ← word ctx expression
+    if ByteQuery.scalarTotal expression then return text
+    let name ← fresh "byteScalar"
+    emit (name ++ " = " ++ text)
+    return name
+  let strictValue := fun input => do
+    let text ← value ctx input
+    if ByteQuery.total input then return text
+    if (← get).values.any (fun (old,_) => old == input) then return text
+    let name ← fresh "bytePart"
+    emit (name ++ " = " ++ text)
+    modify fun s => {s with values := (input,name) :: s.values}
+    return name
+  let background ← strictValue view.background
+  let mut common := []
+  for block in view.common do
+    let start ← strictWord block.start
+    let data ← strictValue block.data
+    common := common ++ [(block.words,start,data)]
+  let cached := (← get).scalars
+  let showWord := fun expression => inlineScalar ctx cached (ctx.prepare expression)
+  let queryWord := fun yes no =>
+    if yes == no then showWord yes else
+      "(" ++ condition ++ " != 0 ? " ++ showWord yes ++ " : " ++ showWord no ++ ")"
+  let placement := fun words start data =>
+    (if words then "word_starts_wrap" else "linear") ++ "(at=" ++ start ++ ", data=" ++ data ++ ")"
+  let suffix := fun (blocks : List ByteLift.Block) =>
+    blocks.map fun block => placement block.words (showWord block.start) (ctx.legacyText block.data)
+  let yes := suffix view.yesWrites
+  let no := suffix view.noWrites
+  emit (target ++ " = overlay_slice(")
+  inScope do
+    emit ("start=" ++ queryWord view.yesStart view.noStart ++ ", length=" ++
+      queryWord view.yesSize view.noSize ++ ",")
+    emit ("background=" ++ background ++ ", writes=[")
+    inScope do
+      for (words,start,data) in common do emit (placement words start data ++ ",")
+    if yes.isEmpty && no.isEmpty then emit "]"
+    else if no.isEmpty then
+      emit ("] ++ (" ++ condition ++ " != 0 ? [")
+      inScope do
+        for item in yes do emit (item ++ ",")
+      emit "] : [])"
+    else if yes.isEmpty then
+      emit ("] ++ (" ++ condition ++ " != 0 ? [] : [")
+      inScope do
+        for item in no do emit (item ++ ",")
+      emit "])"
+    else
+      emit ("] ++ (" ++ condition ++ " != 0 ? [")
+      inScope do
+        for item in yes do emit (item ++ ",")
+      emit "] : ["
+      inScope do
+        for item in no do emit (item ++ ",")
+      emit "])"
+  emit ")"
+
+
 end
 
 /-- Pure rendering entry, also exposed to scope/capture regressions. Names
     are local to this source checkpoint and do not replace producer IDs. -/
 def render (ctx : Context) (site : Nat) (input : Value) : Code :=
-  let input := ByteNormalize.normalize (ctx.analyze input)
-  let (result,s) := (value ctx input).run {site, uses := scalarUses ctx input}
+  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  let uses := planUses ctx plan
+  let (result,s) := (planValue ctx plan).run {site, uses}
   ⟨s.lines,result⟩
 
 /-- An existing capture name can itself be the result of every branch; no
     extra bytePart/copy is required before binding bytesN or sourceBytesN. -/
 def renderAssignment (ctx : Context) (site : Nat) (input : Value) (target : String) : String :=
-  let input := ByteNormalize.normalize (ctx.analyze input)
-  let (_,s) := (assignValue ctx target input).run {site, uses := scalarUses ctx input}
+  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  let uses := planUses ctx plan
+  let (_,s) := (assignPlan ctx target plan).run {site, uses}
   String.intercalate "\n" s.lines.toList
 
 end Decompiler.Reading.ByteText

@@ -50,6 +50,49 @@ def value (names : Names) : Value → Value
 def Agrees (env : SSA.Ref → UInt256) (names : Names) : Prop :=
   ∀ e pc, lookup names e = some pc → e.eval env = some (env (.word pc))
 
+/-- Reverse lookup must agree with the authoritative forward lookup. A list
+    may contain the same expression at several source checkpoints; `Agrees`
+    justifies only the first matching expression, not every duplicate pair.
+    Entry parameters and sampled operators retain their source identities. -/
+def expandRef (names : Names) : SSA.Ref → Option Expr
+  | .word producer => (names.find? fun pair =>
+      pair.2 == producer && lookup names pair.1 == some producer).map (·.1)
+  | _ => none
+
+/-- The shared analysis expansion used by byte recovery, its cache keys and
+    the projection. Keeping one implementation prevents these consumers from
+    disagreeing about which duplicate scalar name can safely be expanded. -/
+def expandValue (names : Names) (input : Value) : Value :=
+  input.substitute (expandRef names)
+
+theorem expandRef_eval (env : SSA.Ref → UInt256) (names : Names)
+    (agrees : Agrees env names) (ref : SSA.Ref) (expression : Expr)
+    (found : expandRef names ref = some expression) :
+    expression.eval env = some (env ref) := by
+  cases ref with
+  | word producer =>
+    cases selected : names.find? (fun pair =>
+        pair.2 == producer && lookup names pair.1 == some producer) with
+    | none => simp [expandRef,selected] at found
+    | some pair =>
+      have equal : pair.1 = expression := by simpa [expandRef,selected] using found
+      have checked : pair.2 = producer ∧ lookup names pair.1 = some producer := by
+        simpa only [Bool.and_eq_true,beq_iff_eq] using
+          List.find?_some (p := fun pair : Expr × Nat =>
+            pair.2 == producer && lookup names pair.1 == some producer) selected
+      rw [← equal]
+      exact agrees pair.1 producer checked.2
+  | entry => simp [expandRef] at found
+
+/-- Expansion preserves both unsuccessful evaluation and the complete byte
+    value. Availability and checkpoint agreement remain explicit premises. -/
+theorem expandValue_eval (env : Environment) (names : Names)
+    (agrees : Agrees env.words names) (input : Value) :
+    (expandValue names input).eval env = input.eval env := by
+  unfold expandValue
+  induction input <;> simp_all only [Value.substitute,Value.eval,
+    Expr.substitute_sound env.words _ (expandRef_eval env.words names agrees)]
+
 theorem scalar_eval (env : SSA.Ref → UInt256) (names : Names)
     (agrees : Agrees env names) (e : Expr) :
     (scalar names e).eval env = e.eval env := by

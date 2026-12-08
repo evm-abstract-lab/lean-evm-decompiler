@@ -5,6 +5,7 @@ import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
+import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
 namespace Decompiler.MemoryBytes
@@ -25,6 +26,17 @@ structure FlowPlan where
       byte claim. Only common incoming identities survive merging. They are
       applied after closure, never to the heap used for range reasoning. -/
   scalarNames : Std.HashMap Nat ScalarNames.Names := {}
+  /-- Numeric observations at actual source outputs, joined over every local
+      incoming alternative. The cooperative range reducer feeds these back
+      only after this entire byte analysis has passed its closure check. -/
+  scalarBounds : CooperativeRange.Table := {}
+  /-- Facts and earlier sampled reads common to every execution reaching a
+      byte query. Layout reductions use these instead of rediscovering guards
+      after def-use has already been frozen. -/
+  commonFacts : Std.HashMap Nat (List Fact) := {}
+  availableReads : Std.HashMap Nat (List Nat) := {}
+  availableSamples : Std.HashMap Nat (List Nat) := {}
+  availableCaptures : Std.HashMap Nat (List Nat) := {}
   writes : Std.HashSet Nat := {}
   loops : Std.HashMap Nat MemoryByteLoops.Summary := {}
   complete : Bool := true
@@ -32,6 +44,9 @@ structure FlowPlan where
       against fresh transfers. This is closure of this finite frontend, not
       an end-to-end theorem about the rendered text. -/
   closed : Bool := false
+  /-- Dependency closure may be reached with a deliberately coarse byte
+      expression. Report normalization exhaustion separately from closure. -/
+  normalizationLimited : Bool := false
   processed : Nat := 0
   deriving Inhabited
 
@@ -79,6 +94,8 @@ structure FlowState where
       alone never identifies values from successive dynamic iterations. -/
   scalarNames : ScalarNames.Names := []
   saved : List (Nat × Value) := []
+  reads : List Nat := []
+  samples : List Nat := []
   guards : List PathGuard := []
   branch : Option BranchEdge := none
   jump : Option Nat := none
@@ -92,8 +109,8 @@ private def unknown (pc : Nat) : FlowState :=
 
 /-- Facts are attached to the sampled expression tested by the branch. They
     never constrain a later execution merely because it has the same opcode. -/
-private def pathFacts (guards : List PathGuard) : List Fact := Id.run do
-  let mut facts := []
+private def pathFacts (guards : List PathGuard) (initial : List Fact := []) : List Fact := Id.run do
+  let mut facts := initial
   for guard in guards do
     let (e,taken) := guard.condition.predicate guard.taken
     let truth := if taken then (⟨1,UInt256.size-1⟩ : MemoryRange.Range) else .exact 0
@@ -117,8 +134,13 @@ private def pathFacts (guards : List PathGuard) : List Fact := Id.run do
       else if b == numeral 0 then facts := (a,⟨1,UInt256.size-1⟩) :: facts
   return facts
 
-private def feasible (guards : List PathGuard) : Bool :=
-  let facts := pathFacts guards
+private def contextualFacts (ranges : CooperativeRange.Table) (guards : List PathGuard)
+    (expressions : List Expr) : List Fact :=
+  pathFacts guards (CooperativeRange.forExprs ranges
+    (expressions ++ guards.map (·.condition)))
+
+private def feasible (ranges : CooperativeRange.Table) (guards : List PathGuard) : Bool :=
+  let facts := contextualFacts ranges guards []
   facts.all fun (e,_) => !(boundsWith facts e).isEmpty
 
 private def exactUnder (facts : List Fact) (e : Expr) : Expr :=
@@ -154,8 +176,9 @@ private def namingShape : Expr → Bool
   | .ternary .. => true
   | _ => false
 
-private def availableNames (state : FlowState) (site : Nat) : ScalarNames.Names :=
-  let facts := pathFacts state.guards
+private def availableNames (state : FlowState) (site : Nat)
+    (ranges : CooperativeRange.Table := {}) : ScalarNames.Names :=
+  let facts := contextualFacts ranges state.guards (state.scalarNames.map (·.1))
   -- Availability follows the executed CFG, not numeric PC order. A helper
   -- at an earlier byte address can consume a value computed by its caller
   -- at a larger PC. Cyclic/unknown inputs already clear the relation; only
@@ -210,13 +233,18 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
   guard (width == rounded)
   return .slice data (simplify facts (.binary 3 width (numeral 32))) (numeral 32)
 
-private def FlowState.resolve (s : FlowState) (p n : Expr) : Option Value :=
-  let result := s.image.bind (fun image => wordRunQuery (pathFacts s.guards) image p n) <|>
+private def FlowState.resolveReport (s : FlowState) (p n : Expr)
+    (ranges : CooperativeRange.Table := {}) : Option (Value × Bool) :=
+  let facts := contextualFacts ranges s.guards
+    ([p,n] ++ (s.image.map (·.value.exprs)).getD [])
+  let result := s.image.bind (fun image => wordRunQuery facts image p n) <|>
     s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
   -- Normalize the recovered value before scalar recovery and def-use analysis.
   -- Merely cleaning printed strings would leave obsolete captures alive and
   -- would not let a later load reuse the simplified byte result.
-  result.map (ByteNormalize.normalizeUnder (pathFacts s.guards))
+  result.map fun value =>
+    let report := ByteNormalize.normalizeUnderReport facts value
+    (report.accepted value,report.stable)
 
 private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
   {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}
@@ -245,10 +273,11 @@ private def sourceKind : UInt8 → Option Source
 private def accept (value : Option Value) : Option Value :=
   value.filter fun v => v.nodes ≤ 128
 
-private def step (source : ByteArray) (line : Line) (args : List Expr)
+private def step (source : ByteArray) (ranges : CooperativeRange.Table)
+    (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
-  let facts := pathFacts state.guards
+  let facts := contextualFacts ranges state.guards args
   let get (k : Nat) := simplify facts (args[k]?.getD (.ref (.entry line.pc k)))
   -- A capture is defined at this physical operation using its actual SSA
   -- operands. Path-local simplifications are analysis facts; they must not
@@ -261,10 +290,14 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
-    if let some value := accept (s.resolve (get idx) (get (idx+1))) then
+    let resolution := s.resolveReport (get idx) (get (idx+1)) ranges
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    if let some value := accept (resolution.map (·.1)) then
       p := {p with consumers := p.consumers.insert line.pc value}
   if op == 0x51 then
-    if let some value := accept (s.resolve a (numeral 32)) then
+    let resolution := s.resolveReport a (numeral 32) ranges
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    if let some value := accept (resolution.map (·.1)) then
       p := {p with loads := p.loads.insert line.pc value}
       if let some e := scalarValue s.saved 8 value then result := simplify facts e
   else if op == 0x52 || op == 0x53 then
@@ -290,7 +323,9 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
     -- Read the entire MCOPY input before replacing any destination bytes.
-    let copied := accept (s.resolve b c)
+    let resolution := s.resolveReport b c ranges
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    let copied := accept (resolution.map (·.1))
     let oldImage := s.image
     s := {s with heap := s.heap.erase a c,image := none}
     if let some value := copied then
@@ -339,14 +374,25 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
       -- unlike byte consumers. Keep its alias rule limited to earlier PCs;
       -- the byte-name relation below supports backward helper calls too.
       if let some producer := ScalarNames.lookup
-          ((availableNames state line.pc).filter fun (_,pc) => pc < line.pc) result then
+          ((availableNames state line.pc ranges).filter fun (_,pc) => pc < line.pc) result then
         -- Keep the expanded abstract result. Replacing it in state.stack or
         -- the heap would hide arithmetic bounds from later byte queries.
         p := {p with scalarAliases := p.scalarAliases.insert line.pc (.ref (.word producer))}
       else
         s := {s with scalarNames := ((result,line.pc) :: s.scalarNames).take 32}
   if p.captures.contains line.pc || p.consumers.contains line.pc || p.loads.contains line.pc then
-    p := {p with scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc)}
+    p := {p with
+      scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc ranges)
+      commonFacts := p.commonFacts.insert line.pc facts
+      availableReads := p.availableReads.insert line.pc state.reads
+      availableSamples := p.availableSamples.insert line.pc state.samples
+      availableCaptures := p.availableCaptures.insert line.pc (state.saved.map Prod.fst)}
+  if line.output.isSome then
+    let bound := boundsWith (facts ++ CooperativeRange.facts ranges result) result
+    p := {p with scalarBounds := p.scalarBounds.insert line.pc bound}
+    s := {s with samples := (line.pc :: s.samples.filter (· != line.pc)).take 256}
+  if op == 0x51 then
+    s := {s with reads := (line.pc :: s.reads.filter (· != line.pc)).take 128}
   return (s,p,result)
 
 private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
@@ -379,9 +425,10 @@ private def instantiate (header : Nat) (stack : List Expr) (e : Expr) : Expr :=
     byte placement. Destination word starts may wrap for a pretest loop; the
     total image models those placements rather than treating them as one
     unwrapped interval. -/
-private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
+private def summarize (ranges : CooperativeRange.Table)
+    (summary : MemoryByteLoops.Summary) (state : FlowState) :
     Option (FlowState × FlowPlan) := do
-  let facts := pathFacts state.guards
+  let facts := contextualFacts ranges state.guards state.stack
   let subst := fun e => simplify facts (instantiate summary.header state.stack e)
   if summary.kind == .pre then
     guard ((state.stack[summary.indexDepth]?).map (simplify facts) == some (numeral 0))
@@ -400,6 +447,7 @@ private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
     guard ((boundsWith facts dst).hi+(boundsWith facts len).hi < UInt256.size &&
       normalize (add dst len) == normalize stop)
     guard ((boundsWith facts dst).hi+(boundsWith facts span).hi < UInt256.size)
+  let resolution := if summary.sourceKind == .memory then state.resolveReport src span ranges else none
   let value ← match summary.sourceKind with
     | .memory => do
       guard ((boundsWith facts src).hi+(boundsWith facts span).hi ≤ UInt256.size)
@@ -410,7 +458,7 @@ private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
       guard (src == dst || (boundsWith facts dst).hi ≤ (boundsWith facts src).lo ||
         before src span dst ||
         (boundsWith facts src).hi+(boundsWith facts span).hi ≤ (boundsWith facts dst).lo)
-      accept (state.resolve src span)
+      accept (resolution.map (·.1))
     | .storage => some (.storageWords summary.header src count)
   let saved := Value.saved summary.header span
   let heap := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
@@ -426,6 +474,7 @@ private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
     else if summary.indexStep == 1 then normalize (.binary 2 index (numeral 32)) else index
   let copiedWord := Value.slice saved byteIndex (numeral 32)
   let plan : FlowPlan := {
+    normalizationLimited := resolution.any (!·.2)
     captures := ({} : Std.HashMap Nat Value).insert summary.header value
     loads := ({} : Std.HashMap Nat Value).insert summary.readPC copiedWord
     -- A macro can use names computed before entering it, but publishes no
@@ -459,7 +508,8 @@ def retainCaptures (plan : FlowPlan) : FlowPlan := Id.run do
 /-- Only the selected physical edge may refine a sampled branch. An unknownExit
     macro result acquires fresh destination parameters; it never pretends that
     its pre-loop stack is also its post-loop stack. -/
-private def arriving (state : FlowState) (pc : Nat) : Option FlowState := do
+private def arriving (ranges : CooperativeRange.Table) (state : FlowState)
+    (pc : Nat) : Option FlowState := do
   if let some destination := state.jump then guard (pc == destination)
   let mut next := if state.unknownExit then {unknown pc with guards := state.guards} else state
   next := {next with branch := none,jump := none,unknownExit := false}
@@ -476,7 +526,7 @@ private def arriving (state : FlowState) (pc : Nat) : Option FlowState := do
       if !next.guards.contains evidence then
         if next.guards.length ≥ 32 then return unknown pc
         next := {next with guards := next.guards ++ [evidence]}
-  guard (feasible next.guards)
+  guard (feasible ranges next.guards)
   return next
 
 private def disjointPaths (a b : FlowState) : Bool :=
@@ -501,6 +551,8 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    storage := a.storage.filter b.storage.contains
    scalarNames := a.scalarNames.filter b.scalarNames.contains
    saved := a.saved.filter b.saved.contains
+   reads := a.reads.filter b.reads.contains
+   samples := a.samples.filter b.samples.contains
    guards}
 
 private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
@@ -572,12 +624,35 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let scalarNames := Std.HashMap.ofList (names.toList.map fun (pc,available) =>
     (pc,available.filter fun name =>
       plans.all fun (_,plan) => (plan.scalarNames[pc]?).any (·.contains name)))
-  let writes := plans.foldl (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
+  let firstBounds := (plans.head?.map (·.2.scalarBounds)).getD {}
+  let scalarBounds := firstBounds.fold (fun all pc bound =>
+    let bounds := plans.map fun (_,plan) => plan.scalarBounds.getD pc MemoryRange.Range.top
+    all.insert pc (bounds.foldl MemoryRange.Range.join bound)) ({} : CooperativeRange.Table)
+  let firstFacts := (plans.head?.map (·.2.commonFacts)).getD {}
+  let commonFacts := Std.HashMap.ofList (firstFacts.toList.map fun (pc,facts) =>
+    (pc,facts.filter fun fact => plans.all fun (_,plan) =>
+      (plan.commonFacts.getD pc []).contains fact))
+  let firstReads := (plans.head?.map (·.2.availableReads)).getD {}
+  let availableReads := Std.HashMap.ofList (firstReads.toList.map fun (pc,reads) =>
+    (pc,reads.filter fun read => plans.all fun (_,plan) =>
+      (plan.availableReads.getD pc []).contains read))
+  let firstSamples := (plans.head?.map (·.2.availableSamples)).getD {}
+  let availableSamples := Std.HashMap.ofList (firstSamples.toList.map fun (pc,samples) =>
+    (pc,samples.filter fun sample => plans.all fun (_,plan) =>
+      (plan.availableSamples.getD pc []).contains sample))
+  let firstCaptures := (plans.head?.map (·.2.availableCaptures)).getD {}
+  let availableCaptures := Std.HashMap.ofList (firstCaptures.toList.map fun (pc,captures) =>
+    (pc,captures.filter fun capture => plans.all fun (_,plan) =>
+      (plan.availableCaptures.getD pc []).contains capture))
+  let writes : Std.HashSet Nat := plans.foldl
+    (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
-  return {consumers,loads,captures,scalarAliases,scalarNames,writes,loops}
+  let normalizationLimited := plans.any (·.2.normalizationLimited)
+  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,writes,loops,normalizationLimited}
 
-private def transferBlock (source : ByteArray) (block : Graph.Block) (input : FlowState) :
+private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan := Id.run do
   let mut state := input
   let mut plan : FlowPlan := {}
@@ -589,14 +664,16 @@ private def transferBlock (source : ByteArray) (block : Graph.Block) (input : Fl
     | _ => defs.getD ref (.ref ref)
   for line in block.lines do
     let args := line.inputs.map (lookup defs)
-    let (next,claims,value) := step source line args state plan
+    let (next,claims,value) := step source ranges line args state plan
     state := next
     plan := claims
     if let some output := line.output then defs := defs.insert output value
     if line.instruction.opcode == 0x56 then
-      state := {state with jump := args[0]?.bind (constant ∘ simplify (pathFacts state.guards))}
+      let jump := args[0]?.bind (constant ∘ simplify (contextualFacts ranges state.guards args))
+      state := {state with jump}
     else if line.instruction.opcode == 0x57 then
-      if let some target := args[0]?.bind (constant ∘ simplify (pathFacts state.guards)) then
+      if let some target := args[0]?.bind
+          (constant ∘ simplify (contextualFacts ranges state.guards args)) then
         state := {state with branch := some ⟨line.pc,args[1]?.getD (numeral 0),target,line.pc+line.instruction.size⟩}
   let exit := block.exitStack
   let words := (exit.words.take 96).map (lookup defs)
@@ -606,7 +683,7 @@ private def transferBlock (source : ByteArray) (block : Graph.Block) (input : Fl
     Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
   return ({state with stack := words ++ inherited ++ missing},plan)
 
-private def transfer (source : ByteArray) (block : Graph.Block)
+private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (block : Graph.Block)
     (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
     List FlowState × FlowPlan := Id.run do
   if states.isEmpty then return ([],{})
@@ -617,15 +694,17 @@ private def transfer (source : ByteArray) (block : Graph.Block)
       storage := []
       scalarNames := []
       saved := []
+      reads := []
+      samples := []
       branch := none
       jump := none
       unknownExit := true}
   let mut results : List (FlowState × FlowPlan) := []
   for state in states do
     if let some summary := summary then
-      let some result := summarize summary state | return (unknownExit,{})
+      let some result := summarize ranges summary state | return (unknownExit,{})
       results := results ++ [result]
-    else results := results ++ [transferBlock source block state]
+    else results := results ++ [transferBlock source ranges block state]
   let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
   let some plan := mergePlans guarded | return (unknownExit,{})
   return (results.map (·.1),plan)
@@ -639,6 +718,7 @@ private def loopCount : Region → Nat
 
 private def appendPlan (all part : FlowPlan) : FlowPlan :=
   {all with
+    normalizationLimited := all.normalizationLimited || part.normalizationLimited
     consumers := part.consumers.fold (fun result pc value => result.insert pc value) all.consumers
     loads := part.loads.fold (fun result pc value => result.insert pc value) all.loads
     captures := part.captures.fold (fun result pc value => result.insert pc value) all.captures
@@ -646,6 +726,16 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
       (fun result pc value => result.insert pc value) all.scalarAliases
     scalarNames := part.scalarNames.fold
       (fun result pc names => result.insert pc names) all.scalarNames
+    scalarBounds := part.scalarBounds.fold
+      (fun result pc bound => result.insert pc bound) all.scalarBounds
+    commonFacts := part.commonFacts.fold
+      (fun result pc facts => result.insert pc facts) all.commonFacts
+    availableReads := part.availableReads.fold
+      (fun result pc reads => result.insert pc reads) all.availableReads
+    availableSamples := part.availableSamples.fold
+      (fun result pc samples => result.insert pc samples) all.availableSamples
+    availableCaptures := part.availableCaptures.fold
+      (fun result pc captures => result.insert pc captures) all.availableCaptures
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 
@@ -664,8 +754,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     operational checker is distinct from a proof connecting the whole frontend
     and printed text to concrete EVM execution. -/
 def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
-    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000) : FlowPlan := Id.run do
-  if lines.isEmpty then return {closed := true}
+    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
+    (refinements : CooperativeRange.Table := {}) : FlowPlan := Id.run do
   if lines.size > budget then return {complete := false}
   if lines[0]?.any (·.pc != 0) then return {complete := false}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -676,6 +766,9 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   if img.blocks.flatMap (·.lines) != lines then return {complete := false}
   if ranges.any (fun p => !(p.matchesBody (IR.Body.compile (IR.Code.compile source) p.fork))) then
     return {complete := false}
+  -- Empty input has no transfer work, but still belongs to this exact source,
+  -- SSA sequence and layout. An empty claim must not certify mismatched input.
+  if lines.isEmpty then return {closed := true}
   let summaryCost := lines.size*(loopCount tree+1)
   if summaryCost > budget then return {complete := false}
   let mut spent := summaryCost
@@ -750,13 +843,13 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     spent := spent+cost
     if spent > budget then return {complete := false}
     processed := processed+block.lines.size*states.length
-    let (after,_) := transfer source block byHeader[block.pc]? states
+    let (after,_) := transfer source refinements block byHeader[block.pc]? states
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
       if spent > budget then return {complete := false}
       let pc := (img.blocks[target]?.map (·.pc)).getD 0
-      let incoming := after.filterMap (arriving · pc)
+      let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let prior := (inputs[target]?.join).getD []
       let joined := if cyclic[target]?.getD true then [unknown pc]
@@ -777,13 +870,13 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
     if spent > budget then return {complete := false}
-    let (after,claims) := transfer source block byHeader[block.pc]? states
+    let (after,claims) := transfer source refinements block byHeader[block.pc]? states
     if outputs[id]?.join != some after then return {complete := false}
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
       if spent > budget then return {complete := false}
       let pc := (img.blocks[target]?.map (·.pc)).getD 0
-      let incoming := after.filterMap (arriving · pc)
+      let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let reached := (inputs[target]?.join).getD []
       let expected := if cyclic[target]?.getD true then [unknown pc]
@@ -793,13 +886,21 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   -- Merging path alternatives can expose another identity choice or complete
   -- slice. The cleanup uses structured byte expressions and is followed by
   -- capture liveness, so removed dependencies cannot leave redundant names.
-  let simplifyValues (values : Std.HashMap Nat Value) :=
-    Std.HashMap.ofList (values.toList.map fun (pc,value) =>
-      (pc,ScalarNames.value (plan.scalarNames.getD pc []) (ByteNormalize.normalize value)))
+  let simplifyValues (values : Std.HashMap Nat Value) : Std.HashMap Nat Value × Bool :=
+    values.fold (fun (normalized,limited) pc value =>
+      let first := ByteNormalize.normalizeReport value
+      let named := ScalarNames.value (plan.scalarNames.getD pc []) (first.accepted value)
+      -- Choosing a shared scalar name can make two byte alternatives equal.
+      -- Close that new expression before liveness sees its dependencies.
+      let last := ByteNormalize.normalizeReport named
+      (normalized.insert pc (last.accepted named),limited || !first.stable || !last.stable)) ({},false)
+  let (captures,captureLimited) := simplifyValues plan.captures
+  let (consumers,consumerLimited) := simplifyValues plan.consumers
+  let (loads,loadLimited) := simplifyValues plan.loads
+  let normalizationLimited := plan.normalizationLimited || captureLimited || consumerLimited || loadLimited
   return retainCaptures {plan with
     closed := true
-    captures := simplifyValues plan.captures
-    consumers := simplifyValues plan.consumers
-    loads := simplifyValues plan.loads}
+    normalizationLimited
+    captures,consumers,loads}
 
 end Decompiler.MemoryBytes

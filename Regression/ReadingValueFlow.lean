@@ -35,7 +35,12 @@ private def pureCapture (entry : Invocation) : IO Unit := do
   let v := view p
   check (v.flow.localUses.getD 4 0 == 1 && v.flow.single[4]? == some 6)
     "a byte capture counted the original store RHS twice or pinned a pure producer"
-  check (v.flow.operationInputs.getD 6 [] == [.word 4] &&
+  -- Finalization now gives the byte capture its own dependency node. The
+  -- hidden physical MSTORE has no remaining scalar operands; its capture
+  -- still owns exactly the original RHS evaluation at the same source PC.
+  check (v.finalizeReport.status == .closed &&
+    v.sourceOperationInputs.getD 6 [] == [.word 4] &&
+    v.captureInputs 6 == some [.word 4] && v.flow.operationInputs.getD 6 [] == [] &&
     v.flow.localConsumer[4]? == some 6 && v.uses.getD (.word 4) 0 == 1)
     "reading demand or sampling reconstructed physical uses after byte projection"
   for text in both p do

@@ -1,5 +1,6 @@
 import Decompiler.Reading.Render
 import Decompiler.Reading.TextLayout
+import Decompiler.Reading.Cooperative
 
 namespace Decompiler
 
@@ -15,8 +16,12 @@ private def readingDisplay (program : Program) : Option (MemoryPresentation.Plan
     let mode := program.memoryMode.forBody program.executable
     let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
     let buffers := MemoryBuffer.analyze program.layout source program.sourceSSA ranges
-    let content := MemoryBytes.analyze program.layout source program.sourceSSA ranges
-    let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers content
+    let analysis := Reading.Cooperative.analyze {tree := program.layout,source,lines := program.sourceSSA,ranges}
+    let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers analysis.content
+    let display := {display with
+      layoutInputs := analysis.layouts.inputs
+      layouts := analysis.layouts.plans
+      cooperation := some analysis.report}
     some (display,display.flow source program.sourceSSA mode program.valueFlow)
 
 /-- A preparation belongs to one exact implementation program. Both reading

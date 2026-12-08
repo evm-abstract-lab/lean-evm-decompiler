@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteQuery
+import Decompiler.Analysis.FixedPoint
 
 namespace Decompiler.MemoryBytes.ByteNormalize
 
@@ -97,8 +98,8 @@ def query (image : Value) (start size : Expr) : Value :=
   (partition image start size).getD (queryShape image start size)
 
 /-- One bottom-up pass over immutable byte expressions. Newly exposed query
-    branches are processed by the next pass; three small passes avoid an
-    unbounded rewrite loop and do not enumerate runtime bytes or loop trips. -/
+    branches are processed by later passes. Iteration is charged by structural
+    rewrites, never by runtime bytes or loop trips. -/
 def pass : Value → Value
   | .concat left right =>
     append (pass left) (pass right)
@@ -108,7 +109,36 @@ def pass : Value → Value
   | .imageSlice image start size => query (pass image) start size
   | value => value
 
-def normalize (value : Value) : Value := pass (pass (pass value))
+abbrev NormalizationReport := Analysis.FixedPoint.Result Value
+
+/-- An explicit bounded allowance, not a theorem that every rewrite sequence
+    converges within this many steps. Stable inputs stop after one pass. -/
+def normalizationFuel (value : Value) : Nat := min 127 value.nodes + 1
+
+def normalizeWithFuel (fuel : Nat) (value : Value) : NormalizationReport :=
+  Analysis.FixedPoint.iterate pass fuel value
+
+def normalizeReport (value : Value) : NormalizationReport :=
+  normalizeWithFuel (normalizationFuel value) value
+
+/-- The legacy value-only entry admits a checked fixed point or keeps the
+    original exact value. Callers needing precision diagnostics use the report;
+    fuel exhaustion is never silently described as completed normalization. -/
+def normalize (value : Value) : Value := (normalizeReport value).accepted value
+
+theorem normalizeReport_fixed (value : Value) (stable : (normalizeReport value).stable = true) :
+    pass (normalizeReport value).candidate = (normalizeReport value).candidate :=
+  Analysis.FixedPoint.stable_fixed pass (normalizationFuel value) value stable
+
+theorem normalize_fixed_or_original (value : Value) :
+    pass (normalize value) = normalize value ∨ normalize value = value :=
+  Analysis.FixedPoint.accepted_fixed_or_original pass (normalizationFuel value) value
+
+/-- An incomplete attempt is idempotent because it keeps its original input;
+    the separate `stable` report remains necessary to claim a fixed point. -/
+theorem normalize_idempotent (value : Value) : normalize (normalize value) = normalize value :=
+  Analysis.FixedPoint.accepted_idempotent pass normalizationFuel
+    (fun _ => Nat.zero_lt_succ _) value
 
 /-- Decompose a symbolic pointer into a shared base and a constant natural
     offset. Unlike a modular subtraction, a successful decomposition may only
@@ -227,7 +257,29 @@ def passUnder (facts : List Fact) : Value → Value
   | .imageSlice image start size => queryUnder facts (passUnder facts image) start size
   | value => value
 
+def normalizeUnderWithFuel (facts : List Fact) (fuel : Nat) (value : Value) : NormalizationReport :=
+  Analysis.FixedPoint.iterate (passUnder facts) fuel value
+
+def normalizeUnderReport (facts : List Fact) (value : Value) : NormalizationReport :=
+  normalizeUnderWithFuel facts (normalizationFuel value) value
+
 def normalizeUnder (facts : List Fact) (value : Value) : Value :=
-  passUnder facts (passUnder facts (passUnder facts value))
+  (normalizeUnderReport facts value).accepted value
+
+theorem normalizeUnderReport_fixed (facts : List Fact) (value : Value)
+    (stable : (normalizeUnderReport facts value).stable = true) :
+    passUnder facts (normalizeUnderReport facts value).candidate =
+      (normalizeUnderReport facts value).candidate :=
+  Analysis.FixedPoint.stable_fixed (passUnder facts) (normalizationFuel value) value stable
+
+theorem normalizeUnder_fixed_or_original (facts : List Fact) (value : Value) :
+    passUnder facts (normalizeUnder facts value) = normalizeUnder facts value ∨
+      normalizeUnder facts value = value :=
+  Analysis.FixedPoint.accepted_fixed_or_original (passUnder facts) (normalizationFuel value) value
+
+theorem normalizeUnder_idempotent (facts : List Fact) (value : Value) :
+    normalizeUnder facts (normalizeUnder facts value) = normalizeUnder facts value :=
+  Analysis.FixedPoint.accepted_idempotent (passUnder facts) normalizationFuel
+    (fun _ => Nat.zero_lt_succ _) value
 
 end Decompiler.MemoryBytes.ByteNormalize

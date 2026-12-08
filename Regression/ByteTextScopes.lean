@@ -123,8 +123,43 @@ private def frames : IO Unit := do
   check (!(ByteText.renderAssignment frameContext 1000 nearMiss "result").contains "abi_dynamic_frame(")
     "a partial length word was misidentified as an ABI frame"
 
+/-- Scope entry/exit is checked by the formatter's `inScope_run` theorem.
+    This public rendering boundary additionally checks the occurrence policy:
+    one short predicate in each exclusive arm needs no local, a formula used
+    twice inside one arm still shares a local, and a sampled value already
+    bound before the split must retain that single ancestor binding. Exercise
+    both recovered Plan choices and raw Value choices retained by a plan. -/
+private def branchUseCounts : IO Unit := do
+  let sampled := Expr.sampledUnary 90 0x31 (.ref (.word 8))
+  let predicate := Expr.binary 0x10 (numeral 31) (.ref (.word 4))
+  let repeated := Expr.binary 1 (.ref (.word 6)) (numeral 1)
+  let payload := Value.concat (.word sampled) (.concat (.word repeated) (.word repeated))
+  let selected := Value.select predicate payload .empty
+  for (nested,k) in [LayoutFacts.Plan.raw selected,.value selected].zipIdx do
+    let plan := LayoutFacts.Plan.concat (.value (.word sampled))
+      (.guarded [.atMost (.word (.ref (.word 7))) (.literal 64)] nested nested)
+    let output := ByteText.renderAssignment
+      {context with layout := fun _ => some plan} (1020+k) .empty "result"
+    check ((output.splitOn "if (31 < v4) != 0 {").length == 3 &&
+      !output.contains " = (31 < v4)")
+      "exclusive one-use predicates inherited whole-plan counts and acquired unnecessary locals"
+    let lines := output.splitOn "\n"
+    let repeatedBindings := lines.filter (·.contains " = (v6 + 1)")
+    check (repeatedBindings.length == 2)
+      "actual repeated formulas lost their branch-local shared bindings"
+    for line in repeatedBindings do
+      let name := (line.trimAscii.toString.splitOn " = ").head!
+      check ((output.splitOn name).length == 4)
+        "a formula used twice in one arm no longer reused its single local"
+    check ((output.splitOn "evm.balance(").length == 2)
+      "recounting a branch discarded an already bound ancestor sample"
+    let sampleBindings := lines.filter (·.contains " = evm.balance(")
+    check (sampleBindings.length == 1 && !sampleBindings.head!.startsWith " ")
+      "an ancestor sample was rebound or moved into a selected arm"
+
 def run : IO Unit := do
   frames
+  branchUseCounts
   -- Only the fallback needs this lazy background. Its unselected arm must
   -- remain unevaluated even while the renderer prepares the fast-path guard.
   checkCase 990 selection (.saved 9 (numeral 32))

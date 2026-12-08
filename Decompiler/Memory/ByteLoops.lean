@@ -49,7 +49,7 @@ structure Summary where
   /-- Parameters refer to the actual stack at `header`. Unused artificial
       trailing entries must be truncated to that stack's actual height. -/
   exitStack : List Expr
-  deriving Repr, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 private structure Event where
   pc : Nat

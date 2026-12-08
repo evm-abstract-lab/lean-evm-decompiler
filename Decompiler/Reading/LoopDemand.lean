@@ -7,6 +7,10 @@ open EvmSemantics SSA Projection
 structure Result where
   entries : Std.HashMap Nat (List Nat) := {}
   results : Std.HashMap Nat (List Nat) := {}
+  /-- An ordinary source entry without a discovered predecessor remains an
+      explicit physical input. It limits precision locally; it never supplies
+      a fabricated value or invalidates unrelated loop-result demand. -/
+  boundaries : Std.HashSet Ref := {}
 
 private def insert (table : Std.HashMap Nat (List Nat)) (pc depth : Nat) :=
   let old := table.getD pc []
@@ -14,14 +18,7 @@ private def insert (table : Std.HashMap Nat (List Nat)) (pc depth : Nat) :=
 
 /-- A sampled node still denotes its original producer. Its captured operands
     are also dependencies when that sample is printed as an inline expression. -/
-private def refs : Expr → List Ref
-  | .ref ref => [ref]
-  | .lit _ => []
-  | .sampledHash pc => [.word pc]
-  | .sampledUnary pc _ a => .word pc :: refs a
-  | .unary _ a => refs a
-  | .binary _ a b => refs a ++ refs b
-  | .ternary _ a b c => refs a ++ refs b ++ refs c
+private def refs := Reading.Finalize.refs
 
 private def pureWord (op : UInt8) :=
   (Word.unary op).isSome || (Word.binary op).isSome || op == 8 || op == 9
@@ -33,28 +30,11 @@ private def inside (summaries : List MemoryByteLoops.Summary) (pc : Nat) : Bool 
     does not read its old memory-address operands. CALL still reads gas, target,
     value and the output window; replacing its input bytes does not hide those.
     Unknown forms retain their original inputs rather than guessing them away. -/
-private def rowInputs (v : View) (row : Line) : List Ref :=
-  let pc := row.pc
-  let op := row.instruction.opcode
-  let plan := v.memoryDisplay
-  if plan.hiddenStores.contains pc && !plan.content.captures.contains pc &&
-      !plan.buffers.captures.contains pc && !plan.stores.contains pc && op != 0x3e then [] else
-  let omitted := plan.omitInputs pc op
-  let inputs := row.inputs.zipIdx.filterMap fun (ref,k) =>
-    if omitted.contains k then none else some ref
-  inputs ++ plan.contentUsesWithRows pc (v.rows[·]?)
+private def rowInputs (v : View) (row : Line) : Option (List Ref) := v.readingInputs row
 
 private def scalarInputs (v : View) (pc : Nat) : Option (List Ref) := do
   let row ← v.rows[pc]?
-  let hash := (v.hashInputs[pc]?.getD []).flatMap fun
-    | .inl _ => []
-    | .inr expression => refs expression
-  let expression := (v.values[pc]?.map Prod.fst) <|> v.locals[pc]?
-  let inputs := match expression with
-    | some (.ref (.word same)) => if same == pc then rowInputs v row else [.word same]
-    | some expression => refs expression
-    | none => rowInputs v row
-  return inputs ++ hash
+  v.definitionInputs row
 
 private def literalTarget (v : View) (ref : Ref) : Option Nat := do
   match expr v ref with
@@ -83,7 +63,8 @@ private def protectTransfers (v : View) (summaries : List MemoryByteLoops.Summar
     Option (Std.HashSet Nat × List Ref) := Id.run do
   let transfers := v.rows.toList.map Prod.snd |>.filter fun row =>
     [0x56,0x57].contains row.instruction.opcode
-  let unresolved := transfers.filter fun row => !(row.inputs[0]?.bind (literalTarget v)).isSome
+  let unresolved := transfers.filter fun row =>
+    !v.dischargedTargets.contains row.pc && !(row.inputs[0]?.bind (literalTarget v)).isSome
   if unresolved.isEmpty then return some ({},[])
   let mut tails : Std.HashMap Nat Line := {}
   for (_,row) in v.rows.toList do
@@ -111,12 +92,16 @@ private def protectTransfers (v : View) (summaries : List MemoryByteLoops.Summar
       if [0x56,0x57].contains op then
         if let some target := last.inputs[0]?.bind (literalTarget v) then
           if !(v.incoming.getD target #[]).any (·.source == last.pc) then return none
-        else
+        else if !v.dischargedTargets.contains last.pc then
           let some stack := v.jumpStacks[last.pc]? | return none
           exported := stack.words ++ exported
           preserveAll := preserveAll.insert summary.header
           pending := []
           break
+        else if (successors.getD owner []).isEmpty then
+          -- A checked reading occurrence discharges this target, but it
+          -- does not invent the edge table needed by demand propagation.
+          return none
       if !SSA.boundaryAfter last.instruction || op == 0x57 then
         let some next := v.blockEnds[owner]? | return none
         if v.rows.contains next && !(v.incoming.getD next #[]).any (·.source == last.pc) then return none
@@ -150,17 +135,22 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
   todo := push none exported
   for (_,row) in v.rows.toList do
     if inside summaries row.pc || stackMove row.instruction.opcode || literal row.instruction.opcode then continue
+    if v.readingDead.contains row.pc then continue
     if v.flow.dead.contains row.pc && !v.locals.contains row.pc &&
         !v.memoryDisplay.content.loads.contains row.pc then continue
     if pureWord row.instruction.opcode then
-      -- Retain operands of a scalar definition that the existing printer
-      -- still emits, even if a separate later DCE could remove that definition.
-      if let some expression := v.locals[row.pc]? then todo := push none (refs expression) ++ todo
-    else todo := push none (rowInputs v row) ++ todo
+      -- A checked finalized graph already closes the real consumers. Keeping
+      -- every old declaration as a root would undo that cleanup. Legacy or
+      -- incomplete views still retain their displayed definitions.
+      if v.finalizeReport.status != .closed then
+        if let some expression := v.locals[row.pc]? then todo := push none (refs expression) ++ todo
+    else
+      let some inputs := rowInputs v row | return none
+      todo := push none inputs ++ todo
   for summary in summaries do
     if !v.memoryDisplay.content.captures.contains summary.header then return none
-    todo := push (some summary.header)
-      (v.memoryDisplay.contentUsesWithRows summary.header (v.rows[·]?)) ++ todo
+    let some inputs := v.captureInputs summary.header | return none
+    todo := push (some summary.header) inputs ++ todo
     if preserveAll.contains summary.header then
       todo := push (some summary.header)
         ((v.depths.getD summary.header []).map (Ref.entry summary.header)) ++ todo
@@ -169,9 +159,10 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
   -- Preserve interfaces of independently placed reading pieces. If one still
   -- forwards a loop result, its printed RHS must keep that result defined even
   -- when a larger interface-reduction pass could eventually remove both.
-  for (pc,depths) in v.depths.toList do
-    if inside summaries pc || summaries.any (·.exitPC == pc) then continue
-    todo := push none (depths.map (Ref.entry pc)) ++ todo
+  if v.finalizeReport.status != .closed then
+    for (pc,depths) in v.depths.toList do
+      if inside summaries pc || summaries.any (·.exitPC == pc) then continue
+      todo := push none (depths.map (Ref.entry pc)) ++ todo
   -- Argument discovery may add interfaces for independently placed reading
   -- pieces. Those requested parameters are real emitted uses, not old CFG roots.
   for ref in v.demanded.toList do
@@ -179,6 +170,10 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
       | .entry pc _ => if summaries.any (·.header == pc) then some pc else none
       | _ => none
     todo := (ref,phase) :: todo
+  -- A checked occurrence can require an explicit producer even when its
+  -- old opcode operand has disappeared from the byte layout. This is a real
+  -- reading use; do not erase it while shrinking a surrounding loop interface.
+  for pc in v.pinnedWords.toList do todo := (.word pc,none) :: todo
   let mut aliases : Std.HashMap Nat (Nat × Nat) := {}
   for summary in summaries do
     if summary.kind != .post then continue
@@ -206,6 +201,16 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
         let some inputs := scalarInputs v pc | return none
         todo := push phase inputs ++ todo
     | .entry pc depth =>
+      let finalCursor := summaries.any fun summary =>
+        (summary.exitPC == pc || (summary.header == pc && phase != some pc)) &&
+          summary.changedDepths.contains depth
+      if v.sourceBoundary pc depth && !finalCursor then
+        result := {result with
+          entries := insert result.entries pc depth
+          boundaries := result.boundaries.insert ref}
+        let some sources := v.entrySources pc depth | return none
+        todo := push phase sources ++ todo
+        continue
       if depth ≥ 1024 then return none
       if let some summary := summaries.find? (·.exitPC == pc) then
         result := {result with entries := insert result.entries pc depth}
@@ -223,7 +228,9 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
         if inside summaries pc then return none
         result := {result with entries := insert result.entries pc depth}
         let incoming := v.incoming.getD pc #[]
-        if incoming.isEmpty then return none
+        if incoming.isEmpty then
+          result := {result with boundaries := result.boundaries.insert ref}
+          continue
         for edge in incoming do
           spent := spent+1
           if spent > budget then return none

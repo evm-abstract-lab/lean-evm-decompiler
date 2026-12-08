@@ -206,8 +206,46 @@ function paintLine(line, node, comment) {
   return unclosed;
 }
 
+// A list value can continue after its first ]: the shared overlay form is
+// `[prefix] ++ (condition ? [tail] : [])`. Keep the whole expression together,
+// including a line that closes one list and opens another at the same indent.
+// Strings and comments do not contribute delimiters, and an enclosing line
+// is never consumed when an expression is incomplete.
+function listExpressionEnd(rows, start) {
+  const indent = rows[start].length - rows[start].trimStart().length;
+  const stack = [];
+  const opening = new Map([[ ")", "(" ], [ "]", "[" ], [ "}", "{" ]]);
+  let comment = false;
+  for (let index = start; index < rows.length; index++) {
+    const line = rows[index];
+    if (index > start && line.trim() && line.length - line.trimStart().length < indent) return null;
+    let offset = 0;
+    if (comment) {
+      const end = line.indexOf("*/");
+      if (end < 0) continue;
+      offset = end + 2;
+      comment = false;
+    }
+    const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|[()[\]{}]/g;
+    tokens.lastIndex = offset;
+    for (let match; (match = tokens.exec(line));) {
+      const token = match[0];
+      if (token.startsWith("//")) break;
+      if (token.startsWith("/*")) { comment = !token.endsWith("*/"); continue; }
+      if (token.startsWith('"')) continue;
+      if ("([{".includes(token)) stack.push(token);
+      else if (stack.at(-1) === opening.get(token)) stack.pop();
+      // A continuation heading may begin with the previous list's ], which
+      // belongs to its parent. Other mismatches are left to the indent rule.
+      else if (index !== start || stack.length) return null;
+    }
+    if (!stack.length) return index === start ? null : index;
+  }
+  return null;
+}
+
 // Each heading owns the more deeply indented lines that follow it. Include
-// its closing brace or call parenthesis, leaving sibling blocks available.
+// closing delimiters while leaving sibling statements available.
 function foldRanges(rows) {
   const ends = new Map();
   const open = [];
@@ -231,6 +269,11 @@ function foldRanges(rows) {
     previousIndent = indent;
   }
   for (const heading of open) ends.set(heading.index, previous);
+  for (const heading of ends.keys()) {
+    if (!rows[heading].trimEnd().endsWith("[")) continue;
+    const end = listExpressionEnd(rows, heading);
+    if (end !== null) ends.set(heading, end);
+  }
   return ends;
 }
 

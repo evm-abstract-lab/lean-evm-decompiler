@@ -14,6 +14,8 @@ import Decompiler.BlockArguments
 import Decompiler.Reading.Destinations
 import Decompiler.Reading.ByteText
 import Decompiler.Reading.ScalarViews
+import Decompiler.Reading.Finalize
+import Decompiler.Reading.FrameDemand
 
 namespace Decompiler.Projection
 
@@ -40,6 +42,11 @@ structure Incoming where
 
 structure View where
   flow : IR.DefUse := {}
+  /-- The initial projected operands are the stable input to every cleanup
+      round. `flow.operationInputs` publishes the final graph and must never
+      be projected again: that would drop a discharged branch condition a
+      second time or repeatedly append an opaque transfer's implicit tail. -/
+  sourceInputs : Option (Std.HashMap Nat (List Ref)) := none
   memoryMode : IR.MemoryMode := .concrete
   memoryWriters : Std.HashSet Nat := {}
   memoryDisplay : MemoryPresentation.Plan := {}
@@ -48,6 +55,15 @@ structure View where
   regionSources : Std.HashMap Nat Reading.Operand.WordSources := {}
   escapingParams : Std.HashSet Ref := {}
   demanded : Std.HashSet Ref := {}
+  /-- Actual source-addressed operands requested by the checked reading
+      layout. These uses survive cleanup, so a name required by an occurrence
+      cannot be re-inlined immediately before `sourceExpr` reads it. -/
+  pinnedWords : Std.HashSet Nat := {}
+  /-- A stack-height-changing recurrence cannot be given one context-free
+      caller/return wiring. Slots at or beyond this frontier remain explicit
+      parameters of their actual source-block visit, rather than growing an
+      unbounded chain of synthetic cross-frame phi arguments. -/
+  frameBoundaries : Std.HashMap Nat Nat := {}
   incoming : Std.HashMap Nat (Array Incoming) := {}
   jumpStacks : Std.HashMap Nat Stack := {}
   live : Std.HashSet Ref := {}
@@ -55,9 +71,22 @@ structure View where
   /-- Reading-only result demand after replacing physical loops with byte
       producers. `none` retains every original cursor update conservatively. -/
   loopResults : Option (Std.HashMap Nat (List Nat)) := none
+  collapsed : Std.HashMap Nat MemoryByteLoops.Summary := {}
   uses : Std.HashMap Ref Nat := {}
   values : Std.HashMap Nat (Expr × Nat) := {}
   locals : Std.HashMap Nat Expr := {}
+  /-- Original available declarations survive display pruning, so a later
+      proven interface demand can restore its actual source definition. -/
+  definitions : Std.HashMap Nat Expr := {}
+  /-- Display definitions omitted only after closing the rewritten dependency
+      graph. Original executable instructions and their checks are unchanged. -/
+  readingDead : Std.HashSet Nat := {}
+  readingDeadCaptures : Std.HashSet Nat := {}
+  finalizeReport : Reading.Finalize.Report := {}
+  /-- A failed reading-only closure selects the complete physical listing.
+      No partially collapsed byte plan is printed on this path. -/
+  readingFallback : Bool := false
+  dischargedTargets : Std.HashSet Nat := {}
   /-- Nullary samples whose sole printed use is at a checked source position.
       The expression stays an SSA reference to the original checkpoint;
       this set only selects its reading spelling. -/
@@ -78,13 +107,130 @@ structure View where
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
 
+/-- The authoritative operand snapshot. A final use graph is an output of
+    rewriting this snapshot, never the next round's replacement for it. -/
+def View.sourceOperationInputs (v : View) : Std.HashMap Nat (List Ref) :=
+  v.sourceInputs.getD v.flow.operationInputs
+
+def View.sourceBoundary (v : View) (pc depth : Nat) : Bool :=
+  (v.frameBoundaries[pc]?).any (· ≤ depth)
+
+/-- A collapsed loop's exit stack names its already updated header tuple.
+    Resolve that admitted interface identity before demand or formatting,
+    rather than keeping an unmaterialized exit alive through a string alias.
+    Source PCs strictly decrease along these aliases, including consecutive
+    collapsed loops, so normalization has no budget-dependent result. -/
+def View.entryOrigin (v : View) (pc : Nat) : Nat :=
+  match v.collapsed.toList.find? (fun (_,summary) => summary.exitPC == pc) with
+  | none => pc
+  | some (_,summary) => if _older : summary.header < pc then
+      v.entryOrigin summary.header else pc
+termination_by pc
+
+theorem View.entryOrigin_alias (v : View) (pc key : Nat) (summary : MemoryByteLoops.Summary)
+    (found : v.collapsed.toList.find? (fun (_,s) => s.exitPC == pc) = some (key,summary))
+    (older : summary.header < pc) :
+    v.entryOrigin pc = v.entryOrigin summary.header := by
+  rw [View.entryOrigin]
+  simp [found,older]
+
+theorem View.entryOrigin_idempotent (v : View) (pc : Nat) :
+    v.entryOrigin (v.entryOrigin pc) = v.entryOrigin pc := by
+  induction pc using Nat.strongRecOn with
+  | ind pc ih =>
+    cases found : v.collapsed.toList.find? (fun (_,s) => s.exitPC == pc) with
+    | none =>
+      have fixed : v.entryOrigin pc = pc := by rw [View.entryOrigin]; simp [found]
+      simp only [fixed]
+    | some pair =>
+      obtain ⟨key,summary⟩ := pair
+      by_cases older : summary.header < pc
+      · rw [v.entryOrigin_alias pc key summary found older]
+        exact ih summary.header older
+      · have fixed : v.entryOrigin pc = pc := by rw [View.entryOrigin]; simp [found,older]
+        simp only [fixed]
+
+/-- Loop-interface normalization changes the block identity, never its slot
+    or a sampled word producer. Every reading consumer uses this same map. -/
+def View.entryRef (v : View) : Ref → Ref
+  | .entry pc depth => .entry (v.entryOrigin pc) depth
+  | ref => ref
+
+theorem View.entryRef_word (v : View) (pc : Nat) :
+    v.entryRef (.word pc) = .word pc := rfl
+
+theorem View.entryRef_slot (v : View) (pc depth : Nat) :
+    v.entryRef (.entry pc depth) = .entry (v.entryOrigin pc) depth := rfl
+
+theorem View.entryRef_idempotent (v : View) (ref : Ref) :
+    v.entryRef (v.entryRef ref) = v.entryRef ref := by
+  cases ref <;> simp [View.entryRef,View.entryOrigin_idempotent]
+
+def View.normalizeEntries (v : View) (expression : Expr) : Expr :=
+  expression.substitute fun ref => some (.ref (v.entryRef ref))
+
+/-- This is a reading-environment contract at the collapsed loop's exit:
+    aliases agree with the already updated header tuple. It is not a claim
+    that the original pre-loop SSA valuation already contains final cursors.
+    No source sample is changed or re-evaluated by the substitution. -/
+theorem View.normalizeEntries_eval (v : View) (env : Ref → UInt256) (expression : Expr)
+    (agree : ∀ pc depth, env (.entry (v.entryOrigin pc) depth) = env (.entry pc depth)) :
+    (v.normalizeEntries expression).eval env = expression.eval env := by
+  apply Expr.substitute_sound env _ _ expression
+  intro ref value found
+  cases found
+  cases ref with
+  | word pc => rfl
+  | entry pc depth =>
+    simpa [Expr.eval,View.entryRef] using congrArg some (agree pc depth)
+
+/-- A historical name is usable only while its actual block interface still
+    exists. Otherwise the typed parameter must reach argument-demand closure
+    instead of hiding an unmaterialized slot behind an old display name. -/
+def View.entryName? (v : View) (pc depth : Nat) : Option String :=
+  if v.sourceBoundary pc depth then none
+  else if (v.depths.getD pc []).contains depth then v.names[Ref.entry pc depth]?
+  else none
+
+theorem View.entryName?_materialized (v : View) (pc depth : Nat) (name : String)
+    (named : v.entryName? pc depth = some name) :
+    v.sourceBoundary pc depth = false ∧ (v.depths.getD pc []).contains depth = true := by
+  unfold View.entryName? at named
+  split at named
+  · cases named
+  next notBoundary =>
+    split at named
+    next present => exact ⟨Bool.eq_false_iff.mpr notBoundary,present⟩
+    · cases named
+
+/-- A named entry read after this occurrence's substitutions expire needs
+    its real entry assignment. This does not forbid substituting a known
+    value inside the occurrence; declarations and substitutions are separate. -/
+def View.captureEntry (v : View) (pc depth : Nat) : Bool :=
+  (v.entryName? pc depth).isSome && v.escapingParams.contains (.entry pc depth)
+
+/-- A local replacement may suppress an ordinary argument assignment, but
+    never the capture read after that replacement's scope ends. Entry rows,
+    edge moves and shared joins use this same decision. -/
+def View.needsEntryBinding (v : View) (pc depth : Nat) (substituted : Bool) : Bool :=
+  !v.sourceBoundary pc depth && (!substituted || v.captureEntry pc depth)
+
+theorem View.needsEntryBinding_capture (v : View) (pc depth : Nat) (substituted : Bool)
+    (capture : v.captureEntry pc depth = true) :
+    v.needsEntryBinding pc depth substituted = true := by
+  cases named : v.entryName? pc depth with
+  | none => simp [View.captureEntry,named] at capture
+  | some name =>
+    have materialized := v.entryName?_materialized pc depth name named
+    simp [View.needsEntryBinding,materialized.1,capture]
+
 def View.memoryRule (v : View) (pc : Nat) : IR.Flow.Rule :=
   if v.memoryDisplay.aligned then v.memoryMode.ruleAt pc else {}
 
 def expr (v : View) (r : Ref) : Expr :=
   match r with
   | .word pc => (v.values[pc]?.map (·.1)).getD (.ref r)
-  | .entry .. => .ref r
+  | .entry .. => .ref (v.entryRef r)
 
 private def predecessors (img : Graph.Image) (cases : Std.HashMap Nat (List Nat)) :
     Std.HashMap Nat (Array Incoming) := Id.run do
@@ -273,7 +419,7 @@ private def inlineNullarySamples (v : View) (lines : Array Line) (img : Graph.Im
     samples := samples.insert line.pc
   return {v with inlineSamples := samples}
 
-def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
+private def buildInitial (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
     (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : View := Id.run do
@@ -290,7 +436,15 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
       (plan,plan.flow source lines mode flow)
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
-  let mut v : View := {flow,memoryMode := mode,memoryDisplay, memoryWriters := mode.writers, incoming := predecessors img cases, payloadCases := Std.HashMap.ofList tree.payloads}
+  let mut v : View := {
+    flow
+    sourceInputs := some flow.operationInputs
+    memoryMode := mode
+    memoryDisplay
+    memoryWriters := mode.writers
+    incoming := predecessors img cases
+    payloadCases := Std.HashMap.ofList tree.payloads
+    dischargedTargets := discharged}
   for b in img.blocks do
     v := {v with blockEnds := v.blockEnds.insert b.pc b.nextPC}
     if let some last := b.lines.back? then
@@ -431,6 +585,7 @@ def View.withReadingNames (v : View) (lines : Array Line) : View := Id.run do
   let mut next : Std.HashMap String Nat := {}
   for row in lines do
     for depth in (v.depths.getD row.pc []).mergeSort do
+      if v.sourceBoundary row.pc depth then continue
       let ref := Ref.entry row.pc depth
       let incoming := v.incoming.getD row.pc #[]
       let merge := incoming[0]?.any fun e =>
@@ -472,7 +627,9 @@ def opcodeParam (v : View) (pc d : Nat) : String :=
   if v.edgeMoves || v.formalInputs then (BlockArguments.Parameter.mk (.instruction pc) d).mark else s!"stack@{pc}[{d}]"
 
 def refName (v : View) : Ref → String
-  | r@(.entry b d) => v.names.getD r (entryParam v b d)
+  | .entry b d =>
+      let origin := v.entryOrigin b
+      (v.entryName? origin d).getD (entryParam v origin d)
   | .word pc => Id.run do
     if let some name := v.names[Ref.word pc]? then return name
     if let some w := (v.memoryRule pc).word then
@@ -516,14 +673,20 @@ private partial def printWith (v : View) (hash : Nat → String) (value : Expr) 
 /-- Pin a pure producer only if an occurrence actually needs to refer to its
     result later. Loads and CALLs already have one source-addressed binding. -/
 def View.pinWord (v : View) (pc : Nat) : View :=
+  let keep (p : Nat) (view : View) :=
+    {view with pinnedWords := view.pinnedWords.insert p}
   let rec go : Nat → Nat → View
     | 0,_ => v
     | n+1,p => match v.values[p]? with
-      | some (.lit _,_) | none => v
+      | some (.lit _,_) => v
+      | none =>
+        if (v.rows[p]?).any (fun row => row.output == some (.word p) &&
+            (!pureWord row.instruction.opcode || v.locals.contains p)) then keep p v
+        else v
       | some (.ref (.word src),_) => if src == p then v else go n src
       | some (.ref _,_) => v
-      | some (e,_) => {v with values := v.values.erase p,locals := v.locals.insert p e}
-  go 8 pc
+      | some (e,_) => keep p {v with values := v.values.erase p,locals := v.locals.insert p e}
+  go (v.values.size+1) pc
 
 def View.sourceExpr (v : View) : Reading.Operand.WordSource → Option Expr
   | .literal w => some (.lit w)
@@ -536,8 +699,12 @@ def View.sourceExpr (v : View) : Reading.Operand.WordSource → Option Expr
     return .ref (.word pc)
 
 private def boundExpr (v : View) (e : Expr) :=
-  let rhs := if v.bindings.isEmpty then e else e.substitute (v.bindings[·]?)
-  rhs.propagateMasks v.flow.refMask
+  let e := v.normalizeEntries e
+  let rhs := if v.bindings.isEmpty then e else e.substitute fun ref =>
+    match ref with
+    | .entry pc depth => if v.sourceBoundary pc depth then none else v.bindings[ref]?
+    | _ => v.bindings[ref]?
+  Reading.Finalize.normalize (rhs.propagateMasks v.flow.refMask)
 
 /-- Hash arguments belong to the same physical block. Expanding a sampled
     hash only formats its captured operands. Each nested hash precedes its use. -/
@@ -592,10 +759,7 @@ def byteText (v : View) (value : MemoryBytes.Value) : String :=
 /-- Scalar names are a presentation choice; recover their already checked
     definitions before an interval or whole-word shape query. -/
 def byteAnalysisValue (v : View) (pc : Nat) (value : MemoryBytes.Value) : MemoryBytes.Value :=
-  let names := v.memoryDisplay.content.scalarNames.getD pc []
-  value.substitute fun ref => match ref with
-    | .word producer => (names.find? (·.2 == producer)).map (·.1)
-    | _ => none
+  MemoryBytes.ScalarNames.expandValue (v.memoryDisplay.content.scalarNames.getD pc []) value
 
 private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
   let names := v.memoryDisplay.content.scalarNames.getD pc []
@@ -605,8 +769,16 @@ private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
     -- the interval checker. Expand only the definitions available at this
     -- actual consumer; format the result through the same name table again.
     analyze := byteAnalysisValue v pc
+    layout := fun input =>
+      if v.memoryDisplay.layoutInputs[pc]? == some (byteAnalysisValue v pc input) then
+        v.memoryDisplay.layouts[pc]?
+      else none
+    facts := {ranges := v.memoryDisplay.content.commonFacts.getD pc []}
     prepare := fun e => byteScalarExpr v (named e)
     scalarText := printExpr v
+    sampledRef := fun
+      | .word producer => v.inlineSamples.contains producer
+      | .entry .. => false
     legacyText := fun value => byteText v (MemoryBytes.ScalarNames.value names value)
     abiOffset := fun value => Id.run do
       if !(v.rows[pc]?).any (·.instruction.opcode == 0xf3) then return false
@@ -639,9 +811,17 @@ def byteCode (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.ByteTex
 def byteAssignment (v : View) (pc : Nat) (value : MemoryBytes.Value) (target : String) : String :=
   Reading.ByteText.renderAssignment (byteContext v pc) pc value target
 
+def View.retainedCapture (v : View) (pc : Nat) : Option MemoryBytes.Value :=
+  if v.readingDeadCaptures.contains pc then none else
+    v.memoryDisplay.content.captures[pc]?
+
 def byteCapture (v : View) (pc : Nat) : Option String :=
-  (v.memoryDisplay.content.captures[pc]?).map fun value =>
+  (v.retainedCapture pc).map fun value =>
     byteAssignment v pc value s!"bytes{pc}"
+
+theorem byteCapture_isSome (v : View) (pc : Nat) :
+    (byteCapture v pc).isSome = (v.retainedCapture pc).isSome := by
+  simp [byteCapture]
 
 private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs data : String) : Option String := do
@@ -694,6 +874,20 @@ def View.edge? (v : View) (dest pred : Nat) : Option Incoming :=
     guard ((v.rows[dest]?).any (·.instruction.opcode == 0x5b))
     return ⟨pred,← v.jumpStacks[pred]?⟩
 
+/-- A source-tail boundary still retains explicit words on real incoming
+    edges. Only its implicit, frame-relative tail stops being recursively
+    equated with another caller's tail. Collapsed headers use their admitted
+    external entry when describing initial builder parameters. -/
+def View.entrySources (v : View) (pc depth : Nat) : Option (List Ref) := do
+  let incomingAt (pc : Nat) := match v.collapsed[pc]? with
+    | some summary => (v.edge? pc summary.entryPC).toArray
+    | none => v.incoming.getD pc #[]
+  if v.sourceBoundary pc depth then
+    let tail ← Reading.FrameDemand.closeProducers (fun at_ => (incomingAt at_).toList.map (·.stack))
+      pc (v.frameBoundaries.getD pc depth) (min 2000000 (128*v.rows.size+2048))
+    return tail.sources
+  return (incomingAt pc).toList.map fun edge => edge.stack.peek depth
+
 /-- Existing, unique predecessor for this *occurrence*. A reference in the new
     block may be redefined before use, so such an argument must be bound at
     entry. Joins, public labels and loop headers start with generic arguments. -/
@@ -708,11 +902,9 @@ def View.atEdge (v : View) (pc : Nat) (source : Option Nat) : View := Id.run do
   let mut arguments := {}
   for d in [:limit] do
     let r := SSA.Ref.entry pc d
+    if v.sourceBoundary pc d then continue
     let value := boundExpr v (expr v (incoming.stack.peek d))
     if live.contains d then arguments := arguments.insert d value
-    -- A local carried into other blocks still needs a visible definition
-    -- when a join clears the current occurrence's substitutions.
-    if v.names.contains r && v.escapingParams.contains r then continue
     let cost := reusable pc stop value
     if cost == 1 || (cost ≤ 5 && v.uses.getD r 0 ≤ 1) then
       replacements := replacements.insert r value
@@ -728,7 +920,7 @@ def View.atOrigins (v : View) (pc : Nat) : Origins → View
     let v := v.generic
     let mut bindings := {}
     for d in v.depths.getD pc [] do
-      if v.names.contains (Ref.entry pc d) && v.escapingParams.contains (.entry pc d) then continue
+      if v.sourceBoundary pc d then continue
       let some rhs := SSA.common? (edges.map fun edge => expr v (edge.stack.peek d)) | continue
       if reusable pc (v.blockEnds.getD pc pc) rhs.val == 1 then
         bindings := bindings.insert (.entry pc d) rhs.val
@@ -744,7 +936,7 @@ def View.demandArguments (v : View) (params : Std.HashSet BlockArguments.Paramet
   let mut v := v
   let mut changed := false
   for (pc,slot) in incoming.mergeSort (fun a b => decide (a.1 < b.1 ∨ a.1 = b.1 ∧ a.2 ≤ b.2)) do
-    if slot ≥ 1024 || v.owners[pc]? != some pc then continue
+    if slot ≥ 1024 || v.owners[pc]? != some pc || v.sourceBoundary pc slot then continue
     let ref := Ref.entry pc slot
     let ds := v.depths.getD pc []
     if !ds.contains slot then
@@ -762,23 +954,6 @@ def View.demandArguments (v : View) (params : Std.HashSet BlockArguments.Paramet
       changed := true
   return if changed then some v else none
 
-/-- Demand only formals that survive the concrete edge substitutions. Reuse
-    definitions across rounds, retaining the smaller interface on budget exhaustion. -/
-def View.emitArguments (v : View) (emit : View → Array BlockArguments.Fragment) : String := Id.run do
-  let mut v := v
-  let mut best := emit v
-  let mut missing := BlockArguments.parameters best
-  for _ in [:8] do
-    if missing.isEmpty then break
-    let some next := v.demandArguments missing | break
-    let candidate := emit next
-    let needs := BlockArguments.parameters candidate
-    if needs.size ≥ missing.size then break
-    best := candidate
-    missing := needs
-    v := next
-  return BlockArguments.finish best
-
 /-- These sources belong to this occurrence of a real block entry. A named
     value that must survive a join is captured on entry before any redefinition. -/
 def View.withSources (v : View) (pc : Nat) (words : Reading.Operand.WordSources) : View := Id.run do
@@ -786,6 +961,7 @@ def View.withSources (v : View) (pc : Nat) (words : Reading.Operand.WordSources)
   let stop := v.blockEnds.getD pc pc
   let mut v := v
   for (src,d) in words.toList.zipIdx do
+    if v.sourceBoundary pc d then continue
     let some e := src.bind v.sourceExpr | continue
     let r := Ref.entry pc d
     v := {v with sources := v.sources.insert r e, arguments := v.arguments.insert d e}
@@ -816,7 +992,7 @@ def moves (v : View) (dest : Nat) (pred : Option Nat) (initial := false)
   let stack : Stack := (edge.map Incoming.stack).getD ⟨dest,0,[]⟩
   for (d,r) in stack.arguments ds do
     let target := SSA.Ref.entry dest d
-    if provided.contains target then continue
+    if !v.needsEntryBinding dest d (provided.contains target) then continue
     let sampled := if initial && v.arrival == pred.map (·,dest) then v.arguments[d]? else none
     let origin := (Reading.Operand.lookup words d).bind v.sourceExpr
     let value := origin.getD (sampled.getD (boundExpr v (expr v r)))
@@ -858,7 +1034,8 @@ where
     Only actual source predecessors select a named phi argument. -/
 def parameters (v : View) (pc : Nat) : List String := Id.run do
   if v.assigned == some pc then return []
-  let depths := (v.depths.getD pc []).mergeSort.filter fun d => !v.bindings.contains (.entry pc d)
+  let depths := (v.depths.getD pc []).mergeSort.filter fun d =>
+    v.needsEntryBinding pc d (v.bindings.contains (.entry pc d))
   if depths.isEmpty then return []
   if let some (from_,to) := v.arrival then
     if pc == to then
@@ -905,10 +1082,16 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let rule := v.memoryRule l.pc
+  if v.readingDead.contains l.pc then return none
+  if v.readingDeadCaptures.contains l.pc && !v.memoryDisplay.memory.contains l.pc &&
+      !v.memoryDisplay.stores.contains l.pc && !v.memoryDisplay.buffers.captures.contains l.pc then
+    if op == 0x3e then
+      return some ("check_return_data_range(" ++ (args[1]?.getD "?") ++ ", " ++ (args[2]?.getD "?") ++ ")")
+    else return none
   if v.inlineSamples.contains l.pc then return none
   if v.flow.dead.contains l.pc && !v.locals.contains l.pc &&
       !v.memoryDisplay.content.loads.contains l.pc then return none
-  if v.values.contains l.pc && (v.flow.copies.contains l.pc || op == 0x20 || op == 0x35 || IR.DefUse.ordered op) then return none
+  if v.values.contains l.pc && (v.flow.copies.contains l.pc || pureWord op || op == 0x20 || op == 0x35 || IR.DefUse.ordered op) then return none
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
@@ -936,7 +1119,7 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     -- evaluating the RHS (which may contain SLOAD) for a second time.
     let capture := first ++ " = " ++ (args[1]?.getD "?") ++
       String.join (rest.map fun name => "\n" ++ name ++ " = " ++ first)
-    let bytes := if v.memoryDisplay.content.captures.contains l.pc then
+    let bytes := if (v.retainedCapture l.pc).isSome then
       s!"\nbytes{l.pc} = be32({first})" else ""
     let effect := if v.memoryDisplay.memory.contains l.pc then
       "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
@@ -992,5 +1175,678 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     refName v (.word l.pc) ++ " = " ++ formatExpr v e
   else
     some (lhs ++ "evm." ++ name ++ "(" ++ String.intercalate ", " args ++ ")")
+
+/-! Final dependency closure uses the same expression and byte-layout choices
+as instruction rendering. It never interprets rendered text. Every mutation
+below changes reading metadata only; the stored executable is not an input. -/
+
+private abbrev ReadingDependency := Reading.Finalize.Dependency
+
+private def expressionDependencies (v : View) (e : Expr) : List ReadingDependency :=
+  (Reading.Finalize.refs (boundExpr v e)).map .scalar
+
+/-- Keep the identity of a computed expression while counting its uses. Cheap
+    copies and literals disappear immediately; expanding a nontrivial producer
+    first would lose the information that two final consumers share it. -/
+private def dependencyExpr (v : View) (ref : Ref) : Expr :=
+  -- `values` may already have expanded a copy's RHS into a nontrivial
+  -- expression. Resolve the accepted copy identity before testing its shape;
+  -- otherwise that expansion resurrects a separate alias node in the final
+  -- graph. An explicitly requested producer name remains a real reading use.
+  let ref := match ref with
+    | .word pc => if v.pinnedWords.contains pc then ref else v.flow.original ref
+    | .entry .. => ref
+  match expr v ref with
+  | e@(.lit _) | e@(.ref _) => e
+  | _ => .ref ref
+
+private def referenceDependencies (v : View) (ref : Ref) : List ReadingDependency :=
+  expressionDependencies v (dependencyExpr v ref)
+
+private def pureExpression (row : Line) (argument : Ref → Expr) : Expr :=
+  match row.inputs.map argument with
+  | [a] => (Expr.reduceUnary row.instruction.opcode a).val
+  | [a,b] => (Expr.reduceBinary row.instruction.opcode a b).val
+  | [a,b,c] => Expr.foldTernary row.instruction.opcode a b c
+  | _ => .ref (.word row.pc)
+
+/-- The exact shared layout is also the dependency source. A nested builder
+    value at the same PC may use a different plan, so cache lookup checks the
+    corresponding analyzed input rather than only the producer address. -/
+def byteLayout (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.LayoutFacts.Plan :=
+  let ctx := byteContext v pc
+  match ctx.layout value with
+  | some plan => plan
+  | none => Reading.LayoutFacts.recover ctx.facts (ctx.analyze value)
+
+private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) : List ReadingDependency :=
+  let plan := byteLayout v pc value
+  let inputs := Reading.SharedWindow.presentation plan
+  let names := v.memoryDisplay.content.scalarNames.getD pc []
+  let words := inputs.exprs.flatMap fun expression =>
+    let expression := MemoryBytes.ScalarNames.scalar names expression
+    let expression := expression.substitute fun ref => some (dependencyExpr v ref)
+    (Reading.Finalize.refs (boundExpr v expression)).map Reading.Finalize.Dependency.scalar
+  let sources := inputs.sourceSites.flatMap fun site =>
+    match v.rows[site]? with
+    | some row => if row.instruction.opcode == 0x3c then
+        (row.inputs[0]?).toList.flatMap (referenceDependencies v)
+      else []
+    | none => []
+  words ++ sources ++ inputs.savedSites.map Reading.Finalize.Dependency.capture
+
+private def rawDependencies (v : View) (row : Line) (positions : List Nat) : List ReadingDependency :=
+  positions.flatMap fun index => (row.inputs[index]?).toList.flatMap fun ref =>
+    referenceDependencies v ref
+
+/-- Scalar and byte operands of the actual surviving operation. Captured store
+    bytes own their one RHS evaluation; a visible store reads that capture.
+    RETURNDATACOPY keeps its source bounds check even if its snapshot is dead. -/
+private def operationDependencies (v : View) (row : Line) : List ReadingDependency := Id.run do
+  let pc := row.pc
+  let op := row.instruction.opcode
+  let plan := v.memoryDisplay
+  if let some value := plan.content.loads[pc]? then return byteDependencies v pc value
+  if let some value := plan.content.consumers[pc]? then
+    let omitted := plan.omitInputs pc op
+    let surviving := (List.range row.inputs.length).filter (!omitted.contains ·)
+    return rawDependencies v row surviving ++ byteDependencies v pc value
+  if plan.buffers.loads.contains pc || plan.loads.contains pc then return []
+  if plan.stores.contains pc || plan.buffers.captures.contains pc then
+    return rawDependencies v row (if plan.memory.contains pc then [0,1] else [1])
+  if plan.content.captures.contains pc then
+    if plan.memory.contains pc then
+      let physical := if op == 0x52 || op == 0x53 then [0] else List.range row.inputs.length
+      return Reading.Finalize.Dependency.capture pc :: rawDependencies v row physical
+    else if op == 0x3e then return rawDependencies v row [1,2]
+    else return []
+  if plan.hiddenStores.contains pc && plan.content.writes.contains pc then
+    return if op == 0x3e then rawDependencies v row [1,2] else []
+  let inputs := v.sourceOperationInputs.getD pc row.inputs
+  let inputs := if v.dischargedTargets.contains pc then inputs.drop 1 else inputs
+  return inputs.flatMap (referenceDependencies v)
+
+private def definitionOnly (v : View) (row : Line) : Bool :=
+  let op := row.instruction.opcode
+  pureWord op || literal op || stackMove op || (environment op).isSome ||
+    v.memoryDisplay.content.loads.contains row.pc || v.memoryDisplay.loads.contains row.pc ||
+    v.memoryDisplay.buffers.loads.contains row.pc ||
+    (v.values.contains row.pc && (v.flow.copies.contains row.pc || op == 0x20 ||
+      op == 0x35 || IR.DefUse.ordered op))
+
+private def definitionDependencies (v : View) (row : Line) : List ReadingDependency :=
+  let value := (v.values[row.pc]?.map Prod.fst) <|> v.locals[row.pc]?
+  match value with
+  | some (.sampledUnary pc _ argument) =>
+    if pc == row.pc then expressionDependencies v argument else expressionDependencies v (.sampledUnary pc row.instruction.opcode argument)
+  | some (.sampledHash pc) =>
+    if pc == row.pc then (v.hashInputs.getD pc []).flatMap fun
+      | .inl _ => []
+      | .inr argument => expressionDependencies v argument
+    else [.scalar (.word pc)]
+  | some (.ref (.word pc)) =>
+    if pc == row.pc then operationDependencies v row else [.scalar (.word pc)]
+  | some expression =>
+    if pureWord row.instruction.opcode && !(expression matches .lit _ | .ref _) then
+      expressionDependencies v (pureExpression row (dependencyExpr v))
+    else expressionDependencies v expression
+  | none => operationDependencies v row
+
+private def scalarDependencies (v : View) (items : List ReadingDependency) : Option (List Ref) :=
+  let rec expand : Nat → List ReadingDependency → Option (List Ref)
+    | 0,items => if items.isEmpty then some [] else none
+    | n+1,items => do
+      let parts ← items.mapM fun
+        | .scalar ref => some [ref]
+        | .capture pc => do
+          let value ← v.memoryDisplay.content.captures[pc]?
+          expand n (byteDependencies v pc value)
+      return parts.flatten
+  expand (v.memoryDisplay.content.captures.size+1) items
+
+def View.captureInputs (v : View) (pc : Nat) : Option (List Ref) :=
+  scalarDependencies v [.capture pc]
+
+/-- Loop and interface demand consume every displayed evaluation, including
+    a retained byte capture when the physical memory operation is hidden.
+    This reachability interface may revisit the same source; multiplicity is
+    still computed from the separate operation/capture nodes in `finalGraph`.
+    Deleted captures cannot root an obsolete address or loop cursor here. -/
+def View.readingInputs (v : View) (row : Line) : Option (List Ref) := do
+  let operation ← scalarDependencies v (operationDependencies v row)
+  let capture ← if (v.retainedCapture row.pc).isSome then v.captureInputs row.pc else some []
+  return operation ++ capture
+
+/-- The production demand interface retains every input of an emitted
+    capture. This includes dependencies absent from Value.exprs, such as the
+    EXTCODECOPY source address recovered from the source checkpoint. -/
+theorem View.readingInputs_retainedCapture (v : View) (row : Line)
+    (capture inputs : List Ref) (retained : (v.retainedCapture row.pc).isSome = true)
+    (captured : v.captureInputs row.pc = some capture)
+    (read : v.readingInputs row = some inputs) (ref : Ref) (used : ref ∈ capture) :
+    ref ∈ inputs := by
+  cases operation : scalarDependencies v (operationDependencies v row) with
+  | none => simp [View.readingInputs,operation] at read
+  | some operands =>
+    simp [View.readingInputs,operation,retained,captured] at read
+    subst inputs
+    exact List.mem_append_right _ used
+
+def View.definitionInputs (v : View) (row : Line) : Option (List Ref) :=
+  scalarDependencies v (definitionDependencies v row)
+
+private def resolvedTarget (v : View) (row : Line) : Bool :=
+  v.dischargedTargets.contains row.pc || (row.inputs[0]?).any fun ref =>
+    match expr v ref with
+    | .lit _ => true
+    | .ref (.entry pc depth) =>
+      (Reading.Operand.lookup (v.flow.entries.getD pc #[]) depth).any fun
+        | .literal _ => true
+        | .producer source => (v.values[source]?).any (fun (e,_) => e matches .lit _)
+    | _ => false
+
+/-- Build dependencies lazily for reached block parameters. Missing incoming
+    wiring is an explicit physical source input, never a fabricated zero. An
+    opaque transfer retains its existing implicit-tail interface in addition
+    to explicit outgoing words. -/
+private def finalGraph (v : View) (budget : Nat) :
+    Option (Reading.Finalize.Graph × Nat × Std.HashMap Nat Nat) := Id.run do
+  let mut graph : Reading.Finalize.Graph := {}
+  let incomingAt (pc : Nat) := match v.collapsed[pc]? with
+    | some summary => (v.edge? pc summary.entryPC).toArray
+    | none => v.incoming.getD pc #[]
+  -- A single physical return can serve callers with different stack heights.
+  -- Its explicit returned prefix is still an ordinary value relation. The
+  -- implicit tail belongs to the selected continuation's dynamic source
+  -- frame; unioning every continuation's slots into every caller would invent
+  -- parameters at an otherwise empty program entry.
+  let mut firstDestination : Std.HashMap Nat Nat := {}
+  let mut sharedReturns : Std.HashSet Nat := {}
+  for (destination,edges) in v.incoming.toList do
+    for edge in edges do
+      if !(v.rows[edge.source]?).any (·.instruction.opcode == 0x56) then continue
+      if let some first := firstDestination[edge.source]? then
+        if first != destination then sharedReturns := sharedReturns.insert edge.source
+      else firstDestination := firstDestination.insert edge.source destination
+  -- A boundary stops recursive value equations, not dependency tracking.
+  -- The finite tail domain follows upstream relays with the minimum needed
+  -- frontier at each block and checks that every possible explicit producer
+  -- is retained, including prefixes reached only after another source visit.
+  let tailInputs (pc frontier : Nat) : Option (List ReadingDependency) := do
+    let tail ← Reading.FrameDemand.closeProducers (fun at_ => (incomingAt at_).toList.map (·.stack))
+      pc frontier budget
+    -- The certificate closes intermediate entry relays for producer liveness.
+    -- They are not additional displayed interfaces or replacement values.
+    -- Preserve each returned producer identity before following its definition.
+    return tail.sources.map Reading.Finalize.Dependency.scalar
+  let mut tailCache : Std.HashMap Nat (List ReadingDependency) := {}
+  for (pc,frontier) in v.frameBoundaries.toList do
+    let some inputs := tailInputs pc frontier |
+      return none
+    tailCache := tailCache.insert pc inputs
+  let mut opaqueOwners : List Nat := []
+  for (pc,value) in v.memoryDisplay.content.captures.toList do
+    graph := {graph with inputs := graph.inputs.insert (.capture pc) (byteDependencies v pc value)}
+  for (_,row) in v.rows.toList do
+    if v.collapsed.toList.any (fun (_,summary) => summary.header ≤ row.pc && row.pc < summary.exitPC) then continue
+    let op := row.instruction.opcode
+    let onlyDefinition := definitionOnly v row
+    if let some ref := row.output then
+      let inputs := if onlyDefinition then definitionDependencies v row else []
+      graph := {graph with inputs := graph.inputs.insert (.scalar ref) inputs}
+    if !onlyDefinition && op != 0x5b then
+      graph := {graph with roots := (row.pc,operationDependencies v row) :: graph.roots}
+    if [0x56,0x57].contains op && !resolvedTarget v row then
+      opaqueOwners := v.owners.getD row.pc row.pc :: opaqueOwners
+      if let some stack := v.jumpStacks[row.pc]? then
+        let owner := v.owners.getD row.pc row.pc
+        let tail := (v.depths.getD owner []).filter (stack.skipped ≤ ·)
+        let inputs := stack.words ++ tail.map (Ref.entry owner)
+        graph := {graph with roots := (row.pc,inputs.flatMap fun ref =>
+          referenceDependencies v ref) :: graph.roots}
+  -- An unknown continuation consumes an implicit physical stack tail. Keep
+  -- the existing interfaces of every predecessor that can feed it, not just
+  -- the explicit words currently present in the last block's Stack.words.
+  let mut owners := opaqueOwners
+  let mut retainedOwners : Std.HashSet Nat := {}
+  for _ in [:budget] do
+    let owner :: rest := owners | break
+    owners := rest
+    if retainedOwners.contains owner then continue
+    retainedOwners := retainedOwners.insert owner
+    let inputs := (v.depths.getD owner []).map fun depth => Reading.Finalize.Dependency.scalar (.entry owner depth)
+    graph := {graph with roots := (owner,inputs) :: graph.roots}
+    for edge in v.incoming.getD owner #[] do
+      let some predecessor := v.owners[edge.source]? |
+        return none
+      owners := predecessor :: owners
+  if !owners.isEmpty then
+    return none
+  for (_,summary) in v.collapsed.toList do
+    graph := {graph with roots := (summary.header,[.capture summary.header]) :: graph.roots}
+    for depth in (v.loopResults.map (·.getD summary.header [])).getD summary.changedDepths do
+      if let some value := summary.exitStack[depth]? then
+        graph := {graph with roots := (summary.header,expressionDependencies v value) :: graph.roots}
+  for ref in v.demanded.toList do
+    let pc := match ref with | .word pc | .entry pc _ => pc
+    graph := {graph with roots := (pc,[.scalar (v.entryRef ref)]) :: graph.roots}
+  for pc in v.pinnedWords.toList do
+    graph := {graph with roots := (pc,[.scalar (.word pc)]) :: graph.roots}
+  -- Keep ancestry only along implicit stack-tail mappings. An explicit stack
+  -- word or a fixed scalar definition resets the path: a finite permutation
+  -- of named slots can revisit a deeper slot without any frame-height drift.
+  -- An implicit-only path maps depth to depth plus a fixed offset. A deeper
+  -- revisit on that path exposes a growing tail, whose source visits must
+  -- remain parameters rather than being equated across dynamic frames.
+  let mut todo := graph.rootRefs.map (·,([] : List (Nat × Nat)))
+  let mut seen : Std.HashSet ReadingDependency := {}
+  let mut frontiers := v.frameBoundaries
+  let mut boundaries := 0
+  for _ in [:budget] do
+    let (item,ancestry) :: rest := todo | break
+    todo := rest
+    if seen.contains item then continue
+    seen := seen.insert item
+    if let .capture _ := item then
+      if !graph.inputs.contains item then
+        return none
+    if let .scalar (.word pc) := item then
+      if !v.rows.contains pc then
+        return none
+      if !graph.inputs.contains item then
+        let some (value,_) := v.values[pc]? |
+          return none
+        if value == .ref (.word pc) then
+          return none
+        graph := {graph with inputs := graph.inputs.insert item (expressionDependencies v value)}
+    if let .scalar (.entry pc depth) := item then
+      if (frontiers[pc]?).any (· ≤ depth) then
+        let some inputs := tailCache[pc]? |
+          return none
+        graph := {graph with inputs := graph.inputs.insert item inputs}
+        todo := inputs.map (·,([] : List (Nat × Nat))) ++ todo
+        boundaries := boundaries+1
+        continue
+      let incoming := incomingAt pc
+      let returnTail := incoming.any fun edge =>
+        sharedReturns.contains edge.source && edge.stack.words.length ≤ depth
+      let growing := (ancestry.find? (·.1 == pc)).filter (·.2 < depth)
+      let boundary := if returnTail then some depth else growing.map Prod.snd
+      if let some first := boundary then
+        let frontier := min first (frontiers.getD pc first)
+        frontiers := frontiers.insert pc frontier
+        let some earlierInputs := tailInputs pc frontier |
+          return none
+        tailCache := tailCache.insert pc earlierInputs
+        graph := {graph with inputs :=
+          (graph.inputs.insert (.scalar (.entry pc frontier)) earlierInputs).insert item earlierInputs}
+        todo := earlierInputs.map (·,([] : List (Nat × Nat))) ++ todo
+        boundaries := boundaries+1
+        continue
+      if depth ≥ 1024 then
+        return none
+      if incoming.isEmpty then boundaries := boundaries+1
+      let inputs := incoming.toList.flatMap fun edge =>
+        referenceDependencies v (edge.stack.peek depth)
+      graph := {graph with inputs := graph.inputs.insert item inputs}
+      for edge in incoming do
+        let source := edge.stack.peek depth
+        let dependencies := referenceDependencies v source
+        -- Occurrence bindings can replace an implicit entry by a fixed
+        -- source too. Only an unchanged tail target inherits its path.
+        let path := if dependencies == [.scalar source] then
+            Reading.FrameDemand.tailAncestry edge.stack pc depth ancestry
+          else []
+        todo := dependencies.map (·,path) ++ todo
+      continue
+    todo := (graph.inputs.getD item []).map (·,([] : List (Nat × Nat))) ++ todo
+  if !todo.isEmpty then
+    return none
+  -- A frontier can be discovered after another path visited a deeper slot.
+  -- Replace only their old *value equations* with the finite conservative
+  -- tail dependencies. Parameter nodes and their consumers remain present;
+  -- the renderer binds them at the real source visit.
+  graph := {graph with inputs := Std.HashMap.ofList (graph.inputs.toList.map fun (key,inputs) =>
+    let boundaryInputs := match key with
+      | .scalar (.entry pc depth) => if (frontiers[pc]?).any (· ≤ depth) then
+          tailCache[pc]? else none
+      | _ => none
+    (key,boundaryInputs.getD inputs))}
+  return some (graph,boundaries,frontiers)
+
+private def scalarOnly (v : View) : Expr → Bool
+  | .sampledHash _ | .sampledUnary _ _ _ => false
+  | .ref (.word pc) => !v.inlineSamples.contains pc
+  | .unary _ a => scalarOnly v a
+  | .binary _ a b => scalarOnly v a && scalarOnly v b
+  | .ternary _ a b c => scalarOnly v a && scalarOnly v b && scalarOnly v c
+  | _ => true
+
+private def sameSet {α : Type} [BEq α] [Hashable α] (a b : Std.HashSet α) : Bool :=
+  a.size == b.size && a.toList.all b.contains
+
+private def sameMap {α β : Type} [BEq α] [Hashable α] [BEq β] (a b : Std.HashMap α β) : Bool :=
+  a.size == b.size && a.toList.all (fun (key,value) => b[key]? == some value)
+
+/-- Equality of the structural reading relations used by cleanup. Reports and
+    hash-table iteration order are not semantic changes. -/
+def View.sameFinalRelations (a b : View) : Bool :=
+  sameMap a.values b.values && sameMap a.locals b.locals && sameMap a.depths b.depths &&
+    sameMap a.names b.names && sameSet a.readingDead b.readingDead &&
+    sameSet a.readingDeadCaptures b.readingDeadCaptures && sameSet a.inlineSamples b.inlineSamples &&
+    sameSet a.pinnedWords b.pinnedWords &&
+    sameMap a.frameBoundaries b.frameBoundaries &&
+    sameSet a.demanded b.demanded && sameSet a.escapingParams b.escapingParams &&
+    a.readingFallback == b.readingFallback && a.finalizeReport.status == b.finalizeReport.status &&
+    match a.loopResults,b.loopResults with
+    | none,none => true
+    | some left,some right => sameMap left right
+    | _,_ => false
+
+private def finalSampleOK (v : View) (uses : Reading.Finalize.Uses) (pc : Nat) : Bool := Id.run do
+  let some row := v.rows[pc]? | return false
+  let key := Reading.Finalize.Dependency.scalar (.word pc)
+  if uses.count.getD key 0 != 1 then return false
+  let some consumer := uses.consumer[key]? | return false
+  let mut finalUse := consumer
+  let mut done := false
+  for _ in [:v.rows.size+1] do
+    if !v.values.contains finalUse then done := true; break
+    let key := Reading.Finalize.Dependency.scalar (.word finalUse)
+    if uses.count.getD key 0 != 1 then return false
+    let some next := uses.consumer[key]? | return false
+    if next ≤ finalUse then return false
+    finalUse := next
+  if !done || finalUse ≤ pc || v.owners[pc]?.isNone ||
+      v.owners[pc]? != v.owners[consumer]? || v.owners[pc]? != v.owners[finalUse]? then return false
+  if row.instruction.opcode == 0x5a then
+    return consumer == pc+row.instruction.size && finalUse == consumer
+  return !(v.rows.toList.any fun (_,other) => pc < other.pc && other.pc < finalUse &&
+    [0xf0,0xf1,0xf2,0xf4,0xf5,0xfa].contains other.instruction.opcode)
+
+/-- An entry used outside its defining block must survive occurrence-local
+    substitution. Compute this from the same closed graph as final demand:
+    the original physical pass cannot see slots discovered only by later
+    implicit-tail propagation or by a rewritten byte consumer. Source-tail
+    boundaries remain typed source parameters, not cross-frame assignments. -/
+private def refreshEscaping (v : View) (graph : Reading.Finalize.Graph)
+    (live : List ReadingDependency) : View := Id.run do
+  let retain (used : Std.HashSet Ref) (ref : Ref) := match ref with
+    | .entry pc depth => if !v.sourceBoundary pc depth &&
+        (v.depths.getD pc []).contains depth then used.insert ref else used
+    | _ => used
+  let add (used : Std.HashSet Ref) (consumer : Nat) (inputs : List ReadingDependency) :=
+    inputs.foldl (fun used input => match input with
+      | .scalar ref@(.entry pc depth) =>
+        if v.owners.getD consumer consumer != pc && !v.sourceBoundary pc depth &&
+            (v.depths.getD pc []).contains depth then used.insert ref else used
+      | _ => used) used
+  -- The use graph preserves a nontrivial pure producer's identity for
+  -- multiplicity. Its printed expression can nevertheless cross an edge;
+  -- retain the entry leaves of that expression at their defining visit too.
+  let exported (used : Std.HashSet Ref) (stack : Stack) := Id.run do
+    let mut used := used
+    for depth in v.depths.getD stack.block [] do
+      if stack.skipped ≤ depth then used := retain used (.entry stack.block depth)
+    for ref in stack.words do
+      for input in Expr.entryRefs (expr v ref) do used := retain used input
+    return used
+  let mut used := v.demanded
+  for item in live do
+    let pc := match item with
+      | .scalar (.word pc) | .scalar (.entry pc _) | .capture pc => pc
+    used := add used pc (graph.inputs.getD item [])
+  for (pc,inputs) in graph.roots do used := add used pc inputs
+  for (_,edges) in v.incoming.toList do
+    for edge in edges do used := exported used edge.stack
+  for (_,stack) in v.jumpStacks.toList do used := exported used stack
+  return {v with escapingParams := used}
+
+/-- Cooperate until expression substitution, use multiplicity and definitions
+    agree. A budget is a refusal boundary, never evidence of stability. The
+    final dependency certificate is independently checked before any omission.
+    Only pure same-block definitions are newly inlined; repeated source samples
+    are restored at their original checkpoint rather than moved to a consumer. -/
+private def finalizerRefusal (initial : View) (rounds : Nat) : View :=
+  {initial with
+    readingFallback := true
+    readingDead := {}
+    readingDeadCaptures := {}
+    finalizeReport := {status := .incomplete,limited := true,rounds,unresolved := 1}}
+
+private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
+  if initial.readingFallback || !initial.flow.enabled || initial.allLive then return initial
+  let budget := if budget == 0 then min 2000000 (128*initial.rows.size+2048) else budget
+  let rounds := initial.rows.size*2+1
+  let orderedRows := (initial.rows.toList.mergeSort (fun a b => a.1 ≤ b.1)).map Prod.snd
+  let declarations := initial.locals.fold (fun table pc e => table.insert pc e) initial.definitions
+  let mut v := {initial with locals := declarations,readingDead := {},readingDeadCaptures := {}}
+  let mut pinnedTotal := 0
+  for round in [:rounds] do
+    let before := v
+    -- Source definitions are ordered inside each block. Install a rewritten
+    -- predecessor before rebuilding its consumers; a long chain must not
+    -- require one whole-program round for every source instruction.
+    for row in orderedRows do
+      let pc := row.pc
+      let existing := (v.values[pc]?.map Prod.fst) <|> v.locals[pc]?
+      let some expression := existing | continue
+      let inside := v.collapsed.toList.any fun (_,summary) => summary.header ≤ pc && pc < summary.exitPC
+      let value := Id.run do
+        if pureWord row.instruction.opcode && !inside then
+          if let some alias := v.memoryDisplay.content.scalarAliases[pc]? then
+            return boundExpr v (alias.substitute fun ref => some (expr v ref))
+          if let some source := v.flow.copies[pc]? then return boundExpr v (expr v source)
+          return boundExpr v (pureExpression row (expr v))
+        return boundExpr v (expression.substitute fun
+          | .word producer => if producer == pc then none else (v.values[producer]?).map Prod.fst
+          | _ => none)
+      if let some (_,cost) := v.values[pc]? then
+        v := {v with values := v.values.insert pc (value,cost)}
+      if v.locals.contains pc then v := {v with locals := v.locals.insert pc value}
+    let some (graph,boundaries,frontiers) := finalGraph v budget |
+      return finalizerRefusal initial (round+1)
+    v := {v with frameBoundaries := frontiers}
+    let some closed := Reading.Finalize.close graph budget |
+      return finalizerRefusal initial (round+1)
+    let live : Std.HashSet ReadingDependency := Std.HashSet.ofList closed.live
+    let uses := Reading.Finalize.uses graph closed.live
+    -- A newly selected layout/guard can make an old pure definition necessary.
+    -- Restore its real operands instead of leaving an unbound source name.
+    for item in closed.live do
+      if let .scalar (.word pc) := item then
+        if !v.values.contains pc && !v.locals.contains pc then
+          if let some row := v.rows[pc]? then
+            if pureWord row.instruction.opcode then
+              let value := boundExpr v (pureExpression row (expr v))
+              if value == .ref (.word pc) then
+                return finalizerRefusal initial (round+1)
+              v := {v with locals := v.locals.insert pc value}
+    let mut pin : Std.HashSet Nat := {}
+    for pc in v.inlineSamples.toList do
+      if uses.count.getD (.scalar (.word pc)) 0 != 0 && !finalSampleOK v uses pc then pin := pin.insert pc
+    let mut purePins : Std.HashMap Nat Expr := {}
+    for (pc,(value,_)) in v.values.toList do
+      if value matches .sampledUnary _ _ _ | .sampledHash _ then
+        if uses.count.getD (.scalar (.word pc)) 0 > 1 then pin := pin.insert pc
+      else if !(value matches .lit _ | .ref _) && uses.count.getD (.scalar (.word pc)) 0 > 1 &&
+          (v.rows[pc]?).any (fun row => pureWord row.instruction.opcode) then
+        purePins := purePins.insert pc value
+    if !purePins.isEmpty then
+      v := {v with
+        values := v.values.filter (fun pc _ => !purePins.contains pc)
+        locals := purePins.fold (fun locals pc e => locals.insert pc e) v.locals}
+    if !pin.isEmpty then
+      pinnedTotal := pinnedTotal+pin.size
+      v := {v with
+        values := Std.HashMap.ofList (v.values.toList.filterMap fun (pc,(e,cost)) =>
+          if pin.contains pc then none else some (pc,(Reading.Finalize.pin pin e,cost)))
+        locals := Std.HashMap.ofList (v.locals.toList.map fun (pc,e) => (pc,Reading.Finalize.pin pin e))
+        hashInputs := Std.HashMap.ofList (v.hashInputs.toList.map fun (pc,parts) =>
+          (pc,parts.map fun | .inl op => .inl op | .inr e => .inr (Reading.Finalize.pin pin e)))
+        inlineSamples := v.inlineSamples.filter (!pin.contains ·)}
+    let mut dead : Std.HashSet Nat := {}
+    let mut deadCaptures : Std.HashSet Nat := {}
+    let mut depths : Std.HashMap Nat (List Nat) := {}
+    for item in closed.live do
+      if let .scalar (.entry pc depth) := item then
+        depths := depths.insert pc (depth :: depths.getD pc [])
+    for (pc,_) in v.memoryDisplay.content.captures.toList do
+      if !live.contains (.capture pc) then deadCaptures := deadCaptures.insert pc
+    for (_,row) in v.rows.toList do
+      if row.output.isSome && definitionOnly v row &&
+          !live.contains (.scalar (.word row.pc)) then dead := dead.insert row.pc
+    for (pc,e) in v.locals.toList do
+      if v.pinnedWords.contains pc || v.values.contains pc || !scalarOnly v e then continue
+      if uses.count.getD (.scalar (.word pc)) 0 != 1 || v.flow.liveOut.contains pc then continue
+      let some consumer := uses.consumer[Reading.Finalize.Dependency.scalar (.word pc)]? | continue
+      if consumer == pc || v.owners[pc]?.isNone || v.owners[pc]? != v.owners[consumer]? then continue
+      v := {v with values := v.values.insert pc (e,1)}
+    let finalDepths := if v.collapsed.isEmpty then depths else v.depths
+    v := {v with readingDead := dead,readingDeadCaptures := deadCaptures,depths := finalDepths}
+    v := refreshEscaping v graph closed.live
+    let stable := sameMap v.values before.values && sameMap v.locals before.locals &&
+      sameSet v.readingDead before.readingDead && sameSet v.readingDeadCaptures before.readingDeadCaptures &&
+      sameMap v.depths before.depths && sameMap v.frameBoundaries before.frameBoundaries &&
+      sameSet v.escapingParams before.escapingParams &&
+      pin.isEmpty && purePins.isEmpty
+    if stable then
+      let roots : Std.HashMap Nat (List ReadingDependency) := graph.roots.foldl
+        (fun roots (pc,inputs) => roots.insert pc (roots.getD pc [] ++ inputs)) {}
+      let inputs := Std.HashMap.ofList (v.rows.toList.map fun (pc,_) =>
+        (pc,(graph.inputs.getD (.scalar (.word pc)) [] ++
+          roots.getD pc []).filterMap fun
+            | .scalar ref => some ref | .capture _ => none))
+      let counts := Std.HashMap.ofList (uses.count.toList.filterMap fun
+        | (.scalar (.word pc),count) => some (pc,count) | _ => none)
+      let consumers := Std.HashMap.ofList (uses.consumer.toList.filterMap fun
+        | (.scalar (.word pc),consumer) => some (pc,consumer) | _ => none)
+      let scalarLive := closed.live.filterMap fun | .scalar ref => some ref | .capture _ => none
+      let retained := Reading.Finalize.retain scalarLive
+        (v.locals.toList.map fun (pc,e) => (Ref.word pc,e))
+      let locals := Std.HashMap.ofList (retained.filterMap fun
+        | (.word pc,e) => some (pc,e) | _ => none)
+      return {v with
+        definitions := v.locals
+        locals := locals
+        live := Std.HashSet.ofList scalarLive
+        uses := Std.HashMap.ofList (uses.count.toList.filterMap fun
+          | (.scalar ref,count) => some (ref,count) | _ => none)
+        flow := {v.flow with operationInputs := inputs,localUses := counts,localConsumer := consumers}
+        finalizeReport := {
+          status := .closed
+          limited := boundaries != 0
+          rounds := round+1
+          definitions := closed.live.length
+          removed := dead.size+deadCaptures.size
+          pinned := pinnedTotal
+          unresolved := boundaries}}
+  return finalizerRefusal initial rounds
+
+/-- Freeze the authoritative inputs before entering the cooperating cleanup.
+    The snapshot is restored at this boundary on every return, including a
+    budget refusal, so a later invocation cannot project its own output again. -/
+def View.finalize (initial : View) (budget : Nat := 0) : View :=
+  let inputs := initial.sourceOperationInputs
+  let result := finalizeCore {initial with sourceInputs := some inputs} budget
+  {result with sourceInputs := some inputs,pinnedWords := initial.pinnedWords}
+
+theorem View.finalize_sourceInputs (initial : View) (budget : Nat) :
+    (initial.finalize budget).sourceInputs = some initial.sourceOperationInputs := rfl
+
+theorem View.finalize_sourceOperationInputs (initial : View) (budget : Nat) :
+    (initial.finalize budget).sourceOperationInputs = initial.sourceOperationInputs := rfl
+
+theorem View.finalize_pinnedWords (initial : View) (budget : Nat) :
+    (initial.finalize budget).pinnedWords = initial.pinnedWords := rfl
+
+/-- Repeating the production finalizer uses the same source snapshot, even
+    when the first pass changed definitions, uses, or a branch's target demand. -/
+theorem View.finalize_sourceInputs_twice (initial : View) (first second : Nat) :
+    ((initial.finalize first).finalize second).sourceInputs =
+      (initial.finalize first).sourceInputs := rfl
+
+/-- Publishing any derived use graph cannot mutate the frozen input facts.
+    This is the exact update used by `finalizeCore` after checking closure. -/
+theorem View.finalize_republish_sourceOperationInputs (initial : View) (budget : Nat)
+    (published : Std.HashMap Nat (List Ref)) :
+    let result := initial.finalize budget
+    ({result with flow := {result.flow with operationInputs := published}} : View).sourceOperationInputs =
+      initial.sourceOperationInputs := rfl
+
+def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
+    (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
+    (ranges : Option MemoryRangeFlow.Plan := none)
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : View :=
+  (buildInitial tree lines placed discharged mode flow ranges display).finalize
+
+structure ArgumentResult (prepare : View → View) (emit : View → Array BlockArguments.Fragment) where
+  view : View
+  document : Array BlockArguments.Fragment
+  report : Reading.Finalize.Report
+  /-- The checked parameters belong to the actual document being returned,
+      rather than an earlier rendering or a separate dependency model. -/
+  emitted : document = emit view
+  /-- A `closed` result cannot discover another parameter demand by rerunning
+      the production demand function on that same document. This certifies
+      interface stability, independently of source-parameter completeness. -/
+  checked : report.status = .closed →
+    view.demandArguments (BlockArguments.parameters document) = none
+  /-- Layout preparation, loop demand and pin selection have also stopped
+      changing the actual view consumed by the returned document. -/
+  prepared : report.status = .closed → (prepare view).sameFinalRelations view = true
+
+private def closeArgumentsLoop (prepare : View → View) (emit : View → Array BlockArguments.Fragment) :
+    Nat → Nat → (v : View) → (document : Array BlockArguments.Fragment) →
+      document = emit v → ArgumentResult prepare emit
+  | 0,round,v,document,emitted => {
+      view := v
+      document
+      report := {
+        limited := true
+        rounds := round
+        unresolved := max v.finalizeReport.unresolved (BlockArguments.parameters document).size}
+      emitted
+      checked := by intro impossible; cases impossible
+      prepared := by intro impossible; cases impossible }
+  | fuel+1,round,v,document,emitted => Id.run do
+    let missing := BlockArguments.parameters document
+    let advance (view : View) := Id.run do
+      let nextDocument := emit view
+      return closeArgumentsLoop prepare emit fuel (round+1) view nextDocument rfl
+    match checked : v.demandArguments missing with
+    | none =>
+      let next := prepare v
+      if stable : next.sameFinalRelations v = true then
+        return {
+          view := v
+          document
+          report := {
+            status := v.finalizeReport.status
+            limited := v.finalizeReport.limited || missing.size != 0
+            rounds := round+1
+            unresolved := max v.finalizeReport.unresolved missing.size}
+          emitted
+          checked := fun _ => checked
+          prepared := fun _ => stable }
+      else advance next
+    | some next => advance (prepare next)
+
+/-- Actual formal-demand closure, independent of missing-set cardinality. A
+    newly discovered relay can replace one formal by another without decreasing
+    that cardinality. Continue until the structural demand state stops changing;
+    exhaustion is reported separately and leaves explicit source parameters.
+    Fragments carry typed Parameter markers, never parsed variable spellings. -/
+def View.closeArguments (initial : View) (emit : View → Array BlockArguments.Fragment)
+    (budget : Nat := 0) (prepare : View → View := fun current => current.finalize) :
+    ArgumentResult prepare emit := Id.run do
+  let budget := if budget == 0 then min 65536 (4*initial.rows.size+1024) else budget
+  let view := prepare initial
+  let document := emit view
+  return closeArgumentsLoop prepare emit budget 0 view document rfl
+
+def View.emitArguments (v : View) (emit : View → Array BlockArguments.Fragment)
+    (prepare : View → View := fun current => current.finalize) : String :=
+  BlockArguments.finish (v.closeArguments emit (prepare := prepare)).document
 
 end Decompiler.Projection

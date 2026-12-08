@@ -212,8 +212,22 @@ def corpus : IO Unit := do
     if name == "router02" then
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
-      check "Router did not retain the old 11 captures and add 38 real read sites"
-        (captures.size ≥ 49 && oldCaptures.all captures.contains)
+      -- The earlier 49-site baseline included 11937, whose six duplicated
+      -- definitions had no consumers. Retain every other recovered read by
+      -- identity, rather than allowing another unrelated capture to hide a
+      -- lost site behind the old total-count threshold.
+      let newLiveCaptures := [3572,3661,5205,6533,9905,9994,10055,10098,10199,
+        11037,11085,11216,11290,11336,11357,11637,11726,11865,11958,12024,
+        12094,12215,12287,12304,12376,12699,15142,15181,15270,19659,19731,
+        19760,19832,20755,20827,20880,20952]
+      check "Router lost an existing or newly recovered live read-point substitution"
+        (oldCaptures.all captures.contains && newLiveCaptures.all captures.contains)
+      check "Router retained the unconsumed read at 11937 after final dependency cleanup"
+        (!captures.contains 11937 && !listing.contains "v11937")
+      let liveReadUses := (listing.splitOn "v11958 = mem64").drop 1
+      check "Router lost the live 11958 snapshot before its memory-writing consumer"
+        (!liveReadUses.isEmpty && liveReadUses.all fun following =>
+          following.trimAscii.toString.startsWith "mstore(v11958,")
       -- Exercise actual failure as well: even without any new range facts,
       -- the old byte-expression and scalar-argument evidence must survive.
       let fallback := prepareReading p (rangeBudget := 0)

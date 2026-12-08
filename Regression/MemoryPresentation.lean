@@ -31,13 +31,21 @@ private def partialWrite (entry : Invocation) : IO Unit := do
   -- The final byte is overwritten. The exact byte-content domain now joins
   -- the old 31-byte prefix with the new byte, each captured at its write.
   let p := program "602a5f5260aa601f535f5100"
-  let text := render p
+  -- A final unused MLOAD is intentionally absent from the reading view.
+  -- Keep its physical execution check, and exercise presentation with the
+  -- same read consumed by SSTORE instead of requiring a dead binding.
+  let observed := program "602a5f5260aa601f535f5160015500"
+  let text := render observed
   check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes8 = byte(0xaa)" &&
     text.contains "v10 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes8))" &&
+    text.contains "evm.sstore(1, v10)" &&
     !text.contains "mstore(" && !text.contains "mstore8(" && !text.contains "mload(" && unambiguous text)
     "partial write did not use its exact captured prefix and overwritten byte"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [170])
     "partial-write display regression changed execution"
+  check (((← Regression.MemorySSA.execute observed entry).world.accountMap
+      entry.environment.address).storage 1 == 170)
+    "the displayed partial word did not reach its observable consumer"
 
 private def unknownAlias (entry : Invocation) : IO Unit := do
   -- The second address is unknown, but every possible old byte is known:
@@ -45,9 +53,11 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
   -- selection handles both full and partial aliasing without reading RAM.
   let p := program "602a60605260095f355260605100"
   let plan := contentPlan p
-  let text := render p
+  let observed := program "602a60605260095f355260605160015500"
+  let text := render observed
   check (plan.closed && plan.loads.contains 12 && usesGenerated text "v12 = decode32" &&
     text.contains "data=bytes9" && text.contains "data=bytes4" &&
+    text.contains "evm.sstore(1, v12)" &&
     !text.contains "mstore(" && !text.contains "mload(" && unambiguous text)
     "a dynamic alias lost its exact immutable byte selection"
   for offset in ([0,64,65,95,96,97,127,128,160] : List Nat) do
@@ -59,19 +69,27 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
     let input := {entry with environment := {entry.environment with calldata := be32 offset}}
     check ((← Regression.MemorySSA.execute p input).values.observe == [expected])
       "unknown-alias execution lost the selected write"
+    check (((← Regression.MemorySSA.execute observed input).world.accountMap
+        entry.environment.address).storage 1 == expected)
+      "the displayed alias selection did not reach its observable consumer"
 
 private def independentFields (entry : Invocation) : IO Unit := do
   -- The partial field has an exact byte expression, while the disjoint field
   -- keeps its existing scalar capture. Neither needs memory materialization.
   let p := program "602a5f52600760405260aa601f535f5160405100"
-  let text := render p
+  let observed := program "602a5f52600760405260aa601f535f5160405160015560025500"
+  let text := render observed
   check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes13 = byte(0xaa)" &&
     text.contains "v15 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes13))" &&
     text.contains "mem64 = 7" && text.contains "v18 = mem64" &&
+    text.contains "evm.sstore(1, v18)" && text.contains "evm.sstore(2, v15)" &&
     !text.contains "mload(" && !text.contains "mstore(" && !text.contains "mstore8(" && unambiguous text)
     "exact byte recovery lost either the partial field or the disjoint scalar value"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [7,170])
     "independent memory regions changed execution"
+  let state := (← Regression.MemorySSA.execute observed entry).world.accountMap entry.environment.address
+  check (state.storage 1 == 7 && state.storage 2 == 170)
+    "the displayed independent fields did not reach their separate consumers"
 
 private def residualPayload (entry : Invocation) : IO Unit := do
   -- Dynamic size alone does not make the contents unknown: the word and the
@@ -156,10 +174,16 @@ private def sharedWriter (entry : Invocation) : IO Unit := do
   -- available in both continuations.
   let p := program "34600c5760153660406012565b601a3660205b52565b604051005b60205100"
   let plan := contentPlan p
-  let text := render p
+  -- Both continuations consume the shared writer's value. Adding the first
+  -- SSTORE moves the second destination from PC 26 to 29 and its load to 32;
+  -- the shared write remains at PC 19, with a distinct incoming address.
+  let observed := program "34600c5760153660406012565b601d3660205b52565b604051600155005b60205160015500"
+  let text := render observed
   check (plan.closed && plan.loads.contains 24 && plan.loads.contains 29 &&
     text.contains "bytes19 = be32(" && text.contains "v24 = decode32(bytes19)" &&
-    text.contains "v29 = decode32(bytes19)" && !text.contains "mstore(" && !text.contains "mload(" &&
+    text.contains "v32 = decode32(bytes19)" &&
+    text.contains "evm.sstore(1, v24)" && text.contains "evm.sstore(1, v32)" &&
+    !text.contains "mstore(" && !text.contains "mload(" &&
     !text.contains "mem64" && !text.contains "mem32" && unambiguous text)
     "a shared writer lost its actual sampled bytes or acquired an invalid fixed-field capture"
   for value in [0,1] do
@@ -170,6 +194,9 @@ private def sharedWriter (entry : Invocation) : IO Unit := do
         "a shared writer's selected continuation did not read its actual captured value"
       check ((← Regression.MemorySSA.execute p input).values.observe == [UInt256.ofNat n])
         "shared-writer argument wiring confused the two destination fields"
+      check (((← Regression.MemorySSA.execute observed input).world.accountMap
+          entry.environment.address).storage 1 == UInt256.ofNat n)
+        "the displayed shared write did not reach the selected continuation's consumer"
 
 private def overwrittenBytes (entry : Invocation) : IO Unit := do
   -- The one-byte RETURN is an exact slice of the second captured word. The

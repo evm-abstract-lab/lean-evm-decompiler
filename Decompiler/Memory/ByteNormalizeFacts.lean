@@ -83,7 +83,7 @@ private theorem write_equiv {a b x y : Sequence} (left : a.Equivalent x)
       simp only [↓reduceIte,right.1]
       cases wordScatterIndex UInt256.size p y.size i <;> simp [left.2,right.2]
 
-private theorem Same.concat {a b x y : Option Sequence} (left : Same a x) (right : Same b y) :
+theorem Same.concat {a b x y : Option Sequence} (left : Same a x) (right : Same b y) :
     Same (do return (← a).concat (← b)) (do return (← x).concat (← y)) := by
   cases left with
   | failed => exact .failed
@@ -92,7 +92,7 @@ private theorem Same.concat {a b x y : Option Sequence} (left : Same a x) (right
     | failed => exact .failed
     | values second => exact .values (concat_equiv first second)
 
-private theorem Same.slice {a b : Option Sequence} (same : Same a b)
+theorem Same.slice {a b : Option Sequence} (same : Same a b)
     (p n : Option UInt256) :
     Same (do return (← a).slice (← p).toNat (← n).toNat)
       (do return (← b).slice (← p).toNat (← n).toNat) := by
@@ -106,7 +106,7 @@ private theorem Same.slice {a b : Option Sequence} (same : Same a b)
       | none => exact .failed
       | some n => exact .values (slice_equiv h p.toNat n.toNat)
 
-private theorem Same.query {a b : Option Sequence} (same : Same a b)
+theorem Same.query {a b : Option Sequence} (same : Same a b)
     (p n : Option UInt256) :
     Same (do let p ← p; let n ← n; return (← a).slice p.toNat n.toNat)
       (do let p ← p; let n ← n; return (← b).slice p.toNat n.toNat) := by
@@ -120,7 +120,7 @@ private theorem Same.query {a b : Option Sequence} (same : Same a b)
       | failed => exact .failed
       | values h => exact .values (slice_equiv h p.toNat n.toNat)
 
-private theorem Same.choose {a b x y : Option Sequence} (left : Same a x) (right : Same b y)
+theorem Same.choose {a b x y : Option Sequence} (left : Same a x) (right : Same b y)
     (c : Option UInt256) :
     Same (do if (← c).toNat == 0 then b else a)
       (do if (← c).toNat == 0 then y else x) := by
@@ -131,7 +131,7 @@ private theorem Same.choose {a b x y : Option Sequence} (left : Same a x) (right
     · simpa [zero] using right
     · simpa [zero] using left
 
-private theorem Same.write {a b x y : Option Sequence} (left : Same a x) (right : Same b y)
+theorem Same.write {a b x y : Option Sequence} (left : Same a x) (right : Same b y)
     (p : Option UInt256) (words : Bool) :
     Same (do let old ← a; let p ← p; let data ← b
              guard (!words || data.size % 32 == 0)
@@ -485,10 +485,20 @@ theorem pass_sound (env : Environment) (value : Value) :
     exact (query_sound env (pass image) start size).trans (ih.query _ _)
   | empty | word | byte | zero | source | saved | storageWords => exact Same.refl _
 
+theorem normalizeWithFuel_sound (env : Environment) (fuel : Nat) (value : Value) :
+    Same ((normalizeWithFuel fuel value).candidate.eval env) (value.eval env) :=
+  Analysis.FixedPoint.iterate_related pass (fun a b => Same (a.eval env) (b.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second) (pass_sound env) fuel value
+
+theorem normalizeReport_sound (env : Environment) (value : Value) :
+    Same ((normalizeReport value).candidate.eval env) (value.eval env) :=
+  normalizeWithFuel_sound env (normalizationFuel value) value
+
 theorem normalize_sound (env : Environment) (value : Value) :
     Same ((normalize value).eval env) (value.eval env) :=
-  (pass_sound env (pass (pass value))).trans
-    ((pass_sound env (pass value)).trans (pass_sound env value))
+  Analysis.FixedPoint.accepted_related pass (fun a b => Same (a.eval env) (b.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second)
+    (pass_sound env) (normalizationFuel value) value
 
 /-- The actual normalization function preserves the optional materialized
     result, including raw source-check failures. No input-state or no-wrap
@@ -992,11 +1002,24 @@ theorem passUnder_sound (env : Environment) (facts : List Fact)
     exact (queryUnder_sound env facts valid (passUnder facts image) start size).trans (ih.query _ _)
   | empty | word | byte | zero | source | saved | storageWords => exact Same.refl _
 
+theorem normalizeUnderWithFuel_sound (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (fuel : Nat) (value : Value) :
+    Same ((normalizeUnderWithFuel facts fuel value).candidate.eval env) (value.eval env) :=
+  Analysis.FixedPoint.iterate_related (passUnder facts) (fun a b => Same (a.eval env) (b.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second)
+    (passUnder_sound env facts valid) fuel value
+
+theorem normalizeUnderReport_sound (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (value : Value) :
+    Same ((normalizeUnderReport facts value).candidate.eval env) (value.eval env) :=
+  normalizeUnderWithFuel_sound env facts valid (normalizationFuel value) value
+
 theorem normalizeUnder_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (value : Value) :
     Same ((normalizeUnder facts value).eval env) (value.eval env) :=
-  (passUnder_sound env facts valid (passUnder facts (passUnder facts value))).trans
-    ((passUnder_sound env facts valid (passUnder facts value)).trans (passUnder_sound env facts valid value))
+  Analysis.FixedPoint.accepted_related (passUnder facts) (fun a b => Same (a.eval env) (b.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second)
+    (passUnder_sound env facts valid) (normalizationFuel value) value
 
 theorem normalizeUnder_bytes (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (value : Value) :

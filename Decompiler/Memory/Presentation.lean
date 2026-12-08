@@ -4,6 +4,9 @@ import Decompiler.Memory.ByteFlow
 import Decompiler.IR.Memory
 import Decompiler.IR.DefUse
 import Decompiler.Memory.Text
+import Decompiler.Reading.LayoutFacts
+import Decompiler.Reading.SharedWindow
+import Decompiler.Analysis.Cooperation
 
 namespace Decompiler.MemoryPresentation
 open EvmSemantics IR MemoryRange MemoryRangeFlow
@@ -22,6 +25,13 @@ structure Plan where
   writers : Std.HashSet Nat := {}
   buffers : MemoryBuffer.Plan := {}
   content : MemoryBytes.FlowPlan := {}
+  /-- Layout decisions belong to the same analyzed source generation as the
+      byte facts. Both final dependency recovery and text generation consume
+      these exact structured plans. Inputs prevent reuse for a nested byte
+      value that happens to be printed at the same physical checkpoint. -/
+  layoutInputs : Std.HashMap Nat MemoryBytes.Value := {}
+  layouts : Std.HashMap Nat Reading.LayoutFacts.Plan := {}
+  cooperation : Option Analysis.Cooperation.Report := none
   aligned : Bool := true
   complete : Bool := true
   deriving Inhabited
@@ -508,9 +518,19 @@ private def scalarRefs : Expr → List SSA.Ref
   | .binary _ a b => scalarRefs a ++ scalarRefs b
   | .ternary _ a b c => scalarRefs a ++ scalarRefs b ++ scalarRefs c
 
+/-- A site may also print nested builder values. Check the exact analysis
+    input before reusing its prepared layout and corresponding dependencies. -/
+def Plan.layout? (plan : Plan) (pc : Nat) (value : MemoryBytes.Value) : Option Reading.LayoutFacts.Plan :=
+  let names := plan.content.scalarNames.getD pc []
+  let expanded := MemoryBytes.ScalarNames.expandValue names value
+  if plan.layoutInputs[pc]? == some expanded then plan.layouts[pc]? else none
+
 def Plan.contentUses (plan : Plan) (pc : Nat) : List SSA.Ref :=
   ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
-    (plan.content.loads[pc]?).toList).flatMap (fun value => value.exprs.flatMap scalarRefs)
+    (plan.content.loads[pc]?).toList).flatMap fun value =>
+      let expressions := ((plan.layout? pc value).map
+        (fun layout => (Reading.SharedWindow.presentation layout).exprs)).getD value.exprs
+      expressions.flatMap scalarRefs
 
 def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
   (plan.contentUses pc).eraseDups
@@ -523,7 +543,9 @@ def Plan.contentUsesWithRows (plan : Plan) (pc : Nat)
   plan.contentUses pc ++
     ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
       (plan.content.loads[pc]?).toList).flatMap fun value =>
-        value.sourceSites.filterMap fun site => do
+        let sites := ((plan.layout? pc value).map
+          (fun layout => (Reading.SharedWindow.presentation layout).sourceSites)).getD value.sourceSites
+        sites.filterMap fun site => do
           let row ← rowAt site
           guard (row.instruction.opcode == 0x3c)
           row.inputs[0]?

@@ -487,6 +487,40 @@ theorem Plan.closed (p : Plan) {k : Key} {s : State}
 def Plan.rows (p : Plan) : Array Row := p.summary.1
 def Plan.edges (p : Plan) : Array (List Nat) := p.summary.2
 
+/-- Export bounds for actual produced words. Equality-class `origin` numbers
+    are deliberately not exported: normalization renames them at control
+    entries. Joining every admitted context makes a source result bound usable
+    by the cooperating byte domain, including repeated executions of a PC.
+    This is a projection of this certificate; it does not replace its original
+    transfer equations or silently strengthen `Plan.closed`. -/
+def Plan.resultRanges (p : Plan) : Std.HashMap Nat Range := Id.run do
+  -- `body` rebuilds the decoded source index. It is immutable for this
+  -- certificate, so construct it once rather than once per admitted state.
+  let body := p.body
+  let mut results := {}
+  for (key,state) in p.states.toList do
+    let pc := key.1
+    let instruction := body.atPC (UInt256.ofNat pc)
+    if instruction.produced != 1 || state.stack.length < instruction.required then continue
+    let range := (result body pc state instruction).range
+    results := results.insert pc ((results[pc]?).map (·.join range) |>.getD range)
+  return results
+
+/-- Sharing the immutable decoded body changes neither the admitted source
+    states nor the joined range at any produced word. The right side is the
+    original per-state projection; their equality is definitional. -/
+theorem Plan.resultRanges_eq_sourceProjection (p : Plan) :
+    p.resultRanges = (Id.run do
+      let mut results := {}
+      for (key,state) in p.states.toList do
+        let pc := key.1
+        let instruction := p.body.atPC (UInt256.ofNat pc)
+        if instruction.produced != 1 || state.stack.length < instruction.required then continue
+        let range := (result p.body pc state instruction).range
+        results := results.insert pc ((results[pc]?).map (·.join range) |>.getD range)
+      return results) := by
+  rfl
+
 inductive Status where
   | complete | budget | stackLimit | rejected
   deriving BEq, DecidableEq, Repr, Inhabited

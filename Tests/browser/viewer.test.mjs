@@ -97,7 +97,7 @@ async function checkByteLocalHelp(page, text) {
   }
 }
 
-async function checkOverlayFolding(page, text) {
+async function checkOverlayFolding(page, text, shared = true) {
   const lines = text.split("\n");
   const start = lines.findIndex(line => /^\s*\w+ = overlay_slice\($/.test(line));
   assert.ok(start >= 0, "the unresolved alias path must retain its finite exact overlay");
@@ -108,11 +108,22 @@ async function checkOverlayFolding(page, text) {
   const writes = lines.findIndex((line, index) => index > start && index < end && /writes=\[$/.test(line));
   assert.ok(writes > start, "overlay must expose the ordered placement list");
   const writesIndent = lines[writes].length - lines[writes].trimStart().length;
-  const writesEnd = lines.findIndex((line, index) => index > writes && index < end && line.trim() === "]" &&
-    line.length - line.trimStart().length === writesIndent);
-  assert.ok(writesEnd > writes, "overlay placement list is missing its matching ]");
+  const listClosings = lines.flatMap((line, index) => index > writes && index < end &&
+    /^\]/.test(line.trim()) && line.length - line.trimStart().length === writesIndent ? [index] : []);
+  const writesEnd = listClosings.at(-1);
+  assert.ok(writesEnd > writes, "overlay placement expression is missing its closing list");
+  assert.match(lines[writesEnd].trim(), shared ? /^\] : \[\]\)$/ : /^\]$/,
+    "overlay placement expression has an incomplete final delimiter");
+  const tailStart = shared ? listClosings[0] : -1;
+  if (shared) {
+    assert.ok(tailStart < writesEnd, "the shared overlay must retain its conditional tail");
+    assert.match(lines[tailStart].trim(), /^\] \+\+ \(.+ \? \[$/,
+      "the common placement list must continue into a lazy conditional tail");
+  }
   const placement = lines.findIndex((line, index) => index > writes && index < writesEnd && /word_starts_wrap\(/.test(line));
   assert.ok(placement > writes, "overlay must retain explicit word-start wrapping in the alias path");
+  const tailPlacement = shared ? lines.findIndex((line, index) => index > tailStart && index < writesEnd && /linear\(/.test(line)) : -1;
+  if (shared) assert.ok(tailPlacement > tailStart, "the lazy tail must retain its actual placement");
   const row = index => page.locator(`.line[data-n="${index + 1}"]`);
   const heading = row(start);
   const closing = row(end);
@@ -121,13 +132,30 @@ async function checkOverlayFolding(page, text) {
   assert.ok(await row(placement).isVisible());
   assert.ok(await closing.isVisible());
   assert.ok(await following.isVisible());
-  // Folding the placement list consumes its ] without hiding the enclosing
-  // query's ) or the next statement. Folding the query consumes both.
+  // The placement expression owns both lists in prefix ++ (condition ? tail
+  // : []). Folding it must consume their delimiters and tail body, while the
+  // enclosing query's ) and the following statement remain visible.
   await row(writes).getByRole("button").click();
   assert.ok(await row(placement).isHidden());
-  assert.ok(await row(writesEnd).isHidden(), "folded placements left the closing ] visible");
+  for (const index of listClosings) {
+    assert.ok(await row(index).isHidden(), "folded placements left a closing ] visible");
+  }
+  if (shared) assert.ok(await row(tailPlacement).isHidden(), "folded placements left the conditional tail body visible");
   assert.ok(await closing.isVisible());
+  assert.ok(await following.isVisible());
   await row(writes).getByRole("button").click();
+  if (shared) {
+    // The tail also folds independently, including its ] : []) closer, and
+    // leaves the common word placements available for inspection.
+    await row(tailStart).getByRole("button").click();
+    assert.ok(await row(placement).isVisible());
+    assert.ok(await row(tailPlacement).isHidden());
+    assert.ok(await row(writesEnd).isHidden());
+    assert.ok(await closing.isVisible());
+    await row(tailStart).getByRole("button").click();
+    assert.ok(await row(tailPlacement).isVisible());
+    assert.ok(await row(writesEnd).isVisible());
+  }
   await heading.getByRole("button").click();
   assert.equal(await heading.getByRole("button").getAttribute("aria-expanded"), "false");
   assert.ok(await row(placement).isHidden());
@@ -276,13 +304,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await checkOverlayFolding(page, fullText);
   const detailButton = page.locator("#byte-details");
   const detailLines = fullText.split("\n");
-  const detailHead = detailLines.findIndex(line => /^\s*\w+ = layout_checks\($/.test(line));
-  assert.ok(detailHead >= 0, "WETH must expose the complete layout guard as a separate detail block");
-  const firstLayoutCheck = page.locator(`.line[data-n="${detailHead + 2}"]`);
-  assert.ok(await firstLayoutCheck.isVisible());
+  const detailHead = detailLines.findIndex(line => /^\s*\w+ = (?:layout_checks|overlay_slice)\($/.test(line));
+  assert.ok(detailHead >= 0, "WETH must expose its exact remaining layout details");
+  const firstLayoutDetail = page.locator(`.line[data-n="${detailHead + 2}"]`);
+  assert.ok(await firstLayoutDetail.isVisible());
   await detailButton.click();
   assert.equal(await detailButton.getAttribute("aria-pressed"), "true");
-  assert.ok(await firstLayoutCheck.isHidden());
+  assert.ok(await firstLayoutDetail.isHidden());
   const builderLine = page.locator(".line").filter({hasText: /bytes\d+ = bytes\d+ \+\+ chunk\d+/}).first();
   assert.ok(await builderLine.isVisible(), "focusing the layout must not hide the byte-producing loop");
   for (const selector of ["06fdde03", "95d89b41"]) {
@@ -301,7 +329,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     console.log(`WETH ${selector} structured getter: ${shown}/${arm.length} body rows in focused view`);
   }
   await detailButton.click();
-  assert.ok(await firstLayoutCheck.isVisible());
+  assert.ok(await firstLayoutDetail.isVisible());
   assert.match(fullText, /evm\.sstore\(keccak256\(be32\(v368\) \+\+ be32\(keccak256\(be32\(msg\.sender\) \+\+ be32\(4\)\)\)\), v377\)/);
   assert.match(fullText, /v499 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
   assert.match(fullText, /log2\(be32\(msg\.value\),/);
@@ -390,8 +418,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
   const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
-  assert.ok(capturedSites.size >= 49,
+  // Final dependency closure removes the unused read at 11937; the next
+  // live read at 11958 still captures mem64 before its consumers write memory.
+  // The other previously recovered read-point substitutions remain present.
+  assert.ok(capturedSites.size >= 48,
     "new range facts did not become actual read-point value substitutions");
+  assert.doesNotMatch(routerOutput, /^\s*v11937 =/m);
+  assert.match(routerOutput, /v11958 = mem64\n\s+mstore\(v11958,/);
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
   await largeBlock.click();
   assert.ok(await page.locator(".line[hidden]").count() > 768);
@@ -408,7 +441,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(routerOutput, /require\(evm\.returndatasize\(\) >= 0x20, failure_data = empty\)/);
   assert.doesNotMatch(routerOutput, /^\s*v(?:20273|20281|20372|20398) =/m);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
-  assert.match(routerOutput, /v12118 = [^\n]+\n\s+require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2,/);
+  // A required block interface may copy these already sampled arguments
+  // between the read and guard. Permit only this exact pure tuple, so a new
+  // read or effect cannot silently cross the original ordering boundary.
+  assert.match(routerOutput, /v12118 = [^\n]+\n(?:[ \t]+\(local\d+, local\d+\) = \(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, v535\)\n)?[ \t]+require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2,/);
   assert.match(routerOutput, /if 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2 != msg\.sender \{\n\s+invalid\(0xfe\)\n/);
   assert.doesNotMatch(routerOutput, /evm \{ invalid\(/);
   const invalid = page.locator(".line").filter({hasText: "invalid(0xfe)"}).first();
@@ -471,7 +507,22 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     "    block @700(" + blockFirst.join(", ") + ",",
     "        arg19, skip(3), arg20, _, arg21)",
     "    instruction @701(" + instructionFirst.join(", ") + ",",
-    "        skip(2), operand15)", "}"
+    "        skip(2), operand15)", "}", "",
+    // Keep ordinary standalone ] folding covered alongside the real WETH
+    // overlays, whose shared-prefix form has a conditional continuation.
+    "byteLayout904_0 = layout_checks(",
+    "    nat(0) <= nat(1),",
+    "    nat(1) <= nat(2)",
+    ")",
+    "bytes902 = be32(0)",
+    "bytePart903_0 = overlay_slice(",
+    "    start=0, length=0x20,",
+    "    background=empty, writes=[",
+    "        linear(at=0, data=bytes902),",
+    "        word_starts_wrap(at=0x20, data=bytes902),",
+    "    ]",
+    ")",
+    "return_bytes(bytePart903_0)"
   ].join("\n");
   checkReadingWidth(signatureText, "Continued parameter fixture");
   const route = new RegExp(`/api/decompile\\?address=${multilineInputs}$`);
@@ -486,6 +537,27 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     document.querySelector("#meta-address").textContent === address &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false", multilineInputs);
   assert.equal((await page.locator(".line code").allTextContents()).join("\n"), signatureText);
+  await checkOverlayFolding(page, signatureText, false);
+  const guardHeading = page.locator(".line").filter({hasText: "byteLayout904_0 = layout_checks("});
+  const guardOperand = page.locator(".line").filter({hasText: "nat(0) <= nat(1),"});
+  const guardClose = page.locator(`.line[data-n="${signatureText.split("\n").findIndex(line => line === "    nat(1) <= nat(2)") + 2}"]`);
+  const afterGuard = page.locator(".line").filter({hasText: "bytes902 = be32(0)"});
+  await guardHeading.scrollIntoViewIfNeeded();
+  await guardHeading.getByRole("button").click();
+  assert.ok(await guardOperand.isHidden());
+  assert.ok(await guardClose.isHidden(), "folded layout checks left their closing ) visible");
+  assert.ok(await afterGuard.isVisible());
+  await guardHeading.getByRole("button").click();
+  assert.ok(await guardOperand.isVisible());
+  assert.ok(await guardClose.isVisible());
+  await page.locator("#byte-details").click();
+  assert.equal(await page.locator("#byte-details").getAttribute("aria-pressed"), "true");
+  assert.ok(await guardOperand.isHidden(), "layout details did not fold the explicit multi-condition guard");
+  assert.ok(await guardClose.isHidden());
+  assert.ok(await afterGuard.isVisible());
+  await page.locator("#byte-details").click();
+  assert.ok(await guardOperand.isVisible());
+  assert.ok(await guardClose.isVisible());
   await page.locator(".line code").filter({hasText: /^v900 = arg20$/})
     .locator(".reg", {hasText: /^arg20$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /PC 700.*第 23 个操作数/);
