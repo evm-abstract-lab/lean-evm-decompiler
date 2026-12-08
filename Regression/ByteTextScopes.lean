@@ -108,7 +108,23 @@ private def strictSourceOrder : IO Unit := do
     branchScopes text
     expressionArguments text
 
+private def frames : IO Unit := do
+  let offset := Value.saved 9 (numeral 32)
+  let length := Value.saved 10 (numeral 32)
+  let payload := Value.saved 11 (numeral 64)
+  let expected := "abi_dynamic_frame(offset_word=bytes9, length_word=bytes10, payload=bytes11)"
+  let frameContext := {context with abiOffset := (· == offset)}
+  for form in [Value.concat offset (.concat length payload), .concat (.concat offset length) payload] do
+    let text := ByteText.renderAssignment frameContext 1000 form "result"
+    check (text == "result = " ++ expected) "return frame lost an original captured operand"
+    check (!(ByteText.renderAssignment context 1000 form "result").contains "abi_dynamic_frame(")
+      "framing was applied without an identified offset"
+  let nearMiss := Value.concat offset (.concat (.saved 10 (numeral 31)) payload)
+  check (!(ByteText.renderAssignment frameContext 1000 nearMiss "result").contains "abi_dynamic_frame(")
+    "a partial length word was misidentified as an ABI frame"
+
 def run : IO Unit := do
+  frames
   -- Only the fallback needs this lazy background. Its unselected arm must
   -- remain unevaluated even while the renderer prepares the fast-path guard.
   checkCase 990 selection (.saved 9 (numeral 32))

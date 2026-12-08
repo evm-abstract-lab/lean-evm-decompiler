@@ -19,6 +19,8 @@ structure Context where
   scalarText : Expr → String
   sourceText : Source → Nat → String → String → String
   legacyText : Value → String
+  /-- Recognize an already captured offset word without re-evaluating it. -/
+  abiOffset : Value → Bool := fun _ => false
 
 structure Code where
   lines : Array String := #[]
@@ -143,6 +145,15 @@ private def bindValue (v : Value) (text : String) : Build String := do
   modify fun s => {s with values := (v,name) :: s.values}
   return name
 
+/-- The reading primitive denotes exact concatenation of the three
+    operands, not canonical padding, UTF-8, or inferred Solidity types. -/
+private def dynamicFrame (ctx : Context) : Value → Option (Value × Value × Value)
+  | .concat offset (.concat length payload)
+  | .concat (.concat offset length) payload => do
+    guard (ctx.abiOffset offset && ByteQuery.width length == some (numeral 32))
+    return (offset,length,payload)
+  | _ => none
+
 mutual
 /-- Large selections become branch-local assignments. Whole images become
     pure byte generators with explicit decision blocks; they never query a
@@ -164,9 +175,12 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
     let count ← word ctx count
     bindValue v (s!"storage_words_at({site}, first_key=" ++ first ++ ", count=" ++ count ++ ")")
   | .concat a b =>
-    let a ← value ctx a
-    let b ← value ctx b
-    bindValue v ("(" ++ a ++ " ++ " ++ b ++ ")")
+    if let some (offset,length,payload) := dynamicFrame ctx v then
+      bindValue v (← frameText ctx offset length payload)
+    else
+      let a ← value ctx a
+      let b ← value ctx b
+      bindValue v ("(" ++ a ++ " ++ " ++ b ++ ")")
   | .slice source offset size =>
     let source ← value ctx source
     let offset ← word ctx offset
@@ -193,6 +207,13 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
     -- imageSlice above, so no new allocation assumption is introduced.
     bindValue v (ctx.legacyText v)
 
+private partial def frameText (ctx : Context) (offset length payload : Value) : Build String := do
+  let offset ← value ctx offset
+  let length ← value ctx length
+  let payload ← value ctx payload
+  return "abi_dynamic_frame(offset_word=" ++ offset ++ ", length_word=" ++ length ++
+    ", payload=" ++ payload ++ ")"
+
 /-- The same destination is assigned in every nested arm. This avoids
     introducing a chain of aliases merely to bring a value out of branches. -/
 private partial def assignValue (ctx : Context) (target : String) (v : Value) : Build Unit := do
@@ -214,9 +235,12 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
     emit "}"
   | .imageSlice previous start size => generate ctx target previous start size
   | .concat left right =>
-    let left ← value ctx left
-    let right ← value ctx right
-    emit (target ++ " = (" ++ left ++ " ++ " ++ right ++ ")")
+    if let some (offset,length,payload) := dynamicFrame ctx v then
+      emit (target ++ " = " ++ (← frameText ctx offset length payload))
+    else
+      let left ← value ctx left
+      let right ← value ctx right
+      emit (target ++ " = (" ++ left ++ " ++ " ++ right ++ ")")
   | .slice source offset size =>
     let source ← value ctx source
     let offset ← word ctx offset
@@ -261,11 +285,15 @@ private partial def generate (ctx : Context) (target : String) (previous : Value
     match tests with
     | [] => emit "if true {"
     | [test] => emit ("if " ++ test ++ " {")
-    | first :: rest =>
-      emit ("if " ++ first ++ " &&")
+    | _ =>
+      -- Give the browser a detail block without folding either branch.
+      let layout ← fresh "byteLayout"
+      emit (layout ++ " = layout_checks(")
       inScope do
-        for (test,k) in rest.zipIdx do
-          emit (test ++ (if k+1 == rest.length then " {" else " &&"))
+        for (test,k) in tests.zipIdx do
+          emit (test ++ (if k+1 == tests.length then "" else ","))
+      emit ")"
+      emit ("if " ++ layout ++ " {")
     inScope (assignValue ctx target (ByteNormalize.normalize (candidate.fast window)))
     emit "} else {"
     inScope (finiteWindow ctx target window)

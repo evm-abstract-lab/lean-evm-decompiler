@@ -608,6 +608,17 @@ private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
     prepare := fun e => byteScalarExpr v (named e)
     scalarText := printExpr v
     legacyText := fun value => byteText v (MemoryBytes.ScalarNames.value names value)
+    abiOffset := fun value => Id.run do
+      if !(v.rows[pc]?).any (·.instruction.opcode == 0xf3) then return false
+      let value := match value with
+        | .saved producer size =>
+          if size == MemoryBytes.numeral 32 then
+            (v.memoryDisplay.content.captures[producer]?).getD .empty
+          else .empty
+        | other => other
+      match value with
+      | .word expression => return byteScalarExpr v (named expression) == MemoryBytes.numeral 32
+      | _ => return false
     sourceText := fun kind site offset size =>
       match kind with
       | .returndata => "return_data_slice(" ++ offset ++ ", " ++ size ++ ")"

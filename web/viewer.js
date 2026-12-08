@@ -42,6 +42,7 @@ function state(message) {
   foldedByView.clear();
   $("symbol-help").hidden = true;
   clearTimeout(copyTimer);
+  $("byte-details").hidden = true;
   $("copy").disabled = true;
   $("copy").textContent = "复制代码";
   $("listing").hidden = true;
@@ -64,7 +65,8 @@ function tokenClass(word) {
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
        "pad_slice","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
-       "return_data_slice","check_return_data_range","overlay_slice","linear","word_starts_wrap"].includes(word)) return "prim";
+       "return_data_slice","check_return_data_range","overlay_slice","linear","word_starts_wrap",
+       "layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -101,6 +103,8 @@ const roles = {
   value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
 };
 const primitiveHelp = {
+  layout_checks: "括号内的自然数布局条件必须全部成立。否则进入原样字节覆盖回退，不假定地址不会回绕。",
+  abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
   overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
   linear: "将已捕获的字节片段从 at 指定的自然数地址连续放置；字节地址不回绕。",
   word_starts_wrap: "逐个放置 32 字节片段，各片段的起点按 2^256 回绕；同一个片段内部仍使用连续自然数地址，不把越过 2^256 的尾字节绕回零。"
@@ -240,6 +244,17 @@ function showListing() {
   const ends = foldRanges(rows);
   const folded = foldedByView.get(view) ?? new Set();
   foldedByView.set(view, folded);
+  const details = $("byte-details");
+  const detailHeads = view === "ssa" ? [] : [...ends.keys()].filter(index =>
+    /^\s*\w+ = (?:layout_checks|overlay_slice)\($/.test(rows[index]));
+  details.hidden = detailHeads.length === 0;
+  const detailSet = new Set(detailHeads);
+  function syncDetailsButton() {
+    const collapsed = detailHeads.length > 0 && detailHeads.every(index => folded.has(index));
+    details.textContent = collapsed ? "展开布局细节" : "收起布局细节";
+    details.setAttribute("aria-pressed", String(collapsed));
+  }
+  syncDetailsButton();
   const mounted = [];
   const hiddenRows = new Uint8Array(rows.length);
   const host = $("lines");
@@ -288,7 +303,21 @@ function showListing() {
     markFold(button, row, index);
     // Record visibility for the whole block, including chunks still to render.
     updateVisibility(index, ends.get(index));
+    if (detailSet.has(index)) syncDetailsButton();
   }
+
+  details.onclick = () => {
+    const collapse = !detailHeads.every(index => folded.has(index));
+    for (const index of detailHeads) {
+      if (collapse) folded.add(index);
+      else folded.delete(index);
+      const row = mounted[index];
+      const button = row?.querySelector(".fold");
+      if (button) markFold(button, row, index);
+    }
+    updateVisibility(0, rows.length - 1);
+    syncDetailsButton();
+  };
 
   function highlight(chunk) {
     if (id !== renderVersion || !starts.has(chunk)) return;
