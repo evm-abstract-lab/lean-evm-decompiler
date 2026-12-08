@@ -2,6 +2,7 @@ import Decompiler.Projection
 import Decompiler.Payload
 import Decompiler.DSL
 import Decompiler.Reading.Executable
+import Decompiler.Reading.Auxdata
 
 namespace Decompiler.RegionText
 
@@ -179,6 +180,100 @@ private def loopEntry (v : View) (pc depth : Nat) (out : Array String) : Array S
 private def edgeView (v : View) (pc : Nat) (pred : Option Nat) : View :=
   if v.edgeMoves then (v.atEdge pc pred).atBlock pc else v
 
+/-- A collapsed recurrence still defines its final scalar cursors. Updates
+    are simultaneous so the new destination cannot change a source expression
+    that must be evaluated using the old loop-entry stack. -/
+private def loopFinalValues (v : View) (summary : MemoryByteLoops.Summary)
+    (depth : Nat) (out : Array String) : Array String :=
+  let changes := summary.changedDepths.filterMap fun d => do
+    let value ← summary.exitStack[d]?
+    return (refName v (.entry summary.header d),formatExpr v value)
+  match changes with
+  | [] => out
+  | [(name,value)] => emit out depth (name ++ " = " ++ value)
+  | _ => emit out depth ("(" ++ String.intercalate ", " (changes.map Prod.fst) ++ ") = (" ++
+      String.intercalate ", " (changes.map Prod.snd) ++ ")")
+
+private def collapsible (v : View) (summary : MemoryByteLoops.Summary) : Bool :=
+  !v.memoryDisplay.memory.contains summary.writePC &&
+    !v.memoryDisplay.buffers.captures.contains summary.writePC
+
+/-- The final tuple has already advanced the header cursors by the complete
+    recurrence. A post-loop's physical exit stack names the *last iteration's*
+    ADD producers. Bind those values to the final cursor instead of inlining
+    another single-step ADD against the already updated header variable. -/
+private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View := Id.run do
+  let mut result := v
+  if summary.kind == .post then
+    if let some edge := v.edge? summary.exitPC summary.backPC then
+      for depth in summary.changedDepths do
+        let final := SSA.Ref.entry summary.header depth
+        match edge.stack.peek depth with
+        | .word pc => result := {result with values := result.values.insert pc (.ref final,1)}
+        | ref@(.entry ..) => result := {result with names := result.names.insert ref (refName v final)}
+  -- Discovery checks a unique loop exit predecessor and unchanged stack
+  -- height. Exit slots therefore name the final header slots. This also
+  -- handles an enclosing diamond's implicit JUMP, whose block parameters
+  -- otherwise refer to definitions in the now absent loop body.
+  let exitDepths := v.depths.getD summary.exitPC []
+  let needed := (v.depths.getD summary.header [] ++ exitDepths ++ summary.changedDepths).eraseDups
+  result := {result with depths := (result.depths.erase summary.exitPC).insert summary.header needed}
+  for depth in exitDepths do
+    let name := refName v (.entry summary.header depth)
+    result := {result with names := result.names.insert (.entry summary.exitPC depth) name}
+  return result
+
+/-- Prepare every actually collapsed recurrence before either listing walks
+    control flow. Keeping these exact aliases in the shared view covers exits
+    through nested branches and independently placed reading pieces as well
+    as ordinary sequential regions. Physical loops retain their original SSA. -/
+def withCollapsedExits (v : View) : View := Id.run do
+  let summaries := v.memoryDisplay.content.loops.toList.filter (fun (_,s) => collapsible v s)
+  if summaries.isEmpty then return v
+  let mut result := v
+  -- An implicit outer JUMP or a pure preheader may relay a block parameter
+  -- without using it in an opcode. Close those entry-to-entry dependencies
+  -- before aliasing the exit, so every printed source-order name is bound.
+  let mut todo := v.depths.toList.flatMap fun (pc,ds) => ds.map (SSA.Ref.entry pc)
+  for (_,summary) in summaries do
+    todo := summary.changedDepths.map (SSA.Ref.entry summary.header) ++ todo
+  let mut seen : Std.HashSet SSA.Ref := {}
+  let mut spent := 0
+  let budget := min 32768 (64*v.rows.size+1024)
+  for _ in [:budget] do
+    let ref :: rest := todo | break
+    todo := rest
+    if seen.contains ref then continue
+    seen := seen.insert ref
+    spent := spent+1
+    if spent > budget then break
+    match ref with
+    | .entry pc depth =>
+      if depth ≥ 1024 then continue
+      let ds := result.depths.getD pc []
+      if !ds.contains depth then result := {result with depths := result.depths.insert pc (depth::ds)}
+      for edge in result.incoming.getD pc #[] do
+        spent := spent+1
+        if spent > budget then break
+        todo := edge.stack.peek depth :: todo
+    | .word pc =>
+      let value := (result.values[pc]?.map Prod.fst) <|> result.locals[pc]?
+      if let some value := value then todo := scalarRefs value ++ todo
+  if !todo.isEmpty || spent > budget then
+    -- Budget exhaustion keeps the original materializing loops visible.
+    -- No partially traversed dependency graph authorizes deleting them.
+    let memory := summaries.foldl (fun set (_,s) => set.insert s.writePC) v.memoryDisplay.memory
+    return {v with memoryDisplay := {v.memoryDisplay with memory}}
+  for (_,summary) in summaries do result := afterCollapsed result summary
+  return result
+where
+  scalarRefs : Expr → List SSA.Ref
+    | .ref ref => [ref]
+    | .unary _ a | .sampledUnary _ _ a => scalarRefs a
+    | .binary _ a b => scalarRefs a ++ scalarRefs b
+    | .ternary _ a b c => scalarRefs a ++ scalarRefs b ++ scalarRefs c
+    | _ => []
+
 def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array String
   | .payloadCases _ body => renderAt v pc depth out body
   | .ops ops => bodyRows v pc depth ops out
@@ -316,18 +411,16 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let j := pc+1+instrBytes test+k.bytes
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
     if let some summary := v.memoryDisplay.content.loops[pc]? then
+      if !v.edgeMoves then out := moveAt v (some summary.entryPC) pc depth out true
       -- The generated byte value is sampled once at entry. It describes the
       -- whole checked recurrence; putting it inside the repeated header would
       -- re-sample storage and change its meaning.
       if let some capture := byteCapture v pc then out := emit out depth capture
-      if !v.memoryDisplay.memory.contains summary.writePC &&
-          !v.memoryDisplay.buffers.captures.contains summary.writePC then
+      if collapsible v summary then
         -- The checker preserves every other stack value. Keep the final
         -- induction value for downstream SSA edge arguments, even when the
         -- physical memory materialization has no remaining consumer.
-        let index := SSA.Ref.entry pc summary.indexDepth
-        let finalIndex := Expr.foldBinary 2 summary.count (.lit (EvmSemantics.UInt256.ofNat summary.indexStep))
-        return emit out depth (refName v index ++ " = " ++ formatExpr v finalIndex)
+        return loopFinalValues v summary depth out
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := bodyRows v (pc+1) (depth+1) test out
@@ -346,6 +439,11 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
     let v := v.generic
     let j := pc+1+body.size+k.bytes
     let mut out := if v.sourceLabels then emit out depth s!"L{pc}:" else out
+    if let some summary := v.memoryDisplay.content.loops[pc]? then
+      if !v.edgeMoves then out := moveAt v (some summary.entryPC) pc depth out true
+      if let some capture := byteCapture v pc then out := emit out depth capture
+      if collapsible v summary then
+        return loopFinalValues v summary depth out
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
     out := renderAt v (pc+1) (depth+1) out body
@@ -358,9 +456,65 @@ end Decompiler.RegionText
 
 namespace Decompiler
 
+private def readingPrefix (size : Nat) (tree : Region) : Option Region :=
+  if size == tree.size then some tree else if size == 0 then some (.ops #[]) else
+  match tree with
+  | .seq a b =>
+      if size ≤ a.size then readingPrefix size a
+      else (readingPrefix (size-a.size) b).map (.seq a ·)
+  | .payloadCases cases body => (readingPrefix size body).map (.payloadCases cases ·)
+  | .ops ops => do
+      let mut pos := 0
+      let mut kept := #[]
+      for instruction in ops do
+        if pos == size then return .ops kept
+        guard (pos+instruction.size ≤ size)
+        kept := kept.push instruction
+        pos := pos+instruction.size
+      guard (pos == size)
+      return .ops kept
+  | _ => none
+
+/-- Annotate a literal suffix only after checking the physical image: its
+    first instruction follows a closed fallthrough, it has no JUMPDEST, and
+    the CBOR trailer starts at an instruction boundary. The retained region
+    is re-encoded and compared with the original prefix before rendering.
+    Executable/SSA views continue to expose every original byte. -/
+private def detachedReadingSuffix (tree : Region) (lines : Array SSA.Line) :
+    Option (Region × List String) := do
+  guard (!lines.isEmpty && lines[0]?.any (·.pc == 0))
+  let ops := lines.map (·.instruction)
+  let layout ← tree.encode 0
+  guard (layout.ops == ops)
+  let mut pos := 0
+  for line in lines do
+    guard (line.pc == pos)
+    pos := pos+line.instruction.size
+  let bytes : ByteArray := ⟨(ops.toList.flatMap Instr.encode).toArray⟩
+  let aux ← Reading.Auxdata.parse bytes
+  let auxIndex ← lines.findIdx? (·.pc == aux.start)
+  -- Find the earliest detached start after the last legal jump target. This
+  -- also preserves literal-pool bytes preceding the recognized trailer.
+  let mut floor := 1
+  for (instruction,k) in ops.toList.zipIdx do
+    if instruction.opcode == 0x5b then floor := k+1
+  let lo ← (List.range (auxIndex+1)).find? fun k => floor ≤ k &&
+    (ops[k-1]?).any (fun i => SSA.boundaryAfter i && i.opcode != 0x57)
+  guard (Reading.detached ops lo ops.size)
+  let first := (← lines[lo]?).pc
+  let retained ← readingPrefix first tree
+  let checked ← retained.encode 0
+  guard (checked.ops == ops.extract 0 lo)
+  let data := if first < aux.start then
+    [s!"data [{first}, {aux.start}) = " ++ hex (bytes.extract first aux.start).toList] else []
+  return (retained,data ++
+    [s!"metadata [{aux.start}, {bytes.size}) " ++ "{ " ++ String.intercalate ", " aux.fields ++ " }"])
+
 def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection.View) : String :=
   let start := (lines[0]?.map (·.pc)).getD 0
-  let result := RegionText.renderAt view start 0 #[] tree
+  let (body,annotations) := (detachedReadingSuffix tree lines).getD (tree,[])
+  let result := RegionText.renderAt (RegionText.withCollapsedExits view) start 0 #[] body
+  let result := if annotations.isEmpty then result else result ++ #[""] ++ annotations.toArray
   if result.isEmpty && lines.isEmpty then "stop  // implicit end of code"
   else if result.isEmpty then
     let bytes : ByteArray := ⟨(lines.toList.flatMap (fun l => l.instruction.encode)).toArray⟩

@@ -1,0 +1,138 @@
+import Regression.ByteContent
+import Decompiler.Memory.ByteSchedule
+
+namespace Regression.ByteWorklist
+
+open Decompiler EvmSemantics EVM MemoryBytes
+
+private def check (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private inductive Item where
+  | op (code : UInt8)
+  | push (value : Nat)
+  | site (name : String) (code : UInt8)
+  | label (name : String)
+  | target (name : String)
+
+private structure Fixture where
+  code : ByteArray
+  sites : Std.HashMap String Nat
+
+private def pushBytes (n : Nat) : List UInt8 :=
+  let width := max 1 (n.log2 / 8 + 1)
+  UInt8.ofNat (0x5f+width) :: (List.range width).map fun i =>
+    UInt8.ofNat (n / 256^(width-1-i))
+
+private def assemble (items : List Item) : Fixture := Id.run do
+  let mut sites : Std.HashMap String Nat := {}
+  let mut pc := 0
+  for item in items do
+    match item with
+    | .label name | .site name _ => sites := sites.insert name pc
+    | _ => pure ()
+    pc := pc + match item with
+      | .push n => (pushBytes n).length
+      | .target _ => 3
+      | _ => 1
+  let bytes := items.flatMap fun item => match item with
+    | .push n => pushBytes n
+    | .op code | .site _ code => [code]
+    | .label _ => [0x5b]
+    | .target name =>
+        let n := sites.getD name 0
+        [0x61,UInt8.ofNat (n/256),UInt8.ofNat n]
+  return ⟨⟨bytes.toArray⟩,sites⟩
+
+private def planned (fixture : Fixture) : Program × Option MemoryRangeFlow.Plan × FlowPlan :=
+  let p := decompile fullTrace fixture.code
+  let (ranges,_) := MemoryRangeFlow.analyze p.executable
+  (p,ranges,MemoryBytes.analyze p.layout p.source p.sourceSSA ranges)
+
+private def backwards (base padding : Nat) : Fixture := assemble <|
+  [.target "producer",.op 0x56,
+   .label "consumer",.push base,.site "load" 0x51,.op 0x50,
+   .push 32,.push base,.site "return" 0xf3] ++
+  List.replicate padding (.op 0) ++
+  [.label "producer",.op 0x34,.push base,.site "store" 0x52,
+   .target "consumer",.op 0x56]
+
+private def branch (base : Nat) (which : Nat) : List Item :=
+  [.label s!"arm{which}",.op 0x50,.push (0xa1+which),.push base,
+   .site s!"store{which}" 0x52,.target "result",.op 0x56]
+
+/-- The dispatcher is physically last, all three producers are in the middle,
+    and their shared consumer is first. Permuting the arms changes scheduling
+    and PC identities without changing the intended three-way value join. -/
+private def threeArms (base padding : Nat) (order : List Nat) : Fixture := assemble <|
+  [.target "dispatch",.op 0x56,
+   .label "result",.push base,.site "load" 0x51,.op 0x50,
+   .push 32,.push base,.site "return" 0xf3] ++
+  List.replicate padding (.op 0) ++ order.flatMap (branch base) ++
+  [.label "dispatch",.push 0,.op 0x35,.op 0x80,.op 0x15,.target "arm0",.op 0x57,
+   .op 0x80,.push 1,.op 0x14,.target "arm1",.op 0x57,
+   .target "arm2",.op 0x56]
+
+/-- This loop updates memory and hashes the current word every iteration.
+    Its decrementing induction and extra consumer intentionally do not match
+    a bulk-copy summary. A local store-to-hash claim is valid each iteration;
+    the same producer PC must not become a fixed snapshot for the later RETURN. -/
+private def unsupportedCycle : Fixture := assemble [
+  .op 0x36,
+  .label "loop",.op 0x80,.op 0x15,.target "exit",.op 0x57,
+  .push 0,.op 0x51,.push 1,.op 0x01,.push 0,.site "store" 0x52,
+  .push 32,.push 0,.site "each" 0x20,.op 0x50,
+  .push 1,.op 0x90,.op 0x03,.target "loop",.op 0x56,
+  .label "exit",.push 32,.push 0,.site "return" 0xf3]
+
+private def schedules : IO Unit := do
+  let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
+  check (Schedule.cyclic dag == some #[false,false,false])
+    "a backwards address edge was mistaken for a cycle"
+  let some graph := Schedule.build #[[2],[],[3],[2,1]] | throw (IO.userError "cycle construction failed")
+  check (Schedule.cyclic graph == some #[false,false,true,true])
+    "the solver failed to isolate a cyclic component from its acyclic exit"
+
+def run (entry : Invocation) : IO Unit := do
+  schedules
+  for (base,padding) in [(0,0),(96,3),(352,9)] do
+    let f := backwards base padding
+    let (p,ranges,plan) := planned f
+    check (plan.complete && plan.closed && plan.loads.contains (f.sites.getD "load" 0) &&
+      plan.consumers.contains (f.sites.getD "return" 0))
+      "ordinary backwards CFG propagation did not reach its byte consumers"
+    for value in [0,1,0x1234,UInt256.size-1] do
+      let input := {entry with environment := {entry.environment with weiValue := UInt256.ofNat value}}
+      check ((← ByteContent.inspect p plan input) ≥ 2)
+        "backwards dependency claims were not compared with actual EVM memory"
+    for budget in [0,1,32,64] do
+      let refused := MemoryBytes.analyze p.layout p.source p.sourceSSA ranges budget
+      if !refused.complete then
+        check (!refused.closed && refused.loads.isEmpty && refused.consumers.isEmpty &&
+          refused.captures.isEmpty && refused.loops.isEmpty)
+          "budget exhaustion published an intermediate byte-content claim"
+  for order in [[0,1,2],[2,0,1],[1,2,0]] do
+    for base in [0,160] do
+      let f := threeArms base 4 order
+      let (p,_,plan) := planned f
+      check (plan.complete && plan.closed && plan.loads.contains (f.sites.getD "load" 0) &&
+        plan.consumers.contains (f.sites.getD "return" 0))
+        "reordered three-way merge lost a reachable arm or its lazy byte value"
+      for selector in [0,1,2,UInt256.size-1] do
+        let input := {entry with environment := {entry.environment with
+          calldata := IR.be32 (UInt256.ofNat selector)}}
+        check ((← ByteContent.inspect p plan input) ≥ 2)
+          "multiway byte choice failed actual branch-dependent memory comparison"
+  let f := unsupportedCycle
+  let (p,_,plan) := planned f
+  check (plan.complete && plan.closed && plan.loops.isEmpty &&
+    plan.consumers.contains (f.sites.getD "each" 0) &&
+    !plan.consumers.contains (f.sites.getD "return" 0))
+    "an unsupported cycle reused an iteration snapshot outside its proven lifetime"
+  for count in [0,1,2,5] do
+    let input := {entry with environment := {entry.environment with
+      calldata := ⟨Array.replicate count 0⟩}}
+    check ((← ByteContent.inspect p plan input) == count)
+      "local byte captures were stale or absent during repeated dynamic execution"
+
+end Regression.ByteWorklist

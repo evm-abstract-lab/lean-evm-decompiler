@@ -1,5 +1,7 @@
 import Decompiler.Memory.ByteState
+import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteLoops
+import Decompiler.Memory.ByteSchedule
 import Decompiler.Graph.Flow
 
 namespace Decompiler.MemoryBytes
@@ -15,6 +17,10 @@ structure FlowPlan where
   writes : Std.HashSet Nat := {}
   loops : Std.HashMap Nat MemoryByteLoops.Summary := {}
   complete : Bool := true
+  /-- No claims are published until all propagated inputs have been rechecked
+      against fresh transfers. This is closure of this finite frontend, not
+      an end-to-end theorem about the rendered text. -/
+  closed : Bool := false
   processed : Nat := 0
   deriving Inhabited
 
@@ -50,26 +56,96 @@ structure BranchEdge where
   condition : Expr
   takenPC : Nat
   fallPC : Nat
+  deriving DecidableEq, Repr
 
 structure FlowState where
   heap : Heap := {}
+  image : Option ByteImage.Image := none
   stack : List Expr := []
   storage : List (Expr × Expr) := []
+  saved : List (Nat × Value) := []
   guards : List PathGuard := []
   branch : Option BranchEdge := none
-  deriving Inhabited
+  jump : Option Nat := none
+  /-- An output with no known stack wiring is renamed to the destination's
+      actual entry parameters when it crosses an edge. -/
+  unknownExit : Bool := false
+  deriving Inhabited, DecidableEq, Repr
+
+private def unknown (pc : Nat) : FlowState :=
+  {stack := (List.range 96).map fun d => Expr.ref (.entry pc d)}
+
+/-- Facts are attached to the sampled expression tested by the branch. They
+    never constrain a later execution merely because it has the same opcode. -/
+private def pathFacts (guards : List PathGuard) : List Fact := Id.run do
+  let mut facts := []
+  for guard in guards do
+    let (e,taken) := guard.condition.predicate guard.taken
+    let truth := if taken then (⟨1,UInt256.size-1⟩ : MemoryRange.Range) else .exact 0
+    facts := (e,truth) :: facts
+    let compared := match e with
+      | .binary 0x10 a b => some (a,b,taken)
+      | .binary 0x11 a b => some (b,a,taken)
+      | _ => none
+    if let some (a,b,less) := compared then
+      let ra := boundsWith facts a
+      let rb := boundsWith facts b
+      let (ra,rb) := if less then ra.refineLt rb else
+        let (rb,ra) := rb.refineLe ra
+        (ra,rb)
+      facts := (a,ra) :: (b,rb) :: facts
+    else if let .binary 0x14 a b := e then
+      if taken then
+        let common := (boundsWith facts a).meet (boundsWith facts b)
+        facts := (a,common) :: (b,common) :: facts
+      else if a == numeral 0 then facts := (b,⟨1,UInt256.size-1⟩) :: facts
+      else if b == numeral 0 then facts := (a,⟨1,UInt256.size-1⟩) :: facts
+  return facts
+
+private def feasible (guards : List PathGuard) : Bool :=
+  let facts := pathFacts guards
+  facts.all fun (e,_) => !(boundsWith facts e).isEmpty
+
+private def exactUnder (facts : List Fact) (e : Expr) : Expr :=
+  let range := boundsWith facts e
+  if range.lo == range.hi then numeral range.lo else e
+
+/-- Refine subexpressions as well as the result. For example a proved-positive
+    word count makes its nested ISZERO equal zero before the surrounding ADD
+    is normalized. All folding remains conditional on this path's facts. -/
+private def simplify (facts : List Fact) : Expr → Expr
+  | e@(.ref _) | e@(.lit _) | e@(.sampledHash _) | e@(.sampledUnary _ _ _) => exactUnder facts e
+  | .unary op a =>
+      let a := simplify facts a
+      exactUnder facts ((scalar op [a]).getD (.unary op a))
+  | .binary op a b =>
+      let a := simplify facts a
+      let b := simplify facts b
+      exactUnder facts ((scalar op [a,b]).getD (.binary op a b))
+  | .ternary op a b c =>
+      let a := simplify facts a
+      let b := simplify facts b
+      let c := simplify facts c
+      exactUnder facts ((scalar op [a,b,c]).getD (.ternary op a b c))
+
+private def FlowState.resolve (s : FlowState) (p n : Expr) : Option Value :=
+  s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolve image p n)
+
+private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
+  {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}
 
 private def sampled (line : Line) : Expr := .ref (line.output.getD (.word line.pc))
 
-private def scalarValue (captures : Std.HashMap Nat Value) : Nat → Value → Option Expr
+private def scalarValue (captures : List (Nat × Value)) : Nat → Value → Option Expr
   | 0,_ => none
   | _+1,.word e => some e
   | n+1,.saved pc size => do
       guard (size == numeral 32)
-      scalarValue captures n (← captures[pc]?)
+      scalarValue captures n (← (captures.find? (fun item => item.1 == pc)).map (·.2))
   | n+1,.slice value off size => do
       guard (off == numeral 0 && size == numeral 32)
       scalarValue captures n value
+  | _+1,.zero size => if size == numeral 32 then some (numeral 0) else none
   | _,_ => none
 
 private def sourceKind : UInt8 → Option Source
@@ -85,7 +161,12 @@ private def accept (value : Option Value) : Option Value :=
 private def step (source : ByteArray) (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
-  let get (k : Nat) := args[k]?.getD (.ref (.entry line.pc k))
+  let facts := pathFacts state.guards
+  let get (k : Nat) := simplify facts (args[k]?.getD (.ref (.entry line.pc k)))
+  -- A capture is defined at this physical operation using its actual SSA
+  -- operands. Path-local simplifications are analysis facts; they must not
+  -- turn a shared capture into a definition valid on only one incoming arm.
+  let actual (k : Nat) := Expr.ref (line.inputs[k]?.getD (.entry line.pc k))
   let a := get 0
   let b := get 1
   let c := get 2
@@ -93,44 +174,61 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
-    if let some value := accept (s.heap.resolve (get idx) (get (idx+1))) then
+    if let some value := accept (s.resolve (get idx) (get (idx+1))) then
       p := {p with consumers := p.consumers.insert line.pc value}
   if op == 0x51 then
-    if let some value := accept (s.heap.resolve a (numeral 32)) then
+    if let some value := accept (s.resolve a (numeral 32)) then
       p := {p with loads := p.loads.insert line.pc value}
-      if let some e := scalarValue p.captures 8 value then result := e
+      if let some e := scalarValue s.saved 8 value then result := simplify facts e
   else if op == 0x52 || op == 0x53 then
     let size := numeral (if op == 0x52 then 32 else 1)
     let value := if op == 0x52 then Value.word b else .byte b
-    p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
-    s := {s with heap := s.heap.write a size (.saved line.pc size)}
+    let capture := if op == 0x52 then Value.word (actual 1) else .byte (actual 1)
+    p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
+    s := s.capture line.pc value
+    s := {s with
+      heap := s.heap.write a size (.saved line.pc size)
+      image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
   else if let some kind := sourceKind op then
     let offset := if op == 0x3c then c else b
     let size := if op == 0x3c then get 3 else c
     let dst := if op == 0x3c then b else a
     let value := Value.source kind line.pc offset size
-    p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
-    s := {s with heap := s.heap.write dst size (.saved line.pc size)}
+    let capture := Value.source kind line.pc (actual (if op == 0x3c then 2 else 1))
+      (actual (if op == 0x3c then 3 else 2))
+    p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
+    s := s.capture line.pc value
+    s := {s with
+      heap := s.heap.write dst size (.saved line.pc size)
+      image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
-    -- MCOPY reads the complete source snapshot before writing any byte.
-    let copied := accept (s.heap.resolve b c)
-    s := {s with heap := s.heap.erase a c}
+    -- Read the entire MCOPY input before replacing any destination bytes.
+    let copied := accept (s.resolve b c)
+    let oldImage := s.image
+    s := {s with heap := s.heap.erase a c,image := none}
     if let some value := copied then
       p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
-      s := {s with heap := s.heap.write a c (.saved line.pc c)}
+      s := s.capture line.pc value
+      s := {s with
+        heap := s.heap.write a c (.saved line.pc c)
+        image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
     if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then result := v
     else s := {s with storage := ((a,result) :: s.storage).take 32}
   else if op == 0x55 then
-    -- Distinct symbolic keys can alias. Only different literal keys survive.
     let kept := s.storage.filter fun (key,_) =>
       match constant key,constant a with
       | some x,some y => x != y
       | _,_ => false
     s := {s with storage := ((a,b) :: kept).take 32}
   else if let some idx := Graph.callOutputIndex? op then
-    -- Output capacity is a may-write range, never a complete overwrite.
-    s := {s with heap := s.heap.erase (get idx) (get (idx+1)), storage := if op == 0xfa then s.storage else []}
+    let width := get (idx+1)
+    -- CALL may write an unknown prefix of its output capacity. Zero capacity
+    -- preserves the exact image; otherwise all total-image facts are dropped.
+    s := {s with
+      heap := s.heap.erase (get idx) width
+      image := if width == numeral 0 then s.image else none
+      storage := if op == 0xfa then s.storage else []}
   else if op == 0xf0 || op == 0xf5 then
     s := {s with storage := []}
   else if op == 0x38 then
@@ -138,7 +236,7 @@ private def step (source : ByteArray) (line : Line) (args : List Expr)
   else if 0x5f ≤ op && op ≤ 0x7f then
     result := numeral line.instruction.pushedValue
   else if let some value := scalar op args then
-    result := boundedExpr result value
+    result := boundedExpr result (simplify facts value)
   return (s,p,result)
 
 private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
@@ -162,44 +260,67 @@ private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
   return (img.blockIndex[block.nextPC]?).toList
 
 private def instantiate (header : Nat) (stack : List Expr) (e : Expr) : Expr :=
-  e.substitute fun r => match r with
+  normalize (e.substitute fun r => match r with
     | .entry pc depth => if pc == header then stack[depth]? else none
-    | _ => none
+    | _ => none)
 
-/-- A successful loop summary needs both structural evidence and these value
-    conditions. No integer reasoning is silently applied to wrapped EVM ADD.
-    Unknown bounds or overlap simply leave the original loop in place. -/
-private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState)
-    (plan : FlowPlan) : Option (FlowState × FlowPlan) := do
-  let subst := instantiate summary.header state.stack
-  guard (state.stack[summary.indexDepth]? == some (numeral 0))
+/-- The shape detector supplies stack/control evidence. These additional
+    checks establish finite induction, safe source snapshots and the exact
+    byte placement. Destination word starts may wrap for a pretest loop; the
+    total image models those placements rather than treating them as one
+    unwrapped interval. -/
+private def summarize (summary : MemoryByteLoops.Summary) (state : FlowState) :
+    Option (FlowState × FlowPlan) := do
+  let facts := pathFacts state.guards
+  let subst := fun e => simplify facts (instantiate summary.header state.stack e)
+  if summary.kind == .pre then
+    guard ((state.stack[summary.indexDepth]?).map (simplify facts) == some (numeral 0))
   let len := subst summary.length
-  if summary.indexStep == 32 then guard ((bounds len).hi+31 < UInt256.size)
+  if summary.indexStep == 32 then guard ((boundsWith facts len).hi+31 < UInt256.size)
   let count := subst summary.count
-  let span := (scalar 2 [count,numeral 32]).getD (.binary 2 count (numeral 32))
-  guard ((bounds count).hi*32 < UInt256.size)
+  let span := simplify facts (add (numeral 0) (.binary 2 count (numeral 32)))
+  guard ((boundsWith facts count).hi*32 < UInt256.size)
   let dst := subst summary.destination
   let src := subst summary.source
-  guard ((bounds dst).hi+(bounds span).hi ≤ UInt256.size)
+  if summary.kind == .post then
+    let stop ← summary.stop.map subst
+    -- A posttest executes at least once. Reaching exactly the word modulus
+    -- would reset its cursor and may enter another iteration, so this final
+    -- cursor check is deliberately strict.
+    guard ((boundsWith facts dst).hi+(boundsWith facts len).hi < UInt256.size &&
+      normalize (add dst len) == normalize stop)
+    guard ((boundsWith facts dst).hi+(boundsWith facts span).hi < UInt256.size)
   let value ← match summary.sourceKind with
     | .memory => do
-      guard ((bounds src).hi+(bounds span).hi ≤ UInt256.size)
-      guard (src == dst || disjoint src span dst span)
-      accept (state.heap.resolve src span)
+      guard ((boundsWith facts src).hi+(boundsWith facts span).hi ≤ UInt256.size)
+      -- Forward copying is snapshot-safe either below the source, or above
+      -- its entire window. In the latter case a wrapped destination moves
+      -- below already-read source bytes; it cannot clobber a future read.
+      -- ByteCopyFacts.copyWordsAlong_wrapped_snapshot proves this criterion.
+      guard (src == dst || (boundsWith facts dst).hi ≤ (boundsWith facts src).lo ||
+        before src span dst ||
+        (boundsWith facts src).hi+(boundsWith facts span).hi ≤ (boundsWith facts dst).lo)
+      accept (state.resolve src span)
     | .storage => some (.storageWords summary.header src count)
-  let state := {state with
-    heap := state.heap.write dst span (.saved summary.header span)
-    stack := summary.exitStack.map subst ++ state.stack.drop 32, branch := none}
+  let saved := Value.saved summary.header span
+  let heap := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
+    state.heap.write dst span saved else {}
+  let after := (state.capture summary.header value)
+  let after := {after with
+    heap
+    image := state.image.bind (fun image => ByteImage.writeWords image dst saved)
+    stack := summary.exitStack.map subst ++ state.stack.drop 32
+    branch := none,jump := none}
   let index := Expr.ref (.entry summary.header summary.indexDepth)
-  let byteIndex := if summary.indexStep == 1 then
-    (scalar 2 [index,numeral 32]).getD (.binary 2 index (numeral 32)) else index
-  let copiedWord := Value.slice (.saved summary.header span) byteIndex (numeral 32)
-  let plan := {plan with
-    captures := plan.captures.insert summary.header value
-    loads := plan.loads.insert summary.readPC copiedWord
-    loops := plan.loops.insert summary.header summary
-    writes := plan.writes.insert summary.writePC}
-  return (state,plan)
+  let byteIndex := if summary.kind == .post then normalize (.binary 3 index dst)
+    else if summary.indexStep == 1 then normalize (.binary 2 index (numeral 32)) else index
+  let copiedWord := Value.slice saved byteIndex (numeral 32)
+  let plan : FlowPlan := {
+    captures := ({} : Std.HashMap Nat Value).insert summary.header value
+    loads := ({} : Std.HashMap Nat Value).insert summary.readPC copiedWord
+    loops := ({} : Std.HashMap Nat MemoryByteLoops.Summary).insert summary.header summary
+    writes := ({} : Std.HashSet Nat).insert summary.writePC}
+  return (after,plan)
 
 def retainCaptures (plan : FlowPlan) : FlowPlan := Id.run do
   let mut needed : Std.HashSet Nat := {}
@@ -220,64 +341,200 @@ def retainCaptures (plan : FlowPlan) : FlowPlan := Id.run do
     (loopOwners[pc]?).all needed.contains)
   return {plan with captures,loops,loads}
 
-/-- Attach only an unambiguous conditional edge. A dynamic target or a
-    jump to the fallthrough cannot manufacture complementary path evidence. -/
-private def arriving (state : FlowState) (pc : Nat) : FlowState :=
-  match state.branch with
-  | none => state
-  | some branch =>
-      let taken := if pc == branch.takenPC then some true
+/-- Only the selected physical edge may refine a sampled branch. An unknownExit
+    macro result acquires fresh destination parameters; it never pretends that
+    its pre-loop stack is also its post-loop stack. -/
+private def arriving (state : FlowState) (pc : Nat) : Option FlowState := do
+  if let some destination := state.jump then guard (pc == destination)
+  let mut next := if state.unknownExit then {unknown pc with guards := state.guards} else state
+  next := {next with branch := none,jump := none,unknownExit := false}
+  if let some branch := state.branch then
+    if branch.takenPC == branch.fallPC then
+      guard (pc == branch.takenPC)
+    else
+      let taken ← if pc == branch.takenPC then some true
         else if pc == branch.fallPC then some false else none
-      match taken with
-      | none => {state with guards := [],branch := none}
-      | some bit =>
-          let guards := if state.guards.length < 16 then
-            state.guards ++ [⟨branch.site,branch.condition,bit⟩] else []
-          {state with guards,branch := none}
+      let (condition,taken) := branch.condition.predicate taken
+      let evidence : PathGuard := ⟨branch.site,condition,taken⟩
+      if next.guards.any (fun g => g.site == evidence.site &&
+          g.condition == evidence.condition && g.taken != evidence.taken) then failure
+      if !next.guards.contains evidence then
+        if next.guards.length ≥ 32 then return unknown pc
+        next := {next with guards := next.guards ++ [evidence]}
+  guard (feasible next.guards)
+  return next
 
-/-- Joins require exhaustive complementary edges of one sampled branch, not
-    merely two incoming values. The chosen Value is evaluated lazily, so its
-    unexecuted arm need not define that arm's saved snapshot. -/
-private def joinArms (pc : Nat) (a b : FlowState) : Option FlowState := do
-  guard (a.guards.length == b.guards.length && !a.guards.isEmpty)
-  let pairs := a.guards.zip b.guards
-  let different := pairs.filter fun (x,y) => x != y
-  let [(left,right)] := different | none
-  guard (left.site == right.site && left.condition == right.condition && left.taken != right.taken)
-  let common := a.guards.filter fun g => g.site != left.site
-  guard (common == b.guards.filter fun g => g.site != right.site)
-  let segments := a.heap.segments.filterMap fun x => do
-    let y ← b.heap.segments.find? fun y => x.start == y.start && x.size == y.size
-    let value := if x.value == y.value then x.value else if left.taken then
-      Value.select left.condition x.value y.value else Value.select left.condition y.value x.value
-    guard (value.nodes ≤ 128)
-    return {x with value}
+private def disjointPaths (a b : FlowState) : Bool :=
+  a.guards.any fun x => b.guards.any fun y =>
+    x.site == y.site && x.condition == y.condition && x.taken != y.taken
+
+/-- Joining overlapping path descriptions keeps only facts valid on both.
+    An empty sparse heap means unknown content, not an unreachable state.
+    Total images survive only when their complete histories agree. -/
+private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
+  let guards := a.guards.filter b.guards.contains
+  let fallback := unknown pc
+  if a.unknownExit || b.unknownExit then {fallback with guards} else
   let stack := (List.range (max a.stack.length b.stack.length)).map fun depth =>
-    let fallback := Expr.ref (.entry pc depth)
-    let x := a.stack[depth]?.getD fallback
-    let y := b.stack[depth]?.getD fallback
-    if x == y then x else fallback
-  let storage := a.storage.filter fun x => b.storage.contains x
-  return {heap := ⟨segments⟩,stack,storage,guards := common}
+    let ref := Expr.ref (.entry pc depth)
+    let left := a.stack[depth]?.getD ref
+    let right := b.stack[depth]?.getD ref
+    if left == right then left else ref
+  {heap := ⟨a.heap.segments.filter b.heap.segments.contains⟩
+   image := if a.image == b.image then a.image else none
+   stack
+   storage := a.storage.filter b.storage.contains
+   saved := a.saved.filter b.saved.contains
+   guards}
+
+private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
+  | 0,_,_ => [unknown pc]
+  | fuel+1,states,incoming =>
+      if states.contains incoming then states else
+      match states.find? (fun prior => !disjointPaths prior incoming) with
+      | some prior =>
+          let merged := commonState pc prior incoming
+          if merged == prior then states else
+          addAlternative pc fuel (states.filter (· != prior)) merged
+      | none => if states.length < 16 then states ++ [incoming] else [unknown pc]
+
+private def joinAlternatives (pc : Nat) (old incoming : List FlowState) : List FlowState :=
+  incoming.foldl (fun states next => addAlternative pc 17 states next) old
+
+/-- Build a lazy decision tree, testing only guards present on every path in
+    the current subtree. A condition sampled only in one arm is never evaluated
+    while selecting a different arm. Pairwise-disjoint path partitions and the
+    final edge closure check justify exhaustive coverage at the consumer. -/
+private def chooseValue : Nat → List (List PathGuard × Value) → Option Value
+  | 0,_ => none
+  | _+1,[] => none
+  | fuel+1,(guards,value)::rest => do
+      if rest.all (fun item => item.2 == value) then return value
+      let all := (guards,value)::rest
+      let split ← guards.find? fun candidate =>
+        (all.all fun (path,_) => path.any fun g =>
+          g.site == candidate.site && g.condition == candidate.condition) &&
+        (all.any fun (path,_) => path.any fun g =>
+          g.site == candidate.site && g.condition == candidate.condition && g.taken) &&
+        (all.any fun (path,_) => path.any fun g =>
+          g.site == candidate.site && g.condition == candidate.condition && !g.taken)
+      let arm (bit : Bool) := all.filterMap fun (path,value) => do
+        let evidence ← path.find? fun g => g.site == split.site && g.condition == split.condition
+        guard (evidence.taken == bit)
+        return (path.filter (fun g => g.site != split.site || g.condition != split.condition),value)
+      let yes ← chooseValue fuel (arm true)
+      let no ← chooseValue fuel (arm false)
+      let value := if yes == no then yes else Value.select split.condition yes no
+      guard (value.nodes ≤ 128)
+      return value
+
+private def mergeValues (plans : List (List PathGuard × FlowPlan))
+    (field : FlowPlan → Std.HashMap Nat Value) : Std.HashMap Nat Value := Id.run do
+  let some first := plans.head? | return {}
+  let mut result := {}
+  for (pc,_) in (field first.2).toList do
+    let choices := plans.mapM fun (guards,plan) => do return (guards,← (field plan)[pc]?)
+    if let some choices := choices then
+      if let some value := chooseValue 33 choices then result := result.insert pc value
+  return result
+
+/-- Captures are mandatory definitions for every outgoing saved reference.
+    A failed conditional capture invalidates the whole local result instead of
+    publishing a later expression that refers to an undefined bytes variable. -/
+private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option FlowPlan := do
+  let captures := mergeValues plans (·.captures)
+  guard (plans.all fun (_,plan) => plan.captures.toList.all fun (pc,_) => captures.contains pc)
+  let consumers := mergeValues plans (·.consumers)
+  let loads := mergeValues plans (·.loads)
+  let writes := plans.foldl (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
+  let loops := (plans.head?.map (·.2.loops)).getD {}
+  guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
+  return {consumers,loads,captures,writes,loops}
+
+private def transferBlock (source : ByteArray) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan := Id.run do
+  let mut state := input
+  let mut plan : FlowPlan := {}
+  let entries := state.stack
+  let entryValues := entries.toArray
+  let mut defs : Std.HashMap Ref Expr := {}
+  let lookup := fun (defs : Std.HashMap Ref Expr) (ref : Ref) => match ref with
+    | .entry pc depth => if pc == block.pc then entryValues[depth]?.getD (.ref ref) else .ref ref
+    | _ => defs.getD ref (.ref ref)
+  for line in block.lines do
+    let args := line.inputs.map (lookup defs)
+    let (next,claims,value) := step source line args state plan
+    state := next
+    plan := claims
+    if let some output := line.output then defs := defs.insert output value
+    if line.instruction.opcode == 0x56 then
+      state := {state with jump := args[0]?.bind (constant ∘ simplify (pathFacts state.guards))}
+    else if line.instruction.opcode == 0x57 then
+      if let some target := args[0]?.bind (constant ∘ simplify (pathFacts state.guards)) then
+        state := {state with branch := some ⟨line.pc,args[1]?.getD (numeral 0),target,line.pc+line.instruction.size⟩}
+  let exit := block.exitStack
+  let words := (exit.words.take 96).map (lookup defs)
+  let remaining := 96-words.length
+  let inherited := if exit.block == block.pc then (entries.drop exit.skipped).take remaining else []
+  let missing := (List.range (remaining-inherited.length)).map fun depth =>
+    Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
+  return ({state with stack := words ++ inherited ++ missing},plan)
+
+private def transfer (source : ByteArray) (block : Graph.Block)
+    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
+    List FlowState × FlowPlan := Id.run do
+  if states.isEmpty then return ([],{})
+  let unknownExit := states.map fun state =>
+    {state with
+      heap := {}
+      image := none
+      storage := []
+      saved := []
+      branch := none
+      jump := none
+      unknownExit := true}
+  let mut results : List (FlowState × FlowPlan) := []
+  for state in states do
+    if let some summary := summary then
+      let some result := summarize summary state | return (unknownExit,{})
+      results := results ++ [result]
+    else results := results ++ [transferBlock source block state]
+  let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
+  let some plan := mergePlans guarded | return (unknownExit,{})
+  return (results.map (·.1),plan)
 
 private def loopCount : Region → Nat
-  | .payloadCases _ body | .single _ body | .postLoop _ body => loopCount body
+  | .payloadCases _ body | .single _ body => loopCount body
+  | .postLoop _ body => 1 + loopCount body
   | .seq a b | .diamond _ _ a b => loopCount a + loopCount b
   | .preLoop _ _ _ body => 1 + loopCount body
   | _ => 0
 
-/-- Analyze canonical physical SSA. Facts cross a control-flow edge only when
-    its destination has a unique earlier predecessor, or a checked loop has
-    discharged its sole back edge. Unrecognized joins and unsummarized cycles start with an
-    unknown heap; this loses precision rather than identifying different
-    dynamic occurrences of a producer. All byte consumers share Heap.resolve.
+private def appendPlan (all part : FlowPlan) : FlowPlan :=
+  {all with
+    consumers := part.consumers.fold (fun result pc value => result.insert pc value) all.consumers
+    loads := part.loads.fold (fun result pc value => result.insert pc value) all.loads
+    captures := part.captures.fold (fun result pc value => result.insert pc value) all.captures
+    writes := part.writes.fold (fun result pc => result.insert pc) all.writes
+    loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 
-    The analysis is bounded and fail-closed. The byte-value algebra has its own
-    semantics; this finite frontend is not advertised as an end-to-end proof
-    of arbitrary printed pseudocode. -/
+/-- Solve source-bound byte-content equations with a real dependency queue.
+
+    `none` is bottom: no execution has contributed to that block yet. A reached
+    block with `heap=[]` and `image=none` is instead unknown content. Ordinary
+    edges propagate regardless of PC order. Checked loop shapes become macro
+    edges; their value checks either produce an exact summary or an unknown
+    exit. Other cyclic components are conservatively cut at every entry, so a
+    physical producer PC never identifies successive dynamic snapshots.
+
+    Every local claim is rebuilt from the final inputs. A separate closure
+    pass replays transfers and checks every propagated edge before publication;
+    an exhausted budget or an unclosed dependency returns no byte claims. This
+    operational checker is distinct from a proof connecting the whole frontend
+    and printed text to concrete EVM execution. -/
 def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000) : FlowPlan := Id.run do
-  if lines.isEmpty then return {}
+  if lines.isEmpty then return {closed := true}
   if lines.size > budget then return {complete := false}
   if lines[0]?.any (·.pc != 0) then return {complete := false}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -291,100 +548,117 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   let summaryCost := lines.size*(loopCount tree+1)
   if summaryCost > budget then return {complete := false}
   let mut spent := summaryCost
-  if let some r := ranges then
-    -- Loop discovery also reads every physical CFG edge, including edges
-    -- inside blocks. Charge them before that traversal starts, stopping as
-    -- soon as the budget is exhausted rather than counting an unbounded list
-    -- after discovery. Empty rows count too because the table is byte-indexed.
-    for destinations in r.edges do
+  if let some range := ranges then
+    for destinations in range.edges do
       spent := spent+1
       if spent > budget then return {complete := false}
       for _ in destinations do
         spent := spent+1
         if spent > budget then return {complete := false}
-  let mut parents := Array.replicate img.blocks.size ([] : List Nat)
-  for block in img.blocks.toList.zipIdx do
+  let mut successors := Array.replicate img.blocks.size ([] : List Nat)
+  for (block,id) in img.blocks.toList.zipIdx do
     if ranges.isNone then
-      -- Without a checked range plan, an unknown jump visits every legal
-      -- label. Bound that allocation before constructing its successor list.
-      let dynamicJump := block.1.lines.back?.any (fun line =>
-        line.instruction.opcode == 0x56 || line.instruction.opcode == 0x57) &&
-        block.1.literal?.isNone
+      let dynamicJump := block.lines.back?.any (fun line =>
+        line.instruction.opcode == 0x56 || line.instruction.opcode == 0x57) && block.literal?.isNone
       let maximum := if dynamicJump then img.sortedLabels.size+1 else 2
       if spent+maximum > budget then return {complete := false}
-    let successors := blockSuccessors img block.1 ranges
-    spent := spent+successors.length+1
+    let next := blockSuccessors img block ranges
+    spent := spent+next.length+1
     if spent > budget then return {complete := false}
-    for dst in successors do
-      -- Duplicate edges can only prevent a unique-predecessor optimization.
-      -- Avoid a growing predecessor-list scan at every unknown jump edge.
-      parents := parents.modify dst (block.2 :: ·)
+    successors := successors.set! id next
+  let some rawGraph := Schedule.build successors | return {complete := false}
   let summaries := MemoryByteLoops.analyze tree source lines ranges
-  let byHeader := Std.HashMap.ofList (summaries.toList.map fun s => (s.header,s))
-  let mut outgoing : Array (Option FlowState) := Array.replicate img.blocks.size none
-  let mut summaryExits : Std.HashMap Nat FlowState := {}
-  let mut skipped : Std.HashSet Nat := {}
-  let mut plan : FlowPlan := {}
+  spent := spent+summaries.size*(img.blocks.size+rawGraph.edges+1)
+  if spent > budget then return {complete := false}
+  let mut byHeader : Std.HashMap Nat MemoryByteLoops.Summary := {}
+  let mut owner : Array (Option Nat) := Array.replicate img.blocks.size none
+  for summary in summaries do
+    let some header := img.blockIndex[summary.header]? | continue
+    let some exit := img.blockIndex[summary.exitPC]? | continue
+    if summary.header ≥ summary.exitPC then continue
+    let inside := fun id => (img.blocks[id]?).any fun block =>
+      summary.header ≤ block.pc && block.pc < summary.exitPC
+    let members := (List.range img.blocks.size).filter inside
+    if members.any (fun id => (owner[id]?.join).isSome) then continue
+    -- Recheck the macro's physical boundary against the same complete CFG
+    -- used by the content solver. No outside edge may enter its interior and
+    -- no internal edge may escape anywhere except the declared exit.
+    if !(members.all fun id =>
+        (id == header || (rawGraph.predecessors[id]?.getD []).all inside) &&
+        (rawGraph.successors[id]?.getD []).all (fun target => inside target || target == exit)) then
+      continue
+    let incoming := (rawGraph.predecessors[header]?.getD []).filter (!inside ·)
+    if !(incoming.length == 1 && incoming.any (fun id =>
+        (img.blocks[id]?.bind (·.lines.back?)).any (·.pc == summary.entryPC))) then continue
+    byHeader := byHeader.insert summary.header summary
+    for id in members do owner := owner.set! id (some header)
   for (block,id) in img.blocks.toList.zipIdx do
-    if skipped.contains block.pc then continue
-    spent := spent+block.lines.size+1
+    if let some summary := byHeader[block.pc]? then
+      successors := successors.set! id ((img.blockIndex[summary.exitPC]?).toList)
+    else if (owner[id]?.join).isSome then successors := successors.set! id []
+  let some graph := Schedule.build successors | return {complete := false}
+  spent := spent+4*img.blocks.size+3*graph.edges
+  if spent > budget then return {complete := false}
+  let some cyclic := Schedule.cyclic graph | return {complete := false}
+  let some entry := img.blockIndex[0]? | return {complete := false}
+  let initial := if cyclic[entry]?.getD true then unknown 0 else
+    {unknown 0 with image := some ByteImage.empty}
+  let mut inputs : Array (Option (List FlowState)) := Array.replicate img.blocks.size none
+  let mut outputs : Array (Option (List FlowState)) := Array.replicate img.blocks.size none
+  inputs := inputs.set! entry (some [initial])
+  let mut pending := [entry]
+  let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
+  let mut processed := 0
+  for _ in [:budget+1] do
+    let id :: rest := pending | break
+    pending := rest
+    queued := queued.erase id
+    let some block := img.blocks[id]? | return {complete := false}
+    let states := (inputs[id]?.join).getD []
+    let cost := block.lines.size*states.length+states.length+1
+    spent := spent+cost
     if spent > budget then return {complete := false}
-    let unknown := (List.range 96).map fun d => Expr.ref (.entry block.pc d)
-    let mut s : FlowState := {stack := unknown}
-    if let some merged := summaryExits[block.pc]? then s := merged
-    else if let [pred] := parents[id]?.getD [] then
-      if pred < id then
-        if let some inherited := outgoing[pred]?.join then s := arriving inherited block.pc
-    else if let some summary := byHeader[block.pc]? then
-      let candidates := (parents[id]?.getD []).filter fun pred =>
-        (img.blocks[pred]?.bind (·.lines.back?)).any (·.pc == summary.entryPC)
-      if let [pred] := candidates then
-        if pred < id then
-          if let some inherited := outgoing[pred]?.join then
-            if let some (after,nextPlan) := summarize summary inherited plan then
-              plan := nextPlan
-              summaryExits := summaryExits.insert summary.exitPC after
-              spent := spent+img.blocks.size
-              if spent > budget then return {complete := false}
-              for interior in img.blocks do
-                if summary.header ≤ interior.pc && interior.pc < summary.exitPC then
-                  skipped := skipped.insert interior.pc
-              continue
-    if let [left,right] := parents[id]?.getD [] then
-      if left < id && right < id && !(summaryExits.contains block.pc) then
-        if let some a := outgoing[left]?.join then
-          if let some b := outgoing[right]?.join then
-            if let some joined := joinArms block.pc (arriving a block.pc) (arriving b block.pc) then s := joined
-    let entries := s.stack
-    let entryValues := entries.toArray
-    let mut defs : Std.HashMap Ref Expr := {}
-    let lookup := fun (defs : Std.HashMap Ref Expr) (r : Ref) =>
-      match r with
-      | .entry pc d => if pc == block.pc then entryValues[d]?.getD (.ref r) else .ref r
-      | _ => defs.getD r (.ref r)
-    for line in block.lines do
-      let args := line.inputs.map (lookup defs)
-      let (next,nextPlan,value) := step source line args s plan
-      s := next
-      plan := {nextPlan with processed := nextPlan.processed+1}
-      if let some output := line.output then defs := defs.insert output value
-      if line.instruction.opcode == 0x57 then
-        if let some destination := args[0]?.bind constant then
-          if destination != line.pc+line.instruction.size then
-            s := {s with branch := some ⟨line.pc,args[1]?.getD (numeral 0),destination,line.pc+line.instruction.size⟩}
-    -- Stack.peek repeatedly walks the same prefix. Read the explicit words
-    -- once, then append the surviving entry suffix. Missing tracked entries
-    -- retain their original block and depth, including skipped > 96; they are
-    -- not rebased to zero or confused with newly produced stack words.
-    let exit := block.exitStack
-    let words := (exit.words.take 96).map (lookup defs)
-    let remaining := 96-words.length
-    let inherited := if exit.block == block.pc then
-      (entries.drop exit.skipped).take remaining else []
-    let missing := (List.range (remaining-inherited.length)).map fun d =>
-      Expr.ref (.entry exit.block (exit.skipped+inherited.length+d))
-    s := {s with stack := words ++ inherited ++ missing}
-    outgoing := outgoing.set! id (some s)
-  return retainCaptures plan
+    processed := processed+block.lines.size*states.length
+    let (after,_) := transfer source block byHeader[block.pc]? states
+    outputs := outputs.set! id (some after)
+    for target in graph.successors[id]?.getD [] do
+      spent := spent+after.length+1
+      if spent > budget then return {complete := false}
+      let pc := (img.blocks[target]?.map (·.pc)).getD 0
+      let incoming := after.filterMap (arriving · pc)
+      if incoming.isEmpty then continue
+      let prior := (inputs[target]?.join).getD []
+      let joined := if cyclic[target]?.getD true then [unknown pc]
+        else joinAlternatives pc prior incoming
+      if joined != prior then
+        inputs := inputs.set! target (some joined)
+        if !queued.contains target then
+          pending := target :: pending
+          queued := queued.insert target
+  if !pending.isEmpty then return {complete := false}
+  -- Rebuild claims from closed inputs rather than retaining optimistic facts
+  -- emitted before another predecessor arrived. Verify scheduling separately
+  -- from transfer logic; a missed re-enqueue cannot survive this check.
+  if joinAlternatives 0 ((inputs[entry]?.join).getD []) [initial] !=
+      (inputs[entry]?.join).getD [] then return {complete := false}
+  let mut plan : FlowPlan := {processed}
+  for (block,id) in img.blocks.toList.zipIdx do
+    let some states := inputs[id]?.join | continue
+    spent := spent+block.lines.size*states.length+states.length+1
+    if spent > budget then return {complete := false}
+    let (after,claims) := transfer source block byHeader[block.pc]? states
+    if outputs[id]?.join != some after then return {complete := false}
+    for target in graph.successors[id]?.getD [] do
+      spent := spent+after.length+1
+      if spent > budget then return {complete := false}
+      let pc := (img.blocks[target]?.map (·.pc)).getD 0
+      let incoming := after.filterMap (arriving · pc)
+      if incoming.isEmpty then continue
+      let reached := (inputs[target]?.join).getD []
+      let expected := if cyclic[target]?.getD true then [unknown pc]
+        else joinAlternatives pc reached incoming
+      if reached != expected then return {complete := false}
+    plan := appendPlan plan claims
+  return retainCaptures {plan with closed := true}
 
 end Decompiler.MemoryBytes

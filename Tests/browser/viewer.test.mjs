@@ -115,6 +115,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
 
   await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth);
   const fullText = await expectListing("structured", []);
+  assert.doesNotMatch(fullText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   assert.equal(await page.locator("#block-hash").textContent(), header);
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));
   assert.equal(new Set(colors).size, 4);
@@ -144,12 +145,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await end.scrollIntoViewIfNeeded();
   await end.locator(".reg", {hasText: /^returnEnd$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
-  const lastWord = page.locator(".line code").filter({hasText: /^\s*v292 = lastWord\d+$/});
-  await lastWord.scrollIntoViewIfNeeded();
-  await lastWord.locator(".reg", {hasText: /^lastWord\d+$/}).click();
-  assert.match(await page.locator("#symbol-help").textContent(), /复制循环.*捕获值/);
+  const byteValue = page.locator(".line code").filter({hasText: /^\s*bytes\d+ =/}).first();
+  await byteValue.scrollIntoViewIfNeeded();
+  await byteValue.locator(".reg", {hasText: /^bytes\d+$/}).first().click();
+  assert.match(await page.locator("#symbol-help").textContent(), /字节值快照/);
   await page.locator("#tab-sourceOrder").click();
-  await expectListing("sourceOrder", ["--source-order"]);
+  const sourceText = await expectListing("sourceOrder", ["--source-order"]);
+  assert.doesNotMatch(sourceText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   await page.locator("#tab-sourceOrder").press("ArrowRight");
   await expectListing("ssa", ["--ssa"]);
   assert.equal(await page.locator(".fold").count(), 0);

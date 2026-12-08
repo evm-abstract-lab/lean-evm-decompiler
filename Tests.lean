@@ -12,6 +12,11 @@ import Regression.MemoryLiveness
 import Regression.MemoryBuffers
 import Regression.ByteContent
 import Regression.ByteLoops
+import Regression.ByteRegions
+import Regression.BytePostLoops
+import Regression.ByteImages
+import Regression.ByteWorklist
+import Regression.DetachedSource
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -383,8 +388,11 @@ private def testCheckedReturnTargets : IO Unit := do
   -- A subtraction only identifies an end cursor when RETURN uses its subtrahend as its base.
   let correct := decompile fullTrace (bytes "5b5f5180910390f3")
   let otherBase := decompile fullTrace (bytes "5b5f51602051910390f3")
+  -- Fresh-frame contents can now produce zero_bytes instead of a raw memory
+  -- slice. The cursor role must still follow the actual RETURN base identity.
   assertThat "inferred returnEnd from the wrong base"
-    ((render correct).contains "length=(returnEnd -" && !(render otherBase).contains "returnEnd")
+    ((render correct).contains "receive @0(returnEnd)" &&
+      (render correct).contains "(returnEnd - 0)" && !(render otherBase).contains "returnEnd")
   let different := bytes "3460125760096021565b60015f5260205ff35b60186021565b60025f5260205ff35b60015056"
   let (p,m) ← machineFor different
   let (src,layout) ← Regression.Reading.prepareLayout p
@@ -781,6 +789,11 @@ def main : IO Unit := do
   Regression.MemoryBuffers.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteContent.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteLoops.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteRegions.run
+  Regression.BytePostLoops.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteImages.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))
+  Regression.DetachedSource.run
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))

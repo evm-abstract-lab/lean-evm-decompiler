@@ -1,4 +1,5 @@
 import Regression.MemorySSA
+import Regression.ByteContent
 import Decompiler.Memory.Presentation
 
 namespace Regression.MemoryPresentation
@@ -8,6 +9,10 @@ private def check (ok : Bool) (message : String) : IO Unit :=
   unless ok do throw (IO.userError message)
 
 private def program (hex : String) := decompile fullTrace (Hex.hexToBytes hex)
+
+private def contentPlan (p : Program) : MemoryBytes.FlowPlan :=
+  let (ranges,_) := MemoryRangeFlow.analyze p.executable
+  MemoryBytes.analyze p.layout p.source p.sourceSSA ranges
 
 private def unambiguous (text : String) :=
   !text.contains "word@" && !text.contains "bytes@" && !text.contains "cell[" &&
@@ -26,11 +31,20 @@ private def partialWrite (entry : Invocation) : IO Unit := do
     "partial-write display regression changed execution"
 
 private def unknownAlias (entry : Invocation) : IO Unit := do
+  -- The second address is unknown, but every possible old byte is known:
+  -- fresh-frame zeroes followed by these two captured writes. A pure byte
+  -- selection handles both full and partial aliasing without reading RAM.
   let p := program "602a60605260095f355260605100"
+  let plan := contentPlan p
   let text := render p
-  check (text.contains "mstore(0x60, 0x2a)" && text.contains "mstore(evm.calldataload(0), 9)" &&
-    text.contains "mload(0x60)" && !text.contains "mem96 = " && unambiguous text)
-    "an unresolved alias left a pure-looking definition before a residual load"
+  check (plan.closed && plan.loads.contains 12 && text.contains "decode32(bytes_generate(" &&
+    !text.contains "mstore(" && !text.contains "mload(" && unambiguous text)
+    "a dynamic alias lost its exact immutable byte selection"
+  for offset in ([0,64,65,95,96,97,127,128,160] : List Nat) do
+    let input := {entry with environment :=
+      {entry.environment with calldata := be32 (UInt256.ofNat offset)}}
+    check ((← Regression.ByteContent.inspect p plan input) == 1)
+      "the dynamic-alias byte expression was not checked at its real memory read"
   for (offset,expected) in [(96,9),(128,42)] do
     let input := {entry with environment := {entry.environment with calldata := be32 offset}}
     check ((← Regression.MemorySSA.execute p input).values.observe == [expected])
@@ -49,15 +63,47 @@ private def independentFields (entry : Invocation) : IO Unit := do
   check ((← Regression.MemorySSA.execute p entry).values.observe == [7,170])
     "independent memory regions changed execution"
 
-private def residualPayload : IO Unit := do
-  -- A dynamic RETURN still consumes raw bytes. A separately proved MLOAD of
-  -- the same field may use its value while the real store remains visible.
-  -- A later unknown byte consumer cannot revoke a fact at an earlier read.
+private def residualPayload (entry : Invocation) : IO Unit := do
+  -- Dynamic size alone does not make the contents unknown: the word and the
+  -- fresh zero suffix determine every returned byte, including size > 32.
   let p := program "5f355f525f516001556020355ff3"
+  let plan := contentPlan p
   let text := render p
-  check (text.contains "mstore(0," && !text.contains "v5 = mload(" &&
+  check (plan.closed && plan.consumers.contains (p.source.size-1) &&
+    !text.contains "mstore(" && !text.contains "mload(" && !text.contains "memory[" &&
+    text.contains "evm.sstore(1," && text.contains "return_bytes(bytes_generate(" && unambiguous text)
+    "a dynamic byte consumer lost its known word and fresh zero suffix"
+  for n in ([0,1,31,32,33,64] : List Nat) do
+    let input := {entry with environment :=
+      {entry.environment with calldata := be32 42 ++ be32 (UInt256.ofNat n)}}
+    check ((← Regression.ByteContent.inspect p plan input) == 2)
+      "dynamic return and its earlier word read were not both checked against EVM memory"
+    check ((← Regression.MemorySSA.execute p input).world.hReturn ==
+      MachineState.readPadded (be32 42) 0 n)
+      "dynamic return did not preserve its known word and zero-padded suffix"
+  -- An unknown child output genuinely destroys byte knowledge. Preserve the
+  -- store and residual RETURN together, while the earlier MLOAD still uses
+  -- its already sampled value. A one-byte capacity may also write nothing.
+  let p := program "5f355f525f516001556001601f5f5f61432161fffffa506020355ff3"
+  let plan := contentPlan p
+  let text := render p
+  check (plan.closed && plan.loads.contains 5 && !plan.consumers.contains (p.source.size-1) &&
+    text.contains "mstore(0," && !text.contains "v5 = mload(" &&
+    text.contains "output_offset=0x1f" && text.contains "output_size=1" &&
     text.contains "evm.sstore(1," && text.contains "return_bytes(memory[" && unambiguous text)
     "a residual byte consumer erased an earlier known read or hid its store"
+  for (code,word) in [("5f5ff3",42),("607f5f5360015ff3",127)] do
+    let child := {Account.empty with code := Hex.hexToBytes code}
+    for n in ([32,64] : List Nat) do
+      let input := {entry with
+        accounts := entry.accounts.set 0x4321 child
+        environment := {entry.environment with calldata := be32 42 ++ be32 (UInt256.ofNat n)}}
+      check ((← Regression.ByteContent.inspect p plan input) > 0)
+        "the earlier sampled read was not checked before the unknown call output"
+      let result ← Regression.MemorySSA.execute p input
+      check (result.world.hReturn == MachineState.readPadded (be32 word) 0 n &&
+        (result.world.accountMap entry.environment.address).storage 1 == 42)
+        "call output changed the earlier sample or discarded the unwritten suffix"
 
 private def callOutput : IO Unit := do
   -- The output window overlaps the last byte of the tracked word. CALL's
@@ -94,15 +140,26 @@ private def zeroLengthCopies : IO Unit := do
       ir.contains "gas=3 requires=3")
       "an empty copy remained as a reading effect or lost its metered source checkpoint"
 
-private def sharedWriter : IO Unit := do
+private def sharedWriter (entry : Invocation) : IO Unit := do
   -- The same source MSTORE runs with a different offset on each incoming
   -- path. Its PC alone cannot define one fixed scalar field or a value
   -- available in both continuations.
   let p := program "34600c5760153660406012565b601a3660205b52565b604051005b60205100"
+  let plan := contentPlan p
   let text := render p
-  check (text.contains "mstore(" && text.contains "mload(" &&
+  check (plan.closed && plan.loads.contains 24 && plan.loads.contains 29 &&
+    text.contains "bytes19 = be32(" && text.contains "v24 = decode32(bytes19)" &&
+    text.contains "v29 = decode32(bytes19)" && !text.contains "mstore(" && !text.contains "mload(" &&
     !text.contains "mem64" && !text.contains "mem32" && unambiguous text)
-    "a variable-offset shared writer acquired an invalid fixed-field capture"
+    "a shared writer lost its actual sampled bytes or acquired an invalid fixed-field capture"
+  for value in [0,1] do
+    for n in ([0,1,33] : List Nat) do
+      let input := {entry with environment := {entry.environment with
+        weiValue := value,calldata := ⟨Array.replicate n 0x7f⟩}}
+      check ((← Regression.ByteContent.inspect p plan input) == 1)
+        "a shared writer's selected continuation did not read its actual captured value"
+      check ((← Regression.MemorySSA.execute p input).values.observe == [UInt256.ofNat n])
+        "shared-writer argument wiring confused the two destination fields"
 
 private def overwrittenBytes (entry : Invocation) : IO Unit := do
   -- The one-byte RETURN is an exact slice of the second captured word. The
@@ -170,18 +227,18 @@ private def fallbackWiring (entry : Invocation) : IO Unit := do
       "fallback wiring changed the source memory value"
 
 private def storageString : IO Unit := do
-  -- The guarded storage-copy loop preserves the length at 0x60. Later ABI
-  -- copying still consumes bytes, so retain the store and separately capture
-  -- its value. Both target reads must actually use that capture: comments
-  -- identifying a writer alone are not a precision improvement.
+  -- Both scalar length reads retain the established capture. The complete
+  -- byte-content path now also reconstructs the storage and ABI copying, so
+  -- neither view needs a physical store to keep that capture available.
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let prepared := prepareReading p
   let text := prepared.render
   for listing in [text,prepared.renderSourceOrder] do
-    check (listing.contains "mem96 = v2885" && listing.contains "mstore(0x60, mem96)" &&
+    check (listing.contains "mem96 = v2885" && !listing.contains "mstore(" &&
+      !listing.contains "mload(" && !listing.contains "memory[" &&
       listing.contains "v774 = mem96" && listing.contains "v783 = mem96" &&
       !listing.contains "v774 = mload(" && !listing.contains "v783 = mload(" && unambiguous listing)
-      "storage-string reads did not use the recovered capture while retaining memory effects"
+      "storage-string byte recovery lost its scalar capture or retained explicit memory"
   check (text.contains "log2(be32(msg.value)," && text.contains "log2(be32(v598),")
     "a residual string region disabled unrelated value-form log data"
 
@@ -189,11 +246,11 @@ def run (entry : Invocation) : IO Unit := do
   partialWrite entry
   unknownAlias entry
   independentFields entry
-  residualPayload
+  residualPayload entry
   callOutput
   shortCallOutput entry
   zeroLengthCopies
-  sharedWriter
+  sharedWriter entry
   overwrittenBytes entry
   capturedBeforeOverwrite entry
   fallbackWiring entry

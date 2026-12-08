@@ -49,6 +49,8 @@ private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat Byt
   | .saved pc _ => saved.contains pc
   | .concat a b => defined env saved a && defined env saved b
   | .slice a _ _ => defined env saved a
+  | .imageWrite previous _ _ value => defined env saved previous && defined env saved value
+  | .imageSlice previous _ _ => defined env saved previous
   | .select c a b => match c.eval env.words with
     | none => false
     | some w => if w.toNat == 0 then defined env saved b else defined env saved a
@@ -239,9 +241,13 @@ private def guardedJoin (entry : Invocation) : IO Unit := do
     .op 0x80,.push 0,.push 128,.op 0x37,.target "join",.op 0x56,
     .label "code",.op 0x80,.push 0,.push 128,.op 0x39,
     .label "join",.push 128,.site "consumer" 0xf3]
-  let (_,plan) := planned extra
-  check (!plan.consumers.contains (extra.sites.getD "consumer" 0))
-    "a third incoming path inherited an exhaustive two-arm byte value"
+  let (p,plan) := planned extra
+  check (plan.consumers.contains (extra.sites.getD "consumer" 0))
+    "three incoming paths did not retain their exact conditional contents"
+  for skip in [0,1] do
+    for condition in [0,7] do
+      let _ ← inspect p plan {entry with environment := {entry.environment with
+        calldata := IR.be32 skip ++ payload 33,weiValue := condition}}
 
 private def dynamicHeader (entry : Invocation) : IO Unit := do
   -- Two fixed fields followed by a bounded dynamic source. This uses the
@@ -284,14 +290,26 @@ private def invalidation (entry : Invocation) : IO Unit := do
     .push 9,.push 0,.op 0x35,.op 0x52,
     .push 64,.push 128,.site "consumer" 0xf3]
   let (p,plan) := planned f
-  check (!plan.consumers.contains (f.sites.getD "consumer" 0)) "unknown alias retained a complete byte claim"
-  for address in [128,160,256] do
-    let _ ← Regression.MemorySSA.execute p {entry with environment := {entry.environment with calldata := IR.be32 address}}
+  check (plan.consumers.contains (f.sites.getD "consumer" 0))
+    "known dynamic write was not represented by conditional byte contents"
+  for address in [0,127,128,129,159,160,191,256] do
+    let _ ← inspect p plan {entry with environment := {entry.environment with calldata := IR.be32 address}}
   let crossing := assemble [
     .push 32,.push 0,.push 128,.op 0x37,
     .push 33,.push 128,.site "consumer" 0xf3]
-  let (_,plan) := planned crossing
-  check (!plan.consumers.contains (crossing.sites.getD "consumer" 0)) "unknown adjacent byte was invented as padding"
+  let (p,plan) := planned crossing
+  check (plan.consumers.contains (crossing.sites.getD "consumer" 0))
+    "complete fresh-frame image forgot an untouched zero byte"
+  let _ ← inspect p plan {entry with environment := {entry.environment with calldata := payload 65}}
+  -- A sparse heap still cannot invent zeroes. An unmodelled call output also
+  -- invalidates the total image, even if a concrete child returns no bytes.
+  let unknownOutput := assemble [
+    .push 32,.push 0,.push 128,.op 0x37,
+    .push 1,.push 128,.push 0,.push 0,.push 0,.push 0x4321,.push 65535,.op 0xf1,.op 0x50,
+    .push 33,.push 128,.site "consumer" 0xf3]
+  let (_,unknownPlan) := planned unknownOutput
+  check (!unknownPlan.consumers.contains (unknownOutput.sites.getD "consumer" 0))
+    "an unknown call output inherited a fresh zero image"
   let shift := assemble [
     .push 123,.push (UInt256.size-1),.op 0x1c,.op 0x80,.push 0,.push 128,.op 0x37,
     .push 128,.site "consumer" 0xf3]

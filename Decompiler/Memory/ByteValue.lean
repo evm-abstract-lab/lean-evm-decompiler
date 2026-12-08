@@ -25,6 +25,13 @@ inductive Value where
   | concat (left right : Value)
   | slice (value : Value) (offset size : Expr)
   | select (condition : Expr) (yes no : Value)
+  /-- An exact finite byte comprehension over immutable producers, newest
+      first. The Boolean marks word-start placement modulo 2^256; the bytes
+      of an individual word still occupy ordinary natural addresses. This
+      expression never reads runtime memory. Its zero background is legal
+      only when analysis has retained the complete fresh-frame write history. -/
+  | imageWrite (previous : Value) (start : Expr) (words : Bool) (data : Value)
+  | imageSlice (image : Value) (start size : Expr)
   deriving Repr, DecidableEq, Inhabited
 
 /-- A denotation supports arbitrarily large symbolic lengths without building
@@ -53,6 +60,36 @@ def Sequence.slice (a : Sequence) (p n : Nat) : Sequence := ⟨n,fun i => a.at (
 def Sequence.storageWords (storage : UInt256 → UInt256) (firstKey : UInt256)
     (count : Nat) : Sequence :=
   ⟨32*count,fun i => (IR.be32 (storage (UInt256.ofNat (firstKey.toNat+i/32))))[i%32]?.getD 0⟩
+
+/-- Locate the last word of a finite run covering a natural byte address.
+    Only starts wrap: a word starting at modulus-1 also writes bytes above
+    the modulus. Keeping that distinction avoids an erroneous circular RAM
+    model. `modulus` is explicit so small rings exercise the same arithmetic. -/
+def wordScatterIndex (modulus start length address : Nat) : Option Nat := do
+  guard (0 < modulus && modulus % 32 == 0 && length % 32 == 0)
+  let first := start % modulus
+  let phase := first % 32
+  guard (phase ≤ address)
+  let wordStart := phase + 32*((address-phase)/32)
+  guard (wordStart < modulus)
+  let firstIndex := ((wordStart+modulus-first) % modulus)/32
+  let count := length/32
+  guard (firstIndex < count)
+  let period := modulus/32
+  let lastIndex := firstIndex + ((count-1-firstIndex)/period)*period
+  return 32*lastIndex+(address-wordStart)
+
+/-- Choose a byte from the newest captured producer that covers it. There
+    are no heap lookups, source re-evaluations, or allocations in this query. -/
+def Sequence.imageWrite (previous : Sequence) (start : Nat) (words : Bool)
+    (value : Sequence) : Sequence :=
+  let extent := if words then UInt256.size+31 else start+value.size
+  ⟨max previous.size extent,fun address =>
+    let offset := if words then wordScatterIndex UInt256.size start value.size address
+      else if start ≤ address && address-start < value.size then some (address-start) else none
+    match offset with
+    | some index => value.at index
+    | none => previous.at address⟩
 
 /-- Snapshot names denote dynamic values. Their binding/lifetime is a separate
     obligation of the program analysis; a physical PC alone is not a proof that
@@ -88,6 +125,16 @@ def Value.eval (env : Environment) : Value → Option Sequence
       return (← a.eval env).slice (← off.eval env.words).toNat (← size.eval env.words).toNat
   | .select e yes no => do
       if (← e.eval env.words).toNat == 0 then no.eval env else yes.eval env
+  | .imageWrite previous start words value => do
+      let old ← previous.eval env
+      let p ← start.eval env.words
+      let data ← value.eval env
+      guard (!words || data.size % 32 == 0)
+      return old.imageWrite p.toNat words data
+  | .imageSlice previous start size => do
+      let p ← start.eval env.words
+      let n ← size.eval env.words
+      return (← previous.eval env).slice p.toNat n.toNat
 
 /-- All scalar dependencies, including lengths, remain visible to the reading
     projection so an eliminated memory producer cannot erase their definitions. -/
@@ -98,22 +145,30 @@ def Value.exprs : Value → List Expr
   | .concat a b => a.exprs ++ b.exprs
   | .slice a p n => a.exprs ++ [p,n]
   | .select e a b => e :: (a.exprs ++ b.exprs)
+  | .imageWrite previous p _ value => p :: (previous.exprs ++ value.exprs)
+  | .imageSlice previous p n => previous.exprs ++ [p,n]
 
 def Value.savedSites : Value → List Nat
   | .saved pc _ => [pc]
   | .concat a b | .select _ a b => a.savedSites ++ b.savedSites
   | .slice a _ _ => a.savedSites
+  | .imageWrite previous _ _ value => previous.savedSites ++ value.savedSites
+  | .imageSlice previous _ _ => previous.savedSites
   | _ => []
 
 def Value.sourceSites : Value → List Nat
   | .source _ pc _ _ | .storageWords pc _ _ => [pc]
   | .concat a b | .select _ a b => a.sourceSites ++ b.sourceSites
   | .slice a _ _ => a.sourceSites
+  | .imageWrite previous _ _ value => previous.sourceSites ++ value.sourceSites
+  | .imageSlice previous _ _ => previous.sourceSites
   | _ => []
 
 def Value.nodes : Value → Nat
   | .concat a b | .select _ a b => 1+a.nodes+b.nodes
   | .slice a _ _ => 1+a.nodes
+  | .imageWrite previous _ _ value => 1+previous.nodes+value.nodes
+  | .imageSlice previous _ _ => 1+previous.nodes
   | _ => 1
 
 def Value.substitute (bind : SSA.Ref → Option Expr) : Value → Value
@@ -127,14 +182,18 @@ def Value.substitute (bind : SSA.Ref → Option Expr) : Value → Value
   | .concat a b => .concat (a.substitute bind) (b.substitute bind)
   | .slice a p n => .slice (a.substitute bind) (p.substitute bind) (n.substitute bind)
   | .select e a b => .select (e.substitute bind) (a.substitute bind) (b.substitute bind)
+  | .imageWrite previous p words value =>
+      .imageWrite (previous.substitute bind) (p.substitute bind) words (value.substitute bind)
+  | .imageSlice previous p n => .imageSlice (previous.substitute bind) (p.substitute bind) (n.substitute bind)
 
 def Source.text : Source → String
   | .calldata => "calldata" | .code => "code"
   | .returndata => "returndata" | .externalCode => "external_code"
 
+mutual
 /-- Source snapshots are deliberately named. A caller displaying a source must
     bind it at its actual producing checkpoint; `saved` consumes that binding. -/
-def Value.text (showExpr : Expr → String) : Value → String
+partial def Value.text (showExpr : Expr → String) : Value → String
   | .empty => "empty"
   | .word e => "be32(" ++ showExpr e ++ ")"
   | .byte e => "byte(" ++ showExpr e ++ ")"
@@ -149,5 +208,33 @@ def Value.text (showExpr : Expr → String) : Value → String
   | .concat a b => "(" ++ a.text showExpr ++ " ++ " ++ b.text showExpr ++ ")"
   | .slice a p n => "pad_slice(" ++ a.text showExpr ++ ", " ++ showExpr p ++ ", " ++ showExpr n ++ ")"
   | .select e a b => "(" ++ showExpr e ++ " != 0 ? " ++ a.text showExpr ++ " : " ++ b.text showExpr ++ ")"
+  | .imageSlice previous p n =>
+      let address := "(nat(" ++ showExpr p ++ ") + i)"
+      "bytes_generate(" ++ showExpr n ++ ", i => " ++ previous.atText showExpr address ++ ")"
+  | .imageWrite previous p words data =>
+      let value := Value.imageWrite previous p words data
+      "bytes_generate(max(length(" ++ previous.text showExpr ++ "), " ++
+        (if words then "max_uint256 + 32" else "nat(" ++ showExpr p ++ ") + length(" ++ data.text showExpr ++ ")") ++ ")" ++
+        ", i => " ++ value.atText showExpr "i" ++ ")"
+
+/-- Render the query as a pure byte comprehension. Captured arrays are the
+    only data sources; no `mload`, mutable buffer, or hidden memory oracle is
+    introduced by this fallback. Natural address arithmetic is explicit. -/
+partial def Value.atText (showExpr : Expr → String) (address : String) : Value → String
+  | .empty | .zero _ => "0"
+  | .imageWrite previous p words value =>
+      let data := value.text showExpr
+      let rest := previous.atText showExpr address
+      if words then
+        "(let j = word_scatter_index(" ++ showExpr p ++ ", length(" ++ data ++ "), " ++ address ++
+        "); j != none ? byte_at(" ++ data ++ ", j) : " ++ rest ++ ")"
+      else
+        let offset := "(" ++ address ++ " - nat(" ++ showExpr p ++ "))"
+        "(nat(" ++ showExpr p ++ ") <= " ++ address ++ " && " ++ offset ++ " < length(" ++ data ++
+        ") ? byte_at(" ++ data ++ ", " ++ offset ++ ") : " ++ rest ++ ")"
+  | .select condition yes no =>
+      "(" ++ showExpr condition ++ " != 0 ? " ++ yes.atText showExpr address ++ " : " ++ no.atText showExpr address ++ ")"
+  | value => "byte_at(" ++ value.text showExpr ++ ", " ++ address ++ ")"
+end
 
 end Decompiler.MemoryBytes

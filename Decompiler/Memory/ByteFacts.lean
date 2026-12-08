@@ -207,6 +207,10 @@ theorem Value.substitute_sound (env : Environment) (bind : SSA.Ref → Option Ex
   | concat a b ih jh => simp only [Value.substitute,Value.eval,ih,jh]
   | slice a p n ih => simp only [Value.substitute,Value.eval,ih,Expr.substitute_sound _ _ agree]
   | select e a b ih jh => simp only [Value.substitute,Value.eval,ih,jh,Expr.substitute_sound _ _ agree]
+  | imageWrite a p words b ih jh =>
+    simp only [Value.substitute,Value.eval,ih,jh,Expr.substitute_sound _ _ agree]
+  | imageSlice a p n ih =>
+    simp only [Value.substitute,Value.eval,ih,Expr.substitute_sound _ _ agree]
 
 /-- Return data is bounds-checked, unlike the zero-extending calldata/code
     sources. Natural addition also rejects an end offset that exceeds a word. -/
@@ -234,7 +238,7 @@ theorem Value.returndata_in_bounds (env : Environment) (site : Nat)
       some ((Sequence.ofBytes (env.sources .returndata site)).slice p.toNat n.toNat) := by
   simp [Value.eval,offset_eval,size_eval,Nat.not_lt_of_ge inside]
 
-private theorem eval_unary {env : SSA.Ref → UInt256} {op : UInt8} {e : Expr}
+theorem eval_unary {env : SSA.Ref → UInt256} {op : UInt8} {e : Expr}
     {value : UInt256} {f : UInt256 → UInt256} (decode : Word.unary op = some f)
     (actual : (Expr.unary op e).eval env = some value) :
     ∃ x, e.eval env = some x ∧ value = f x := by
@@ -242,7 +246,7 @@ private theorem eval_unary {env : SSA.Ref → UInt256} {op : UInt8} {e : Expr}
   | none => simp [Expr.eval,decode,hx] at actual
   | some x => exact ⟨x,rfl,by simpa [Expr.eval,decode,hx] using actual.symm⟩
 
-private theorem eval_binary {env : SSA.Ref → UInt256} {op : UInt8} {a b : Expr}
+theorem eval_binary {env : SSA.Ref → UInt256} {op : UInt8} {a b : Expr}
     {value : UInt256} {f : UInt256 → UInt256 → UInt256} (decode : Word.binary op = some f)
     (actual : (Expr.binary op a b).eval env = some value) :
     ∃ x y, a.eval env = some x ∧ b.eval env = some y ∧ value = f x y := by
@@ -482,9 +486,76 @@ theorem disjoint_sound {env : SSA.Ref → UInt256} {p n q m : Expr}
   have an := bounds_sound env n hn
   have aq := bounds_sound env q hq
   have am := bounds_sound env m hm
-  have apart := MemoryRange.Range.disjoint_sound ok ap aq
   simp only [MemoryRange.Range.holds,MemoryRange.Range.contains] at an am
-  omega
+  have ordered {a w b : Expr} {av wv bv : UInt256}
+      (ha : a.eval env = some av) (hw : w.eval env = some wv)
+      (hb : b.eval env = some bv) (checked : before a w b = true) :
+      av.toNat+wv.toNat ≤ bv.toNat := by
+    simp only [before,Bool.or_eq_true,Bool.and_eq_true,decide_eq_true_eq] at checked
+    rcases checked with direct | ⟨fits,endpoint⟩
+    · cases gap : distance a b with
+      | none => simp [gap] at direct
+      | some d =>
+        have width : (bounds w).hi ≤ d := by simpa [gap] using direct
+        have position := distance_sound gap ha hb
+        have within := bounds_sound env w hw
+        change (bounds w).lo ≤ wv.toNat ∧ wv.toNat ≤ (bounds w).hi at within
+        omega
+    · cases gap : distance (.binary 1 a w) b with
+      | none => simp [gap] at endpoint
+      | some d =>
+        have endEval : (Expr.binary 1 a w).eval env = some (UInt256.add av wv) := by
+          simp [Expr.eval,Word.binary,ha,hw]
+        have position := distance_sound gap endEval hb
+        have aBound := bounds_sound env a ha
+        have wBound := bounds_sound env w hw
+        change (bounds a).lo ≤ av.toNat ∧ av.toNat ≤ (bounds a).hi at aBound
+        change (bounds w).lo ≤ wv.toNat ∧ wv.toNat ≤ (bounds w).hi at wBound
+        have fit : av.toNat+wv.toNat < UInt256.size := by omega
+        change bv.toNat = (av.toNat+wv.toNat)%UInt256.size+d at position
+        rw [Nat.mod_eq_of_lt fit] at position
+        omega
+  simp only [disjoint,Bool.or_eq_true] at ok
+  rcases ok with (interval | forward) | backward
+  · have apart := MemoryRange.Range.disjoint_sound interval ap aq
+    omega
+  · have forward := ordered hp hn hq forward
+    omega
+  · have backward := ordered hq hm hp backward
+    omega
+
+theorem advance_sound {env : SSA.Ref → UInt256} {start next : Expr} {count : Nat}
+    {p : UInt256} (hit : advance start count = some next)
+    (actual : start.eval env = some p) :
+    ∃ q, next.eval env = some q ∧ q.toNat = p.toNat+count := by
+  by_cases fits : (bounds start).hi+count < UInt256.size
+  · have inside := bounds_sound env start actual
+    change (bounds start).lo ≤ p.toNat ∧ p.toNat ≤ (bounds start).hi at inside
+    have countSmall : count < UInt256.size := by omega
+    have sumSmall : p.toNat+count < UInt256.size := by omega
+    by_cases zero : count = 0
+    · have baseSmall : (bounds start).hi < UInt256.size := by omega
+      have same : next = start := by simpa [advance,guard,baseSmall,zero] using hit.symm
+      exact ⟨p,same ▸ actual,by simp [zero]⟩
+    · cases hc : constant start with
+      | some base =>
+        have same : next = numeral (base+count) := by
+          simpa [advance,guard,fits,zero,hc] using hit.symm
+        obtain ⟨v,hv,vnat⟩ := constant_sound (env := env) hc
+        have pv : p = v := Option.some.inj (actual.symm.trans hv)
+        have loc : p.toNat = base := pv ▸ vnat
+        refine ⟨UInt256.ofNat (base+count),same ▸ rfl,?_⟩
+        change (base+count)%UInt256.size = p.toNat+count
+        rw [← loc,Nat.mod_eq_of_lt sumSmall]
+      | none =>
+        have same : next = .binary 1 start (numeral count) := by
+          simpa [advance,guard,fits,zero,hc] using hit.symm
+        refine ⟨UInt256.add p (UInt256.ofNat count),?_,?_⟩
+        · rw [same]
+          simp [Expr.eval,Word.binary,numeral,actual]
+        · change (p.toNat+count%UInt256.size)%UInt256.size = p.toNat+count
+          rw [Nat.mod_eq_of_lt countSmall,Nat.mod_eq_of_lt sumSmall]
+  · simp [advance,guard,fits,failure] at hit
 
 theorem Sequence.storageWords_wrap (storage : UInt256 → UInt256) {count j : Nat}
     (enough : 2 ≤ count) (inside : j < 32) :
@@ -680,9 +751,46 @@ theorem Heap.prefix_resolves {env : Environment} {memory : ByteArray} {heap : He
   have result := sliced_resolves (env := env) (n := UInt256.ofNat count) (by rfl) hn check known
   simpa only [countNat,psame,pnat,location] using result
 
+theorem symbolicPrefix_valid {start : Expr} {width : Nat} {segments : List Segment}
+    {segment : Segment} {off count : Nat}
+    (hit : symbolicPrefix start width segments = some (segment,off,count)) :
+    segment ∈ segments ∧ distance segment.start start = some off ∧
+      off+count ≤ (bounds segment.size).lo ∧ 0 < count ∧ count ≤ width ∧
+      (bounds start).hi+count < UInt256.size := by
+  fun_induction symbolicPrefix start width segments with
+  | case1 => simp at hit
+  | case2 first rest delta hd countValue accepted =>
+    simp only [Option.some.injEq,Prod.mk.injEq] at hit
+    obtain ⟨rfl,rfl,rfl⟩ := hit
+    simp only [Bool.and_eq_true,decide_eq_true_eq] at accepted
+    refine ⟨List.mem_cons_self,hd,?_,?_,?_,?_⟩ <;> omega
+  | case3 first rest delta hd countValue rejected ih
+  | case4 first rest hd ih =>
+    obtain ⟨member,more⟩ := ih hit
+    exact ⟨List.mem_cons_of_mem _ member,more⟩
+
+theorem Heap.symbolicPrefix_resolves {env : Environment} {memory : ByteArray} {heap : Heap}
+    {start : Expr} {width : Nat} {p : UInt256} {segment : Segment} {off count : Nat}
+    (valid : heap.Holds env memory) (hp : start.eval env.words = some p)
+    (hit : symbolicPrefix start width heap.segments = some (segment,off,count)) :
+    (sliced segment.value off (numeral count) segment.size).Resolves env memory p.toNat count := by
+  obtain ⟨member,dist,covered,positive,small,envelope⟩ := symbolicPrefix_valid hit
+  obtain ⟨base,n,hbase,hn,known⟩ := valid segment member
+  have location := distance_sound dist hbase hp
+  have countBound : count < UInt256.size := by omega
+  have countNat : (UInt256.ofNat count).toNat = count := Nat.mod_eq_of_lt countBound
+  have check : within off (numeral count) segment.size = true := by
+    simp only [within,Bool.or_eq_true]
+    right
+    change decide (off+(bounds (numeral count)).hi ≤ (bounds segment.size).lo) = true
+    rw [numeral_bounds countBound,decide_eq_true_eq]
+    exact covered
+  have result := sliced_resolves (env := env) (n := UInt256.ofNat count) (by rfl) hn check known
+  simpa only [countNat,← location] using result
+
 /-- Every successful result of the actual recursive resolver denotes the
     requested concrete memory window. This covers direct dynamic regions,
-    concatenation of concrete prefixes with a symbolic residual, and a fully
+    concatenation of symbolic-base prefixes with a symbolic residual, and a fully
     resolved upper-envelope fallback. Fuel exhaustion only rejects a query.
 
     `Heap.Holds` is the remaining frontend obligation: CFG transfers and
@@ -719,42 +827,38 @@ theorem Heap.resolve_sound {env : Environment} {memory : ByteArray} {heap : Heap
         exact Heap.cover_resolves valid hp hn covered
       | none =>
         let combined : Option Value := do
-          let begin ← constant start
-          let (s,off,count) ← fixedPrefix begin (bounds size).lo heap.segments
+          let (s,off,count) ← symbolicPrefix start (bounds size).lo heap.segments
           let remainder ← dropPrefix size count
+          let next ← advance start count
           let first := sliced s.value off (numeral count) s.size
-          let rest ← heap.resolve (numeral (begin+count)) remainder remaining
+          let rest ← heap.resolve next remainder remaining
           return Value.concat first rest
         have combineSound (result : Value) (got : combined = some result) :
             result.Resolves env memory p.toNat n.toNat := by
-          cases hs : constant start with
-          | none => simp [combined,hs] at got
-          | some begin =>
-            cases hf : fixedPrefix begin (bounds size).lo heap.segments with
-            | none => simp [combined,hs,hf] at got
-            | some triple =>
-              rcases triple with ⟨segment,off,count⟩
-              cases hd : dropPrefix size count with
-              | none => simp [combined,hs,hf,hd] at got
-              | some remainder =>
-                cases hr : heap.resolve (numeral (begin+count)) remainder remaining with
-                | none => simp [combined,hs,hf,hd,hr] at got
+          cases hf : symbolicPrefix start (bounds size).lo heap.segments with
+          | none => simp [combined,hf] at got
+          | some triple =>
+            rcases triple with ⟨segment,off,count⟩
+            cases hd : dropPrefix size count with
+            | none => simp [combined,hf,hd] at got
+            | some remainder =>
+              cases ha : advance start count with
+              | none => simp [combined,hf,hd,ha] at got
+              | some next =>
+                cases hr : heap.resolve next remainder remaining with
+                | none => simp [combined,hf,hd,ha,hr] at got
                 | some tail =>
                   have shape : result = .concat (sliced segment.value off (numeral count) segment.size) tail := by
-                    simpa [combined,hs,hf,hd,hr] using got.symm
+                    simpa [combined,hf,hd,ha,hr] using got.symm
                   rw [shape]
-                  obtain ⟨pv,hpv,pnat⟩ := constant_sound (env := env.words) hs
-                  have peq : p = pv := Option.some.inj (hp.symm.trans hpv)
-                  have location : p.toNat = begin := peq ▸ pnat
-                  obtain ⟨_,base,len,_,_,_,_,_,countSmall,addressSmall⟩ := fixedPrefix_valid hf
                   obtain ⟨rest,hrest,restNat,withinSize⟩ := dropPrefix_sound hd hn
-                  have first := Heap.prefix_resolves valid hf
-                  have second := ih (p := UInt256.ofNat (begin+count)) (by rfl) hrest hr
-                  have addressNat : (UInt256.ofNat (begin+count)).toNat = begin+count := Nat.mod_eq_of_lt addressSmall
-                  rw [addressNat,restNat] at second
+                  obtain ⟨nextValue,nextEval,nextNat⟩ := advance_sound ha hp
+                  have first := Heap.symbolicPrefix_resolves valid hp hf
+                  have second := ih nextEval hrest hr
+                  rw [nextNat,restNat] at second
                   have result := Value.concat_resolves first second
                   have total : count+(n.toNat-count) = n.toNat := by omega
-                  simpa only [location,total] using result
+                  simpa only [total] using result
         rw [Heap.resolve] at hit
         simp only [beq_iff_eq,if_neg empty,covered] at hit
         change (do

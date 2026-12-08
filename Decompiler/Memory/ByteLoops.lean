@@ -14,7 +14,15 @@ inductive SourceKind where
   | memory | storage
   deriving Repr, DecidableEq, Inhabited
 
+inductive LoopKind where
+  /-- A zero-based index is tested before each iteration. -/
+  | pre
+  /-- A memory cursor is tested after each iteration; at least one executes. -/
+  | post
+  deriving Repr, DecidableEq, Inhabited
+
 structure Summary where
+  kind : LoopKind := .pre
   header : Nat
   entryPC : Nat
   backPC : Nat
@@ -29,6 +37,13 @@ structure Summary where
   length : Expr
   indexDepth : Nat
   indexStep : Nat
+  /-- Stack positions updated by the recurrence, in simultaneous-assignment
+      order. Post-test cursor loops update both the memory and source cursor. -/
+  changedDepths : List Nat := []
+  /-- Exclusive unsigned end cursor for a post-test loop. Before interpreting
+      `length = stop - destination` over naturals, the client must prove
+      `destination ≤ stop`; the subtraction itself is still EVM subtraction. -/
+  stop : Option Expr := none
   /-- Number of 32-byte words. The consumer checks arithmetic non-wrapping. -/
   count : Expr
   /-- Parameters refer to the actual stack at `header`. Unused artificial
@@ -167,6 +182,7 @@ private def constantAt (rows : Std.HashMap Nat Line) :
   | _+1,_+1,_ => none
 
 private structure Loop where
+  kind : LoopKind
   pc : Nat
   testPC : Nat
   bodyPC : Nat
@@ -181,8 +197,10 @@ private def collect (pc : Nat) : Region → List Loop
   | .preLoop test k w body =>
     let branch := pc+1+instrBytes test+k.bytes
     let back := branch+1+body.size+w+1
-    ⟨pc,branch,branch+1,back,back+1⟩ :: collect (branch+1) body
-  | .postLoop _ body => collect (pc+1) body
+    ⟨.pre,pc,branch,branch+1,back,back+1⟩ :: collect (branch+1) body
+  | .postLoop k body =>
+    let back := pc+1+body.size+k.bytes
+    ⟨.post,pc,back,pc+1,back,back+1⟩ :: collect (pc+1) body
   | _ => []
 
 private def singleParent (parents : Array (List Nat)) (pc pred : Nat) : Bool :=
@@ -204,7 +222,7 @@ private def storageBase (address index : Expr) (stride : Nat) : Option Expr :=
     otherAdd address (.binary 4 index (.lit 32)) <|>
     otherAdd address (.binary 0x1c (.lit 5) index)
 
-private def discover (lines : Array Line) (img : Graph.Image) (parents : Array (List Nat))
+private def discoverPre (lines : Array Line) (img : Graph.Image) (parents : Array (List Nat))
     (rows : Std.HashMap Nat Line) (loop : Loop) : Option Summary := do
   let entries := parents[loop.pc]?.getD []
   guard (entries.length == 2 && entries.contains loop.backPC)
@@ -267,8 +285,89 @@ private def discover (lines : Array Line) (img : Graph.Image) (parents : Array (
     length := len
     indexDepth := depth
     indexStep := stride
+    changedDepths := [depth]
     count := count
     exitStack := exitStack }
+
+/-- Recover two related cursor recurrences without assuming their initial
+    numeric values. A storage source advances by one key; a memory source
+    advances by one word. The byte-content client still has to establish the
+    unsigned endpoint ordering, arithmetic bounds and source non-clobbering.
+
+    In particular, a final memory cursor equal to 2^256 wraps to zero and can
+    take the back edge again: post-test admission needs a *strict* no-wrap
+    bound on the final cursor, not merely on the last written byte range. -/
+private def discoverPost (lines : Array Line) (img : Graph.Image) (parents : Array (List Nat))
+    (rows : Std.HashMap Nat Line) (loop : Loop) : Option Summary := do
+  let entries := parents[loop.pc]?.getD []
+  guard (entries.length == 2 && entries.contains loop.backPC)
+  let [outside] := entries.filter (· != loop.backPC) | none
+  guard (img.blocks.any fun b => b.nextPC == loop.pc && b.lines.back?.any (·.pc == outside))
+  let before ← rows[outside]?
+  guard (outside+before.instruction.size == loop.pc && !SSA.boundaryAfter before.instruction)
+  let stack := (List.range 32).map fun d => Expr.ref (.entry loop.pc d)
+  let body := between lines loop.pc loop.backPC
+  let copied ← run body stack
+  let [read,write,back] := copied.events | none
+  guard ((read.opcode == 0x51 || read.opcode == 0x54) && write.opcode == 0x52 &&
+    back.opcode == 0x57 && back.pc == loop.backPC)
+  let [source] := read.args | none
+  let [destination,value] := write.args | none
+  guard (value == .ref (.word read.pc))
+  let .ref (.entry dstHead dstDepth) := destination | none
+  let .ref (.entry srcHead srcDepth) := source | none
+  guard (dstHead == loop.pc && srcHead == loop.pc && dstDepth < 32 && srcDepth < 32 && dstDepth != srcDepth)
+  let [.lit target,condition] := back.args | none
+  guard (target.toNat == loop.pc)
+  let (stop,nextCursor) ← match condition with
+    | .binary 0x11 stop nextCursor => some (stop,nextCursor)
+    | .binary 0x10 nextCursor stop => some (stop,nextCursor)
+    | _ => none
+  guard (addStep nextCursor destination 32 && invariant loop.pc destination stop &&
+    invariant loop.pc source stop)
+  let sourceKind := if read.opcode == 0x51 then SourceKind.memory else .storage
+  let sourceStep := if sourceKind == .storage then 1 else 32
+  guard (copied.stack.length == stack.length && (stack.zip copied.stack).all (fun (old,new) =>
+    if old == destination then addStep new destination 32 else
+    if old == source then addStep new source sourceStep else new == old))
+  for (prev,next) in body.toList.zip (body.toList.drop 1) do
+    guard (prev.pc+prev.instruction.size == next.pc && singleParent parents next.pc prev.pc)
+  guard (singleParent parents loop.endPC loop.backPC)
+  let length := Expr.foldBinary 3 stop destination
+  let rounded := Expr.foldBinary 4 (Expr.foldBinary 1 length (.lit 31)) (.lit 32)
+  -- A post-test loop executes once even when its initial cursor equals stop.
+  -- The client proves subtraction and rounding valid before using this count.
+  let count := Expr.foldBinary 1 rounded (Expr.foldUnary 0x15 rounded)
+  let span := Expr.foldBinary 2 count (.lit 32)
+  let sourceAdvance := if sourceStep == 1 then count else span
+  let exitStack := stack.map fun old =>
+    if old == destination then Expr.foldBinary 1 destination span else
+    if old == source then Expr.foldBinary 1 source sourceAdvance else old
+  return {
+    kind := .post
+    header := loop.pc
+    entryPC := outside
+    backPC := loop.backPC
+    exitPC := loop.endPC
+    readPC := read.pc
+    writePC := write.pc
+    bodyPCs := body.toList.map (·.pc)
+    sourceKind := sourceKind
+    source := source
+    destination := destination
+    length := length
+    indexDepth := dstDepth
+    indexStep := 32
+    changedDepths := [dstDepth,srcDepth]
+    stop := some stop
+    count := count
+    exitStack := exitStack }
+
+private def discover (lines : Array Line) (img : Graph.Image) (parents : Array (List Nat))
+    (rows : Std.HashMap Nat Line) (loop : Loop) : Option Summary :=
+  match loop.kind with
+  | .pre => discoverPre lines img parents rows loop
+  | .post => discoverPost lines img parents rows loop
 
 /-- Source matching and CFG coverage are prerequisites, never caller promises.
     The returned shape is only a proposal; content transfer additionally checks

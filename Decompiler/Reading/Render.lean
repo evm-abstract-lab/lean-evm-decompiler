@@ -197,6 +197,7 @@ private def residual (src : Source) (view : View) (rows : Array String) (first s
 
 def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) (view : View)
     (evidence : OperandEvidence) : String :=
+  let view := withCollapsedExits view
   let plan := checked.val
   let mutLabels := plan.entries.foldl (fun map (pc,r) => match r with
     | .placed id => map.insert id pc

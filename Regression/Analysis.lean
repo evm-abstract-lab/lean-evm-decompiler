@@ -242,8 +242,16 @@ def corpus : IO Unit := do
         (approval.contains "require(" && approval.contains "evm.sstore(" && approval.contains "log3(" && approval.contains "return_bytes(")
       check "WETH approve return no longer forwards true"
         (approval.contains "return_bytes(be32(1))" && !approval.contains "stack@1644" &&
-         listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277" &&
-         listing.contains "length=(returnEnd - v321)" && (renderSSA p).contains "@1644 JUMP in@1403[2]")
+         (renderSSA p).contains "@1644 JUMP in@1403[2]")
+      check "WETH getter lost its final cursor assignments"
+        (listing.contains "returnEnd = (0x20 + v290)" && listing.contains "returnEnd = v277")
+      -- Complete byte values replace the old memory[offset, length=...]
+      -- operand. Require real consumer claims at both getters; ByteImages
+      -- compares their contents and lengths at actual EVM checkpoints.
+      check "WETH getter returned residual memory instead of recovered bytes"
+        (prepared.display.any (fun (display,_) =>
+          display.content.consumers.contains 326 && display.content.consumers.contains 879) &&
+         !listing.contains "memory[")
       check "WETH placed detached Swarm bytes in the program body"
         (listing.contains "data [3080, 3081) = 0x00" &&
          listing.contains "metadata [3081, 3124) { bzzr0 = 0xdeb4c2ccab3c2fdca32ab3f46728389c2fe2c165d5fafa07661e4e004f6c344a }" &&

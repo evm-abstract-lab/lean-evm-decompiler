@@ -377,6 +377,16 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
       let rule := mode.ruleAt pc
       rule.bytes.isNone && !(rule.call.any fun c => c.input.size == some 0))
     loads := Std.HashMap.ofList (content.loads.toList.filter fun (pc,_) => (mode.ruleAt pc).word.isNone)}
+  -- A complete loop byte value also supplies its tail word. Keeping the old
+  -- per-iteration lastWord capture would force an otherwise eliminated copy
+  -- loop to remain solely to define a superseded scalar. Keep that fallback
+  -- whenever the complete content plan has no claim for its actual reader.
+  let bufferLoads := Std.HashMap.ofList (buffers.loads.toList.filter fun (pc,header) =>
+    !(content.loops.contains header && content.loads.contains pc))
+  let usedBuffers := Std.HashSet.ofList (bufferLoads.toList.map Prod.snd)
+  let buffers := {buffers with
+    loads := bufferLoads
+    captures := Std.HashMap.ofList (buffers.captures.toList.filter fun (_,header) => usedBuffers.contains header)}
   let body := Body.compile (Code.compile source) fork
   let (oldRows,oldEdges) := fallback body lines mode
   let (rows,edges) := match ranges with

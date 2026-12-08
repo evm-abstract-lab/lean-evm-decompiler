@@ -1,4 +1,5 @@
 import Regression.MemorySSA
+import Regression.ByteContent
 
 namespace Regression.CallWindows
 open Decompiler EvmSemantics EVM IR Flow
@@ -57,11 +58,39 @@ private def family (entry : Invocation) : IO Unit := do
     let make (outSize outOffset : String) :=
       program ("6060604052" ++ outSize ++ outOffset ++ "5f5f" ++ invoke ++ "5060405100")
     let named := program ("6001608060026040" ++ invoke ++ "00")
-    let call := "evm." ++ name ++ "(gas=0xffff, target=0x4321, " ++
-      (if hasValue then "value=0, " else "") ++ "input_offset=0x40, input_size=2, output_offset=0x80, output_size=1)"
-    check ((singleLine (render named)).contains (call.replace ", " ",") &&
-      (singleLine (renderSourceOrder named)).contains (call.replace ", " ",") &&
+    let call (input : String) := "evm." ++ name ++ "(gas=0xffff, target=0x4321, " ++
+      (if hasValue then "value=0, " else "") ++ input ++ ", output_offset=0x80, output_size=1)"
+    -- A fresh frame's unwritten input is exactly two zero bytes. Keep the
+    -- named call fields, while presenting this recovered byte value directly.
+    let known := (call "input_data=zero_bytes(2)").replace ", " ","
+    check ((singleLine (render named)).contains known &&
+      (singleLine (renderSourceOrder named)).contains known &&
       (renderIR named).contains ("evm." ++ name ++ "(gas=")) s!"named fields for {name}"
+    let (ranges,_) := MemoryRangeFlow.analyze named.executable
+    let knownPlan := MemoryBytes.analyze named.layout named.source named.sourceSSA ranges
+    let echo := {Account.empty with code := Hex.hexToBytes "365f5f37365ff3"}
+    let input := {entry with accounts := entry.accounts.set 0x4321 echo}
+    check ((← Regression.ByteContent.inspect named knownPlan input) == 1 &&
+      (← Regression.MemorySSA.execute named input).world.returnData == ⟨#[0,0]⟩)
+      s!"fresh input bytes for {name} disagree with the real child calldata"
+    -- An earlier unknown call output replaces those bytes. This is a real
+    -- fallback: the later call must retain offset/size naming, and its child
+    -- must receive the first child's returned bytes rather than fresh zeroes.
+    let unknown := program ("600260405f5f61432261fffffa50" ++
+      "6001608060026040" ++ invoke ++ "00")
+    let residual := (call "input_offset=0x40, input_size=2").replace ", " ","
+    check ((singleLine (render unknown)).contains residual &&
+      (singleLine (renderSourceOrder unknown)).contains residual)
+      s!"unknown input window lost its named offset/size for {name}"
+    let (ranges,_) := MemoryRangeFlow.analyze unknown.executable
+    let unknownPlan := MemoryBytes.analyze unknown.layout unknown.source unknown.sourceSSA ranges
+    check (!unknownPlan.consumers.contains (unknown.source.size-2))
+      s!"unknown child output was treated as a known input for {name}"
+    let producer := {Account.empty with code := Hex.hexToBytes "607f5f53609960015360025ff3"}
+    let input := {entry with accounts := (entry.accounts.set 0x4321 echo).set 0x4322 producer}
+    check ((← Regression.ByteContent.inspect unknown unknownPlan input) == 1 &&
+      (← Regression.MemorySSA.execute unknown input).world.returnData == ⟨#[127,153]⟩)
+      s!"unknown input fallback changed the actual child calldata for {name}"
     for (n,off,dynamic,declaredWord,actualWord,value) in [
         ("5f","5f35",95,true,true,96),        -- empty, even with an unknown address
         ("6001","6060",0,true,true,96),       -- starts immediately after the slot
