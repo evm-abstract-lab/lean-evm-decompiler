@@ -285,6 +285,21 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok(await firstLayoutCheck.isHidden());
   const builderLine = page.locator(".line").filter({hasText: /bytes\d+ = bytes\d+ \+\+ chunk\d+/}).first();
   assert.ok(await builderLine.isVisible(), "focusing the layout must not hide the byte-producing loop");
+  for (const selector of ["06fdde03", "95d89b41"]) {
+    const start = detailLines.findIndex(line => line.trim() === `0x${selector} => {`);
+    assert.ok(start >= 0, "could not find WETH getter in structured listing");
+    const padding = detailLines[start].match(/^\s*/)[0];
+    const end = detailLines.findIndex((line, index) => index > start && line === padding + "}");
+    assert.ok(end > start, "WETH getter is missing its closing brace");
+    const arm = detailLines.slice(start + 1, end);
+    assert.ok(arm.some(line => /abi_dynamic_frame\(offset_word=/.test(line)),
+      `getter 0x${selector} did not benefit from framing`);
+    const shown = await page.locator(".line:not([hidden])").evaluateAll(
+      (rows, [lo, hi]) => rows.filter(row => +row.dataset.n - 1 > lo && +row.dataset.n - 1 < hi).length,
+      [start, end]);
+    assert.ok(shown < arm.length, `getter 0x${selector} did not lose any layout-detail rows`);
+    console.log(`WETH ${selector} structured getter: ${shown}/${arm.length} body rows in focused view`);
+  }
   await detailButton.click();
   assert.ok(await firstLayoutCheck.isVisible());
   assert.match(fullText, /evm\.sstore\(keccak256\(be32\(v368\) \+\+ be32\(keccak256\(be32\(msg\.sender\) \+\+ be32\(4\)\)\)\), v377\)/);

@@ -617,7 +617,8 @@ private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
           else .empty
         | other => other
       match value with
-      | .word expression => return byteScalarExpr v (named expression) == MemoryBytes.numeral 32
+      | .word expression =>
+        return MemoryBytes.normalize (byteScalarExpr v (named expression)) == MemoryBytes.numeral 32
       | _ => return false
     sourceText := fun kind site offset size =>
       match kind with
