@@ -1,5 +1,6 @@
 import Decompiler.Memory.RangeFlow
 import Decompiler.Memory.BufferFlow
+import Decompiler.Memory.ByteFlow
 import Decompiler.IR.Memory
 import Decompiler.IR.DefUse
 import Decompiler.Memory.Text
@@ -20,6 +21,7 @@ structure Plan where
   origins : Std.HashMap Nat (List Nat) := {}
   writers : Std.HashSet Nat := {}
   buffers : MemoryBuffer.Plan := {}
+  content : MemoryBytes.FlowPlan := {}
   aligned : Bool := true
   complete : Bool := true
   deriving Inhabited
@@ -359,13 +361,22 @@ private def Demand.observes (d : Demand) (writes : List Window) : Bool :=
     Running out of the display budget retains every store, while preserving
     the old operands and the independently checked new captures. -/
 def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
-    (ranges : Option MemoryRangeFlow.Plan := none) (buffers : MemoryBuffer.Plan := {}) : Plan := Id.run do
+    (ranges : Option MemoryRangeFlow.Plan := none) (buffers : MemoryBuffer.Plan := {})
+    (content : MemoryBytes.FlowPlan := {}) : Plan := Id.run do
   -- Standalone source slices keep absolute PCs. They have no whole-program
   -- certificate and must not index a zero-based byte array by those PCs.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then
     return {memory := Std.HashSet.ofList ((lines.toList.filter (fun l => memoryOpcode l.instruction.opcode)).map (·.pc)),
             aligned := false,complete := false}
   let fork := (ranges.map (·.fork)).getD .Osaka
+  -- Existing executable word/byte rules already have the smallest reading.
+  -- The new content domain fills their gaps rather than wrapping every old
+  -- scalar return in a fresh byte variable.
+  let content := MemoryBytes.retainCaptures {content with
+    consumers := Std.HashMap.ofList (content.consumers.toList.filter fun (pc,_) =>
+      let rule := mode.ruleAt pc
+      rule.bytes.isNone && !(rule.call.any fun c => c.input.size == some 0))
+    loads := Std.HashMap.ofList (content.loads.toList.filter fun (pc,_) => (mode.ruleAt pc).word.isNone)}
   let body := Body.compile (Code.compile source) fork
   let (oldRows,oldEdges) := fallback body lines mode
   let (rows,edges) := match ranges with
@@ -386,7 +397,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
       opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
         w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
-  let mut plan : Plan := {buffers}
+  let mut plan : Plan := {buffers,content}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.
@@ -413,7 +424,10 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     let op := line.instruction.opcode
     if !memoryOpcode op then continue
     let rule := mode.ruleAt line.pc
-    let knownValue := (op == 0x51 && (rule.word.isSome || plan.loads.contains line.pc || buffers.loads.contains line.pc)) ||
+    let knownValue := (op == 0x51 && (rule.word.isSome || plan.loads.contains line.pc ||
+      buffers.loads.contains line.pc || content.loads.contains line.pc)) ||
+      content.consumers.contains line.pc ||
+      (op == 0x5e && content.captures.contains line.pc) ||
       ((op == 0x20 || op == 0xf3 || op == 0xfd || (0xa0 ≤ op && op ≤ 0xa4)) && rule.bytes.isSome)
     let valueRead := reads.isEmpty || knownValue
     accesses := accesses.push ⟨line.pc,op,reads,writes,r.sources,r.offset,valueRead⟩
@@ -461,13 +475,32 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
         pending := pred :: pending
   if !pending.isEmpty then plan := {plan with complete := false}
   for a in accesses do
-    if a.opcode != 0x52 then continue
+    if a.opcode != 0x52 && !content.writes.contains a.pc then continue
     let visible := !plan.complete || successors[a.pc]!.any fun pc =>
       (needs[pc]?).any (·.observes a.writes)
     if visible then plan := {plan with memory := plan.memory.insert a.pc}
-    else if !plan.stores.contains a.pc then
-      plan := {plan with hiddenStores := plan.hiddenStores.insert a.pc}
-  return plan
+    else
+      plan := {plan with memory := plan.memory.erase a.pc}
+      if !plan.stores.contains a.pc then
+        plan := {plan with hiddenStores := plan.hiddenStores.insert a.pc}
+  let content := MemoryBytes.retainCaptures {plan.content with
+    loads := Std.HashMap.ofList (plan.content.loads.toList.filter fun (pc,_) =>
+      !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
+  return {plan with content}
+
+/-- Recovered values keep their sampled scalar dependencies. These are uses
+    at the capture or consumer, not permission to re-run an effectful producer. -/
+private def scalarRefs : Expr → List SSA.Ref
+  | .ref r => [r]
+  | .sampledHash pc | .sampledUnary pc _ _ => [.word pc]
+  | .lit _ => []
+  | .unary _ a => scalarRefs a
+  | .binary _ a b => scalarRefs a ++ scalarRefs b
+  | .ternary _ a b c => scalarRefs a ++ scalarRefs b ++ scalarRefs c
+
+def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
+  ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
+    (plan.content.loads[pc]?).toList).flatMap (fun value => value.exprs.flatMap scalarRefs) |>.eraseDups
 
 /-- Keep captured RHS values and raw-store operands live. Forwarded loads
     remain read-point snapshots (`vPC = memN`): substituting a mutable memN
@@ -488,7 +521,21 @@ def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
     {word := if plan.loads.contains pc || plan.buffers.loads.contains pc then none else r.wordSource
      bytes := parts, immutableBytes := stable
      inputWrite := r.stored.bind fun op => match op with | .input n => some n | _ => none
-     hiddenStore := plan.hiddenStores.contains pc && !plan.buffers.captures.contains pc : MemoryUses}
-  if old.enabled then DefUse.compile source (lines.toList.map (·.instruction)) old.entries at_ else old
+     hiddenStore := plan.hiddenStores.contains pc && !plan.buffers.captures.contains pc &&
+       !plan.content.captures.contains pc && source[pc]?.getD 0 != 0x3e
+     extra := plan.contentRefs pc : MemoryUses}
+  if old.enabled then Id.run do
+    let mut result := DefUse.compile source (lines.toList.map (·.instruction)) old.entries at_
+    -- A saved byte value may outlive later storage/call effects. Never turn
+    -- its original scalar capture back into a sampled expression at the use.
+    for line in lines do
+      for ref in plan.contentRefs line.pc do
+        if let .word producer := ref then
+          result := {result with
+            single := result.single.erase producer
+            dead := result.dead.erase producer
+            captured := result.captured.insert producer}
+    return result
+  else old
 
 end Decompiler.MemoryPresentation

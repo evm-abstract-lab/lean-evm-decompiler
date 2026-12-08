@@ -102,6 +102,7 @@ private def demand (v : View) (lines : Array Line) (discharged : Std.HashSet Nat
     let op := l.instruction.opcode
     if !stackMove op && !literal op && !pureWord op && (environment op).isNone then
       work := (if discharged.contains l.pc then l.inputs.drop 1 else l.inputs) ++ work
+    work := v.memoryDisplay.contentRefs l.pc ++ work
   let mut v := v
   for _ in [:64*lines.size+1024] do
     let r :: rest := work | return v
@@ -171,7 +172,8 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     | some prepared => prepared
     | none =>
       let buffers := MemoryBuffer.analyze tree source lines ranges
-      let plan := MemoryPresentation.build source lines mode ranges buffers
+      let content := MemoryBytes.analyze tree source lines ranges
+      let plan := MemoryPresentation.build source lines mode ranges buffers content
       (plan,plan.flow source lines mode flow)
   let cases := Std.HashMap.ofList (((tree.encode start).map (·.dispatch.toList) |>.getD []).map fun (pc,d) => (pc,d.targets))
   let cases := placed.fold (fun acc pc xs => acc.insert pc ((acc.getD pc [] ++ xs).eraseDups)) cases
@@ -188,6 +190,7 @@ def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
   for l in lines do
     let opc := l.instruction.opcode
     let rule := v.memoryRule l.pc
+    if v.memoryDisplay.content.loads.contains l.pc then continue
     if let some rhs := flow.copies[l.pc]? then
       if !flow.liveOut.contains l.pc then
         v := {v with values := v.values.insert l.pc (expr v rhs,1)}
@@ -362,6 +365,62 @@ private def printExpr (v : View) (e : Expr) : String :=
   show_ (v.hashInputs.size+1) e
 
 def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
+
+/-- Byte operands use the same scalar bindings as the surrounding listing.
+    Source arrays are mentioned only at their capture checkpoint; subsequent
+    consumers name the saved value, so a CALL cannot change an old returndata
+    expression underneath a later use. -/
+def byteText (v : View) (value : MemoryBytes.Value) : String :=
+  let showScalar := fun e => formatExpr v (e.substitute fun r =>
+    match r with | .word pc => (v.values[pc]?).map (·.1) | _ => none)
+  let rec show_ : MemoryBytes.Value → String
+    | .source .returndata _ offset size =>
+      -- RETURNDATACOPY has a source bounds check even when size is zero.
+      -- An ordinary padded slice would silently turn failure into bytes.
+      "return_data_slice(" ++ showScalar offset ++ ", " ++ showScalar size ++ ")"
+    | .source kind site offset size =>
+      let source := match kind with
+        | .externalCode =>
+          let address := (v.rows[site]?.bind (·.inputs[0]?)).map (fun r => showScalar (expr v r)) |>.getD "?"
+          "code_at(" ++ address ++ ")"
+        | _ => kind.text
+      source ++ "[" ++ showScalar offset ++ ", length=" ++ showScalar size ++ "]"
+    | .concat a b => "(" ++ show_ a ++ " ++ " ++ show_ b ++ ")"
+    | .slice a p n => "pad_slice(" ++ show_ a ++ ", " ++ showScalar p ++ ", " ++ showScalar n ++ ")"
+    | .select condition yes no => "(" ++ showScalar condition ++ " != 0 ? " ++ show_ yes ++ " : " ++ show_ no ++ ")"
+    | other => other.text showScalar
+  show_ value
+
+def byteCapture (v : View) (pc : Nat) : Option String :=
+  (v.memoryDisplay.content.captures[pc]?).map fun value => s!"bytes{pc} = " ++ byteText v value
+
+private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
+    (lhs : String) (value : MemoryBytes.Value) : Option String := do
+  let data := byteText v value
+  let arg (i : Nat) := args[i]?.getD "?"
+  if op == 0x20 then return lhs ++ "keccak256(" ++ data ++ ")"
+  if op == 0xf3 || op == 0xfd then
+    let cases := v.payloadCases.getD pc []
+    if op == 0xfd && !cases.isEmpty then
+      -- Keep exact-byte payload annotations: noncanonical padding must still
+      -- fall through to the original recovered bytes rather than an ABI value.
+      return "revert_bytes(match_bytes(" ++ data ++ ", cases = [" ++
+        String.intercalate ", " (cases.map Payload.describe) ++ "], otherwise = original))"
+    return (if op == 0xf3 then "return_bytes(" else "revert_bytes(") ++ data ++ ")"
+  if 0xa0 ≤ op && op ≤ 0xa4 then
+    return "log" ++ toString (op.toNat-0xa0) ++ "(" ++ String.intercalate ", " (data :: args.drop 2) ++ ")"
+  if op == 0xf0 || op == 0xf5 then
+    return lhs ++ (if op == 0xf0 then "evm.create(" else "evm.create2(") ++
+      "value=" ++ arg 0 ++ ", init_code=" ++ data ++
+      (if op == 0xf5 then ", salt=" ++ arg 3 else "") ++ ")"
+  let i ← MemoryBytes.consumerIndex op
+  guard ([0xf1,0xf2,0xf4,0xfa].contains op)
+  let name := if op == 0xf1 then "call" else if op == 0xf2 then "callcode"
+    else if op == 0xf4 then "delegatecall" else "staticcall"
+  let fields := ["gas=" ++ arg 0,"target=" ++ arg 1] ++
+    (if i == 3 then ["value=" ++ arg 2] else []) ++
+    ["input_data=" ++ data,"output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)]
+  return lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
 
 private def reusable (start stop : Nat) : Expr → Nat
   | .ref (.entry b _) => if start == b then 100 else 1
@@ -593,15 +652,21 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let rule := v.memoryRule l.pc
-  if v.flow.dead.contains l.pc && !v.locals.contains l.pc then return none
+  if v.flow.dead.contains l.pc && !v.locals.contains l.pc &&
+      !v.memoryDisplay.content.loads.contains l.pc then return none
   if v.values.contains l.pc && (v.flow.copies.contains l.pc || op == 0x20 || op == 0x35 || IR.DefUse.ordered op) then return none
   if op == 0x51 || pureWord op then
     if let some value := rule.word then
       unless value matches .argument _ do return none
   if op == 0x52 && v.memoryDisplay.hiddenStores.contains l.pc &&
-      !v.memoryDisplay.buffers.captures.contains l.pc then return none
+      !v.memoryDisplay.buffers.captures.contains l.pc &&
+      !v.memoryDisplay.content.captures.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
+  if let some value := v.memoryDisplay.content.loads[l.pc]? then
+    return some (lhs ++ "decode32(" ++ byteText v value ++ ")")
+  if let some value := v.memoryDisplay.content.consumers[l.pc]? then
+    if let some line := byteConsumer v l.pc op args lhs value then return some line
   if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then
     -- This is the value sampled by the last iteration, not a fresh memory
     -- read or a repeated evaluation of the source expression.
@@ -616,9 +681,25 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     -- evaluating the RHS (which may contain SLOAD) for a second time.
     let capture := first ++ " = " ++ (args[1]?.getD "?") ++
       String.join (rest.map fun name => "\n" ++ name ++ " = " ++ first)
+    let bytes := if v.memoryDisplay.content.captures.contains l.pc then
+      s!"\nbytes{l.pc} = be32({first})" else ""
     let effect := if v.memoryDisplay.memory.contains l.pc then
       "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
-    return some (capture ++ effect)
+    return some (capture ++ bytes ++ effect)
+  if let some captured := byteCapture v l.pc then
+    if !v.memoryDisplay.memory.contains l.pc then return some captured
+    let effect := if op == 0x52 then
+        "mstore(" ++ (args[0]?.getD "?") ++ s!", decode32(bytes{l.pc}))"
+      else if op == 0x53 then
+        "mstore8(" ++ (args[0]?.getD "?") ++ s!", byte_at(bytes{l.pc}, 0))"
+      else (v.memoryMode.accessText v.memoryWriters op l.pc args lhs (explicitMemory := true)).getD ""
+    return some (captured ++ (if effect.isEmpty then "" else "\n" ++ effect))
+  if v.memoryDisplay.hiddenStores.contains l.pc && v.memoryDisplay.content.writes.contains l.pc then
+    -- Even an unused copy can fail its returndata source check. Its byte
+    -- materialization is dead, but this semantic check is still visible.
+    if op == 0x3e then
+      return some ("check_return_data_range(" ++ (args[1]?.getD "?") ++ ", " ++ (args[2]?.getD "?") ++ ")")
+    return none
   let specialized := if op == 0xfd && rule.bytes.isNone && !(v.payloadCases.getD l.pc []).isEmpty then none
     else v.memoryMode.accessText v.memoryWriters op l.pc args lhs (multilineCalls := true)
       (explicitMemory := v.memoryDisplay.memory.contains l.pc) fun idx w =>

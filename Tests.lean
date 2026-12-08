@@ -10,6 +10,8 @@ import Regression.MemoryPresentation
 import Regression.MemoryLoopRanges
 import Regression.MemoryLiveness
 import Regression.MemoryBuffers
+import Regression.ByteContent
+import Regression.ByteLoops
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -69,6 +71,18 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Expr.propagateMasks_sound' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Expr.propagateMasks_sound
+
+/-- info: 'Decompiler.MemoryBytes.Heap.resolve_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryBytes.Heap.resolve_sound
+
+/-- info: 'Decompiler.MemoryBytes.Value.returndata_out_of_bounds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryBytes.Value.returndata_out_of_bounds
+
+/-- info: 'Decompiler.MemoryByteLoops.copyWords_disjoint' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryByteLoops.copyWords_disjoint
 
 /-- The empty prefix already witnesses a behavior. A pass that corrupts the DSL
     so that preparation fails cannot supply the proof required by the pipeline. -/
@@ -316,11 +330,18 @@ private def testEdgeArguments : IO Unit := do
   let (p,m) ← machineFor fail
   let args := render p
   assertThat "guard failure arm lost the stack values supplied by its JUMPI"
-    (args.contains "mstore(0x44, v8)" && args.contains "mstore(0x24, v5)" &&
-     args.contains "mstore(4, v2)" && args.contains "revert_bytes(memory[0, length=0x64])" &&
+    (args.contains "bytes26 = be32(v8)" && args.contains "bytes29 = be32(v5)" &&
+     args.contains "bytes32 = be32(v2)" &&
+     args.contains "revert_bytes((pad_slice(bytes23, 0, 4) ++ (bytes32 ++ (bytes29 ++ bytes26))))" &&
+     !args.contains "mstore(" && !args.contains "memory[" &&
      !args.contains "word@" && !args.contains "cell[" && !args.contains " = phi(")
   let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
     (bytes "deadbeef" ++ ⟨Array.replicate 96 0⟩)
+  let state := initial fail
+  let differentArgs := {state with executionEnv := {state.executionEnv with
+    calldata := wordBytes 0 ++ wordBytes 1 ++ wordBytes 2 ++ wordBytes 3}}
+  let _ ← expectRun "guard byte concatenation preserves argument order" m differentArgs .Reverted
+    (bytes "deadbeef" ++ wordBytes 1 ++ wordBytes 2 ++ wordBytes 3)
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
   let (p,m) ← machineFor equal
   assertThat "different PUSH sites producing the same value did not coalesce"
@@ -758,6 +779,8 @@ def main : IO Unit := do
   Regression.MemoryLoopRanges.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryLiveness.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryBuffers.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteContent.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteLoops.run (Regression.Stackless.invocation (initial .empty))
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))

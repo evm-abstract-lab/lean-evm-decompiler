@@ -178,8 +178,14 @@ def corpus : IO Unit := do
     check (name ++ " runtime round trip") (assemble p == some code)
     let direct : Std.HashSet SSA.Ref := Std.HashSet.ofList (lines.toList.flatMap (·.inputs))
     let v := Projection.build tree lines
+    -- Recovered byte expressions can use an earlier incoming value directly
+    -- (for example a masked address captured after a relay block). Those are
+    -- real operand uses; a stack suffix with neither kind of use stays absent.
+    let contentUses : Std.HashSet SSA.Ref := Std.HashSet.ofList
+      (lines.toList.flatMap fun line => v.memoryDisplay.contentRefs line.pc)
     check (name ++ " created a phi solely for a relayed stack suffix")
-      (v.depths.toList.all fun (pc,ds) => ds.all (fun d => direct.contains (.entry pc d)))
+      (v.depths.toList.all fun (pc,ds) => ds.all (fun d =>
+        direct.contains (.entry pc d) || contentUses.contains (.entry pc d)))
     let n := counts p
     check (name ++ " structured branches and loops") (n.single ≥ 2 && n.diamond ≥ 1 && n.preLoop+n.postLoop ≥ 1)
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)

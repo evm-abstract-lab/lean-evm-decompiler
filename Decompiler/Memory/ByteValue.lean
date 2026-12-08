@@ -1,0 +1,153 @@
+import Decompiler.Expression
+import Decompiler.Proof.Bytes
+
+namespace Decompiler.MemoryBytes
+
+open EvmSemantics
+
+/-- Byte sources are sampled at an actual producing checkpoint. In particular,
+    a returndata or external-code source is never re-read after a later call. -/
+inductive Source where
+  | calldata | code | returndata | externalCode
+  deriving Repr, DecidableEq, Inhabited
+
+/-- A finite symbolic byte value, independent of the memory address where it
+    was assembled. `slice` is an exact-length, right-zero-padded slice.
+    These are analysis expressions, not a new executable HIR language. -/
+inductive Value where
+  | empty
+  | word (value : Expr)
+  | byte (value : Expr)
+  | zero (size : Expr)
+  | source (kind : Source) (site : Nat) (offset size : Expr)
+  | saved (site : Nat) (size : Expr)
+  | storageWords (snapshot : Nat) (firstKey count : Expr)
+  | concat (left right : Value)
+  | slice (value : Value) (offset size : Expr)
+  | select (condition : Expr) (yes no : Value)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- A denotation supports arbitrarily large symbolic lengths without building
+    an array during analysis. `at` makes the bytes outside the declared size
+    zero, matching padded EVM byte reads. -/
+structure Sequence where
+  size : Nat
+  get : Nat → UInt8
+
+def Sequence.at (s : Sequence) (i : Nat) : UInt8 := if i < s.size then s.get i else 0
+
+def Sequence.ofBytes (b : ByteArray) : Sequence := ⟨b.size,fun i => b[i]?.getD 0⟩
+
+/-- Materialization belongs to concrete evaluation or a small regression, not
+    to symbolic analysis: the latter carries the finite expression instead. -/
+def Sequence.toBytes (s : Sequence) : ByteArray :=
+  ⟨Array.ofFn (fun i : Fin s.size => s.at i.val)⟩
+
+def Sequence.zero (n : Nat) : Sequence := ⟨n,fun _ => 0⟩
+
+def Sequence.concat (a b : Sequence) : Sequence :=
+  ⟨a.size+b.size,fun i => if i < a.size then a.at i else b.at (i-a.size)⟩
+
+def Sequence.slice (a : Sequence) (p n : Nat) : Sequence := ⟨n,fun i => a.at (p+i)⟩
+
+def Sequence.storageWords (storage : UInt256 → UInt256) (firstKey : UInt256)
+    (count : Nat) : Sequence :=
+  ⟨32*count,fun i => (IR.be32 (storage (UInt256.ofNat (firstKey.toNat+i/32))))[i%32]?.getD 0⟩
+
+/-- Snapshot names denote dynamic values. Their binding/lifetime is a separate
+    obligation of the program analysis; a physical PC alone is not a proof that
+    two executions of the same instruction produced equal values. -/
+structure Environment where
+  words : SSA.Ref → UInt256
+  sources : Source → Nat → ByteArray
+  saved : Nat → ByteArray
+  storage : Nat → UInt256 → UInt256
+
+def Value.eval (env : Environment) : Value → Option Sequence
+  | .empty => some (Sequence.zero 0)
+  | .word e => do return Sequence.ofBytes (IR.be32 (← e.eval env.words))
+  | .byte e => do return Sequence.ofBytes ⟨#[UInt8.ofNat (← e.eval env.words).toNat]⟩
+  | .zero e => do return Sequence.zero (← e.eval env.words).toNat
+  | .source kind site off size => do
+      let p ← off.eval env.words
+      let n ← size.eval env.words
+      let data := env.sources kind site
+      -- RETURNDATACOPY differs from the other source copies: it checks the
+      -- natural end offset even for a zero-length copy. An invalid request
+      -- does not denote padded bytes; the concrete instruction fails.
+      if kind == .returndata && data.size < p.toNat+n.toNat then none
+      else return (Sequence.ofBytes data).slice p.toNat n.toNat
+  | .saved site size => do
+      return (Sequence.ofBytes (env.saved site)).slice 0 (← size.eval env.words).toNat
+  | .storageWords site root count => do
+      let key ← root.eval env.words
+      let n ← count.eval env.words
+      return Sequence.storageWords (env.storage site) key n.toNat
+  | .concat a b => do return (← a.eval env).concat (← b.eval env)
+  | .slice a off size => do
+      return (← a.eval env).slice (← off.eval env.words).toNat (← size.eval env.words).toNat
+  | .select e yes no => do
+      if (← e.eval env.words).toNat == 0 then no.eval env else yes.eval env
+
+/-- All scalar dependencies, including lengths, remain visible to the reading
+    projection so an eliminated memory producer cannot erase their definitions. -/
+def Value.exprs : Value → List Expr
+  | .empty => []
+  | .word e | .byte e | .zero e | .saved _ e => [e]
+  | .source _ _ p n | .storageWords _ p n => [p,n]
+  | .concat a b => a.exprs ++ b.exprs
+  | .slice a p n => a.exprs ++ [p,n]
+  | .select e a b => e :: (a.exprs ++ b.exprs)
+
+def Value.savedSites : Value → List Nat
+  | .saved pc _ => [pc]
+  | .concat a b | .select _ a b => a.savedSites ++ b.savedSites
+  | .slice a _ _ => a.savedSites
+  | _ => []
+
+def Value.sourceSites : Value → List Nat
+  | .source _ pc _ _ | .storageWords pc _ _ => [pc]
+  | .concat a b | .select _ a b => a.sourceSites ++ b.sourceSites
+  | .slice a _ _ => a.sourceSites
+  | _ => []
+
+def Value.nodes : Value → Nat
+  | .concat a b | .select _ a b => 1+a.nodes+b.nodes
+  | .slice a _ _ => 1+a.nodes
+  | _ => 1
+
+def Value.substitute (bind : SSA.Ref → Option Expr) : Value → Value
+  | .empty => .empty
+  | .word e => .word (e.substitute bind)
+  | .byte e => .byte (e.substitute bind)
+  | .zero e => .zero (e.substitute bind)
+  | .source k pc p n => .source k pc (p.substitute bind) (n.substitute bind)
+  | .saved pc n => .saved pc (n.substitute bind)
+  | .storageWords pc p n => .storageWords pc (p.substitute bind) (n.substitute bind)
+  | .concat a b => .concat (a.substitute bind) (b.substitute bind)
+  | .slice a p n => .slice (a.substitute bind) (p.substitute bind) (n.substitute bind)
+  | .select e a b => .select (e.substitute bind) (a.substitute bind) (b.substitute bind)
+
+def Source.text : Source → String
+  | .calldata => "calldata" | .code => "code"
+  | .returndata => "returndata" | .externalCode => "external_code"
+
+/-- Source snapshots are deliberately named. A caller displaying a source must
+    bind it at its actual producing checkpoint; `saved` consumes that binding. -/
+def Value.text (showExpr : Expr → String) : Value → String
+  | .empty => "empty"
+  | .word e => "be32(" ++ showExpr e ++ ")"
+  | .byte e => "byte(" ++ showExpr e ++ ")"
+  | .zero n => "zero_bytes(" ++ showExpr n ++ ")"
+  | .source .returndata pc p n => "return_data_slice_at(" ++ toString pc ++
+      ", offset=" ++ showExpr p ++ ", length=" ++ showExpr n ++ ")"
+  | .source k pc p n => k.text ++ "_at(" ++ toString pc ++ ")[" ++
+      showExpr p ++ ", length=" ++ showExpr n ++ "]"
+  | .saved pc _ => "bytes" ++ toString pc
+  | .storageWords pc p n => "storage_words_at(" ++ toString pc ++
+      ", first_key=" ++ showExpr p ++ ", count=" ++ showExpr n ++ ")"
+  | .concat a b => "(" ++ a.text showExpr ++ " ++ " ++ b.text showExpr ++ ")"
+  | .slice a p n => "pad_slice(" ++ a.text showExpr ++ ", " ++ showExpr p ++ ", " ++ showExpr n ++ ")"
+  | .select e a b => "(" ++ showExpr e ++ " != 0 ? " ++ a.text showExpr ++ " : " ++ b.text showExpr ++ ")"
+
+end Decompiler.MemoryBytes

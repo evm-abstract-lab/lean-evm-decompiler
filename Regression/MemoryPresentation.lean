@@ -14,12 +14,14 @@ private def unambiguous (text : String) :=
   !text.contains "word_at(" && !text.contains "otherwise = memory"
 
 private def partialWrite (entry : Invocation) : IO Unit := do
-  -- The final byte is overwritten. Its consumer must keep the memory read,
-  -- and the earlier full-word write must visibly write that same memory.
+  -- The final byte is overwritten. The exact byte-content domain now joins
+  -- the old 31-byte prefix with the new byte, each captured at its write.
   let p := program "602a5f5260aa601f535f5100"
   let text := render p
-  check (text.contains "mstore(0, 0x2a)" && text.contains "mstore8(0x1f, 0xaa)" &&
-    text.contains "mload(0)" && unambiguous text) "partial write split its read/write representation"
+  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes8 = byte(0xaa)" &&
+    text.contains "v10 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes8))" &&
+    !text.contains "mstore(" && !text.contains "mstore8(" && !text.contains "mload(" && unambiguous text)
+    "partial write did not use its exact captured prefix and overwritten byte"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [170])
     "partial-write display regression changed execution"
 
@@ -35,14 +37,15 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
       "unknown-alias execution lost the selected write"
 
 private def independentFields (entry : Invocation) : IO Unit := do
-  -- One field has a partial update; a disjoint field can still be represented
-  -- entirely by its value. The policy must not downgrade the whole function.
+  -- The partial field has an exact byte expression, while the disjoint field
+  -- keeps its existing scalar capture. Neither needs memory materialization.
   let p := program "602a5f52600760405260aa601f535f5160405100"
   let text := render p
-  check (text.contains "mstore(0, 0x2a)" && text.contains "mstore8(0x1f, 0xaa)" &&
-    text.contains "mload(0)" && text.contains "mem64 = 7" && text.contains " = mem64" &&
-    !text.contains "mload(0x40)" && !text.contains "mstore(0x40," && unambiguous text)
-    "a disjoint scalar field was mixed with, or downgraded by, a residual byte region"
+  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes13 = byte(0xaa)" &&
+    text.contains "v15 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes13))" &&
+    text.contains "mem64 = 7" && text.contains "v18 = mem64" &&
+    !text.contains "mload(" && !text.contains "mstore(" && !text.contains "mstore8(" && unambiguous text)
+    "exact byte recovery lost either the partial field or the disjoint scalar value"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [7,170])
     "independent memory regions changed execution"
 
@@ -80,13 +83,16 @@ private def shortCallOutput (entry : Invocation) : IO Unit := do
       "a short call return discarded the unwritten suffix"
 
 private def zeroLengthCopies : IO Unit := do
-  -- An empty window still prints in the same memory vocabulary as a
-  -- nonempty copy; it must not fall back to a bytes@ pseudo-definition.
-  for (code,operation) in [("5f5f5f3700","calldatacopy(0, 0, 0)"),
-      ("5f5f5f5e00","mcopy(0, 0, 0)")] do
-    let text := render (program code)
-    check (text.contains operation && unambiguous text)
-      "a zero-length copy reverted to ambiguous memory syntax"
+  -- A zero-length copy has no byte consumer or materialization in the reading
+  -- view. Its metered physical checkpoint remains in the executable IR.
+  for (code,source) in [("5f5f5f3700","calldata"),("5f5f5f5e00","memory")] do
+    let p := program code
+    let text := render p
+    let ir := renderIR p
+    check (text.trimAscii.toString == "stop" && unambiguous text &&
+      ir.contains ("@3 bytes@3 = " ++ source ++ "[v1, length=v0]") &&
+      ir.contains "gas=3 requires=3")
+      "an empty copy remained as a reading effect or lost its metered source checkpoint"
 
 private def sharedWriter : IO Unit := do
   -- The same source MSTORE runs with a different offset on each incoming
@@ -99,23 +105,26 @@ private def sharedWriter : IO Unit := do
     "a variable-offset shared writer acquired an invalid fixed-field capture"
 
 private def overwrittenBytes (entry : Invocation) : IO Unit := do
-  -- The raw one-byte RETURN observes the second full-word store. A definite
-  -- complete overwrite cuts the older definition's byte-liveness, without
-  -- removing either metered source instruction from the executable IR.
+  -- The one-byte RETURN is an exact slice of the second captured word. The
+  -- old producer is unnecessary for reading, while both metered source
+  -- instructions remain in the executable IR.
   let p := program "602a5f5260075f526001601ff3"
   let text := render p
-  check (!text.contains "mstore(0, 0x2a)" && text.contains "mstore(0, 7)" &&
-    text.contains "return_bytes(memory[0x1f, length=1])" && (renderIR p).contains "@3 word@3 = ")
+  check (!text.contains "0x2a" && text.contains "bytes7 = be32(7)" &&
+    text.contains "return_bytes(pad_slice(bytes7, 0x1f, 1))" &&
+    !text.contains "mstore(" && !text.contains "memory[" && (renderIR p).contains "@3 word@3 = ")
     "a definite overwrite retained an obsolete byte dependency or removed its checkpoint"
   check ((← Regression.MemorySSA.execute p entry).world.hReturn == ⟨#[7]⟩)
     "the surviving word did not supply the raw return byte"
   -- MCOPY reads the old source bytes before writing an overlapping target.
-  -- Its destination covers RETURN's byte, but its own source still needs
-  -- the original store. Treating every write as a backward kill loses it.
+  -- Its captured byte value must depend on the original word capture, not on
+  -- a later read of the overwritten physical source window.
   let copy := program "602a5f5260205f60015e60016020f3"
   let text := render copy
-  check (text.contains "mstore(0, 0x2a)" && text.contains "mcopy(1, 0, 0x20)" && unambiguous text)
-    "an overlapping copy hid the producer of its old source window"
+  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes9 = bytes3" &&
+    text.contains "return_bytes(pad_slice(bytes9, 0x1f, 1))" &&
+    !text.contains "mstore(" && !text.contains "mcopy(" && !text.contains "memory[" && unambiguous text)
+    "an overlapping copy did not retain the captured value of its pre-write source"
   check ((← Regression.MemorySSA.execute copy entry).world.hReturn == ⟨#[42]⟩)
     "overlapping MCOPY no longer reads its old source bytes"
 

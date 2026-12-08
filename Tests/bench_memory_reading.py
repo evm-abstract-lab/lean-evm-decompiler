@@ -48,7 +48,12 @@ def sample(binary, fixture, cwd, version, repetition):
         "lines": len(text.splitlines()), "bytes": len(text.encode("utf-8")),
         "mload": len(re.findall(r"\bmload\(", text)),
         "mstore": len(re.findall(r"\bmstore\(", text)),
+        "mstore8": len(re.findall(r"\bmstore8\(", text)),
+        "copies": len(re.findall(r"\b(?:mcopy|calldatacopy|codecopy|returndatacopy|extcodecopy)\(", text)),
+        "byte_captures": len(re.findall(r"^\s*bytes\d+ =", text, re.M)),
         "raw_return": text.count("return_bytes(memory["),
+        "raw_revert": len(re.findall(r"\brevert_bytes\((?:match_bytes\()?memory\[", text)),
+        "raw_hash": text.count("keccak256(memory["),
         "loop_tail_reads": len(re.findall(r"^\s*v\d+ = lastWord\d+$", text, re.M)),
     }
 
@@ -82,7 +87,10 @@ def main():
                 "median_seconds": statistics.median(s["seconds"] for s in rows),
                 "median_peak_rss_bytes": statistics.median(s["peak_rss_bytes"] for s in rows),
                 "mload": rows[0]["mload"], "mstore": rows[0]["mstore"],
-                "raw_return": rows[0]["raw_return"], "loop_tail_reads": rows[0]["loop_tail_reads"],
+                "mstore8": rows[0]["mstore8"], "copies": rows[0]["copies"],
+                "byte_captures": rows[0]["byte_captures"], "lines": rows[0]["lines"],
+                "raw_return": rows[0]["raw_return"], "raw_revert": rows[0]["raw_revert"],
+                "raw_hash": rows[0]["raw_hash"], "loop_tail_reads": rows[0]["loop_tail_reads"],
             })
     metadata = {
         "platform": platform.platform(), "logical_cpus": os.cpu_count(),

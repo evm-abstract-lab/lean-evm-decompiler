@@ -1,0 +1,329 @@
+import Regression.MemorySSA
+import Decompiler.Memory.ByteFlow
+import Decompiler.Memory.ByteFacts
+
+namespace Regression.ByteContent
+
+open Decompiler EvmSemantics EVM MemoryBytes
+
+private def check (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private inductive Item where
+  | op (code : UInt8)
+  | push (value : Nat)
+  | site (name : String) (code : UInt8)
+  | label (name : String)
+  | target (name : String)
+
+private def push (n : Nat) : List UInt8 :=
+  let width := max 1 (n.log2 / 8 + 1)
+  UInt8.ofNat (0x5f+width) :: (List.range width).map (fun i => UInt8.ofNat (n / 256^(width-1-i)))
+
+private structure Fixture where
+  code : ByteArray
+  sites : Std.HashMap String Nat
+
+private def assemble (items : List Item) : Fixture := Id.run do
+  let mut sites : Std.HashMap String Nat := {}
+  let mut pc := 0
+  for item in items do
+    match item with
+    | .site name _ | .label name => sites := sites.insert name pc
+    | _ => pure ()
+    pc := pc + match item with | .push n => (push n).length | .target _ => 3 | _ => 1
+  let bytes := items.flatMap fun item => match item with
+    | .op code | .site _ code => [code]
+    | .push n => push n
+    | .label _ => [0x5b]
+    | .target name => let n := sites.getD name 0; [0x61,UInt8.ofNat (n/256),UInt8.ofNat n]
+  return ⟨⟨bytes.toArray⟩,sites⟩
+
+private def planned (fixture : Fixture) : Program × FlowPlan :=
+  let p := decompile fullTrace fixture.code
+  let (ranges,_) := MemoryRangeFlow.analyze p.executable
+  (p,MemoryBytes.analyze p.layout p.source p.sourceSSA ranges)
+
+private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat ByteArray) :
+    MemoryBytes.Value → Bool
+  | .saved pc _ => saved.contains pc
+  | .concat a b => defined env saved a && defined env saved b
+  | .slice a _ _ => defined env saved a
+  | .select c a b => match c.eval env.words with
+    | none => false
+    | some w => if w.toNat == 0 then defined env saved b else defined env saved a
+  | _ => true
+
+/-- Compare every claimed value with the real memory at the consuming EVM
+    checkpoint. Keep source/capture versions separate, including across child
+    calls; this detects an accidentally re-sampled returndata or SLOAD value. -/
+def inspect (p : Program) (plan : FlowPlan) (input : Invocation) : IO Nat := do
+  let words ← IO.mkRef ({} : Std.HashMap SSA.Ref UInt256)
+  let saved ← IO.mkRef ({} : Std.HashMap Nat ByteArray)
+  let sources ← IO.mkRef ([] : List ((Source × Nat) × ByteArray))
+  let storages ← IO.mkRef ([] : List (Nat × (UInt256 → UInt256)))
+  let previous ← IO.mkRef (none : Option SSA.Ref)
+  let count ← IO.mkRef 0
+  let rows := Std.HashMap.ofList (p.sourceSSA.toList.map fun row => (row.pc,row))
+  let image := Graph.index p.source (p.sourceSSA.map (·.instruction)).toList
+  let _ ← Regression.MemorySSA.execute p input 4096 fun activation => do
+    if !activation.shell.running || !activation.callers.isEmpty then return
+    let state := activation.observe
+    if let some ref ← previous.get then
+      if let some value := state.stack.head? then words.modify (·.insert ref value)
+    previous.set none
+    let pc := state.pc.toNat
+    if image.blockIndex.contains pc then
+      for (value,depth) in state.stack.zipIdx do words.modify (·.insert (.entry pc depth) value)
+    let some row := rows[pc]? | return
+    previous.set row.output
+    let table ← words.get
+    let captures ← saved.get
+    let snapshots ← sources.get
+    let storageSnapshots ← storages.get
+    let env : MemoryBytes.Environment := {
+      words := fun ref => table.getD ref 0
+      sources := fun kind site => (snapshots.lookup (kind,site)).getD .empty
+      saved := fun site => captures.getD site .empty
+      storage := fun site key => ((storageSnapshots.lookup site).getD (fun _ => 0)) key }
+    if let some value := plan.captures[pc]? then
+      let source := fun kind => match kind with
+        | Source.calldata => state.executionEnv.calldata
+        | .code => p.source
+        | .returndata => state.returnData
+        | .externalCode => (state.accountMap (AccountAddress.ofUInt256 (state.stack.head?.getD 0))).code
+      let snapshot := (state.accountMap state.executionEnv.address).storage
+      let env := {env with sources := fun kind site => if site == pc then source kind else env.sources kind site
+                           storage := fun site key => if site == pc then snapshot key else env.storage site key}
+      check (defined env captures value) s!"undefined byte snapshot at capture {pc}"
+      let some seq := value.eval env | throw (IO.userError s!"byte capture did not evaluate at {pc}")
+      check (seq.size ≤ 1024) "regression unexpectedly materialized an unbounded value"
+      saved.modify (·.insert pc seq.toBytes)
+      for kind in [Source.calldata,.code,.returndata,.externalCode] do
+        sources.modify (((kind,pc),source kind) :: ·)
+      storages.modify ((pc,snapshot) :: ·)
+    for (value,index,size) in ((plan.consumers[pc]?).toList.map fun value =>
+        let index := (consumerIndex row.instruction.opcode).getD 0
+        (value,index,(state.stack[index+1]?.getD 0).toNat)) ++
+        ((plan.loads[pc]?).toList.map fun value => (value,0,32)) do
+      check (defined env captures value) s!"consumer used an undefined byte snapshot at {pc}"
+      let some seq := value.eval env | throw (IO.userError s!"byte operand did not evaluate at {pc}")
+      let address := (state.stack[index]?.getD 0).toNat
+      check (seq.size == size && seq.size ≤ 1024) s!"byte operand has wrong length at {pc}"
+      let expected := if row.instruction.opcode == 0x54 then
+          IR.be32 ((state.accountMap state.executionEnv.address).storage (UInt256.ofNat address))
+        else MachineState.readPadded state.memory address size
+      check (seq.toBytes == expected)
+        s!"byte content disagrees with actual EVM memory at {pc}"
+      count.modify (·+1)
+  return ← count.get
+
+private def payload (n : Nat) : ByteArray :=
+  ⟨((List.range n).map fun i => UInt8.ofNat (17*i+3)).toArray⟩
+
+private def dynamic (producer consumer : UInt8) (destination padding : Nat) : Fixture := assemble <|
+  (List.replicate padding [Item.push 0,.op 0x50]).flatten ++
+  [.op 0x36,.op 0x80,.push 0,.push destination,.site "copy" producer,
+   .push destination,.site "consumer" consumer,.op 0x00]
+
+private def dynamicFamilies (entry : Invocation) : IO Unit := do
+  for producer in [0x37,0x39] do
+    for consumer in [0x20,0xf3,0xfd,0xa0] do
+      for (destination,padding) in [(0,0),(96,3),(544,7)] do
+        let f := dynamic producer consumer destination padding
+        let (p,plan) := planned f
+        check (plan.consumers.contains (f.sites.getD "consumer" 0)) "dynamic byte consumer was not recovered"
+        check (plan.captures.contains (f.sites.getD "copy" 0)) "dynamic source was not captured"
+        let text := render p
+        check (text.contains "bytes" && !text.contains "memory[" &&
+          !text.contains "calldatacopy(" && !text.contains "codecopy(")
+          "resolved dynamic data retained its physical memory materialization"
+        for n in [0,1,4,31,32,33,65] do
+          let input := {entry with environment := {entry.environment with calldata := payload n}}
+          check ((← inspect p plan input) > 0) "dynamic byte consumer was never exercised"
+
+private def partialAndSnapshotCopies (entry : Invocation) : IO Unit := do
+  let partial_ := assemble [
+    .push 64,.push 0,.push 128,.op 0x37,
+    .push 0xaa,.push 143,.op 0x53,
+    .push 64,.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned partial_
+  check (plan.consumers.contains (partial_.sites.getD "consumer" 0)) "partial overwrite lost exact byte coverage"
+  for n in [0,17,64,96] do
+    let _ ← inspect p plan {entry with environment := {entry.environment with calldata := payload n}}
+  for (src,dst,size) in [(128,144,64),(144,128,64),(128,128,96)] do
+    let f := assemble [
+      .push 96,.push 0,.push 128,.op 0x37,
+      .push size,.push src,.push dst,.site "copy" 0x5e,
+      .push size,.push dst,.site "consumer" 0xf3]
+    let (p,plan) := planned f
+    check (plan.consumers.contains (f.sites.getD "consumer" 0) && plan.captures.contains (f.sites.getD "copy" 0))
+      "overlapping MCOPY did not use the pre-write source snapshot"
+    let _ ← inspect p plan {entry with environment := {entry.environment with calldata := payload 96}}
+
+private def invoke (target : Nat) : List Item :=
+  [.push 0,.push 0,.push 0,.push 0,.push 0,.push target,.push 65535,.op 0xf1,.op 0x50]
+
+private def returndataVersion (entry : Invocation) : IO Unit := do
+  let f := assemble <| invoke 0x4321 ++ [
+    .op 0x36,.op 0x80,.push 0,.push 128,.site "copy" 0x3e] ++ invoke 0x4322 ++
+    [.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  check (plan.consumers.contains (f.sites.getD "consumer" 0)) "old returndata content was lost across a disjoint CALL"
+  let first := {Account.empty with code := Hex.hexToBytes "602a5f52600760205260605ff3"}
+  let second := {Account.empty with code := Hex.hexToBytes "60ff5f5260205ff3"}
+  for n in [1,31,32,33,65] do
+    let input := {entry with
+      gas := 500000
+      accounts := (entry.accounts.set 0x4321 first).set 0x4322 second
+      environment := {entry.environment with calldata := payload n}}
+    let _ ← inspect p plan input
+  let text := render p
+  check (text.contains " = return_data_slice(" && text.contains "return_bytes(bytes")
+    "old returndata was resampled in the final consumer instead of captured"
+
+private def returndataBounds (entry : Invocation) : IO Unit := do
+  -- A dead copy still checks the source range, including zero length with
+  -- an offset outside the buffer. Padded memory/source reads differ here.
+  for (offset,size,invalid) in [(0,0,false),(1,0,true),(0,1,true)] do
+    let f := assemble [.push size,.push offset,.push 128,.op 0x3e,.op 0x00]
+    let (p,_) := planned f
+    let text := render p
+    check (text.contains s!"check_return_data_range({offset}, {size})")
+      "eliminating an unused returndata copy hid its bounds check"
+    let final ← Regression.MemorySSA.execute p entry
+    check (final.halt == (if invalid then .Exception .InvalidMemoryAccess else .Success))
+      "returndata source bounds no longer match fixed EVM execution"
+    let env : MemoryBytes.Environment := {
+      words := fun _ => 0, sources := fun _ _ => .empty
+      saved := fun _ => .empty, storage := fun _ _ => 0}
+    let value := MemoryBytes.Value.source .returndata 0 (numeral offset) (numeral size)
+    check ((value.eval env).isNone == invalid) "returndata byte value invented out-of-bounds zero padding"
+
+private def callInputs (entry : Invocation) : IO Unit := do
+  for op in [0xf1,0xf2,0xf4,0xfa] do
+    let f := assemble <| [
+      .push 0,.push 0,.op 0x36,.op 0x80,.push 0,.push 128,.op 0x37,.push 128] ++
+      (if op == 0xf1 || op == 0xf2 then [.push 0] else []) ++
+      [.push 0x4321,.push 65535,.site "consumer" op,.op 0x00]
+    let (p,plan) := planned f
+    check (plan.consumers.contains (f.sites.getD "consumer" 0)) "CALL family bypassed generic byte resolution"
+    let child := {Account.empty with code := Hex.hexToBytes "00"}
+    for n in [1,31,65] do
+      let input := {entry with
+        gas := 500000
+        accounts := entry.accounts.set 0x4321 child
+        environment := {entry.environment with calldata := payload n}}
+      let _ ← inspect p plan input
+    check ((render p).contains "input_data=bytes") "CALL input still names a residual memory window"
+
+private def guardedJoin (entry : Invocation) : IO Unit := do
+  let f := assemble [
+    .op 0x36,.op 0x34,.target "code",.op 0x57,
+    .op 0x80,.push 0,.push 128,.site "inputCopy" 0x37,.target "join",.op 0x56,
+    .label "code",.op 0x80,.push 0,.push 128,.site "codeCopy" 0x39,
+    .label "join",.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  let some value := plan.consumers[f.sites.getD "consumer" 0]? |
+    throw (IO.userError "complementary branch contents did not join")
+  check (value matches .select ..) "branch contents became an unconditional choice"
+  for n in [0,1,31,65] do
+    for condition in [0,1,7] do
+      let _ ← inspect p plan {entry with environment :=
+        {entry.environment with calldata := payload n,weiValue := condition}}
+  let text := render p
+  check (text.contains " ? " && !text.contains "memory[") "conditional byte value was not projected"
+  let extra := assemble [
+    .op 0x36,.push 0,.op 0x35,.target "join",.op 0x57,
+    .op 0x34,.target "code",.op 0x57,
+    .op 0x80,.push 0,.push 128,.op 0x37,.target "join",.op 0x56,
+    .label "code",.op 0x80,.push 0,.push 128,.op 0x39,
+    .label "join",.push 128,.site "consumer" 0xf3]
+  let (_,plan) := planned extra
+  check (!plan.consumers.contains (extra.sites.getD "consumer" 0))
+    "a third incoming path inherited an exhaustive two-arm byte value"
+
+private def dynamicHeader (entry : Invocation) : IO Unit := do
+  -- Two fixed fields followed by a bounded dynamic source. This uses the
+  -- same resolver as all other consumers, not an ABI/selector recognizer.
+  let f := assemble [
+    .op 0x36,.push 63,.op 0x16,.op 0x80,.push 160,.op 0x52,
+    .push 32,.push 128,.op 0x52,
+    .op 0x80,.push 0,.push 192,.op 0x37,
+    .push 64,.op 0x01,.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  check (plan.consumers.contains (f.sites.getD "consumer" 0)) "fixed header plus dynamic bytes did not compose"
+  for n in [0,1,31,32,33,63,65] do
+    let _ ← inspect p plan {entry with environment := {entry.environment with calldata := payload n}}
+  check (!(render p).contains "memory[") "resolved dynamic concatenation still returns memory"
+
+private def externalAndCreation (entry : Invocation) : IO Unit := do
+  let f := assemble [
+    .op 0x36,.op 0x80,.push 0,.push 128,.push 0x4321,.op 0x3c,
+    .push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  check (plan.consumers.contains (f.sites.getD "consumer" 0)) "external-code copy did not share byte resolution"
+  let child := {Account.empty with code := payload 33}
+  let input := {entry with
+    accounts := entry.accounts.set 0x4321 child
+    environment := {entry.environment with calldata := payload 65}}
+  let _ ← inspect p plan input
+  for op in [0xf0,0xf5] do
+    let f := assemble <| (if op == 0xf5 then [Item.push 7] else []) ++ [
+      .op 0x36,.op 0x80,.push 0,.push 128,.op 0x37,
+      .push 128,.push 0,.site "consumer" op,.op 0x00]
+    let (p,plan) := planned f
+    check (plan.consumers.contains (f.sites.getD "consumer" 0)) "creation initcode bypassed byte resolution"
+    let input := {entry with gas := 500000,environment := {entry.environment with calldata := ⟨#[0]⟩}}
+    let _ ← inspect p plan input
+    check ((render p).contains "init_code=bytes") "creation initcode retained a raw memory input"
+
+private def invalidation (entry : Invocation) : IO Unit := do
+  let f := assemble [
+    .push 64,.push 0,.push 128,.op 0x37,
+    .push 9,.push 0,.op 0x35,.op 0x52,
+    .push 64,.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  check (!plan.consumers.contains (f.sites.getD "consumer" 0)) "unknown alias retained a complete byte claim"
+  for address in [128,160,256] do
+    let _ ← Regression.MemorySSA.execute p {entry with environment := {entry.environment with calldata := IR.be32 address}}
+  let crossing := assemble [
+    .push 32,.push 0,.push 128,.op 0x37,
+    .push 33,.push 128,.site "consumer" 0xf3]
+  let (_,plan) := planned crossing
+  check (!plan.consumers.contains (crossing.sites.getD "consumer" 0)) "unknown adjacent byte was invented as padding"
+  let shift := assemble [
+    .push 123,.push (UInt256.size-1),.op 0x1c,.op 0x80,.push 0,.push 128,.op 0x37,
+    .push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned shift
+  check (plan.complete && plan.consumers.contains (shift.sites.getD "consumer" 0)) "large SHR was not bounded before exponentiation"
+  let _ ← inspect p plan entry
+  let f := dynamic 0x37 0xf3 128 0
+  let p := decompile fullTrace f.code
+  let forged := p.sourceSSA.modify 0 fun row => {row with inputs := [.word 999]}
+  check ((MemoryBytes.analyze p.layout p.source forged).consumers.isEmpty) "forged SSA acquired a byte rewrite"
+  check ((MemoryBytes.analyze (.ops #[]) p.source p.sourceSSA).consumers.isEmpty) "stale layout acquired a byte rewrite"
+  check ((MemoryBytes.analyze p.layout (p.source.push 0) p.sourceSSA).consumers.isEmpty) "stale source acquired a byte rewrite"
+  let (ranges,_) := MemoryRangeFlow.analyze p.executable
+  let exhausted := MemoryBytes.analyze p.layout p.source p.sourceSSA ranges 0
+  check (!exhausted.complete && exhausted.consumers.isEmpty && exhausted.loads.isEmpty &&
+    exhausted.captures.isEmpty && exhausted.loops.isEmpty)
+    "exhausted byte analysis published a partial plan"
+  let other := decompile fullTrace (dynamic 0x39 0xf3 128 0).code
+  let (stale,_) := MemoryRangeFlow.analyze other.executable
+  let refused := MemoryBytes.analyze p.layout p.source p.sourceSSA stale
+  check (!refused.complete && refused.consumers.isEmpty && refused.captures.isEmpty)
+    "range plan for different bytes acquired a byte rewrite"
+
+def run (entry : Invocation) : IO Unit := do
+  dynamicFamilies entry
+  partialAndSnapshotCopies entry
+  returndataVersion entry
+  returndataBounds entry
+  callInputs entry
+  guardedJoin entry
+  dynamicHeader entry
+  externalAndCreation entry
+  invalidation entry
+
+end Regression.ByteContent

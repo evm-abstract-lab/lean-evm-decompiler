@@ -58,15 +58,18 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:(?:v|mem)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem|bytes)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
-       "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy"].includes(word)) return "prim";
+       "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
+       "pad_slice","zero_bytes","byte","byte_at","storage_words_at",
+       "return_data_slice","check_return_data_range"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
 
 const roles = {
+  bytes: "在标记位置取得的字节值快照。后续使用这个值不会重新读取内存、storage 或已经变化的 returndata。pad_slice 对超出已知字节值长度的部分补零；return_data_slice 保留 returndata 的越界异常检查，即使长度为零也检查起点。",
   lastWord: "复制循环最近一轮实际写入的 32 字节值。循环出口的尾字读取使用这个捕获值；引用变量本身不会再次读取内存。",
   returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
   revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",

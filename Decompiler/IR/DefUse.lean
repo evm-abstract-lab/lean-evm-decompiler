@@ -18,6 +18,11 @@ structure MemoryUses where
   immutableBytes : Bool := false
   inputWrite : Option Nat := none
   hiddenStore : Bool := false
+  /-- Additional sampled operands of a recovered byte expression. Reading
+      analyses supply these at the original capture/consumer; the ordinary
+      executable pass leaves this list empty. They must remain definitions,
+      rather than being re-evaluated after a later storage/call effect. -/
+  extra : List Ref := []
   deriving Inhabited
 
 /-- Executable def-use graph. Copies use their original definition, and a
@@ -139,8 +144,11 @@ def DefUse.compile (source : ByteArray) (code : List Instr)
       if xs.any Option.isSome then flow := {flow with byteRefs := flow.byteRefs.insert pc xs}
     if let some index := facts.inputWrite then
       if let some rhs := args[1]? then inputs := inputs.insert index rhs
-    let operands := if let some xs := refs then xs.filterMap id ++ args.drop 2
-      else if copy.isSome || wiring op || facts.hiddenStore then [] else args
+    let operands := (if let some xs := refs then xs.filterMap id ++ args.drop 2
+      else if copy.isSome || wiring op || facts.hiddenStore then [] else args) ++ facts.extra
+    for ref in facts.extra do
+      if let .word producer := ref then
+        flow := {flow with captured := flow.captured.insert producer}
     let hashValue := op == 0x20 && facts.immutableBytes
     let observable := copy.isNone && !wiring op && !literal op && !DefUse.immutable op && !facts.hiddenStore
     let barrier := observable && !DefUse.ordered op && !hashValue

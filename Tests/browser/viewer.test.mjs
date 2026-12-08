@@ -13,6 +13,8 @@ const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
 const router = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
 const indirect = "0x" + "11".repeat(20);
 const joined = "0x" + "22".repeat(20);
+const dynamicBytes = "0x" + "33".repeat(20);
+const dynamicCode = "36805f6080376080f3";
 const joinedCode = "36600c5760606040526013565b5f5f356040525b60405100";
 const header = "0x" + "b5".repeat(32);
 const fixture = "Tests/Fixtures/weth9.hex";
@@ -74,7 +76,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
         codeReads++;
         result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode :
           params[0] === indirect ? "0x5f3556" + "5b".repeat(129) :
-          params[0] === joined ? "0x" + joinedCode : "0x";
+          params[0] === joined ? "0x" + joinedCode :
+          params[0] === dynamicBytes ? "0x" + dynamicCode : "0x";
         break;
       default: res.writeHead(400).end(); return;
     }
@@ -214,6 +217,19 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const memJoin = page.locator(".line").filter({hasText: "v22 = mem64"});
   await memJoin.getByText("mem64", {exact: true}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /偏移 64.*当前路径/);
+  await page.locator("#address").fill(dynamicBytes);
+  await page.locator("#address").press("Enter");
+  await page.waitForFunction((address) => !document.querySelector("#listing").hidden &&
+    document.querySelector("#meta-address").textContent === address &&
+    document.querySelector("#editor").getAttribute("aria-busy") === "false", dynamicBytes);
+  const byteOutput = (await page.locator(".line code").allTextContents()).join("\n");
+  assert.equal(byteOutput + "\n", execFileSync(root + ".lake/build/bin/decompile", [dynamicCode], {cwd: root, encoding: "utf8"}));
+  assert.match(byteOutput, /bytes\d+ = calldata\[/);
+  assert.match(byteOutput, /return_bytes\(bytes\d+\)/);
+  assert.doesNotMatch(byteOutput, /calldatacopy\(|memory\[/);
+  await page.locator(".line code").filter({hasText: /^return_bytes\(bytes\d+\)$/})
+    .locator(".reg", {hasText: /^bytes\d+$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /字节值快照.*不会重新读取/);
   await page.locator("#address").fill(indirect);
   await page.locator("#address").press("Enter");
   await page.getByText("反编译已完成 · 内存值分析未完成", {exact: true}).waitFor();
