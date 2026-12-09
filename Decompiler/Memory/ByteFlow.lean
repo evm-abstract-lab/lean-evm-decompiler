@@ -1234,6 +1234,34 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let normalizationLimited := plans.any (·.2.normalizationLimited)
   return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableRegions,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
+/-- Local propagation needs exactly the refusal decisions for mandatory
+    definitions. The other merged fields describe publications and cannot
+    turn a failed mandatory merge into a successful one. Keep every capture,
+    call-result and loop-definition check from `mergePlans` before an output
+    state may enter the queue. -/
+private def mandatoryMergeCheck (plans : List (List PathGuard × FlowPlan)) : Bool :=
+  let captures := mergeValues plans (·.captures)
+  let firstCalls := (plans.head?.map (·.2.callResults)).getD {}
+  let callResults := Std.HashMap.ofList (firstCalls.toList.filter fun (pc,result) =>
+    plans.all fun (_,plan) => plan.callResults[pc]? == some result)
+  let loops := (plans.head?.map (·.2.loops)).getD {}
+  (plans.all fun (_,plan) => plan.captures.toList.all fun (pc,_) => captures.contains pc) &&
+  ((plans.all fun (_,plan) => plan.callResults.toList.all fun (pc,_) => callResults.contains pc) &&
+   (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc))
+
+/-- This is equality with the success test of the actual full merge for
+    arbitrary guarded plans, including malformed and incomplete definitions.
+    It is not a well-formedness assumption about plans produced by a fixture. -/
+private theorem mandatoryGuards_isSome (a b c : Bool) (result : FlowPlan) :
+    ((do guard a; guard b; guard c; pure result) : Option FlowPlan).isSome =
+      (a && (b && c)) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+private theorem mandatoryMergeCheck_eq (plans : List (List PathGuard × FlowPlan)) :
+    mandatoryMergeCheck plans = (mergePlans plans).isSome := by
+  unfold mandatoryMergeCheck mergePlans
+  exact (mandatoryGuards_isSome _ _ _ _).symm
+
 /-- One block loop serves both the original and optimized instruction
     transfer. The runner parameter makes the complete equivalence a direct
     consequence of the all-input step theorem, without a second loop model. -/
