@@ -1,4 +1,5 @@
 import Regression.MemorySSA
+import Regression.ByteContent
 import Decompiler.Memory.Presentation
 import Decompiler.Memory.ByteControlFacts
 
@@ -247,11 +248,13 @@ private def residualDiagnostics : IO Unit := do
       !report.writerPCs.contains (f.sites.getD "old" 0))
     "budget fallback invented an observed writer dependency on an unvisited path"
 
-/-- The branch supplies a real, common bound for a dynamic pointer. An
-    unrelated CALL output leaves the variable-length RETURN unresolved, so
-    this exercises the residual consumer in the complete reading pipeline.
-    No fixture-supplied address facts or replacement SSA states are used. -/
-private def contextualResidual : IO Unit := do
+/-- The branch supplies a real, common bound for a dynamic pointer. The
+    complete byte image now recovers this variable-length RETURN, including
+    the earlier CALL's short output. First compare that production claim at
+    actual EVM checkpoints. Then conservatively withdraw only the RETURN
+    claim to exercise the residual adapter with the same source facts; this
+    does not assert that the default reading still has a raw consumer. -/
+private def contextualResidual (entry : Invocation) : IO Unit := do
   let f := assemble [
     .push 0,.op 0x35,.op 0x80,.push 1024,.op 0x90,.op 0x10,
     .target "inside",.op 0x57,.op 0x00,.label "inside",
@@ -265,14 +268,34 @@ private def contextualResidual : IO Unit := do
   let prepared := prepareReading p (profile := .unrestricted)
   let some (plan,_) := prepared.display
     | throw (IO.userError "missing the actual contextual residual presentation")
+  let read := f.sites.getD "read" 0
   check (plan.complete && plan.content.closed && !visible f plan "old" &&
-    plan.residual.readers.any (·.pc == f.sites.getD "read" 0))
+    plan.content.consumers.contains read)
+    "the complete byte image lost the actual guarded return consumer"
+  let child := {Account.empty with code := Hex.hexToBytes "607f5f5360015ff3"}
+  for (pointer,width,output) in [(0,64,128),(1,33,65),(255,96,319),(1023,32,0),(1024,64,0)] do
+    let payload := be32 (UInt256.ofNat pointer) ++ be32 (UInt256.ofNat width) ++
+      be32 (UInt256.ofNat output)
+    let input := {entry with
+      accounts := entry.accounts.set 0x4321 child
+      environment := {entry.environment with calldata := payload}}
+    let observed ← IO.mkRef false
+    let _ ← ByteContent.inspect prepared.program plan.content input fun pc _ _ _ =>
+      if pc == read then observed.set true else pure ()
+    check ((← observed.get) == (pointer < 1024))
+      "the guarded return claim escaped its actual accepted/rejected source path"
+  let rawContent := {plan.content with consumers := plan.content.consumers.erase read}
+  let raw := MemoryPresentation.build prepared.program.source prepared.program.sourceSSA
+    (prepared.program.memoryMode.forBody prepared.program.executable) prepared.program.memoryRanges
+    plan.buffers rawContent
+  check (raw.complete && !visible f raw "old" && raw.residual.readers.any (·.pc == read))
     "a writer-local non-wrapping pointer fact failed to cut an older residual dependency"
-  -- Remove only the optional common refinements from the same closed byte
-  -- plan. The production adapter must then keep the wrapping alternative.
+  -- This second ablation removes only the optional common refinements from
+  -- that same raw-consumer input. The adapter must then keep the wrapping
+  -- alternative, rather than reconstructing or assuming an address fact.
   let withoutFacts := MemoryPresentation.build prepared.program.source prepared.program.sourceSSA
     (prepared.program.memoryMode.forBody prepared.program.executable) prepared.program.memoryRanges
-    plan.buffers {plan.content with commonFacts := {}}
+    plan.buffers {rawContent with commonFacts := {}}
   check (withoutFacts.complete && visible f withoutFacts "old")
     "symbolic residual subtraction assumed a natural offset without its writer-local fact"
 
@@ -331,6 +354,107 @@ private def controlContexts : IO Unit := do
   check ((MemoryBytes.ByteControl.build ranges img 0).isNone)
     "an exhausted context-graph budget published an unfinished source graph"
 
+/-- The helper only returns. Its second invocation occurs after the sole
+    memory reader, so the second byte write cannot reach that reader. A graph
+    projected to physical PCs instead invents secondCall -> helper -> first.
+    MSTORE8 deliberately prevents the word-source forwarding rule from
+    replacing the raw MLOAD whose production dependencies we check below. -/
+private def sequentialHelper (base : Nat) : Fixture := assemble [
+  .push 17,.push base,.site "firstWrite" 0x53,
+  .target "first",.target "helper",.site "firstCall" 0x56,
+  .label "first",.push base,.site "read" 0x51,.push 0,.op 0x55,
+  .push 127,.push base,.site "secondWrite" 0x53,
+  .target "second",.target "helper",.site "secondCall" 0x56,
+  .label "second",.op 0x00,
+  .label "helper",.site "back" 0x56]
+
+/-- Both invocations execute the same physical MLOAD, but the second sees
+    an overwritten byte. Seeding only either helper context drops a required
+    writer: the later byte cuts the old byte on the second call's path, while
+    it does not exist on the first call's path. Both loads escape through
+    distinct SSTOREs, allowing the actual source execution to check them. -/
+private def readingHelper (base : Nat) : Fixture := assemble [
+  .push 17,.push base,.site "firstWrite" 0x53,
+  .target "first",.push base,.target "helper",.site "firstCall" 0x56,
+  .label "first",.push 0,.op 0x55,
+  .push 127,.push base,.site "secondWrite" 0x53,
+  .target "second",.push base,.target "helper",.site "secondCall" 0x56,
+  .label "second",.push 1,.op 0x55,.op 0x00,
+  .label "helper",.site "read" 0x51,.op 0x90,.site "back" 0x56]
+
+/-- These are real Presentation.build results with no byte-content claims,
+    not a reimplementation of its worklist. Non-word writes stay printable
+    in that conservative configuration; the diagnostic writer set measures
+    their actual residual-reader dependencies independently of rendering. -/
+private def residualControlContexts (entry : Invocation) : IO Unit := do
+  for base in [64,160] do
+    let f := sequentialHelper base
+    let p := decompile fullTrace f.code
+    let (some ranges,_) := MemoryRangeFlow.analyze p.executable
+      | throw (IO.userError "missing sequential-helper range certificate")
+    let plan := MemoryPresentation.build p.source p.sourceSSA .concrete (some ranges)
+    let first := f.sites.getD "firstWrite" 0
+    let second := f.sites.getD "secondWrite" 0
+    let read := f.sites.getD "read" 0
+    let report := plan.residual.readers.find? (·.pc == read)
+    check (plan.complete && plan.residual.contextual && plan.loads.isEmpty &&
+      plan.content.loads.isEmpty && plan.memory.contains read &&
+      plan.residual.writers.contains first && !plan.residual.writers.contains second &&
+      report.any fun r => r.complete && r.writerPCs == #[first])
+      "a later helper caller's write leaked backwards into the first caller's raw read"
+    let final ← Regression.MemorySSA.execute p entry
+    check (final.halt == .Success && (final.world.accountMap entry.environment.address).storage 0 ==
+      UInt256.ofNat (17*256^31))
+      "the first helper caller did not store its actual earlier byte value"
+    let limited := MemoryPresentation.build p.source p.sourceSSA .concrete
+      (some ranges) {} {} (some 0)
+    check (!limited.complete && limited.residual.contextual &&
+      limited.residual.budgetFallback && limited.residual.writers.contains first &&
+      limited.residual.writers.contains second)
+      "contextual residual budget exhaustion discarded an unvisited writer"
+    let fallback := MemoryPresentation.build p.source p.sourceSSA .concrete
+    check (fallback.complete && !fallback.residual.contextual &&
+      fallback.residual.writers.contains first && fallback.residual.writers.contains second)
+      "missing range evidence reused context-specific return edges"
+    let other := decompile fullTrace (sequentialHelper (base+32)).code
+    let (some foreign,_) := MemoryRangeFlow.analyze other.executable
+      | throw (IO.userError "missing foreign source range certificate")
+    let mismatched := MemoryPresentation.build p.source p.sourceSSA .concrete (some foreign)
+    check (!foreign.matchesBody p.executable && mismatched.complete &&
+      !mismatched.residual.contextual && mismatched.residual.writers.contains first &&
+      mismatched.residual.writers.contains second)
+      "a foreign source certificate supplied residual-control contexts"
+    check ((ResidualControl.build ranges 0).isNone)
+      "the residual context builder published an unfinished zero-budget graph"
+
+    let f := readingHelper base
+    let p := decompile fullTrace f.code
+    let (some ranges,_) := MemoryRangeFlow.analyze p.executable
+      | throw (IO.userError "missing shared-reader range certificate")
+    let plan := MemoryPresentation.build p.source p.sourceSSA .concrete (some ranges)
+    let read := f.sites.getD "read" 0
+    let helper := f.sites.getD "helper" 0
+    let first := f.sites.getD "firstWrite" 0
+    let second := f.sites.getD "secondWrite" 0
+    let instances := ranges.states.toList.filter (·.1.1 == read)
+    let report := plan.residual.readers.find? (·.pc == read)
+    check (instances.length == 2 && plan.complete && plan.residual.contextual &&
+      plan.loads.isEmpty && plan.content.loads.isEmpty && plan.memory.contains read &&
+      plan.residual.writers.contains first && plan.residual.writers.contains second &&
+      report.any fun r => r.complete && r.writerPCs.size == 2 &&
+        r.writerPCs.contains first && r.writerPCs.contains second)
+      "a physical raw reader failed to seed every admitted helper invocation"
+    check (report.any fun r =>
+      [f.sites.getD "firstCall" 0,f.sites.getD "secondCall" 0].all fun source =>
+        r.identityLossEdges.any fun edge => edge.predecessor == source &&
+          edge.successor == helper && edge.references.contains (.entry helper 0))
+      "context indices replaced physical source identities during entry rebinding"
+    let final ← Regression.MemorySSA.execute p entry
+    let account := final.world.accountMap entry.environment.address
+    check (final.halt == .Success && account.storage 0 == UInt256.ofNat (17*256^31) &&
+      account.storage 1 == UInt256.ofNat (127*256^31))
+      "shared-reader contexts lost either the earlier or the overwritten actual byte"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -340,9 +464,10 @@ def run (entry : Invocation) : IO Unit := do
   uncertainEffects
   symbolicResidual entry
   residualDiagnostics
-  contextualResidual
+  contextualResidual entry
   unreachableResidualEdges
   controlContexts
+  residualControlContexts entry
   wethInitialization
 
 end Regression.MemoryLiveness
