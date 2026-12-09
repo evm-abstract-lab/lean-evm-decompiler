@@ -178,9 +178,116 @@ private def padded (entry : Invocation) : IO Unit := do
   check ((← ByteContent.inspect program plan input) == 2)
     "zero-padded observations were not compared at both consumers"
 
+/-- Exact byte knowledge is not necessarily a decoded scalar identity. A
+    partial CALL result has a complete fresh-frame byte expression, but its
+    first decode must be sampled before a later load can name that word. -/
+private def resolved (entry : Invocation) : IO Unit := do
+  let f := assemble <| invoke ++ [
+    .push 128,.site "first" 0x51,.op 0x50,
+    .push 128,.site "second" 0x51,.op 0x50,
+    .push 32,.push 128,.site "result" 0xf3]
+  let (program,plan) := planned f
+  let first := f.sites.getD "first" 0
+  let second := f.sites.getD "second" 0
+  let some original := plan.loads[first]? |
+    throw (IO.userError "the first short-CALL word lost its exact byte expression")
+  check (!original.exprs.contains (.ref (.word first)) &&
+    plan.loads[second]? == some (.word (.ref (.word first))) &&
+    !plan.scalarAliases.contains first)
+    "a byte-recovered decode failed to establish its actual sampled scalar"
+  let text := render program
+  check (text.contains s!"v{first} = decode32(")
+    "the observed producer's actual decode disappeared from the reading program"
+  for returned in [0,1,31,32,48] do
+    let input := {entry with
+      gas := 1000000
+      accounts := entry.accounts.set 0x4321 {Account.empty with code := child returned}}
+    let seen ← IO.mkRef ([] : List Nat)
+    let result := f.sites.getD "result" 0
+    let _ ← ByteContent.inspect program plan input fun pc _ _ _ => do
+      if pc == first || pc == second || pc == result then seen.modify (pc :: ·)
+    check ((← seen.get) == [result,second,first])
+      "both recovered decodes and the final byte consumer were not executed"
+  -- Already decoded stores and zero bytes keep their more precise scalar
+  -- identities. The new observation must not replace these with a sample.
+  for stored in [false,true] do
+    let initialized : List Item := if stored then [.push 42,.push 128,.op 0x52] else []
+    let known := assemble <| initialized ++ [
+      .push 128,.site "first" 0x51,.op 0x50,
+      .push 128,.site "second" 0x51,.op 0x50,
+      .push 32,.push 128,.site "result" 0xf3]
+    let (program,plan) := planned known
+    let expected := numeral (if stored then 42 else 0)
+    check (plan.scalarAliases[known.sites.getD "first" 0]? == some expected &&
+      plan.scalarAliases[known.sites.getD "second" 0]? == some expected)
+      "word observations obscured an already decoded constant or zero"
+    check ((← ByteContent.inspect program plan {entry with gas := 1000000}) == 3)
+      "known scalar reads were not checked against concrete memory"
+
+/-- The first metadata read is already recovered from copied bytes. Its
+    actual scalar is range-checked, then read again before allocating and
+    initializing a dynamic array. Losing that identity invents a zero-length
+    skip path with no complete region at the following ordinary compute loop.
+    The real conditions, copy and backedge are all in the bytecode. -/
+private def guardedArrayFixture : Fixture := assemble [
+  .push 32,.push 0,.push 128,.op 0x37,
+  .push 128,.site "first" 0x51,
+  .op 0x80,.push 2,.op 0x90,.op 0x10,.target "bad",.op 0x57,
+  .op 0x80,.push 4,.op 0x90,.op 0x11,.target "bad",.op 0x57,.op 0x50,
+  .push 128,.site "second" 0x51,
+  .op 0x80,.op 0x15,.target "skip",.op 0x57,
+  .op 0x80,.push 32,.op 0x02,.push 32,.push 256,.op 0x37,
+  .label "skip",.push 0,
+  .label "loop",.op 0x81,.op 0x81,.op 0x10,.op 0x15,.target "exit",.op 0x57,
+  .op 0x80,.push 32,.op 0x02,.push 256,.op 0x01,
+  .op 0x80,.site "element" 0x51,.push 1,.op 0x01,.op 0x90,.op 0x52,
+  .push 1,.op 0x01,.target "loop",.op 0x56,
+  .label "exit",.op 0x50,.push 32,.op 0x02,.push 256,.site "result" 0xf3,
+  .label "bad",.push 0,.push 0,.op 0xfd]
+
+private def guardedArray (entry : Invocation) : IO Unit := do
+  let f := guardedArrayFixture
+  let (program,plan) := planned f
+  let first := f.sites.getD "first" 0
+  let second := f.sites.getD "second" 0
+  let header := f.sites.getD "loop" 0
+  let element := f.sites.getD "element" 0
+  let result := f.sites.getD "result" 0
+  check (plan.complete && plan.closed && plan.loops.isEmpty &&
+    plan.loads.contains first && plan.loads[second]? == some (.word (.ref (.word first))) &&
+    plan.regionPhis.any (fun phi => phi.slot.reference.header == header &&
+      phi.slot.start == numeral 256 && constant phi.slot.size == none) &&
+    (plan.loads[element]?).any (fun value => !value.regionRefs.isEmpty) &&
+    plan.consumers.contains result)
+    "a recovered metadata decode did not carry its checked length into the complete array loop"
+  check ((render program).contains s!"v{first} = decode32(")
+    "the range-checked metadata sample has no actual decoded definition"
+  for count in [0,1,2,3,4,5] do
+    let initial : ByteArray := ⟨((List.range (32*count)).map fun i => UInt8.ofNat (i*7+11)).toArray⟩
+    let input := {entry with
+      gas := 1000000
+      environment := {entry.environment with calldata := IR.be32 (UInt256.ofNat count) ++ initial}}
+    let mut expected := initial
+    for i in [:count] do
+      expected := MachineState.writeBytes expected
+        (IR.be32 (UInt256.add (MachineState.readWord expected (32*i)) 1)) (32*i)
+    let seen ← IO.mkRef false
+    let _ ← ByteContent.inspect program plan input fun pc _ _ bytes => do
+      if pc == result then
+        check (bytes == expected) "the guarded loop returned an obsolete or incomplete array version"
+        seen.set true
+    let accepted := 2 ≤ count && count ≤ 4
+    check ((← seen.get) == accepted) "metadata guards admitted a rejected array length"
+    let final ← Regression.MemorySSA.execute program input
+    check (if accepted then final.halt == .Returned && final.world.hReturn == expected
+      else final.halt == .Reverted)
+      "the observed metadata bounds changed the actual reference execution"
+
 def run (entry : Invocation) : IO Unit := do
   repeated entry
   revisited entry
   padded entry
+  resolved entry
+  guardedArray entry
 
 end Regression.ByteObservedWord
