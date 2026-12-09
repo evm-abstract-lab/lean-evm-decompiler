@@ -1,4 +1,6 @@
 import Decompiler.Memory.ByteQuery
+import Decompiler.Reading.WordLayout
+import Decompiler.Simplify
 
 namespace Decompiler.MemoryBytes.ByteIndexedRegion
 
@@ -14,16 +16,33 @@ def wordBytes (count : Expr) : Expr := Expr.foldBinary 2 count (numeral 32)
     its exact width and address. In particular, aligned constants can propose
     a view, whereas an arbitrary byte width cannot. -/
 def countOf : Expr → Option Expr
-  | .binary 2 count (.lit scale) => if scale.toNat == 32 then some count else none
+  | .binary 2 left right =>
+      if right == numeral 32 then some left else
+      if left == numeral 32 then some right else none
   | .lit size => if size.toNat % 32 == 0 then some (numeral (size.toNat / 32)) else none
   | _ => none
 
+/-- Compute only a word-arithmetic proposal for a relative address. The
+    existing certified rewrites collect constant offsets and cancel an exact
+    common operand, retaining failure of unsupported expressions. Normalizing
+    before subtraction exposes the usual reassociated array address, e.g.
+    `(i*32+32)+base` relative to `base+32`.
+
+    A modular difference is not yet a natural byte offset. `checked` still
+    requires a contained index and a nonwrapping whole region below. -/
+def relative (base point : Expr) : Expr :=
+  let candidate := Reading.WordLayout.normalize
+    (.binary 3 (Reading.WordLayout.normalize point) (Reading.WordLayout.normalize base))
+  match candidate with
+  | .binary op left right => (Expr.reduceBinary op left right).val
+  | other => other
+
 def indexOf (base point : Expr) : Option Expr :=
   if point == base then some (numeral 0) else
-  match point with
+  (match point with
   | .binary 1 a b =>
       if a == base then countOf b else if b == base then countOf a else none
-  | _ => none
+  | _ => none) <|> countOf (relative base point)
 
 /-- A path can establish `index < count` directly, even when the separate
     index and count intervals overlap. Neither equality of ranges nor an ABI
@@ -41,10 +60,12 @@ def inside (facts : List Fact) (index count : Expr) : Bool :=
     removed; this predicate merely decides whether to retain a byte fact. -/
 def checked (facts : List Fact) (segment : Segment) (point count index : Expr) : Bool :=
   ByteQuery.scalarTotal count && ByteQuery.scalarTotal index &&
-    segment.size == wordBytes count &&
+    (segment.size == wordBytes count ||
+      segment.size == Expr.foldBinary 2 (numeral 32) count) &&
     (point == Expr.foldBinary 1 segment.start (wordBytes index) ||
       point == Expr.foldBinary 1 (wordBytes index) segment.start ||
-      (index == numeral 0 && point == segment.start)) &&
+      (index == numeral 0 && point == segment.start) ||
+      relative segment.start point == wordBytes index) &&
     (boundsWith facts segment.start).hi + 32 * (boundsWith facts count).hi < UInt256.size &&
     inside facts index count
 

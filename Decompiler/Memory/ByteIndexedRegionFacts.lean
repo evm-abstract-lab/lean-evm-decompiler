@@ -14,6 +14,22 @@ theorem wordBytes_eval (env : SSA.Ref → UInt256) {count : Expr} {n : UInt256}
   simp [Expr.eval,Word.binary,numeral,actual]
   rfl
 
+theorem relative_eval (env : SSA.Ref → UInt256) (base point : Expr) :
+    (relative base point).eval env = (Expr.binary 3 point base).eval env := by
+  let candidate := Reading.WordLayout.normalize
+    (.binary 3 (Reading.WordLayout.normalize point) (Reading.WordLayout.normalize base))
+  have normalized : candidate.eval env = (Expr.binary 3 point base).eval env := by
+    dsimp only [candidate]
+    rw [Reading.WordLayout.normalize_eval]
+    simp only [Expr.eval,Reading.WordLayout.normalize_eval]
+  change (match candidate with
+    | .binary op left right => (Expr.reduceBinary op left right).val
+    | other => other).eval env = _
+  cases shape : candidate <;> rw [shape] at normalized
+  case binary op left right =>
+    exact ((Expr.reduceBinary op left right).property env).trans normalized
+  all_goals exact normalized
+
 theorem inside_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (valid : FactsHold env facts) {index count : Expr} {i n : UInt256}
     (accepted : inside facts index count = true)
@@ -68,10 +84,19 @@ theorem checked_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     change (i.toNat * 32) % UInt256.size = _
     exact Nat.mod_eq_of_lt indexFits
   have widthEq : width = UInt256.mul n 32 := by
-    rw [widthShape] at hw
-    exact Option.some.inj (hw.symm.trans (wordBytes_eval env hn))
+    rcases widthShape with direct | reverse
+    · rw [direct] at hw
+      exact Option.some.inj (hw.symm.trans (wordBytes_eval env hn))
+    · rw [reverse,Expr.eval_foldBinary] at hw
+      have reversed : width = UInt256.mul (UInt256.ofNat 32) n := by
+        simpa [Expr.eval,Word.binary,numeral,hn] using hw.symm
+      rw [reversed]
+      apply congrArg UInt256.mk
+      apply Fin.ext
+      change (32*n.toNat)%UInt256.size = (n.toNat*32)%UInt256.size
+      rw [Nat.mul_comm]
   refine ⟨UInt256.mul i 32,wordBytes_eval env hi,?_,?_⟩
-  · rcases addressShape with direct | reverse | ⟨zero,same⟩
+  · rcases addressShape with direct | reverse | ⟨zero,same⟩ | relativeShape
     · rw [direct,Expr.eval_foldBinary] at hp
       have addressEq : address = UInt256.add base (UInt256.mul i 32) := by
         simpa [Expr.eval,Word.binary,hb,wordBytes_eval env hi] using hp.symm
@@ -89,6 +114,17 @@ theorem checked_sound {env : SSA.Ref → UInt256} {facts : List Fact}
       have zeroNat : i.toNat = 0 := by rw [indexZero]; rfl
       rw [addressEq,indexNat,zeroNat]
       omega
+    · have difference : UInt256.sub address base = UInt256.mul i 32 := by
+        have same := relative_eval env segment.start point
+        rw [relativeShape,wordBytes_eval env hi] at same
+        simpa [Expr.eval,Word.binary,hp,hb] using same.symm
+      have addressEq : address = UInt256.add base (UInt256.mul i 32) := by
+        have restored := congrArg (fun value => UInt256.add value base) difference
+        rw [Reading.WordLayout.sub_add_cancel,Reading.WordLayout.add_comm] at restored
+        exact restored
+      rw [addressEq]
+      change (base.toNat+(UInt256.mul i 32).toNat)%UInt256.size = _
+      rw [indexNat,Nat.mod_eq_of_lt additionFits]
   · rw [indexNat,widthEq,countNat]
     omega
 
