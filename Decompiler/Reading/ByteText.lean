@@ -6,6 +6,7 @@ import Decompiler.Reading.ByteLiftGuards
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.SharedWindow
 import Decompiler.Reading.ScalarViews
+import Decompiler.Reading.ByteCanonicalPadding
 
 namespace Decompiler.Reading.ByteText
 
@@ -323,6 +324,8 @@ mutual
     Small expressions retain the established lazy notation. -/
 private partial def value (ctx : Context) (v : Value) : Build String := do
   if let some (_,name) := (← get).values.find? (·.1 == v) then return name
+  if let some padded := ByteCanonical.rightPad? ctx.facts.ranges v then
+    return ← bindValue ctx v ("pad_right_32(" ++ (← value ctx padded.body) ++ ")")
   match v with
   | .empty => pure "empty"
   | .saved pc _ => pure ("bytes" ++ toString pc)
@@ -390,6 +393,9 @@ private partial def framePlanText (ctx : Context) (offset length : Value)
 private partial def assignValue (ctx : Context) (target : String) (v : Value) : Build Unit := do
   if let some (_,name) := (← get).values.find? (·.1 == v) then
     emit (target ++ " = " ++ name)
+    return
+  if let some padded := ByteCanonical.rightPad? ctx.facts.ranges v then
+    emit (target ++ " = pad_right_32(" ++ (← value ctx padded.body) ++ ")")
     return
   match v with
   | .select condition yes no =>

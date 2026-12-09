@@ -27,7 +27,8 @@ private def scalarForms : IO Unit := do
 /-- Inspect the selected byte-value arm at its *real* EVM consumer. Every
     admitted normal layout must take the concatenation/preserved-value path;
     merely printing a conditional whose guard is always false is a failure. -/
-private def inspectLift (display : MemoryPresentation.Plan) (successes : IO.Ref Nat) (pc : Nat) (value : Value)
+private def inspectLift (display : MemoryPresentation.Plan) (reading : Projection.View)
+    (successes : IO.Ref Nat) (pc : Nat) (value : Value)
     (env : Environment) (expected : ByteArray) : IO Unit := do
   let plan := display.content
   -- Layout theorems are conditional on the source facts and sample scope.
@@ -47,6 +48,15 @@ private def inspectLift (display : MemoryPresentation.Plan) (successes : IO.Ref 
   if let some prepared := prepared then
     let some bytes := prepared.eval env | throw (IO.userError s!"prepared layout failed at {pc}")
     check (bytes.toBytes == expected) s!"prepared cooperative layout changed source bytes at {pc}"
+  -- Algebraic theorems cover capture substitution and each byte rewrite.
+  -- This checks the remaining production boundary: the projection supplied
+  -- the correct captured samples, aliases and path facts at this real source
+  -- checkpoint, after its coupled printing/demand closure has finished.
+  if let some canonical := reading.readingBytePlans[pc]? then
+    let some bytes := canonical.eval env |
+      throw (IO.userError s!"canonical reading layout failed at {pc}")
+    check (bytes.toBytes == expected)
+      s!"canonical reading layout changed bytes at source checkpoint {pc}"
   let rec selected : Value → IO Value
     | .select condition yes no => do
       let some result := condition.eval env.words | throw (IO.userError "undefined byte guard")
@@ -86,7 +96,17 @@ def run (entry : Invocation) : IO Unit := do
   scalarForms
   let source := Hex.hexToBytes (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let p := decompile fullTrace source
-  let some display := (prepareReading p).display | throw (IO.userError "WETH byte plan missing")
+  let prepared := prepareReading p
+  let some display := prepared.display | throw (IO.userError "WETH byte plan missing")
+  let some sourceView := Reading.source? p.layout p.sourceSSA |
+    throw (IO.userError "WETH reading source missing")
+  let some layout := Reading.layout? sourceView |
+    throw (IO.userError "WETH reading layout missing")
+  let evidence := layout.val.operandEvidence sourceView
+  let reading := Projection.build p.layout p.sourceSSA (layout.val.argumentEdges sourceView)
+    (layout.val.dischargedSites sourceView evidence.targets)
+    (p.memoryMode.forBody p.executable) p.valueFlow prepared.program.memoryRanges
+    prepared.display (profile := prepared.profile)
   let plan := display.1.content
   for (selector,slot) in [("06fdde03",0),("95d89b41",1)] do
     for (size,shortTag) in [(0,false),(1,false),(7,false),(31,false),(32,false),
@@ -98,7 +118,7 @@ def run (entry : Invocation) : IO Unit := do
         accounts := entry.accounts.set entry.environment.address account
         environment := {entry.environment with calldata := Hex.hexToBytes selector}}
       let successes ← IO.mkRef 0
-      let _ ← Regression.ByteContent.inspect p plan input (inspectLift display.1 successes)
+      let _ ← Regression.ByteContent.inspect p plan input (inspectLift display.1 reading successes)
       if size > 31 then
         check ((← successes.get) ≥ 1) "long WETH getter never exercised its readable byte layout"
       let actual ← Regression.MemorySSA.execute p input 4096
