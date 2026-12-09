@@ -108,12 +108,14 @@ private def rewrittenInputs (entry : Invocation) : IO Unit := do
   let call := program "602a5f5260015f3560018161432161fffffa5000"
   let v := view call
   check (v.memoryDisplay.content.consumers.contains 17 &&
-    v.memoryDisplay.omitInputs 17 0xfa == [2,3] && v.flow.localUses.getD 7 0 == 2)
-    "CALL input bytes and output offset were merged into one scalar use"
+    !v.memoryDisplay.callOutputVisible 17 &&
+    v.memoryDisplay.omitInputs 17 0xfa == [2,3,4,5] && v.flow.localUses.getD 7 0 == 1)
+    "an unobserved CALL output kept an obsolete physical-window operand use"
   for text in both call do
-    check (text.contains "v7 = evm.calldataload(0)" && text.contains "output_offset=v7" &&
+    check (!text.contains "v7 = " && !text.contains "output_offset=" &&
+      !text.contains "output_size=" && text.contains "input_data=" &&
       (text.splitOn "evm.calldataload(0)").length == 2)
-      "an independent CALL output operand was dropped or evaluated twice"
+      "an unobserved CALL output was retained or its sole input sample was duplicated"
   let child := {Account.empty with code := Hex.hexToBytes "607f5f5360015ff3"}
   for offset in ([0,7,31,64] : List Nat) do
     let input := {entry with
@@ -123,7 +125,43 @@ private def rewrittenInputs (entry : Invocation) : IO Unit := do
     check ((← Regression.ByteContent.inspect call v.memoryDisplay.content input) > 0)
       "the byte-valued CALL input was not checked against its physical memory window"
     check (((← Regression.MemorySSA.execute call input).world.memory[offset]?).getD 0 == 127)
-      "CALL no longer wrote to its independently retained output offset"
+      "hiding an unobserved CALL output changed the actual child-result write"
+  -- MSIZE observes allocation even when every byte value can be recovered.
+  -- Returning that observation makes the output window genuinely necessary;
+  -- a later MLOAD alone could now be lifted from the complete call image.
+  -- Input and output use the same SSA word and must count as two uses, with
+  -- only one source evaluation. Inspect the resumption before MSTORE writes
+  -- the observed size over memory[0], including overlapping output offsets.
+  let observedCall := program "602a5f5260015f3560018161432161fffffa50595f5260205ff3"
+  let observedView := view observedCall
+  check (observedView.memoryDisplay.content.consumers.contains 17 &&
+    observedView.memoryDisplay.callOutputVisible 17 &&
+    observedView.memoryDisplay.omitInputs 17 0xfa == [2,3] &&
+    observedView.flow.localUses.getD 7 0 == 2 && !observedView.flow.single.contains 7)
+    "an observed CALL output was merged with its independent byte-input use"
+  for text in both observedCall do
+    check (text.contains "v7 = evm.calldataload(0)" && text.contains "output_offset=v7" &&
+      text.contains "output_size=1" && text.contains "evm.msize()" &&
+      (text.splitOn "evm.calldataload(0)").length == 2)
+      "an observed CALL output operand was dropped or its source was evaluated twice"
+  for offset in ([0,7,31,64] : List Nat) do
+    let input := {entry with
+      accounts := entry.accounts.set 0x4321 child
+      environment := {entry.environment with calldata := be32 (UInt256.ofNat offset)}}
+    Regression.Stackless.compare observedCall.executable input
+    check ((← Regression.ByteContent.inspect observedCall observedView.memoryDisplay.content input) > 0)
+      "an observed CALL's recovered input skipped its concrete pre-call comparison"
+    let resumed ← IO.mkRef false
+    let result ← Regression.MemorySSA.execute observedCall input (visit := fun activation => do
+      let state := activation.observe
+      if !state.callStack.isEmpty || state.executionEnv.code != observedCall.source ||
+          state.halt != .Running || state.pc.toNat != 19 then return
+      check ((state.memory[offset]?).getD 0 == 127)
+        "the actual CALL resumption wrote its byte at the wrong offset"
+      resumed.set true)
+    check ((← resumed.get) && result.world.hReturn ==
+      be32 (UInt256.ofNat (32 * max 1 ((offset+32)/32))))
+      "CALL output visibility changed the independently observed memory extent"
   -- EXTCODECOPY's source address belongs to code_at(...), not Value.exprs.
   -- Dropping all original operands would silently erase that dependency.
   let external := program "60015f5f5f353c60015ff3"
@@ -140,7 +178,10 @@ private def rewrittenInputs (entry : Invocation) : IO Unit := do
   Regression.Stackless.compare external.executable input
   check ((← Regression.MemorySSA.execute external input).world.hReturn == ⟨#[0x60]⟩)
     "external source-address recovery selected the wrong account's code"
-  let visibleExternal := program "60205f5f5f353c60205f60015f61432161fffffa5060205ff3"
+  -- Log the allocation immediately after the copy, before the CALL can
+  -- establish the same extent itself. This is a real physical observation;
+  -- recovering the later return bytes cannot remove the copy's write.
+  let visibleExternal := program "60205f5f5f353c5960805260206080a060205f60015f61432161fffffa5060205ff3"
   let externalView := view visibleExternal
   check (externalView.memoryDisplay.memory.contains 6 &&
     externalView.memoryDisplay.content.captures.contains 6 &&
@@ -148,17 +189,27 @@ private def rewrittenInputs (entry : Invocation) : IO Unit := do
     "a visible EXTCODECOPY lost the byte snapshot's implicit address use"
   for text in both visibleExternal do
     check (text.contains "code_at(v5)" && text.contains "v5 = evm.calldataload(0)" &&
+      text.contains "extcodecopy(v5, 0, 0, 0x20)" && text.contains "evm.msize()" &&
       (text.splitOn "evm.calldataload(0)").length == 2)
       "a visible external copy evaluated its implicit source address twice"
+  Regression.Stackless.compare visibleExternal.executable input
+  check ((← Regression.ByteContent.inspect visibleExternal externalView.memoryDisplay.content input) > 0)
+    "a visible external copy skipped its recovered-byte checkpoint comparisons"
+  let copiedExternal ← Regression.MemorySSA.execute visibleExternal input
+  check (copiedExternal.world.substate.logSeries.map (·.data) == #[be32 32] &&
+    copiedExternal.world.hReturn == ⟨#[127]⟩ ++
+      (MachineState.readPadded child.code 0 32).extract 1 32)
+    "the visible external copy changed its allocation log or short-return preservation"
   -- A visible CODECOPY and its saved byte snapshot each use the source
   -- offset. They share a source checkpoint but are distinct printed uses.
-  let visible := program "60205f355f3960205f60015f61432161fffffa5060205ff3"
+  let visible := program "60205f355f395960805260206080a060205f60015f61432161fffffa5060205ff3"
   let v := view visible
   check (v.memoryDisplay.memory.contains 5 && v.memoryDisplay.content.captures.contains 5 &&
     v.flow.localUses.getD 3 0 == 2)
     "a visible source copy's arguments were merged with its independent byte snapshot"
   for text in both visible do
-    check (text.contains "v3 = evm.calldataload(0)" &&
+    check (text.contains "v3 = evm.calldataload(0)" && text.contains "codecopy(0, v3, 0x20)" &&
+      text.contains "evm.msize()" &&
       (text.splitOn "evm.calldataload(0)").length == 2)
       "a visible source copy evaluated a scalar sample twice"
   let emptyChild := {Account.empty with code := Hex.hexToBytes "5f5ff3"}
@@ -167,9 +218,12 @@ private def rewrittenInputs (entry : Invocation) : IO Unit := do
       accounts := entry.accounts.set 0x4321 emptyChild
       environment := {entry.environment with calldata := be32 (UInt256.ofNat offset)}}
     Regression.Stackless.compare visible.executable input
-    check ((← Regression.MemorySSA.execute visible input).world.hReturn ==
-      MachineState.readPadded visible.source offset 32)
-      "a short child return discarded the visible source copy's old bytes"
+    check ((← Regression.ByteContent.inspect visible v.memoryDisplay.content input) > 0)
+      "a visible CODECOPY skipped its recovered-byte checkpoint comparisons"
+    let copied ← Regression.MemorySSA.execute visible input
+    check (copied.world.hReturn == MachineState.readPadded visible.source offset 32 &&
+      copied.world.substate.logSeries.map (·.data) == #[be32 32])
+      "a visible source copy changed its allocation log or short-return preservation"
 
 /-- A conservative interface can still carry a word after the rewritten
     operation graph stops using it. A later rendering round may demand that
@@ -244,24 +298,42 @@ private def effectfulCapture (entry : Invocation) : IO Unit := do
   Regression.Stackless.compare copied.executable input
   check ((← Regression.MemorySSA.execute copied input).world.hReturn == ⟨#[42]⟩)
     "an MLOAD copy alias read the post-SSTORE value"
-  -- The partial CALL input can use the immutable value directly, while its
-  -- possibly short output keeps the physical MSTORE observable. That store
-  -- is not a reason to retain an unread byte alias or an encode/decode pair.
-  let atomic := program "602a5f5260205f60015f61432161fffffa5060205ff3"
+  -- A short return now has an exact functional image, preserving the old
+  -- bytes without requiring a raw RETURN memory window. Check that actual
+  -- recovered expression as well as the independently expected empty-child
+  -- result; its still-read byte capture is not an obsolete alias.
+  let recovered := program "602a5f5260205f60015f61432161fffffa5060205ff3"
+  for text in both recovered do
+    check (!text.contains "mstore(" && !text.contains "memory[" &&
+      text.contains "input_data=pad_slice(be32(0x2a), 0, 1)" &&
+      text.contains "prefix(returndata" && text.contains "return_bytes(")
+      "a recovered short CALL result lost its preserved bytes or restored raw memory"
+  let emptyChild := {Account.empty with code := Hex.hexToBytes "5f5ff3"}
+  let atomicInput := {entry with accounts := entry.accounts.set 0x4321 emptyChild}
+  Regression.Stackless.compare recovered.executable atomicInput
+  check ((← Regression.ByteContent.inspect recovered (view recovered).memoryDisplay.content atomicInput) > 0 &&
+    (← Regression.MemorySSA.execute recovered atomicInput).world.hReturn == be32 42)
+    "a short child output discarded the recovered original word"
+  -- The MSIZE log independently requires this initial physical store. Its
+  -- partial CALL input still uses the immutable word directly; with no later
+  -- byte observer, the store must not retain an unread encoding or alias.
+  let atomic := program "602a5f525960805260206080a060205f60015f61432161fffffa5000"
   for text in both atomic do
     check (text.contains "mstore(0, 0x2a)" && !text.contains "bytes3" &&
       text.contains "input_data=pad_slice(be32(0x2a), 0, 1)" &&
-      text.contains "return_bytes(memory[0, length=0x20])")
+      text.contains "evm.msize()" && text.contains "log0(")
       "an atomic physical store retained an unread byte capture or lost its memory effect"
-  let emptyChild := {Account.empty with code := Hex.hexToBytes "5f5ff3"}
-  let atomicInput := {entry with accounts := entry.accounts.set 0x4321 emptyChild}
   Regression.Stackless.compare atomic.executable atomicInput
-  check ((← Regression.MemorySSA.execute atomic atomicInput).world.hReturn == be32 42)
-    "a short child output discarded the original atomic store"
+  check ((← Regression.ByteContent.inspect atomic (view atomic).memoryDisplay.content atomicInput) > 0)
+    "an atomic physical store skipped its recovered CALL input"
+  let stored ← Regression.MemorySSA.execute atomic atomicInput
+  check (MachineState.readPadded stored.world.memory 0 32 == be32 42 &&
+    stored.world.substate.logSeries.map (·.data) == #[be32 32])
+    "an atomic store changed its observed allocation or empty-child preserved bytes"
   -- The physical store and CALL input share the original RETURNDATASIZE
   -- sample after ADD(0, x) disappears. Neither may sample it a second time;
   -- an unread byte encoding is not another consumer of that word.
-  let sampled := program "3d5f015f5260205f60015f61432161fffffa5060205ff3"
+  let sampled := program "3d5f015f525960805260206080a060205f60015f61432161fffffa5000"
   for text in both sampled do
     check (((text.splitOn "mstore(0, v0)").head?.getD "").contains "v0 = evm.returndatasize()" &&
       text.contains "mstore(0, v0)" && !text.contains "bytes4" &&
@@ -269,6 +341,21 @@ private def effectfulCapture (entry : Invocation) : IO Unit := do
       (text.splitOn "evm.returndatasize()").length == 2)
       "an atomic raw store printed a second evaluation of its inlined byte sample"
   Regression.Stackless.compare sampled.executable atomicInput
+  check ((← Regression.ByteContent.inspect sampled (view sampled).memoryDisplay.content atomicInput) > 0)
+    "a sampled physical store skipped its recovered CALL input"
+  let storedSample ← Regression.MemorySSA.execute sampled atomicInput
+  check (MachineState.readPadded storedSample.world.memory 0 32 == be32 0 &&
+    storedSample.world.substate.logSeries.map (·.data) == #[be32 32])
+    "a sampled store changed its original return-buffer sample or allocation log"
+  let sampledReturn := program "3d5f015f5260205f60015f61432161fffffa5060205ff3"
+  for text in both sampledReturn do
+    check (text.contains "v0 = evm.returndatasize()" &&
+      (text.splitOn "evm.returndatasize()").length == 2)
+      "recovering a later return re-sampled its earlier return-buffer length"
+  Regression.Stackless.compare sampledReturn.executable atomicInput
+  check ((← Regression.ByteContent.inspect sampledReturn (view sampledReturn).memoryDisplay.content atomicInput) > 0 &&
+    (← Regression.MemorySSA.execute sampledReturn atomicInput).world.hReturn == be32 0)
+    "a recovered return changed its earlier scalar snapshot"
 
 /-- Check a published storage identity against the storage value at the
     actual SLOAD checkpoint. Earlier samples are recorded by occurrence;
