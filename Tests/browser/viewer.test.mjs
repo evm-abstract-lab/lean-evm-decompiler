@@ -301,6 +301,8 @@ async function checkFolding(page, fullText) {
 }
 
 test("query a pinned address, fold highlighted code and recover from an empty address", {timeout: 60000}, async (t) => {
+  const started = performance.now();
+  const stage = name => console.log(`browser +${Math.round(performance.now() - started)}ms: ${name}`);
   const code = (await readFile(root + fixture, "utf8")).trim();
   const routerCode = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
   let codeReads = 0;
@@ -352,16 +354,29 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
       document.querySelector("#editor").getAttribute("aria-busy") === "false" && !document.querySelector("#listing").hidden, view);
     return (await page.locator(".line code").allTextContents()).join("\n");
   };
+  // Fixtures and the CLI binary are immutable during this test. Each input
+  // combination still runs the CLI once; every UI visit still reads and
+  // compares the complete current listing, including cache/history visits.
+  const expectedListings = new Map();
   const expectListing = async (view, args, selectedFixture = fixture) => {
     const actual = await readListing(view);
     const context = await page.locator("#reading-context").inputValue();
+    const key = JSON.stringify([selectedFixture, args, context]);
+    const label = `${selectedFixture} ${context} ${view}`;
+    const cached = expectedListings.has(key);
+    stage(`${label} ready; CLI ${cached ? "cached" : "starting"}`);
     // The Router listing exceeds Node's default one-megabyte stdout cap.
     // Preserve the complete CLI text so this comparison cannot pass on a
     // truncated listing or lose later producing assignments.
-    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--reading-context", context, "--file", selectedFixture],
-      {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
+    if (!cached) {
+      expectedListings.set(key, execFileSync(root + ".lake/build/bin/decompile",
+        [...args, "--reading-context", context, "--file", selectedFixture],
+        {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024}));
+    }
+    const expected = expectedListings.get(key);
     assert.equal(actual + "\n", expected);
     assert.doesNotMatch(actual, /[\u001b-\u001f]/, `${view} leaked typed reading metadata`);
+    stage(`${label} full CLI comparison passed`);
     return actual;
   };
 
@@ -373,8 +388,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   // Unrestricted execution retains the exact overlays. Keep their original
   // folding and dependency assertions independent of the bounded projection.
   const firstResult = waitForDecompile(weth, "unrestricted");
+  stage("WETH unrestricted request");
   await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth + "&context=unrestricted");
   const metadata = await (await firstResult).json();
+  stage("WETH unrestricted response");
   assert.equal(metadata.listing.readingContext, "unrestricted");
   assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
   const fullText = await expectListing("structured", []);
@@ -467,7 +484,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await byteLoop.getByRole("button").click();
   await appended.locator(".reg", {hasText: /^bytes\d+$/}).first().click();
   assert.match(await page.locator("#symbol-help").textContent(), /字节值/);
+  stage("WETH unrestricted structured interactions passed");
   await page.locator("#tab-sourceOrder").click();
+  stage("WETH unrestricted source selected");
   const sourceText = await expectListing("sourceOrder", ["--source-order"]);
   checkReadingWidth(sourceText, "WETH source order");
   checkSampleBindings(sourceText, "WETH source order");
@@ -478,7 +497,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.doesNotMatch(sourceText, /bytes_generate\(/);
   await checkByteLocalHelp(page, sourceText);
   await checkOverlayFolding(page, sourceText);
+  stage("WETH unrestricted source interactions passed");
   await page.locator("#tab-sourceOrder").press("ArrowRight");
+  stage("WETH unrestricted SSA selected");
   await expectListing("ssa", ["--ssa"]);
   assert.equal(await page.locator(".fold").count(), 0);
   const tail = page.locator(".line").filter({hasText: "@3101 v3101 = DELEGATECALL"});
@@ -501,13 +522,16 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok(await page.locator("#copy").isDisabled());
   await page.getByRole("button", {name:"WETH9"}).click();
   await expectListing("structured", []);
+  stage("empty-address recovery passed");
   // The same runtime has two reading projections. A profile change must not
   // reuse the other profile's cached listing, whereas changing only the tab
   // (including history navigation) can reuse the current response.
   const readsBeforeContext = codeReads;
   const boundedResult = waitForDecompile(weth, "evm64");
+  stage("WETH bounded request");
   await page.locator("#reading-context").selectOption("evm64");
   const boundedMetadata = await (await boundedResult).json();
+  stage("WETH bounded response");
   const boundedText = await expectListing("structured", []);
   assert.equal(boundedMetadata.listing.readingContext, "evm64");
   assert.equal(boundedMetadata.listing.codeHash, metadata.listing.codeHash);
@@ -529,32 +553,46 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(new URL(page.url()).searchParams.get("view"), "sourceOrder");
   assert.equal(new URL(page.url()).searchParams.get("context"), null);
   assert.equal(codeReads, readsBeforeContext + 1);
+  stage("history back to bounded structured requested");
   await page.goBack();
+  stage("history back to bounded structured navigated");
   assert.equal(await readListing("structured"), boundedText);
   assert.equal(await page.locator("#reading-context").inputValue(), "evm64");
   assert.equal(codeReads, readsBeforeContext + 1, "tab history unnecessarily refetched the runtime");
+  stage("history back to bounded structured matched");
   const previousContext = waitForDecompile(weth, "unrestricted");
   await page.goBack();
+  stage("history back to unrestricted navigated");
   assert.equal((await (await previousContext).json()).listing.readingContext, "unrestricted");
+  stage("history back to unrestricted response");
   assert.equal(await readListing("structured"), fullText);
   assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
   assert.equal(new URL(page.url()).searchParams.get("context"), "unrestricted");
+  stage("history back to unrestricted matched");
   const nextContext = waitForDecompile(weth, "evm64");
   await page.goForward();
+  stage("history forward to bounded navigated");
   assert.equal((await (await nextContext).json()).listing.readingContext, "evm64");
+  stage("history forward to bounded response");
   assert.equal(await readListing("structured"), boundedText);
   assert.equal(await page.locator("#reading-context").inputValue(), "evm64");
   assert.equal(codeReads, readsBeforeContext + 3);
+  stage("history forward to bounded matched");
   const restoredContext = waitForDecompile(weth, "unrestricted");
   await page.locator("#reading-context").selectOption("unrestricted");
+  stage("WETH unrestricted restoration selected");
   assert.equal((await (await restoredContext).json()).listing.readingContext, "unrestricted");
+  stage("WETH unrestricted restoration response");
   assert.equal(await readListing("structured"), fullText);
   assert.equal(new URL(page.url()).searchParams.get("context"), "unrestricted");
   assert.equal(codeReads, readsBeforeContext + 4);
+  stage("WETH unrestricted restoration matched");
+  stage("Router request");
   await page.getByRole("button", {name: "Uniswap V2 Router02"}).click();
   await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === "0x7a250d5630b4cf539739df2c5dacb4c659f2488d" &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false");
+  stage("Router response rendered");
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
   assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，64 个可直接取值/);
   const routerOutput = await expectListing("structured", [], "Tests/Fixtures/router02.hex");
@@ -603,10 +641,12 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     assert.ok((await page.locator("#symbol-help").textContent()).includes("PC " + formal[1]));
   }
   await page.locator("#tab-sourceOrder").click();
+  stage("Router source selected");
   const routerSource = await expectListing("sourceOrder", ["--source-order"], "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerSource, "Router source order");
   checkSampleBindings(routerSource, "Router source order");
   await page.locator("#tab-structured").click();
+  stage("Router interactions passed; joined scalar fixture requested");
   // A complete scalar region has visible producing assignments. Keep its
   // tooltip coverage independent of Router's conservative memory fallback.
   await page.locator("#address").fill(joined);
@@ -614,32 +654,38 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.waitForFunction((address) => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === address &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false", joined);
+  stage("joined scalar fixture ready");
   const scalarOutput = (await page.locator(".line code").allTextContents()).join("\n");
   checkReadingWidth(scalarOutput, "Joined scalar structured");
   assert.ok(scalarOutput.includes("mem64 = 0x60") && scalarOutput.includes("mem64 = evm.calldataload(0)"));
   const memJoin = page.locator(".line").filter({hasText: "v22 = mem64"});
   await memJoin.getByText("mem64", {exact: true}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /偏移 64.*当前路径/);
+  stage("joined scalar interactions passed; dynamic bytes fixture requested");
   await page.locator("#address").fill(dynamicBytes);
   await page.locator("#address").press("Enter");
   await page.waitForFunction((address) => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === address &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false", dynamicBytes);
+  stage("dynamic bytes fixture ready; CLI starting");
   const byteOutput = (await page.locator(".line code").allTextContents()).join("\n");
   checkReadingWidth(byteOutput, "Dynamic bytes structured");
   assert.equal(byteOutput + "\n", execFileSync(root + ".lake/build/bin/decompile",
     ["--reading-context", "unrestricted", dynamicCode], {cwd: root, encoding: "utf8"}));
+  stage("dynamic bytes full CLI comparison passed");
   assert.match(byteOutput, /bytes\d+ = calldata\[/);
   assert.match(byteOutput, /return_bytes\(bytes\d+\)/);
   assert.doesNotMatch(byteOutput, /calldatacopy\(|memory\[/);
   await page.locator(".line code").filter({hasText: /^return_bytes\(bytes\d+\)$/})
     .locator(".reg", {hasText: /^bytes\d+$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /字节值.*不会重新读取/);
+  stage("dynamic bytes interactions passed; indirect fixture requested");
   await page.locator("#address").fill(indirect);
   await page.locator("#address").press("Enter");
   await page.getByText("反编译已完成 · 内存值分析未完成", {exact: true}).waitFor();
   assert.match(await page.locator("#analysis-detail").textContent(), /PC 2.*129 个合法目标.*128.*带后备/);
   assert.ok(await page.locator("#listing").isVisible());
+  stage("indirect fixture ready");
 
   // This UI-only response exercises signatures that require actual wrapping.
   // The real WETH/dynamic-byte listings above remain checked against the CLI.
@@ -679,12 +725,14 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     body: JSON.stringify({...metadata, address: multilineInputs,
       listing: {...metadata.listing, structured: signatureText, sourceOrder: signatureText}})
   }));
+  stage("multiline fixture requested");
   await page.locator("#address").fill(multilineInputs);
   await page.locator("#address").press("Enter");
   await page.waitForFunction(address => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === address &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false", multilineInputs);
   assert.equal((await page.locator(".line code").allTextContents()).join("\n"), signatureText);
+  stage("multiline fixture ready and matched");
   await checkOverlayFolding(page, signatureText, false);
   const padPrimitive = page.locator(".line code").filter({hasText: /^bytePart905_0 =/})
     .locator(".prim", {hasText: /^pad_right_32$/});
@@ -726,4 +774,5 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(await page.locator("#symbol-help").textContent(), /返回数据.*结束偏移/);
   await page.unroute(route);
   assert.deepEqual(errors, []);
+  stage("all browser assertions passed");
 });
