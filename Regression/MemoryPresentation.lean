@@ -36,9 +36,9 @@ private def partialWrite (entry : Invocation) : IO Unit := do
   -- same read consumed by SSTORE instead of requiring a dead binding.
   let observed := program "602a5f5260aa601f535f5160015500"
   let text := render observed
-  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes8 = byte(0xaa)" &&
-    text.contains "v10 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes8))" &&
+  check (text.contains "v10 = decode32((pad_slice(be32(0x2a), 0, 0x1f) ++ byte(0xaa)))" &&
     text.contains "evm.sstore(1, v10)" &&
+    !text.contains "bytes3 = " && !text.contains "bytes8 = " &&
     !text.contains "mstore(" && !text.contains "mstore8(" && !text.contains "mload(" && unambiguous text)
     "partial write did not use its exact captured prefix and overwritten byte"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [170])
@@ -74,15 +74,15 @@ private def unknownAlias (entry : Invocation) : IO Unit := do
       "the displayed alias selection did not reach its observable consumer"
 
 private def independentFields (entry : Invocation) : IO Unit := do
-  -- The partial field has an exact byte expression, while the disjoint field
-  -- keeps its existing scalar capture. Neither needs memory materialization.
+  -- The partial field has an exact byte expression. The disjoint constant
+  -- reaches its own consumer directly; reading it does not require retaining
+  -- the former mem64 / MLOAD alias chain or a dead scalar capture.
   let p := program "602a5f52600760405260aa601f535f5160405100"
   let observed := program "602a5f52600760405260aa601f535f5160405160015560025500"
   let text := render observed
-  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes13 = byte(0xaa)" &&
-    text.contains "v15 = decode32((pad_slice(bytes3, 0, 0x1f) ++ bytes13))" &&
-    text.contains "mem64 = 7" && text.contains "v18 = mem64" &&
-    text.contains "evm.sstore(1, v18)" && text.contains "evm.sstore(2, v15)" &&
+  check (text.contains "v15 = decode32((pad_slice(be32(0x2a), 0, 0x1f) ++ byte(0xaa)))" &&
+    text.contains "evm.sstore(1, 7)" && text.contains "evm.sstore(2, v15)" &&
+    !text.contains "mem64" && !text.contains "v18 = " &&
     !text.contains "mload(" && !text.contains "mstore(" && !text.contains "mstore8(" && unambiguous text)
     "exact byte recovery lost either the partial field or the disjoint scalar value"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [7,170])
@@ -133,14 +133,26 @@ private def residualPayload (entry : Invocation) : IO Unit := do
         (result.world.accountMap entry.environment.address).storage 1 == 42)
         "call output changed the earlier sample or discarded the unwritten suffix"
 
-private def callOutput : IO Unit := do
+private def callOutput (entry : Invocation) : IO Unit := do
   -- The output window overlaps the last byte of the tracked word. CALL's
   -- memory effect must keep the earlier store and later load in one region.
   let p := program "60606040526001605f5f5f61432161fffffa5060405100"
-  let text := render p
+  -- The original final read is dead in the reading view. Observe the same
+  -- overlapping read with SSTORE, keeping the source execution check too.
+  let observed := program "60606040526001605f5f5f61432161fffffa5060405160015500"
+  let text := render observed
   check (text.contains "mstore(0x40, 0x60)" && text.contains "mload(0x40)" &&
-    text.contains "output_offset=0x5f" && text.contains "output_size=1" && unambiguous text)
+    text.contains "output_offset=0x5f" && text.contains "output_size=1" &&
+    text.contains "evm.sstore(1, v21)" && unambiguous text)
     "call output alias did not close the residual-memory display region"
+  for (code,expected) in [("5f5ff3",96),("607f5f5360015ff3",127)] do
+    let child := {Account.empty with code := Hex.hexToBytes code}
+    let input := {entry with accounts := entry.accounts.set 0x4321 child}
+    check ((← Regression.MemorySSA.execute p input).values.observe == [expected])
+      "call output changed the retained source read or its unwritten prefix"
+    check (((← Regression.MemorySSA.execute observed input).world.accountMap
+        entry.environment.address).storage 1 == expected)
+      "the observed call-output overlap did not reach its real consumer"
 
 private def shortCallOutput (entry : Invocation) : IO Unit := do
   -- A capacity of 32 does not promise that CALL writes all 32 bytes. Keep
@@ -161,7 +173,7 @@ private def zeroLengthCopies : IO Unit := do
   -- view. Its metered physical checkpoint remains in the executable IR.
   for (code,source) in [("5f5f5f3700","calldata"),("5f5f5f5e00","memory")] do
     let p := program code
-    let text := render p
+    let text := render p (profile := .unrestricted)
     let ir := renderIR p
     check (text.trimAscii.toString == "stop" && unambiguous text &&
       ir.contains ("@3 bytes@3 = " ++ source ++ "[v1, length=v0]") &&
@@ -204,8 +216,8 @@ private def overwrittenBytes (entry : Invocation) : IO Unit := do
   -- instructions remain in the executable IR.
   let p := program "602a5f5260075f526001601ff3"
   let text := render p
-  check (!text.contains "0x2a" && text.contains "bytes7 = be32(7)" &&
-    text.contains "return_bytes(pad_slice(bytes7, 0x1f, 1))" &&
+  check (!text.contains "0x2a" && !text.contains "bytes7 = " &&
+    text.contains "return_bytes(pad_slice(be32(7), 0x1f, 1))" &&
     !text.contains "mstore(" && !text.contains "memory[" && (renderIR p).contains "@3 word@3 = ")
     "a definite overwrite retained an obsolete byte dependency or removed its checkpoint"
   check ((← Regression.MemorySSA.execute p entry).world.hReturn == ⟨#[7]⟩)
@@ -215,8 +227,8 @@ private def overwrittenBytes (entry : Invocation) : IO Unit := do
   -- a later read of the overwritten physical source window.
   let copy := program "602a5f5260205f60015e60016020f3"
   let text := render copy
-  check (text.contains "bytes3 = be32(0x2a)" && text.contains "bytes9 = bytes3" &&
-    text.contains "return_bytes(pad_slice(bytes9, 0x1f, 1))" &&
+  check (text.contains "return_bytes(pad_slice(be32(0x2a), 0x1f, 1))" &&
+    !text.contains "bytes3 = " && !text.contains "bytes9 = " &&
     !text.contains "mstore(" && !text.contains "mcopy(" && !text.contains "memory[" && unambiguous text)
     "an overlapping copy did not retain the captured value of its pre-write source"
   check ((← Regression.MemorySSA.execute copy entry).world.hReturn == ⟨#[42]⟩)
@@ -253,29 +265,44 @@ private def fallbackWiring (entry : Invocation) : IO Unit := do
     check ((p.memoryMode.ruleAt loadPC).word == some (.argument 64))
       "wiring regression no longer exercises the cross-block scalar argument"
     let withoutRanges := prepareReading p (rangeBudget := 0)
-    let text := withoutRanges.render
+    -- The final MLOAD in p has no reader. Add a concrete consumer to exercise
+    -- the same cross-block argument without requiring a dead scalar binding.
+    let observed := program ("5f546040525950" ++ wiring ++ "5b60405160015500")
+    let observedWithoutRanges := prepareReading observed (rangeBudget := 0)
+    let text := observedWithoutRanges.render
     check (text.contains "mem64 = evm.sload(0)" && text.contains "mstore(0x40, mem64)" &&
       text.contains s!"v{loadPC} = mem64" && !text.contains "mload(0x40)" && unambiguous text &&
+      text.contains s!"evm.sstore(1, v{loadPC})" && text.contains "evm.msize()" &&
       (text.splitOn "evm.sload(0)").length == 2)
       "fallback lost the captured value, repeated its evaluation, or hid its memory effect"
     let account := {Account.empty with code := p.source,storage := Account.empty.storage.set 0 42}
     let input := {entry with accounts := entry.accounts.set entry.environment.address account}
     check ((← Regression.MemorySSA.execute withoutRanges.program input).values.observe == [42])
       "fallback wiring changed the source memory value"
+    check (((← Regression.MemorySSA.execute observedWithoutRanges.program input).world.accountMap
+        entry.environment.address).storage 1 == 42)
+      "fallback wiring lost the captured source at its observable consumer"
 
 private def storageString : IO Unit := do
-  -- Both scalar length reads retain the established capture. The complete
-  -- byte-content path now also reconstructs the storage and ABI copying, so
-  -- neither view needs a physical store to keep that capture available.
+  -- Both ABI views consume the actual recovered length. Reading a captured
+  -- length no longer justifies the mem96 / v774 / v783 copies themselves.
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let prepared := prepareReading p
   let text := prepared.render
   for (listing,lengthName) in [(text,"length2885"),(prepared.renderSourceOrder,"v2885")] do
-    check (listing.contains ("mem96 = " ++ lengthName) && !listing.contains "mstore(" &&
-      !listing.contains "mload(" && !listing.contains "memory[" &&
-      listing.contains "v774 = mem96" && listing.contains "v783 = mem96" &&
-      !listing.contains "v774 = mload(" && !listing.contains "v783 = mload(" && unambiguous listing)
-      "storage-string byte recovery lost its scalar capture or retained explicit memory"
+    let direct := listing.contains ("length_word=be32(" ++ lengthName ++ ")")
+    -- Source order may print the ABI consumer before its physical producer.
+    -- It may keep the original byte snapshot, but that snapshot must still
+    -- be defined by this recovered length and used as the actual ABI word.
+    let captured := listing.contains "length_word=bytes2914" &&
+      (listing.contains ("bytes2914 = be32(" ++ lengthName ++ ")") ||
+        (listing.contains ("mem96 = " ++ lengthName) && listing.contains "bytes2914 = be32(mem96)"))
+    check ((direct || captured) && listing.contains (lengthName ++ " = ") &&
+      !listing.contains "mstore(" && !listing.contains "mload(" &&
+      !listing.contains "memory[" && unambiguous listing)
+      "storage-string ABI lost its recovered length consumer or retained explicit memory"
+  check (!text.contains "mem96" && !text.contains "v774 = " && !text.contains "v783 = ")
+    "structured string return retained redundant length aliases"
   check (text.contains "log2(be32(msg.value)," && text.contains "log2(be32(v598),")
     "a residual string region disabled unrelated value-form log data"
 
@@ -284,7 +311,7 @@ def run (entry : Invocation) : IO Unit := do
   unknownAlias entry
   independentFields entry
   residualPayload entry
-  callOutput
+  callOutput entry
   shortCallOutput entry
   zeroLengthCopies
   sharedWriter entry
