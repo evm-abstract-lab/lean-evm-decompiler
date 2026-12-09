@@ -443,7 +443,51 @@ private def sourceKind : UInt8 → Option Source
 private def accept (value : Option Value) : Option Value :=
   value.filter fun v => v.nodes ≤ 128
 
-private def stepWith (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+/-- These instructions leave this byte-domain step unchanged. Stack wiring
+    and branch routing are still performed by the enclosing block transfer;
+    this classification does not erase instructions from the executable. -/
+private def passiveOpcode (opcode : UInt8) : Bool :=
+  (0x80 ≤ opcode && opcode ≤ 0x9f) ||
+    [0x00,0x50,0x56,0x57,0x5b,0xfe,0xff].contains opcode
+
+/-- No well-formedness assumption is hidden in the shortcut. An artificial
+    output still retires samples, and a pre-existing claim at this PC still
+    requests the original metadata update, so both force the full step. -/
+private def passiveStep (line : Line) (plan : FlowPlan) : Bool :=
+  line.output.isNone && passiveOpcode line.instruction.opcode &&
+    !plan.captures.contains line.pc && !plan.consumers.contains line.pc &&
+    !plan.loads.contains line.pc && !plan.callResults.contains line.pc &&
+    !plan.returnDataSizes.contains line.pc
+
+private def PassiveOpcodeChecks (opcode : UInt8) : Prop :=
+  (consumerIndex opcode).isNone = true ∧ memoryAccessOpcode opcode = false ∧
+  (sourceKind opcode).isNone = true ∧ (Graph.callOutputIndex? opcode).isNone = true ∧
+  (Word.unary opcode).isNone = true ∧ (Word.binary opcode).isNone = true ∧
+  opcode ≠ 0x51 ∧ opcode ≠ 0x52 ∧ opcode ≠ 0x53 ∧ opcode ≠ 0x5e ∧
+  opcode ≠ 0x54 ∧ opcode ≠ 0x55 ∧ opcode ≠ 0xf0 ∧ opcode ≠ 0xf5 ∧
+  opcode ≠ 0x3d ∧ opcode ≠ 0x38 ∧ opcode ≠ 8 ∧ opcode ≠ 9 ∧
+  ¬ (0x5f ≤ opcode ∧ opcode ≤ 0x7f)
+
+set_option maxRecDepth 4096 in
+/-- Exhaust the finite opcode space against the actual consumers, writers,
+    CALL family and scalar definitions used by the reference body. This is
+    kernel evaluation of the stated proposition, not a native test oracle. -/
+private theorem passiveOpcode_checks (opcode : UInt8) (checked : passiveOpcode opcode = true) :
+    PassiveOpcodeChecks opcode := by
+  have complete : ∀ number : Fin 256,
+      passiveOpcode (UInt8.ofNat number.val) = true →
+        PassiveOpcodeChecks (UInt8.ofNat number.val) := by
+    unfold PassiveOpcodeChecks
+    decide
+  have specific := complete ⟨opcode.toNat,UInt8.toNat_lt opcode⟩
+  have converted : passiveOpcode opcode = true → PassiveOpcodeChecks opcode := by
+    simpa only [UInt8.ofNat_toNat] using specific
+  exact converted checked
+
+/-- The original instruction transfer, retained as one reference body.
+    `stepWith_eq` connects the production shortcut to this complete function
+    for arbitrary queries, lines, arguments, states and accumulated claims. -/
+private def stepWithBody (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
@@ -678,10 +722,57 @@ private def stepWith (query : ContextQuery) (source : ByteArray) (ranges : Coope
     s := {s with reads := (line.pc :: s.reads.filter (· != line.pc)).take 128}
   return (s,p,result)
 
+private theorem passiveScalar_none (opcode : UInt8) (args : List Expr)
+    (unary : (Word.unary opcode).isNone = true)
+    (binary : (Word.binary opcode).isNone = true)
+    (notAddMod : opcode ≠ 8) (notMulMod : opcode ≠ 9) : scalar opcode args = none := by
+  have unary : Word.unary opcode = none := Option.isNone_iff_eq_none.mp unary
+  have binary : Word.binary opcode = none := Option.isNone_iff_eq_none.mp binary
+  match args with
+  | [] => rfl
+  | [_] => simp [scalar,unary,guard,failure]
+  | [_,_] => simp [scalar,binary,guard,failure]
+  | [_,_,_] => simp [scalar,notAddMod,notMulMod,guard,failure]
+  | _::_::_::_::_ => rfl
+
+private theorem stepWithBody_passive (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan)
+    (checked : passiveStep line plan = true) :
+    stepWithBody query source ranges profile line args state plan = (state,plan,sampled line) := by
+  simp only [passiveStep,Bool.and_eq_true,Bool.not_eq_true'] at checked
+  obtain ⟨⟨⟨⟨⟨⟨output,opcode⟩,captures⟩,consumers⟩,loads⟩,calls⟩,sizes⟩ := checked
+  have output : line.output = none := Option.isNone_iff_eq_none.mp output
+  obtain ⟨consumer,memory,sourceUnknown,callOutput,unary,binary,
+    noLoad,noStore,noByte,noCopy,noSload,noSstore,noCreate,noCreate2,
+    noReturnSize,noCodeSize,noAddMod,noMulMod,noPush⟩ := passiveOpcode_checks _ opcode
+  have consumer : consumerIndex line.instruction.opcode = none := Option.isNone_iff_eq_none.mp consumer
+  have sourceNone : sourceKind line.instruction.opcode = none := Option.isNone_iff_eq_none.mp sourceUnknown
+  have callOutput : Graph.callOutputIndex? line.instruction.opcode = none := Option.isNone_iff_eq_none.mp callOutput
+  have scalarNone := passiveScalar_none line.instruction.opcode args unary binary noAddMod noMulMod
+  simp [stepWithBody,consumer,memory,sourceNone,callOutput,noLoad,noStore,noByte,noCopy,
+    noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize,noPush,scalarNone,
+    output,captures,consumers,loads,calls,sizes]
+
+private def stepWith (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (line : Line) (args : List Expr)
+    (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr :=
+  if passiveStep line plan then (state,plan,sampled line)
+  else stepWithBody query source ranges profile line args state plan
+
+private theorem stepWith_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    stepWith query source ranges profile line args state plan =
+      stepWithBody query source ranges profile line args state plan := by
+  by_cases checked : passiveStep line plan = true
+  · rw [stepWith,if_pos checked,stepWithBody_passive query source ranges profile line args state plan checked]
+  · simp [stepWith,checked]
+
 private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
     FlowState × FlowPlan × Expr :=
-  stepWith (contextualIndex ranges) source ranges profile line args state plan
+  stepWithBody (contextualIndex ranges) source ranges profile line args state plan
 
 private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
     (ranges : Option MemoryRangeFlow.Plan) : List Nat := Id.run do
@@ -1083,8 +1174,12 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let normalizationLimited := plans.any (·.2.normalizationLimited)
   return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableRegions,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
-private def transferBlockWith (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
-    (block : Graph.Block) (input : FlowState) :
+/-- One block loop serves both the original and optimized instruction
+    transfer. The runner parameter makes the complete equivalence a direct
+    consequence of the all-input step theorem, without a second loop model. -/
+@[inline] private def transferBlockUsing
+    (runStep : Line → List Expr → FlowState → FlowPlan → FlowState × FlowPlan × Expr)
+    (query : ContextQuery) (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan := Id.run do
   let mut state := input
   let mut plan : FlowPlan := {}
@@ -1096,7 +1191,7 @@ private def transferBlockWith (query : ContextQuery) (source : ByteArray) (range
     | _ => defs.getD ref (.ref ref)
   for line in block.lines do
     let args := line.inputs.map (lookup defs)
-    let (next,claims,value) := stepWith query source ranges profile line args state plan
+    let (next,claims,value) := runStep line args state plan
     state := next
     plan := claims
     if let some output := line.output then defs := defs.insert output value
@@ -1115,12 +1210,17 @@ private def transferBlockWith (query : ContextQuery) (source : ByteArray) (range
     Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
   return ({state with stack := words ++ inherited ++ missing},plan)
 
-/-- The reference transfer fixes the original pure interval query. The
-    instruction body itself is shared with the prepared implementation. -/
+private def transferBlockWith (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
+  transferBlockUsing (stepWith query source ranges profile) query block input
+
+/-- The reference fixes the original query and the complete original step.
+    Neither optimization is smuggled into its reference definition. -/
 private def transferBlockReference (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan :=
-  transferBlockWith (contextualIndex ranges) source ranges profile block input
+  transferBlockUsing (step source ranges profile) (contextualIndex ranges) block input
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
@@ -1133,8 +1233,13 @@ private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange
     (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
     transferBlock source ranges profile block input =
       transferBlockReference source ranges profile block input := by
-  dsimp only [transferBlock]
+  dsimp only [transferBlock,transferBlockWith]
   rw [preparedQuery_eq]
+  have sameStep : stepWith (contextualIndex ranges) source ranges profile =
+      stepWithBody (contextualIndex ranges) source ranges profile := by
+    funext line args state plan
+    exact stepWith_eq (contextualIndex ranges) source ranges profile line args state plan
+  rw [sameStep]
   rfl
 
 /-- A shared source block can execute again in a different control context
