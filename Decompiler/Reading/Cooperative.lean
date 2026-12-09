@@ -183,6 +183,7 @@ private def rule (input : Input) (domain : Domain) :
     let ranges := rangeValue (← Query.require .ranges)
     let old ← Query.discover .bytes
     let next := MemoryBytes.analyze input.tree input.source input.lines input.ranges input.byteBudget ranges
+      (profile := input.profile)
     let writes := if old.isSome && sameBytes (byteValue old) next then [] else [(.bytes,.bytes next)]
     return (writes,if next.closed && next.complete && !next.normalizationLimited then .stable else .limited)
   | .layouts =>
@@ -216,6 +217,7 @@ def analyze (input : Input) (budget : Nat := 48) : Result :=
   let closed := report.closure == .closed
   let content := if closed then byteValue ((solved.state.snapshot.lookup .bytes).value)
     else MemoryBytes.analyze input.tree input.source input.lines input.ranges input.byteBudget
+      (profile := input.profile)
   let layouts := if closed then layoutValue ((solved.state.snapshot.lookup .layouts).value) else {}
   {ranges := if closed then rangeValue ((solved.state.snapshot.lookup .ranges).value) else seed,
     content,layouts,report,

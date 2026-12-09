@@ -22,6 +22,7 @@ import Decompiler.Memory.ByteLoopRegionsFacts
 import Decompiler.Memory.ByteDefinitionsFacts
 import Decompiler.Memory.BytePreservedRegionsFacts
 import Decompiler.Memory.ByteObservedWordFacts
+import Decompiler.Memory.ByteResourceContext
 import Decompiler.Reading.ValueAvailability
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
@@ -371,13 +372,15 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
   return .slice data (index.simplify (.binary 3 width (numeral 32))) (numeral 32)
 
 private def FlowState.resolveReport (s : FlowState) (p n : Expr)
-    (ranges : CooperativeRange.Table := {}) : Option (Value × Bool) :=
+    (ranges : CooperativeRange.Table := {}) (profile : Reading.Profile := .unrestricted) :
+    Option (Value × Bool) :=
   let carried := ByteLoopRegions.currentHeap s.carriedRegions
-  let facts := contextualFacts ranges s.guards
+  let context := contextualIndex ranges s.guards
     ([p,n] ++ (s.heap.segments ++ carried.segments).flatMap (fun segment =>
       segment.start :: segment.size :: segment.value.exprs) ++
       (s.image.map (·.value.exprs)).getD [] ++
       s.returnedWindows.flatMap (fun window => window.start :: window.capacity :: window.lengths))
+  let facts := (ResourceFacts.extend profile context s.accesses).facts
   let result := ByteCall.resolve s.returnedWindows facts p n <|>
     s.image.bind (fun image => wordRunQuery facts image p n) <|>
     s.heap.resolveUnder facts p n <|> ByteIndexedRegion.query facts s.heap p n <|>
@@ -429,12 +432,17 @@ private def sourceKind : UInt8 → Option Source
 private def accept (value : Option Value) : Option Value :=
   value.filter fun v => v.nodes ≤ 128
 
-private def step (source : ByteArray) (ranges : CooperativeRange.Table)
+private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
   let context := contextualIndex ranges state.guards
     (args ++ state.heap.segments.flatMap fun segment => [segment.start,segment.size])
+  -- Resource bounds belong to this reached memory checkpoint. Pure scalar
+  -- operations keep their independent range context, and the current store
+  -- is added only to the outgoing state at the end of this transfer.
+  let context := if memoryAccessOpcode op then
+    ResourceFacts.extend profile context state.accesses else context
   let facts := context.facts
   let get (k : Nat) := context.index.simplify (args[k]?.getD (.ref (.entry line.pc k)))
   -- A capture is defined at this physical operation using its actual SSA
@@ -454,12 +462,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
-    let resolution := s.resolveReport (get idx) (get (idx+1)) ranges
+    let resolution := s.resolveReport (get idx) (get (idx+1)) ranges profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     if let some value := accept (resolution.map (·.1)) then
       p := {p with consumers := p.consumers.insert line.pc value}
   if op == 0x51 then
-    let resolution := s.resolveReport a (numeral 32) ranges
+    let resolution := s.resolveReport a (numeral 32) ranges profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     if let some value := accept (resolution.map (·.1)) then
       p := {p with loads := p.loads.insert line.pc value}
@@ -495,9 +503,10 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let capture := if op == 0x52 then Value.word (actual 1) else .byte (actual 1)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
-    let regionFacts := contextualFacts ranges s.guards
+    let regionContext := contextualIndex ranges s.guards
       (args ++ (s.heap.segments ++ (ByteLoopRegions.currentHeap s.carriedRegions).segments).flatMap
         (fun segment => [segment.start,segment.size]))
+    let regionFacts := (ResourceFacts.extend profile regionContext s.accesses).facts
     s := {s with
       heap := BytePreservedRegions.write s.heap
         (ByteIndexedRegion.write regionFacts s.heap
@@ -529,7 +538,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
     -- Read the entire MCOPY input before replacing any destination bytes.
-    let resolution := s.resolveReport b c ranges
+    let resolution := s.resolveReport b c ranges profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
@@ -676,10 +685,11 @@ private def instantiate (header : Nat) (stack : List Expr) (e : Expr) : Expr :=
     byte placement. Destination word starts may wrap for a pretest loop; the
     total image models those placements rather than treating them as one
     unwrapped interval. -/
-private def summarize (ranges : CooperativeRange.Table)
+private def summarize (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (summary : MemoryByteLoops.Summary) (state : FlowState) :
     Option (FlowState × FlowPlan) := do
   let context := contextualIndex ranges state.guards state.stack
+  let context := ResourceFacts.extend profile context state.accesses
   let facts := context.facts
   let subst := fun e => context.index.simplify (instantiate summary.header state.stack e)
   if summary.kind == .pre then
@@ -699,7 +709,7 @@ private def summarize (ranges : CooperativeRange.Table)
     guard ((context.index.bounds dst).hi+(context.index.bounds len).hi < UInt256.size &&
       normalize (add dst len) == normalize stop)
     guard ((context.index.bounds dst).hi+(context.index.bounds span).hi < UInt256.size)
-  let resolution := if summary.sourceKind == .memory then state.resolveReport src span ranges else none
+  let resolution := if summary.sourceKind == .memory then state.resolveReport src span ranges profile else none
   let value ← match summary.sourceKind with
     | .memory => do
       guard ((context.index.bounds src).hi+(context.index.bounds span).hi ≤ UInt256.size)
@@ -1052,7 +1062,7 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let normalizationLimited := plans.any (·.2.normalizationLimited)
   return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableRegions,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
-private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
+private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan := Id.run do
   let mut state := input
@@ -1065,7 +1075,7 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     | _ => defs.getD ref (.ref ref)
   for line in block.lines do
     let args := line.inputs.map (lookup defs)
-    let (next,claims,value) := step source ranges line args state plan
+    let (next,claims,value) := step source ranges profile line args state plan
     state := next
     plan := claims
     if let some output := line.output then defs := defs.insert output value
@@ -1130,11 +1140,12 @@ private def regionHeap (state : FlowState) : Heap :=
   ⟨state.heap.segments ++ (ByteLoopRegions.currentHeap state.carriedRegions).segments⟩
 
 private def regionFacts (ranges : CooperativeRange.Table) (state : FlowState)
-    (slots : List ByteRegionPhi.Slot) : List Fact :=
-  contextualFacts ranges state.guards
+    (slots : List ByteRegionPhi.Slot) (profile : Reading.Profile := .unrestricted) : List Fact :=
+  let context := contextualIndex ranges state.guards
     ((slots.flatMap fun slot => [slot.start,slot.size]) ++
       (regionHeap state).segments.flatMap (fun segment =>
         segment.start :: segment.size :: segment.value.exprs))
+  (ResourceFacts.extend profile context state.accesses).facts
 
 /-- Freeze arguments before retiring either the destination's old scalar
     samples or its old region versions. The returned state denotes the fresh
@@ -1142,10 +1153,10 @@ private def regionFacts (ranges : CooperativeRange.Table) (state : FlowState)
     evaluator and its memory bridge. A missing complete argument rejects the
     region attempt rather than replacing it with a physical-memory snapshot. -/
 private def regionArrival (sourceSize : Nat) (ranges : CooperativeRange.Table)
-    (slots : List ByteRegionPhi.Slot) (state : FlowState) :
+    (slots : List ByteRegionPhi.Slot) (state : FlowState) (profile : Reading.Profile := .unrestricted) :
     Except (List RegionRef) FlowState := do
   if slots.isEmpty then return state
-  let facts := regionFacts ranges state slots
+  let facts := regionFacts ranges state slots profile
   let missing := slots.filter fun slot =>
     (ByteLoopRegions.source slot facts (regionHeap state)).isNone
   if !missing.isEmpty then throw (missing.map (·.reference))
@@ -1166,13 +1177,14 @@ private def regionArrival (sourceSize : Nat) (ranges : CooperativeRange.Table)
 
 private def incomingWithRegions (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (slots : List ByteRegionPhi.Slot)
-    (entryDepths : Std.HashMap Nat (List Nat)) (states : List FlowState) :
+    (entryDepths : Std.HashMap Nat (List Nat)) (states : List FlowState)
+    (profile : Reading.Profile := .unrestricted) :
     Except (List RegionRef) (List FlowState) := do
   let selected := slots.filter (·.reference.header == block.pc)
   if selected.isEmpty then return incomingAtBlock sourceSize ranges block states
   let mut result := []
   for state in states.filterMap (arriving ranges · block.pc) do
-    let frozen ← regionArrival sourceSize ranges selected state
+    let frozen ← regionArrival sourceSize ranges selected state profile
     let normalized := retireBlockBindings sourceSize block frozen
     let mutableDepths := entryDepths.getD block.pc []
     -- This is an additional loss of scalar precision, never a fact imported
@@ -1191,7 +1203,8 @@ private def enqueueByRank (cuts : Schedule.CutPlan) (node : Nat) : List Nat → 
       if cuts.rank node ≤ cuts.rank first then node :: first :: rest
       else first :: enqueueByRank cuts node rest
 
-private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (block : Graph.Block)
+private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block)
     (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
     List FlowState × FlowPlan × List (List PathGuard × FlowPlan) := Id.run do
   if states.isEmpty then return ([],{},[])
@@ -1214,9 +1227,9 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
   let mut results : List (FlowState × FlowPlan) := []
   for state in states do
     if let some summary := summary then
-      let some result := summarize ranges summary state | return (unknownExit,{},states.map fun state => (state.guards,{}))
+      let some result := summarize ranges profile summary state | return (unknownExit,{},states.map fun state => (state.guards,{}))
       results := results ++ [result]
-    else results := results ++ [transferBlock source ranges block state]
+    else results := results ++ [transferBlock source ranges profile block state]
   let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
   let some plan := mergePlans guarded | return (unknownExit,{},states.map fun state => (state.guards,{}))
   return (results.map (·.1),plan,guarded)
@@ -1225,29 +1238,32 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
     type. Its dynamic key keeps both the exact context node and the complete
     incoming states, including every byte/scalar/source/region namespace. -/
 private def transferAt (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile)
     (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
     (request : Nat × List FlowState) :
     List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
   match blocks[request.1]? with
   | none => ([],{},[])
-  | some block => transfer source ranges block summaries[block.pc]? request.2
+  | some block => transfer source ranges profile block summaries[block.pc]? request.2
 
 private theorem transferAt_found (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile)
     (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
     (id : Nat) (states : List FlowState) (block : Graph.Block)
     (found : blocks[id]? = some block) :
-    transferAt source ranges blocks summaries (id,states) =
-      transfer source ranges block summaries[block.pc]? states := by
+    transferAt source ranges profile blocks summaries (id,states) =
+      transfer source ranges profile block summaries[block.pc]? states := by
   simp only [transferAt,found]
 
 private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile)
     (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
     (id : Nat) (states : List FlowState) (block : Graph.Block)
-    (previous : Option (CertifiedCache.Entry (transferAt source ranges blocks summaries)))
+    (previous : Option (CertifiedCache.Entry (transferAt source ranges profile blocks summaries)))
     (found : blocks[id]? = some block) :
-    (CertifiedCache.resolve (transferAt source ranges blocks summaries) (id,states) previous).result =
-      transfer source ranges block summaries[block.pc]? states := by
-  rw [CertifiedCache.resolve_result,transferAt_found source ranges blocks summaries id states block found]
+    (CertifiedCache.resolve (transferAt source ranges profile blocks summaries) (id,states) previous).result =
+      transfer source ranges profile block summaries[block.pc]? states := by
+  rw [CertifiedCache.resolve_result,transferAt_found source ranges profile blocks summaries id states block found]
 
 private def loopCount : Region → Nat
   | .payloadCases _ body | .single _ body => loopCount body
@@ -1294,7 +1310,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
 private def discoverRegionSlots (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (blocks : Array Graph.Block) (graph : Schedule.Graph) (cuts : Schedule.CutPlan)
     (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
-    (outputs : Array (Option (List FlowState))) : List ByteRegionPhi.Slot := Id.run do
+    (outputs : Array (Option (List FlowState))) (profile : Reading.Profile := .unrestricted) :
+    List ByteRegionPhi.Slot := Id.run do
   let headers := ((blocks.toList.zipIdx).filterMap fun (block,id) =>
     if block.pc != 0 && cuts.cutsAt id then some block.pc else none).eraseDups
   let mut result := []
@@ -1315,7 +1332,7 @@ private def discoverRegionSlots (sourceSize : Nat) (ranges : CooperativeRange.Ta
         if component.isSome && (components[predecessor]?).join == component then continue
         for state in (outputs[predecessor]?.join).getD [] do
           if let some incoming := arriving ranges state header then
-            alternatives := (regionFacts ranges incoming [],regionHeap incoming) :: alternatives
+            alternatives := (regionFacts ranges incoming [] profile,regionHeap incoming) :: alternatives
     if covered then
       result := result ++ ByteLoopRegions.candidates frame header alternatives.reverse
   return result
@@ -1344,7 +1361,7 @@ private def regionsAvailable (facts : List Fact) (common : List RegionRef)
 private def publishRegionPhis (ranges : CooperativeRange.Table)
     (slots : List ByteRegionPhi.Slot) (blocks : Array Graph.Block) (graph : Schedule.Graph)
     (outputs : Array (Option (List FlowState)))
-    (macros : Std.HashMap Nat MemoryByteLoops.Summary) :
+    (macros : Std.HashMap Nat MemoryByteLoops.Summary) (profile : Reading.Profile := .unrestricted) :
     Except (List RegionRef) (List RegionPhiPlan) := do
   let mut result : List RegionPhiPlan := []
   for slot in slots do
@@ -1367,7 +1384,7 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
       let mut choices := []
       let mut factLists := []
       for state in states do
-        let facts := regionFacts ranges state [slot]
+        let facts := regionFacts ranges state [slot] profile
         let some argument := ByteLoopRegions.source slot facts (regionHeap state)
           | throw [slot.reference]
         choices := choices ++ [(state.guards,argument.source.value)]
@@ -1413,7 +1430,8 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
     (regionSlots : List ByteRegionPhi.Slot := [])
-    (entryDepths : Std.HashMap Nat (List Nat) := {}) : FlowPlan := Id.run do
+    (entryDepths : Std.HashMap Nat (List Nat) := {})
+    (profile : Reading.Profile := .unrestricted) : FlowPlan := Id.run do
   if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
   if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -1509,7 +1527,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     {unknown 0 with image := some ByteImage.empty}
   let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
   let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
-  let execute := transferAt source refinements blocks byHeader
+  let execute := transferAt source refinements profile blocks byHeader
   let mut transfers : Array (Option (CertifiedCache.Entry execute)) :=
     Array.replicate blocks.size none
   inputs := inputs.set! entry (some [initial])
@@ -1535,7 +1553,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after profile
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected,failure := some s!"incomplete region argument entering {pc}"}
@@ -1572,7 +1590,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after profile
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected,failure := some s!"incomplete final region argument entering {pc}"}
@@ -1600,7 +1618,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
         failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
       plan := appendPlan plan claims
   if regionSlots.isEmpty then
-    let candidates := discoverRegionSlots source.size refinements blocks graph cuts components frames outputs
+    let candidates := discoverRegionSlots source.size refinements blocks graph cuts components frames outputs profile
     let headers := candidates.map (·.reference.header)
     let mut depths : Std.HashMap Nat (List Nat) := {}
     for (block,id) in blocks.toList.zipIdx do
@@ -1612,7 +1630,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
             depths := depths.insert block.pc ((depth :: depths.getD block.pc []).eraseDups.mergeSort)
     plan := {plan with regionCandidates := candidates,regionEntryDepths := depths}
   else
-    match publishRegionPhis refinements regionSlots blocks graph outputs byHeader with
+    match publishRegionPhis refinements regionSlots blocks graph outputs byHeader profile with
     | .ok phis => plan := {plan with regionPhis := phis}
     | .error rejected => return {
         complete := false,processed,analysisCost := spent
@@ -1672,10 +1690,10 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
 def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
-    (useRegions : Bool := true) : FlowPlan := Id.run do
-  let result := analyzeCore tree source lines ranges budget refinements useContexts
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := Id.run do
+  let result := analyzeCore tree source lines ranges budget refinements useContexts (profile := profile)
   let baseline := if result.complete || !useContexts || ranges.isNone then result else
-    let fallback := analyzeCore tree source lines ranges budget refinements false
+    let fallback := analyzeCore tree source lines ranges budget refinements false (profile := profile)
     {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
   if !baseline.complete || !useRegions || baseline.regionCandidates.isEmpty then return baseline
   let mut slots := baseline.regionCandidates
@@ -1689,7 +1707,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   for _ in [:min 8 (slots.length+1)] do
     if slots.isEmpty then break
     let refined := analyzeCore tree source lines ranges budget refinements baseline.contextualControl
-      slots baseline.regionEntryDepths
+      slots baseline.regionEntryDepths profile
     attempts := attempts+1
     cost := cost+refined.analysisCost
     if refined.complete then return {refined with

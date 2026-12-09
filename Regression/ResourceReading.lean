@@ -1,4 +1,5 @@
 import Decompiler
+import Regression.ByteContent
 
 namespace Regression.ResourceReading
 
@@ -81,8 +82,43 @@ private def refusalBoundaries : IO Unit := do
   check ((render zero).contains "return_bytes(empty)")
     "an arbitrary zero-length memory offset prevented an empty return"
 
+/-- The resource theorem already covers every successful store. This checks
+    the production adapter and its temporal boundary: a real symbolic-address
+    MSTORE refines only later memory queries in the bounded profile. Replaying
+    the emitted byte claims checks the same dynamic operands against execution. -/
+private def localByteQueries : IO Unit := do
+  let program := decompile fullTrace (Hex.hexToBytes "5f3560078152805100")
+  let bounded := analyze program .evm64
+  let unrestricted := analyze program .unrestricted
+  check (bounded.report.closure == .closed && unrestricted.report.closure == .closed)
+    "local resource byte-query cooperation did not close"
+  let address := Expr.ref (.word 1)
+  let boundAt := fun (result : Reading.Cooperative.Result) pc =>
+    boundsWith (result.content.commonFacts.getD pc []) address
+  check ((boundAt bounded 7).hi < Reading.Resources.memoryLimit)
+    "the later byte query did not receive its earlier successful store bound"
+  check (boundAt bounded 5 == MemoryRange.Range.top &&
+    boundAt unrestricted 7 == MemoryRange.Range.top)
+    "a resource bound leaked before its access or into unrestricted reading"
+  check ((bounded.content.availableAccesses.getD 7 []).any (·.site == 5) &&
+    (bounded.content.availableAccesses.getD 5 []).isEmpty)
+    "a byte query used its own or a future successful store"
+  check (bounded.ranges[1]? == some MemoryRange.Range.top)
+    "a later successful store globally constrained its earlier input sample"
+  let environment : ExecutionEnv := {
+    address := 0x1234, origin := 0x80, caller := 0x80, weiValue := 0
+    calldata := .empty, code := .empty, codeAddr := 0x1234, gasPrice := 0
+    header := default, depth := 0, permitStateMutation := true, blobVersionedHashes := #[]
+    fork := .Osaka }
+  for address in [0,64,128,320,4096] do
+    let input : Invocation := ⟨{environment with calldata := IR.be32 (UInt256.ofNat address)},
+      AccountMap.empty,Substate.empty,1000000⟩
+    let checked ← ByteContent.inspect program bounded.content input
+    check (checked > 0) "local resource fixture reached no real byte checkpoint"
+
 def run : IO Unit := do
   wethContexts
   refusalBoundaries
+  localByteQueries
 
 end Regression.ResourceReading
