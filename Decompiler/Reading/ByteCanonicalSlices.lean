@@ -1,6 +1,6 @@
 import Decompiler.Reading.ByteCanonicalFacts
 import Decompiler.Reading.LayoutArithmetic
-import Decompiler.Reading.ByteCanonicalScalars
+import Decompiler.Reading.ByteCanonicalRanges
 
 namespace Decompiler.Reading.ByteCanonical.Slices
 
@@ -61,12 +61,12 @@ private theorem add_nat (left right : UInt256) (small : left.toNat+right.toNat <
     slice origin contributes no offset, and `(length - remainder) + remainder`
     returns the original length even when the intermediate word wraps. -/
 def scalar (facts : List Fact) (expression : Expr) : Expr :=
-  Scalars.normalize (LayoutArithmetic.normalize facts expression)
+  Ranges.normalize facts (LayoutArithmetic.normalize facts expression)
 
 theorem scalar_eval (env : SSA.Ref → UInt256) (facts : List Fact)
     (valid : FactsHold env facts) (expression : Expr) :
     (scalar facts expression).eval env = expression.eval env := by
-  rw [scalar,Scalars.normalize_eval,LayoutArithmetic.normalize_eval env facts valid]
+  rw [scalar,Ranges.normalize_eval env facts valid,LayoutArithmetic.normalize_eval env facts valid]
 
 private theorem adjacent_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (source : Value) (start first next last : Expr)
