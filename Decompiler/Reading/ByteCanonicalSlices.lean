@@ -1,6 +1,7 @@
 import Decompiler.Reading.ByteCanonicalFacts
 import Decompiler.Reading.LayoutArithmetic
 import Decompiler.Reading.ByteCanonicalRanges
+import Decompiler.Reading.ByteCanonicalPrefix
 
 namespace Decompiler.Reading.ByteCanonical.Slices
 
@@ -24,7 +25,7 @@ private theorem same_symm {left right : Option Sequence} (same : Same left right
 /-- Flatten a prefix of an already padded slice only when that prefix fits
     within the inner window.  Without this premise, bytes following the inner
     window could replace zeros introduced by padding. -/
-def slice (facts : List Fact) (bytes : Value) (offset size : Expr) :
+private def nested (facts : List Fact) (bytes : Value) (offset size : Expr) :
     Rewrite facts (.slice bytes offset size) :=
   match bytes with
   | .slice source start width =>
@@ -52,6 +53,14 @@ def slice (facts : List Fact) (bytes : Value) (offset size : Expr) :
                 exact same_symm (.values law)⟩
       else unchanged facts _
   | _ => unchanged facts _
+
+/-- All slice consumers share the same checked prefix and nested-window
+    rewrites. Subsequent fixed-point passes see any newly exposed word source. -/
+def slice (facts : List Fact) (bytes : Value) (offset size : Expr) :
+    Rewrite facts (.slice bytes offset size) :=
+  match Prefix.slice? facts bytes offset size with
+  | some rewrite => rewrite
+  | none => nested facts bytes offset size
 
 private theorem add_nat (left right : UInt256) (small : left.toNat+right.toNat < UInt256.size) :
     (UInt256.add left right).toNat = left.toNat+right.toNat := Nat.mod_eq_of_lt small
