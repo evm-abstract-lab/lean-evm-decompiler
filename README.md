@@ -60,7 +60,7 @@ IR 的语法、结构化区域和参考执行语义由
 
 字节内容恢复之后会再做结构化值化简和依赖清理：相同选择、完整切片、被覆盖的同形写入，以及可证明联合覆盖的常量窗口会恢复为字节拼接。范围域保留低位掩码下的已知下界，例如 `0 < n ≤ 31` 可推出 `n & 31 = n`，不再制造不可能的零余数分支。`ByteNormalize.normalize_bytes` 证明实际归一化函数保持成功、失败、长度和每个字节。[值流修复](MemoryValues.md#字节恢复后的值流化简)
 
-Router 的后续内存工作分别处理共享 helper 的控制上下文、符号残留需求、CALL 的实际返回前缀和循环区域参数。比较旧 `input_offset/input_size` 与新 `input_data=memory[...]` 时，需要按仍使用物理输入窗口的 CALL 数统一计数；后者多出的窗口字面量不表示新增读取。两个原生二进制可以运行完整的 fixture/view/profile 对比矩阵，并保存输出哈希、指标、时间和 RSS。[能力与证明边界、预算含义和复现命令](RouterMemory.md)
+Router 的后续内存工作分别处理共享 helper 的控制上下文、符号残留需求、CALL 的实际返回前缀和循环区域参数。比较旧 `input_offset/input_size` 与新 `input_data=memory[...]` 时，需要按仍使用物理输入窗口的 CALL 数统一计数；后者多出的窗口字面量不表示新增读取。两个原生二进制可以运行完整的 fixture/view/profile 对比矩阵，并保存输出哈希、指标、时间和 RSS。[能力与证明边界、预算含义和复现命令](RouterMemory.md) · [后续性能实现与实测](RouterPerformance.md)
 
 [ByteBuilderFacts](Decompiler/Memory/ByteBuilderFacts.lean) 证明累积器的局部字节结果，前提包含源读取与快照一致、复制源具有完整整字长度。它不证明整个识别器或最终文本解释器。固定 HIR/base/EVM 与 `fullTrace` 界面保持原样，实际执行 soundness 和阅读文本的验证边界仍分别记录。
 
