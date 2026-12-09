@@ -25,6 +25,11 @@
   [ByteRegionPatch](Decompiler/Memory/ByteRegionPatch.lean) 使用 CALL 真正返回的
   前缀更新内容。输出容量只约束最多复制多少字节，短返回仍保留原窗口的尾部。
   CALL 输入使用调用前的内存；输出快照在调用者恢复后才绑定。
+- [ByteObservedWord](Decompiler/Memory/ByteObservedWord.lean) 记录成功 `MLOAD`
+  已经观察到的 32 字节。原始读取仍在自己的检查点执行；已经恢复为字节表达式、
+  但尚不能化成标量的读取，也保留其解码后的标量身份。后面的同址读取因此可以
+  复用前一个采样值，让长度检查与分配长度指向同一个值。写入、可能的别名覆盖
+  和再次执行同一个采样 PC 仍会使旧关系失效。它不是一次虚构的内存写入。
 - [ByteLoopRegions](Decompiler/Memory/ByteLoopRegions.lean) 从已闭合的第一遍分析
   提出完整区域的坐标。第二遍使用固定参数，并重新检查每条入边的完整内容。
   [ByteRegionPhi](Decompiler/Memory/ByteRegionPhi.lean) 的参数传递先在同一旧环境
@@ -35,11 +40,78 @@
 或者不同上下文没有可表达的公共值时，分析会拒绝相应参数或回到已闭合的计划。
 这项能力不意味着任意循环、任意别名关系或变化的区域长度都能恢复。
 
+### 一般数组计算具体恢复什么
+
+这里的“数组”是有完整内容来源、稳定基址和长度的字节区域。每轮的元素值可以
+经过算术计算、取自另一个元素，或者依赖外部调用。分析不要求循环体只是原样复制。
+在自然地址边界与下标范围成立时，`ByteIndexedRegion` 将读写表示为区域内的
+32 字节元素操作；其他可能重叠的写入使用精确的有限覆盖表达式。无法满足前提时
+保留物理读取，不凭合约名称假定内存布局。
+
+前驱传参使用 `phi_bytes` 表示同时绑定。它先在所选前驱的旧环境中计算全部参数，
+再一起绑定新区域版本。因而两个区域互换、CALL 恰好是回边的最后一条指令，以及
+同一 helper 在不同调用点执行，都不能把旧版本误当成新版本。打印中的
+`overlay_image`、`patch_window` 是这些不可变字节值的紧凑表达；它们的求值等式
+由 [ByteImageView](Decompiler/Reading/ByteImageView.lean) 检查。
+
+长度关系是另一个独立前提。例如，首次解码检查 `length >= 2` 后，再次解码相同
+内存不能生成一个毫无关联的新长度。否则“零长度初始化分支”仍会参与合流，使
+完整数组来源丢失。读取观察规则修复的是这一标量身份关系，不是把某个 Router
+检查的含义硬编码进分析。
+
+### 地址回绕、路径条件和资源前提
+
+EVM 的地址表达式按 256 位字计算，但内存窗口使用自然数区间。表达式看起来是
+`base + 32 * i`，不代表加法一定没有回绕，也不代表 `i` 已在数组范围内。
+[ByteWordOffset](Decompiler/Memory/ByteWordOffset.lean) 先给重结合和交换操作数的
+地址计算提供共同的字语义；索引恢复仍要求整个区域的边界和严格的下标检查。
+
+[ByteModularSeparation](Decompiler/Memory/ByteModularSeparation.lean) 另行处理
+模偏移的分离关系。若 `q = (p + d) mod 2^256`、第一个窗口长度不大于 `d`，且
+`d + 第二个窗口长度 <= 2^256`，两个自然数窗口可以证明不重叠。该结论允许起始
+地址的加法回绕，却没有把跨过边界的内存窗口改成环形内存，也没有假定自由内存
+指针总是大于 128。
+
+[BytePredicate](Decompiler/Memory/BytePredicate.lean) 从实际成功求值的条件中
+提取事实：按位 `OR(a, b)` 为零时，`a` 和 `b` 都为零；非零 OR 或零 AND
+不具备这种推理规则。`ISZERO` 只归一化谓词的方向，原指令的求值和异常行为
+保持不变。[BytePathFactsSound](Decompiler/Memory/BytePathFactsSound.lean) 将
+这些条件连接到生产函数实际生成的 LT、GT、EQ 操作数范围。
+
+[ByteResourceContext](Decompiler/Memory/ByteResourceContext.lean) 在 `evm64` 阅读
+条件下使用已经完成的真实 `MSTORE`，为其后消费者提供地址上界。它要求入口 gas
+约束、真实执行中的成功写入，以及仍是同一动态值的地址。当前操作自己尚未成功、
+未来可能执行的操作、被重新绑定的旧地址都不能提供这个证据。`unrestricted`
+上下文精确返回原有事实，不悄悄采用这个资源假设。
+
+### CALL 的字节结果与执行 HIR
+
+CALL、CALLCODE、DELEGATECALL、STATICCALL 都有独立的不可变返回数据绑定。
+阅读层可以显示 `(ok, returndataN) = evm.call(..., input_data=...)`。完整返回数据
+与调用的物理输出窗口仍是两个概念：实际覆盖长度是
+`min(output_capacity, returndata.length)`。输出容量为零不表示返回数据为空。
+当后续物理消费者仍需输出窗口时，offset/capacity 继续显示；已完全由字节值承接的
+窗口可以省略这些显示参数，原执行中的写入、内存扩展与异常行为仍然保留。
+
+这些绑定和区域参数属于分析与阅读接口。固定可执行 HIR 的 CALL 构造、程序语言
+语义和实际公共 `toHIR` 对象没有因此改成另一套语言。
+
+路径条件的 32 项预算也不再表示“清空全部已知内存”。
+[BoundedHistory](Decompiler/BoundedHistory.lean) 只遗忘较早条件，并证明保留项来自
+原有证据。新重叠的路径仍需合流，条件表达式不得使用已经遗忘的谓词。这项列表
+定理不能替代整个分析状态对实际执行的覆盖前提。
+
 ## 残留读取如何决定保留哪些写入
 
 [ResidualDemand](Decompiler/Memory/ResidualDemand.lean) 从仍需物理内存的真实消费者
 反向传播字节需求。数值范围与稳定的符号基址分别保留；只有能够证明覆盖的写入才
 切断其对应需求。跨过会重新绑定该地址来源的位置时，符号关系退回保守描述。
+
+[ResidualControl](Decompiler/Memory/ResidualControl.lean) 将源范围证书中的每个实际
+指令上下文及其转移映射为反向边。同一物理 reader 的全部上下文同时产生需求，
+而不能挑一个调用者作为代表。动态绑定的退休仍使用实际源 PC，context 数组下标
+不充当指令身份。图检查或预算失败时，使用原物理图或保留全部可能写入；没有通过
+缺少前驱边来制造“无历史写入”的结论。
 
 例如，后面的 `mstore(p + 32, y)` 可以在已证明自然地址距离成立时覆盖同一窗口的
 旧值；不能仅凭 EVM 模加法的代数等式，就假设 `p + 32` 没有回绕。
@@ -56,6 +128,19 @@ CALL 的输出容量也不能作为必定覆盖整个窗口的证据。
   --memory-diagnostics /tmp/router-memory-diagnostics.json \
   --file Tests/Fixtures/router02.hex
 ```
+
+## 已省略的字节定义如何继续恢复标量
+
+捕获定义的历史可用性与最终是否打印这个定义是两个不同问题。一个旧 `bytesN`
+在早期分析时存在，后续被内联并删除后，不能仅凭历史可用列表再次引用它。
+最终命名检查仍要求被引用的捕获实际存在于公开定义集合。
+
+对可以安全展开的定义，[Presentation](Decompiler/Memory/Presentation.lean)
+单独保存当前源程序生成的原始捕获方程。[Projection](Decompiler/Projection.lean)
+先检查原右侧从生产者到消费者没有失效，再按生产者处的标量名字和别名准备右侧，
+最后重新检查作用域、字节依赖和准备后表达式的生命周期。因此，已有的长度标量
+可以重新出现，已删除的快照名字不会被复活。原始 source 采样、CALL 的实时返回
+前缀和跨版本 region 都不能借这条路径移动采样点。
 
 ## 命名、闭合与语义证明分别检查什么
 
@@ -89,6 +174,19 @@ baseline 开始；每次 region 重试有独立的分析预算，不共享一个
 `contextAttemptCost` 与 `regionAttemptCost` 保存相应额外尝试中已计量的成本。
 因此单次 `analysisCost` 不代表整次 CLI 请求的总工作量，也不代表所有尝试都成功。
 比较性能应同时查看尝试/失败状态，并测量墙钟时间、CPU 时间和峰值 RSS。
+
+### 结果复用如何保持原有检查
+
+性能改进优先保存精确函数结果，不减少控制边或闭合检查。
+[CertifiedCache](Decompiler/CertifiedCache.lean) 将一次纯计算的结果与完整输入
+和 `result = compute input` 证明一起保存。块转移复用的类型绑定源字节、范围表和
+阅读条件；请求还包含实际块、摘要、上下文编号及全部输入状态。不同循环区域
+精化轮次只有请求完全相同时才能复用结果。每次新的分析调用从空缓存开始，闭合
+时的输出和全部前驱边仍重新核对，显式工作预算也按原规则计费。
+
+阅读层的后继查询、采样屏障和成员查询同样证明与原函数精确相等。未知动态转移
+继续表示未知，不能把它缓存为空后继；遍历顺序与 512 步生命周期预算保持一致。
+这些等式说明优化没有改变相应函数的答案，实际节省多少时间仍须用原生测量说明。
 
 ## 可复现的原生比较
 
