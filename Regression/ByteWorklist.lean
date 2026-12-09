@@ -118,13 +118,22 @@ private def invariantRegions (entry : Invocation) : IO Unit := do
   for (destination,byteWrite) in [(some 128,false),(some 159,true),(none,false)] do
     let changed := invariantRegion destination byteWrite
     let (p,_,claims) := planned changed
+    let returned := changed.sites.getD "return" 0
+    let recovered := claims.consumers.contains returned
+    -- An ordinary invariant still cannot reuse the original whole word.
+    -- A live region phi may instead carry the actual final version; the
+    -- concrete consumer is checked below on zero and multiple iterations.
     check (claims.complete && claims.closed &&
-      !claims.consumers.contains (changed.sites.getD "return" 0))
-      "an overlapping or unknown component write preserved an old whole word"
+      (!recovered || !claims.regionPhis.isEmpty))
+      "an overlapping component write reused a whole word without a live region phi"
     for count in [0,1,3] do
       let input := {entry with environment := {entry.environment with
         calldata := ⟨Array.replicate count 0⟩,weiValue := 73}}
-      let _ ← ByteContent.inspect p claims input
+      let observed ← IO.mkRef false
+      let _ ← ByteContent.inspect p claims input fun pc _ _ _ =>
+        if pc == returned then observed.set true else pure ()
+      check ((← observed.get) == recovered)
+        "a recovered loop exit escaped its actual-memory checkpoint comparison"
 
 /-- Exhaust the complete-image allowance before forming two overlapping
     symbolic stores. The source guard, rather than a guessed allocator bound,
