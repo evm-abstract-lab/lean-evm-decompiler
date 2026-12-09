@@ -556,8 +556,13 @@ private def routerConsumers : IO Unit := do
   for text in [structured,sourceOrder] do
     check (!text.contains "v20273 = " && !text.contains "v20281 = ")
       "Router byte captures retained a redundant scalar mask alias"
+    -- RETURNDATASIZE now names the completed CALL's immutable buffer. The
+    -- guard and decode must use that same snapshot, with no scalar alias.
     check (!text.contains "v20372 = " && text.contains "gas=evm.gas()" &&
-      !text.contains "v20398 = " && text.contains "require(evm.returndatasize() >= 0x20")
+      !text.contains "v20398 = " &&
+      text.contains "(v20373, returndata20373) = evm.staticcall(" &&
+      text.contains "require(uint256(length(returndata20373)) >= 0x20, failure_data = empty)" &&
+      text.contains "return_data_slice(returndata20373, 0, 0x20)")
       "Router direct GAS or same-block return-data guard retained its scalar temporary"
 
 def run (entry : Invocation) (realContracts : Bool := true) : IO Unit := do
