@@ -351,10 +351,25 @@ private def testEdgeArguments : IO Unit := do
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
+  -- Forwarded byte aliases need no separate assignments. Follow the actual
+  -- payload definition into REVERT and keep the original scalar samples and
+  -- argument order observable, independently of the byte-local allocator.
+  let selectorWord := "0xdeadbeef" ++ String.ofList (List.replicate 56 '0')
+  let payloadRhs := "(pad_slice(be32(" ++ selectorWord ++
+    "), 0, 4) ++ (be32(v2) ++ (be32(v5) ++ be32(v8))))"
+  let payloads := (args.splitOn "\n").filterMap fun line =>
+    match line.trimAscii.toString.splitOn " = " with
+    | [name,rhs] => if rhs == payloadRhs then some name else none
+    | _ => none
+  let [payload] := payloads |
+    throw (IO.userError "guard failure arm lost its ordered byte payload")
+  let beforeGuard := (args.splitOn "require(").headD ""
   assertThat "guard failure arm lost the stack values supplied by its JUMPI"
-    (args.contains "bytes26 = be32(v8)" && args.contains "bytes29 = be32(v5)" &&
-     args.contains "bytes32 = be32(v2)" &&
-     args.contains "revert_bytes((pad_slice(bytes23, 0, 4) ++ (bytes32 ++ (bytes29 ++ bytes26))))" &&
+    (beforeGuard.contains "v2 = evm.calldataload(0x20)" &&
+     beforeGuard.contains "v5 = evm.calldataload(0x40)" &&
+     beforeGuard.contains "v8 = evm.calldataload(0x60)" &&
+     args.contains ("revert_bytes(" ++ payload ++ ")") &&
+     !args.contains "bytes26" && !args.contains "bytes29" && !args.contains "bytes32" &&
      !args.contains "mstore(" && !args.contains "memory[" &&
      !args.contains "word@" && !args.contains "cell[" && !args.contains " = phi(")
   let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
