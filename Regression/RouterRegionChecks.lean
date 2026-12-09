@@ -48,7 +48,7 @@ private def fixtureAccounts : AccountMap := Id.run do
     Router program and coupled plan once, then reuses both for the forward
     and reverse array recurrence. Each real phi tuple and each executed byte
     claim is checked against physical EVM memory by ByteContent.inspect. -/
-def run : IO Unit := do
+def run (profile : Reading.Profile := .evm64) (diagnostics : Bool := false) : IO Unit := do
   let source := Hex.hexToBytes (← IO.FS.readFile "Tests/Fixtures/router02.hex").trimAscii.toString
   let program := decompile fullTrace source
   let (ranges,_) := MemoryRangeFlow.analyze program.executable
@@ -57,11 +57,18 @@ def run : IO Unit := do
     source := program.source
     lines := program.sourceSSA
     ranges := ranges
-    profile := .evm64 }
+    profile }
   let plan := analyzed.content
   check (plan.complete && plan.closed && !analyzed.exhausted)
     "the actual Router byte analysis did not close"
-  IO.println s!"Router plan: loads={plan.loads.size} consumers={plan.consumers.size} phis={plan.regionPhis.length}"
+  IO.println s!"Router plan ({repr profile}): loads={plan.loads.size} consumers={plan.consumers.size} phis={plan.regionPhis.length} cells={plan.cellInvariants.length} regionAttempts={plan.regionAttempts} regionAttemptCost={plan.regionAttemptCost} cellAttempts={plan.cellAttempts} cellAttemptCost={plan.cellAttemptCost} cost={plan.analysisCost}"
+  if diagnostics then
+    IO.println s!"regionRejected={repr plan.regionRejected}; regionFailure={repr plan.regionFailure}"
+    IO.println s!"cellRegionRejected={repr plan.cellRegionRejected}; cellFailure={repr plan.cellFailure}"
+    IO.println s!"cellCandidates={repr plan.cellCandidates}; cellInvariants={repr plan.cellInvariants}; cellRejected={repr plan.cellRejected}"
+    IO.println s!"PHIS {repr (plan.regionPhis.map (·.slot))}"
+    for site in [16441,16515,16531,18197,18236,18252] do
+      IO.println s!"LOAD {site}: {repr plan.loads[site]?}"
   let environment : ExecutionEnv := {
     address := 0x1234, origin := 0x80, caller := 0x80, weiValue := 0
     calldata := .empty, code := .empty, codeAddr := 0x1234, gasPrice := 0
@@ -70,13 +77,54 @@ def run : IO Unit := do
   let accounts := fixtureAccounts
   check (amountsOut == [10,18,30,46] && amountsIn == [3,4,6,10])
     "the independent fixed-reserve recurrence changed"
-  for (name,selector,header,read,expected) in [
-      ("getAmountsOut","d06ca61f",16437,16531,amountsOut),
-      ("getAmountsIn","1f00ca74",18177,18252,amountsIn)] do
-    let full := plan.regionPhis.filter fun phi =>
-      phi.slot.reference.header == header && constant phi.slot.size == none
-    check (full.length == 1)
-      s!"{name} did not publish its initialized complete dynamic payload"
+  if profile == .evm64 then
+    -- Preserve the two pre-existing allocator parameters by their actual
+    -- roles. Slot numbers may change when another candidate becomes live.
+    for header in [15291,15673] do
+      check ((plan.regionPhis.filter fun phi =>
+        phi.slot.reference.header == header && phi.slot.start == numeral 64 &&
+          phi.slot.size == numeral 32 && !phi.incoming.isEmpty).length == 1)
+        s!"the existing allocator region at {header} disappeared"
+    check (plan.loads.size ≥ 187 && plan.consumers.size ≥ 172)
+      "cell invariant attempts regressed the previously closed Router byte claims"
+  for (name,selector,header,read,pointerPC,lengthPC,headerLength,bodyLength,expected) in [
+      ("getAmountsOut","d06ca61f",16437,16531,16367,16414,16441,16515,amountsOut),
+      ("getAmountsIn","1f00ca74",18177,18252,18071,18142,18197,18236,amountsIn)] do
+    let pointer := Expr.ref (.word pointerPC)
+    let length := Expr.ref (.word lengthPC)
+    let payloadSize := Expr.binary 2 length (numeral 32)
+    -- Both arrays are dynamically sized. Match the original amounts region
+    -- by its exact allocation and extent, rather than counting every array
+    -- at this header as if it had the same role.
+    let [amountsPhi] := plan.regionPhis.filter (fun phi =>
+      phi.slot.reference.header == header && phi.slot.start == add pointer (numeral 32) &&
+        phi.slot.size == payloadSize && !phi.incoming.isEmpty) |
+      throw (IO.userError s!"{name} did not preserve its complete initialized amounts payload")
+    if profile == .evm64 then
+      check ((plan.regionPhis.filter fun phi =>
+        phi.slot.reference.header == header && phi.slot.start == numeral 160 &&
+          phi.slot.size == payloadSize && !phi.incoming.isEmpty).length == 1)
+        s!"{name} did not close every incoming edge of the path payload"
+      -- Four old metadata phi slots disappear only because their exact
+      -- equalities are now inductive memory assertions. Require both the
+      -- accepted assertions and the actual published scalar replacements;
+      -- every executed assertion is checked again by inspect below.
+      for address in [numeral 128,pointer] do
+        check (plan.cellInvariants.any fun seed => seed.header == header &&
+          seed.cell.address == address && seed.cell.predicate == .equal length)
+          s!"{name} lost a metadata region without its exact checked cell replacement"
+      for site in [headerLength,bodyLength] do
+        check (plan.loads[site]? == some (.word length))
+          s!"{name} metadata read {site} did not use the proved length identity"
+      -- The recovered core read must use this amounts version, its actual
+      -- header induction variable, and the exact 32-byte element window.
+      -- A reference to the other array or a residual scratch overlay does
+      -- not meet this obligation.
+      let expectedRead : Value := .imageSlice
+        (.region amountsPhi.slot.reference payloadSize)
+        (.binary 2 (.ref (.entry header 0)) (numeral 32)) (numeral 32)
+      check (plan.loads[read]? == some expectedRead)
+        s!"{name} core read was not the exact indexed amounts-region slice"
     let calldata := Hex.hexToBytes selector ++ encode [10,64,4,0x1001,0x1002,0x1003,0x1004]
     let input : Invocation := ⟨{environment with calldata},accounts,Substate.empty,1000000⟩
     let checked ← ByteContent.inspect program plan input
@@ -93,9 +141,12 @@ def run : IO Unit := do
       final.world.hReturn == encode (32 :: 4 :: expected))
       s!"{name} disagreed with the independent final ABI payload"
     let indexed := (plan.loads[read]?).any fun value =>
-      value.regionRefs.any (·.header == header)
+      value.regionRefs.contains amountsPhi.slot.reference
     IO.println s!"{name}: {checked} byte checkpoints, 4 checked complete-region entries, 3 element reads; region-valued read={indexed}; amounts={expected}"
 
 end Regression.RouterRegionChecks
 
-def main : IO Unit := Regression.RouterRegionChecks.run
+def main (args : List String) : IO Unit :=
+  Regression.RouterRegionChecks.run
+    (if args.contains "unrestricted" then .unrestricted else .evm64)
+    (args.contains "--diagnostics")
