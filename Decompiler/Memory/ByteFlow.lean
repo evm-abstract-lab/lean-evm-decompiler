@@ -11,6 +11,7 @@ import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
 import Decompiler.Memory.ByteFrameFacts
 import Decompiler.Memory.ByteIndexedRegionFacts
+import Decompiler.Memory.ByteScheduleCutFacts
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -134,7 +135,7 @@ structure FlowState where
       Their lengths become usable only after a matching size sample/guard. -/
   returnedWindows : List ByteCall.ReturnedWindow := []
   /-- Availability of actual pure producers, capped to bound comparison and
-      join cost. Unknown cyclic entries clear the whole relation, so a PC
+      join cost. Checked loop cuts retire component-local producers, so a PC
       alone never identifies values from successive dynamic iterations. -/
   scalarNames : ScalarNames.Names := []
   saved : List (Nat × Value) := []
@@ -755,14 +756,20 @@ private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
       outside observation.site && stable observation.address
     guards}
 
-/-- Cyclic joins are intersections of projected invariant candidates, never
-    growing path partitions. The final closure replay uses this same entry
-    point, so a newly arriving predecessor can retire an optimistic fact. -/
+/-- Only checked feedback cuts retire iteration-local facts. Other edges
+    retain the current traversal's regions, captures and path alternatives,
+    allowing a store in one block to reach a load in another loop-body block.
+    At a cut the incoming invariant candidates are intersected instead of
+    growing path partitions. The checked rank certificate proves that a block
+    cannot be revisited without a cut; the final closure replay uses exactly
+    this same join, including every optimistic predecessor contribution. -/
 private def joinInputs (ranges : CooperativeRange.Table)
-    (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
+    (cuts : Schedule.CutPlan) (components : Array (Option Nat))
+    (frames : Std.HashMap Nat ByteFrame.Frame)
     (target pc : Nat) (old incoming : List FlowState) : List FlowState :=
+  if !cuts.cutsAt target then joinAlternatives pc old incoming else
   match (components[target]?).join with
-  | none => joinAlternatives pc old incoming
+  | none => [unknown pc]
   | some component =>
       match frames[component]? with
       | none => [unknown pc]
@@ -1012,10 +1019,11 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     block with `heap=[]` and `image=none` is instead unknown content. Ordinary
     edges propagate regardless of PC order. Checked loop shapes become macro
     edges; their value checks either produce an exact summary or an unknown
-    exit. Other cyclic components preserve only write-disjoint regions and
-    captured inputs that cannot be rebound inside that component. Local
-    dynamic samples are retired in every binding space; a physical PC never
-    identifies values from two iterations.
+    exit. Ordinary cyclic components retain local facts between checked
+    feedback cuts. Every dynamic revisit must cross a cut, which preserves
+    only write-disjoint regions and captured inputs that cannot be rebound
+    inside that component. Local dynamic samples are retired in every binding
+    space; a physical PC never identifies values from two iterations.
 
     Every local claim is rebuilt from the final inputs. A separate closure
     pass replays transfers and checks every propagated edge before publication;
@@ -1090,9 +1098,12 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       successors := successors.set! id ((img.blockIndex[summary.exitPC]?).toList)
     else if (owner[id]?.join).isSome then successors := successors.set! id []
   let some graph := Schedule.build successors | return {complete := false}
-  spent := spent+4*img.blocks.size+3*graph.edges
+  spent := spent+10*img.blocks.size+7*graph.edges+1
   if spent > budget then return {complete := false}
   let some components := Schedule.componentIds graph | return {complete := false}
+  -- Failure of a traversal or its per-edge certificate publishes no claims.
+  -- In particular, an unverified proposed header never suppresses retirement.
+  let some cuts := Schedule.feedbackCuts graph | return {complete := false}
   let cyclic := components.map Option.isSome
   let frames := componentFrames source.size img lines components byHeader ranges
   let some entry := img.blockIndex[0]? | return {complete := false}
@@ -1123,7 +1134,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let prior := (inputs[target]?.join).getD []
-      let joined := joinInputs refinements components frames target pc prior incoming
+      let joined := joinInputs refinements cuts components frames target pc prior incoming
       if joined != prior then
         inputs := inputs.set! target (some joined)
         if !queued.contains target then
@@ -1133,7 +1144,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   -- Rebuild claims from closed inputs rather than retaining optimistic facts
   -- emitted before another predecessor arrived. Verify scheduling separately
   -- from transfer logic; a missed re-enqueue cannot survive this check.
-  if joinInputs refinements components frames entry 0 ((inputs[entry]?.join).getD []) [initial] !=
+  if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] !=
       (inputs[entry]?.join).getD [] then return {complete := false}
   let mut plan : FlowPlan := {processed}
   for (block,id) in img.blocks.toList.zipIdx do
@@ -1149,7 +1160,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let reached := (inputs[target]?.join).getD []
-      let expected := joinInputs refinements components frames target pc reached incoming
+      let expected := joinInputs refinements cuts components frames target pc reached incoming
       if reached != expected then return {complete := false}
     plan := appendPlan plan claims
   -- Merging path alternatives can expose another identity choice or complete

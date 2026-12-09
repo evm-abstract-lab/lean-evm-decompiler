@@ -218,6 +218,48 @@ private def indexedRegions (entry : Invocation) : IO Unit := do
       check (compared == if index < count then 2 else 1)
         "an indexed path or its rejecting branch skipped concrete validation"
 
+/-- The producer and consumer are different ordinary loop-body blocks. With
+    `backwardsConsumer` the store-to-load edge goes to a smaller physical PC,
+    while the real repeat edge goes forward to the header. A PC-order cut
+    would lose the current iteration and miss the actual retirement boundary.
+    The read before each new store must remain unknown after the feedback cut. -/
+private def splitIteration (backwardsConsumer : Bool) : Fixture :=
+  let start : List Item := [.op 0x36,.target "loop",.op 0x56]
+  let header : List Item := [
+    .label "loop",.push 0,.site "before" 0x51,.op 0x50,
+    .op 0x80,.op 0x15,.target "exit",.op 0x57]
+  let producer : List Item := [
+    .label "producer",.op 0x80,.push 0,.site "store" 0x52,
+    .target "consumer",.op 0x56]
+  let consumer : List Item := [
+    .label "consumer",.push 0,.site "load" 0x51,.op 0x50,
+    .push 32,.push 0,.site "hash" 0x20,.op 0x50,
+    .push 1,.op 0x90,.op 0x03,.target "loop",.op 0x56]
+  let finish : List Item := [
+    .label "exit",.op 0x50,.push 32,.push 0,.site "return" 0xf3]
+  assemble (if backwardsConsumer then start ++ consumer ++ header ++ producer ++ finish
+    else start ++ header ++ producer ++ consumer ++ finish)
+
+/-- The graph certificate proves every cycle crosses a cut. This adapter
+    regression exercises the remaining connection to real blocks and dynamic
+    snapshots, including zero trips, changing per-iteration words and reversed
+    physical layout. It also checks that retirement precedes a header read. -/
+private def splitIterations (entry : Invocation) : IO Unit := do
+  for backwards in [false,true] do
+    let f := splitIteration backwards
+    let (program,_,plan) := planned f
+    check (plan.complete && plan.closed && plan.loops.isEmpty &&
+      plan.loads.contains (f.sites.getD "load" 0) &&
+      plan.consumers.contains (f.sites.getD "hash" 0) &&
+      !plan.loads.contains (f.sites.getD "before" 0) &&
+      !plan.consumers.contains (f.sites.getD "return" 0))
+      "ordinary loop cuts lost same-iteration facts or retained a previous dynamic snapshot"
+    for count in [0,1,2,5] do
+      let input := {entry with environment := {entry.environment with
+        calldata := ⟨Array.replicate count 0⟩}}
+      check ((← ByteContent.inspect program plan input) == 2*count)
+        "cross-block loop consumers did not observe this iteration's actual memory"
+
 private def schedules : IO Unit := do
   let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
   check (Schedule.cyclic dag == some #[false,false,false])
@@ -231,6 +273,7 @@ def run (entry : Invocation) : IO Unit := do
   invariantRegions entry
   contextualFragments entry
   indexedRegions entry
+  splitIterations entry
   for (base,padding) in [(0,0),(96,3),(352,9)] do
     let f := backwards base padding
     let (p,ranges,plan) := planned f
