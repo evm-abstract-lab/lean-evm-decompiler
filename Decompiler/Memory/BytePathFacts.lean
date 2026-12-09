@@ -13,6 +13,20 @@ structure Context where
   facts : List Fact
   index : Index facts
 
+/-- Ordered published evidence determines the complete Context: the private
+    extensional index is uniquely fixed by its all-interval certificate. -/
+theorem Context.eq_of_facts (left right : Context) (same : left.facts = right.facts) :
+    left = right := by
+  cases left with
+  | mk facts left =>
+    cases right with
+    | mk other right =>
+      dsimp only at same
+      cases same
+      have indexes : left = right := Subsingleton.elim _ _
+      cases indexes
+      rfl
+
 def Context.ofFacts (facts : List Fact) : Context := ⟨facts,.ofFacts facts⟩
 
 def Context.prepend (context : Context) (fact : Fact) : Context :=

@@ -1,5 +1,5 @@
 import Decompiler.Memory.ByteContext
-import Std.Data.HashMap.Lemmas
+import Std.Data.ExtHashMap.Lemmas
 
 namespace Decompiler
 
@@ -11,7 +11,10 @@ namespace MemoryBytes.FactIndex
 
 open EvmSemantics MemoryRange
 
-private abbrev Table := Std.HashMap Expr Range
+/-- The private index is compared by lookup meaning, not insertion order or
+    bucket capacity. Runtime lookup/insert remains the standard hash map; its
+    extensional wrapper permits equality of independently assembled indexes. -/
+private abbrev Table := Std.ExtHashMap Expr Range
 
 private def refine (table : Table) (expression : Expr) (initial : Range) : Range :=
   (table[expression]?).map (initial.meet ·) |>.getD initial
@@ -31,7 +34,7 @@ private theorem refine_prepend (table : Table) (fact : Fact) (expression : Expr)
     refine (prepend table fact) expression initial =
       refine table expression (if fact.1 == expression then initial.meet fact.2 else initial) := by
   unfold prepend refine
-  rw [Std.HashMap.getElem?_insert]
+  rw [Std.ExtHashMap.getElem?_insert]
   by_cases same : fact.1 = expression
   · subst expression
     cases table[fact.1]? <;> simp [meet_assoc]
@@ -49,6 +52,55 @@ private theorem refine_meet (table : Table) (expression : Expr) (initial extra :
 structure Index (facts : List Fact) where
   private table : Table
   correct : ∀ expression initial, refine table expression initial = refineBounds facts expression initial
+
+/-- All initial intervals matter here. In particular, a missing key differs
+    from an explicit top interval on an initial upper endpoint above that top.
+    This recovers both key presence and its exact interval; querying only the
+    ordinary word top would not justify extensional table equality. -/
+private theorem option_eq_of_refine (left right : Option Range)
+    (same : ∀ initial : Range,
+      ((left.map (initial.meet ·)).getD initial) =
+        ((right.map (initial.meet ·)).getD initial)) : left = right := by
+  cases left with
+  | none =>
+    cases right with
+    | none => rfl
+    | some right =>
+      have unequal := congrArg Range.hi (same ⟨0,right.hi+1⟩)
+      simp [Range.meet] at unequal
+  | some left =>
+    cases right with
+    | none =>
+      have unequal := congrArg Range.hi (same ⟨0,left.hi+1⟩)
+      simp [Range.meet] at unequal
+    | some right =>
+      congr 1
+      have equal := same ⟨0,max left.hi right.hi⟩
+      cases left
+      cases right
+      simpa [Range.meet,Nat.min_eq_right (Nat.le_max_left _ _),
+        Nat.min_eq_right (Nat.le_max_right _ _)] using equal
+
+/-- The original all-initial-interval certificate fixes every optional lookup.
+    Extensional map equality then removes construction history, and proof
+    irrelevance removes only the evidence. No fact order is changed. -/
+theorem Index.eq_of_same_facts {facts : List Fact} (left right : Index facts) : left = right := by
+  have tables : left.table = right.table := by
+    apply Std.ExtHashMap.ext_getElem?
+    intro expression
+    apply option_eq_of_refine
+    intro initial
+    exact (left.correct expression initial).trans (right.correct expression initial).symm
+  cases left with
+  | mk left proofLeft =>
+    cases right with
+    | mk right proofRight =>
+      dsimp only at tables
+      cases tables
+      rfl
+
+instance {facts : List Fact} : Subsingleton (Index facts) :=
+  ⟨Index.eq_of_same_facts⟩
 
 def Index.empty : Index [] :=
   ⟨{},by intro expression initial; simp [refine,refineBounds]⟩
