@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteState
+import Decompiler.BoundedHistory
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
@@ -731,8 +732,12 @@ private def arriving (ranges : CooperativeRange.Table) (state : FlowState)
       if next.guards.any (fun g => g.site == evidence.site &&
           g.condition == evidence.condition && g.taken != evidence.taken) then failure
       if !next.guards.contains evidence then
-        if next.guards.length ≥ 32 then return unknown pc
-        next := {next with guards := next.guards ++ [evidence]}
+        -- A path-condition budget is not a memory write or a new source
+        -- binding. Forget old predicates without erasing content facts
+        -- already established on this execution. If the remaining paths
+        -- overlap, joinAlternatives will intersect their states; chooseValue
+        -- cannot select a branch using a predicate that was forgotten here.
+        next := {next with guards := BoundedHistory.push32 next.guards evidence}
   guard (feasible ranges next.guards)
   return next
 
