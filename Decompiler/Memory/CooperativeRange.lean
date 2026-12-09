@@ -52,8 +52,55 @@ private theorem distinct_member (items : List Fact) (seen : Std.HashMap Nat (Lis
       · exact List.mem_cons.mpr (Or.inl same)
       · exact List.mem_cons_of_mem _ (ih _ tail)
 
+/-- Collect source-atom facts directly onto a tail. The recursive reference
+    above keeps the semantic specification; this implementation avoids copying
+    each child list again at every binary/ternary ancestor. Sampled unary
+    values remain atomic source observations, exactly as in the reference. -/
+def factsAcc (table : Table) : Expr → List Fact → List Fact
+  | expression@(.ref (.word site)),tail
+  | expression@(.sampledHash site),tail
+  | expression@(.sampledUnary site _ _),tail =>
+      match table[site]? with
+      | none => tail
+      | some bound => (expression,bound) :: tail
+  | .unary _ child,tail => factsAcc table child tail
+  | .binary _ left right,tail =>
+      factsAcc table left (factsAcc table right tail)
+  | .ternary _ first second third,tail =>
+      factsAcc table first
+        (factsAcc table second (factsAcc table third tail))
+  | _,tail => tail
+
+theorem factsAcc_eq (table : Table) (expression : Expr) (tail : List Fact) :
+    factsAcc table expression tail = facts table expression ++ tail := by
+  induction expression generalizing tail with
+  | ref reference =>
+      cases reference with
+      | entry => rfl
+      | word site => cases found : table[site]? <;> simp [factsAcc,facts,found]
+  | lit => rfl
+  | sampledHash site => cases found : table[site]? <;> simp [factsAcc,facts,found]
+  | sampledUnary site _ _ _ => cases found : table[site]? <;> simp [factsAcc,facts,found]
+  | unary _ _ ih => exact ih tail
+  | binary _ _ _ ih jh => simp [factsAcc,facts,ih,jh,List.append_assoc]
+  | ternary _ _ _ _ ih jh kh => simp [factsAcc,facts,ih,jh,kh,List.append_assoc]
+
+theorem factsAcc_fold (table : Table) (expressions : List Expr) :
+    expressions.foldr (factsAcc table) [] = expressions.flatMap (facts table) := by
+  induction expressions with
+  | nil => rfl
+  | cons expression expressions ih =>
+      simp only [List.foldr_cons,factsAcc_eq,ih,List.flatMap_cons]
+
+
+/-- Preserve the complete original order before the existing per-source
+    distinct filter. This changes allocation work, not which facts are kept. -/
 def forExprs (table : Table) (expressions : List Expr) : List Fact :=
-  distinct (expressions.flatMap (facts table)) {}
+  distinct (expressions.foldr (factsAcc table) []) {}
+
+theorem forExprs_eq_original (table : Table) (expressions : List Expr) :
+    forExprs table expressions = distinct (expressions.flatMap (facts table)) {} := by
+  rw [forExprs,factsAcc_fold]
 
 theorem facts_sound (env : SSA.Ref → UInt256) (table : Table)
     (valid : Holds env table) (expression : Expr) :
@@ -94,6 +141,7 @@ theorem forExprs_sound (env : SSA.Ref → UInt256) (table : Table)
     (valid : Holds env table) (expressions : List Expr) :
     FactsHold env (forExprs table expressions) := by
   intro e range member value actual
+  rw [forExprs_eq_original] at member
   have original := distinct_member _ _ (e,range) member
   obtain ⟨expression,_,inside⟩ := List.mem_flatMap.mp original
   exact facts_sound env table valid expression e range inside value actual
