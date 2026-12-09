@@ -1,5 +1,6 @@
 import Decompiler.Reading.ByteCanonical
 import Decompiler.Reading.ByteCanonicalChoices
+import Decompiler.Reading.ByteCanonicalScalars
 import Decompiler.Memory.ByteNormalizeFacts
 
 namespace Decompiler.Reading.ByteCanonical
@@ -11,15 +12,20 @@ open MemoryBytes MemoryBytes.ByteNormalize
     consumers participate in the same checked iteration rather than assuming
     that one traversal has already propagated all newly available facts. -/
 def closureStep (facts : List Fact) (resolve : WordBytes) (value : Value) : Value :=
-  normalizeUnder facts (Choices.specialize facts (canonicalizeValue facts resolve value))
+  let refined := Scalars.facts facts
+  normalizeUnder refined
+    (Choices.specialize refined (canonicalizeValue refined resolve (Scalars.value value)))
 
 theorem closureStep_same (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
     (value : Value) :
-    Same ((closureStep facts resolve value).eval env) (value.eval env) :=
-  (normalizeUnder_sound env facts valid _).trans
-    ((Choices.specialize_same env facts valid _).trans
-      (canonicalizeValue_same env facts valid resolve resolved value))
+    Same ((closureStep facts resolve value).eval env) (value.eval env) := by
+  have known := Scalars.facts_sound env.words facts valid
+  have same := (normalizeUnder_sound env (Scalars.facts facts) known _).trans
+    ((Choices.specialize_same env (Scalars.facts facts) known _).trans
+      (canonicalizeValue_same env (Scalars.facts facts) known resolve resolved (Scalars.value value)))
+  rw [Scalars.value_eval] at same
+  exact same
 
 /-- Charge structural passes, never runtime byte lengths or storage-loop
     iterations. This is an explicit resource budget, not a claim that an
