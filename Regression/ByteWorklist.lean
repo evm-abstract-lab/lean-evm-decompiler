@@ -258,16 +258,37 @@ private def splitIterations (entry : Invocation) : IO Unit := do
   for backwards in [false,true] do
     let f := splitIteration backwards
     let (program,_,plan) := planned f
+    let before := f.sites.getD "before" 0
+    let loaded := f.sites.getD "load" 0
+    let returned := f.sites.getD "return" 0
     check (plan.complete && plan.closed && plan.loops.isEmpty &&
-      plan.loads.contains (f.sites.getD "load" 0) &&
+      plan.loads.contains loaded &&
       plan.consumers.contains (f.sites.getD "hash" 0) &&
-      !plan.loads.contains (f.sites.getD "before" 0) &&
-      !plan.consumers.contains (f.sites.getD "return" 0))
-      "ordinary loop cuts lost same-iteration facts or retained a previous dynamic snapshot"
+      !plan.loads.contains before &&
+      !(plan.availableSamples.getD before []).contains before &&
+      plan.consumers[returned]? == some (.word (.ref (.word before))) &&
+      (plan.availableSamples.getD returned []).contains before &&
+      (plan.availableReads.getD returned []).contains before)
+      "ordinary loop cuts lost current observations or retained a previous dynamic snapshot"
+    -- The exit now has a real MLOAD immediately before its branch. Its fresh
+    -- observation can supply RETURN even for zero trips, without claiming the
+    -- header's own read was recoverable from a previous loop iteration.
     for count in [0,1,2,5] do
       let input := {entry with environment := {entry.environment with
         calldata := ⟨Array.replicate count 0⟩}}
-      check ((← ByteContent.inspect program plan input) == 2*count)
+      let visits ← IO.mkRef 0
+      let sawReturn ← IO.mkRef false
+      let compared ← ByteContent.inspect program plan input fun pc _ _ bytes => do
+        if pc == loaded then
+          let visit ← visits.get
+          check (bytes == IR.be32 (UInt256.ofNat (count-visit)))
+            "cross-block load reused a different iteration's store"
+          visits.set (visit+1)
+        if pc == returned then
+          check (bytes == IR.be32 (if count == 0 then 0 else 1))
+            "the final observation did not sample the actual exit iteration"
+          sawReturn.set true
+      check (compared == 2*count+1 && (← visits.get) == count && (← sawReturn.get))
         "cross-block loop consumers did not observe this iteration's actual memory"
 
 private def publicationClosed (program : Program) (plan : FlowPlan) : Bool :=
