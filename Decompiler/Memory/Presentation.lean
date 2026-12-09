@@ -8,6 +8,7 @@ import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.SharedWindow
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ResidualDemandFacts
+import Decompiler.Memory.ResidualControlFacts
 
 namespace Decompiler.MemoryPresentation
 open EvmSemantics IR MemoryRange MemoryRangeFlow
@@ -229,7 +230,11 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
   let budget := residualBudget.getD (max 100000 (min 8000000 (512*lines.size+1024)))
-  let residual := ResidualDemand.analyze accesses outputs parents budget
+  let control := certified.bind (fun ranges => (ResidualControl.build ranges).map (·.toData))
+  let residual := match control with
+    | some graph => ResidualDemand.analyze accesses outputs graph.parents budget
+        (graph.keys.map Prod.fst)
+    | none => ResidualDemand.analyze accesses outputs parents budget
   plan := {plan with complete := residual.complete,residual}
   for a in accesses do
     if a.opcode != 0x52 && !content.writes.contains a.pc then continue

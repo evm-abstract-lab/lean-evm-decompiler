@@ -190,6 +190,10 @@ structure Result where
   /-- These writers are preserved because the global work budget was spent;
       they are not attributed to unread or unvisited consumer paths. -/
   budgetFallback : Bool := false
+  /-- Context nodes may share one source PC. Reports and visible writer
+      decisions continue to use physical instruction identities. -/
+  contextual : Bool := false
+  controlNodes : Nat := 0
   deriving Inhabited
 
 private def pushOnce {α : Type} [BEq α] (values : Array α) (value : α) : Array α :=
@@ -217,19 +221,34 @@ private def ReaderReport.observeWriter (report : ReaderReport) (demand : Demand)
     optimistic result. Per-reader state also avoids conflating the snapshot
     lifetime of two different reads at the same numeric address. -/
 def analyze (accesses : Array Access) (outputs : Array (Option SSA.Ref))
-    (parents : Array (List Nat)) (budget : Nat) : Result := Id.run do
+    (parents : Array (List Nat)) (budget : Nat)
+    (sourcePCs : Array Nat := #[]) : Result := Id.run do
   let count := parents.size
-  let mut byPC : Array (Option Access) := Array.replicate count none
+  let contextual := !sourcePCs.isEmpty
+  -- A malformed coordinate map must not lose readers. The checked source
+  -- adapter establishes this length; this guard also protects other callers.
+  if contextual && sourcePCs.size != count then return {
+    analyzed := true,complete := false,contextual,controlNodes := count
+    writers := Std.HashSet.ofList ((accesses.toList.filter (!·.writes.isEmpty)).map (·.pc))}
+  let physical := fun index => if contextual then sourcePCs[index]?.getD index else index
+  let mut instances : Std.HashMap Nat (List Nat) := {}
+  if contextual then
+    for (pc,index) in sourcePCs.toList.zipIdx do
+      instances := instances.insert pc (index :: instances.getD pc [])
+  let mut byPC : Array (Option Access) := Array.replicate (max count outputs.size) none
   for access in accesses do byPC := byPC.setIfInBounds access.pc (some access)
-  let mut result : Result := {analyzed := true}
+  let mut result : Result := {analyzed := true,contextual,controlNodes := count}
   for reader in accesses do
     if reader.valueRead then continue
     let mut report : ReaderReport :=
       {pc := reader.pc,opcode := reader.opcode,reads := reader.reads,readBase := reader.readBase}
     let seed := Demand.ofRead reader.reads reader.readBase (reader.opcode == 0x59)
     let mut needs := Array.replicate count ({} : Demand)
-    needs := needs.setIfInBounds reader.pc seed
-    let mut pending := [reader.pc]
+    -- Seed every admitted occurrence at once. Joining their independent
+    -- backward paths later is safe; picking one caller would not be.
+    let starts := if contextual then instances.getD reader.pc [] else [reader.pc]
+    for index in starts do needs := needs.setIfInBounds index seed
+    let mut pending := starts
     let mut visited : Std.HashSet Nat := {}
     for _ in [:budget+count+1] do
       let pc :: rest := pending | break
@@ -239,24 +258,26 @@ def analyze (accesses : Array Access) (outputs : Array (Option SSA.Ref))
         pending := pc :: pending
         break
       if visited.contains pc then
-        report := {report with reprocessedPCs := pushOnce report.reprocessedPCs pc}
+        report := {report with reprocessedPCs := pushOnce report.reprocessedPCs (physical pc)}
       visited := visited.insert pc
       for predecessor in parents[pc]?.getD [] do
         result := {result with processed := result.processed+1}
         report := {report with processed := report.processed+1}
         let incoming := needs[pc]?.getD {}
-        let output := outputs[predecessor]?.join
-        let outgoing := incoming.cross pc output
+        let fromPC := physical predecessor
+        let toPC := physical pc
+        let output := outputs[fromPC]?.join
+        let outgoing := incoming.cross toPC output
         -- Record the transition used above. This is not a second dataflow
         -- execution and cannot invent a reason for an unvisited dependency.
         if incoming.symbolic.isSome && outgoing.symbolic.isNone then
           let references := (incoming.symbolic.toList.flatMap
-            (Reading.Finalize.refs ∘ Symbolic.base)).filter (rebound pc output)
+            (Reading.Finalize.refs ∘ Symbolic.base)).filter (rebound toPC output)
           report := {report with
-            identityLossEdges := pushOnce report.identityLossEdges ⟨predecessor,pc,references⟩
+            identityLossEdges := pushOnce report.identityLossEdges ⟨fromPC,toPC,references⟩
             identityLossVisits := report.identityLossVisits+1}
         let mut before := outgoing
-        if let some access := byPC[predecessor]?.join then
+        if let some access := byPC[fromPC]?.join then
           if outgoing.observes access.writes access.writeBase access.facts then
             result := {result with writers := result.writers.insert access.pc}
             report := report.observeWriter outgoing access

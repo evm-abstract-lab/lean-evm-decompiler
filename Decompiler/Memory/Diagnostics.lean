@@ -41,6 +41,8 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
   ("readingContext",toJson profile),("aligned",toJson plan.aligned),
   ("analyzed",toJson plan.residual.analyzed),("complete",toJson plan.residual.complete),
   ("processedEdges",toJson plan.residual.processed),
+  ("contextualDemand",toJson plan.residual.contextual),
+  ("demandControlNodes",toJson plan.residual.controlNodes),
   ("budgetFallback",toJson plan.residual.budgetFallback),
   ("content",Json.mkObj [("complete",toJson plan.content.complete),
     ("closed",toJson plan.content.closed),("processed",toJson plan.content.processed),
