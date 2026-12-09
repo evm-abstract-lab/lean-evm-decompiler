@@ -97,7 +97,11 @@ def update (facts : List Fact) (segment : Segment) (point : Expr)
 def write (facts : List Fact) (before afterWrite : Heap) (point size : Expr)
     (value : Value) : Heap :=
   if size == numeral 32 then
-    ⟨((before.segments.filterMap (update facts · point value)) ++ afterWrite.segments).take 48⟩
+    -- The caller's newest exact store remains the first query candidate.
+    -- A broader updated parent is useful for other elements and whole-array
+    -- consumers, but must not obscure the precise overwrite with its history.
+    ⟨(afterWrite.segments.take 1 ++ before.segments.filterMap (update facts · point value) ++
+      afterWrite.segments.drop 1).take 48⟩
   else afterWrite
 
 end Decompiler.MemoryBytes.ByteIndexedRegion

@@ -228,10 +228,12 @@ theorem write_sound {env : Environment} {facts : List Fact}
   by_cases width : size = numeral 32
   · intro segment member
     simp only [write,beq_iff_eq,if_pos width] at member
-    rcases List.mem_append.mp (List.mem_of_mem_take member) with updated | retained
-    · obtain ⟨previous,member,accepted⟩ := List.mem_filterMap.mp updated
-      exact update_sound valid (old previous member) hp computed written accepted
-    · exact after segment retained
+    rcases List.mem_append.mp (List.mem_of_mem_take member) with front | retained
+    · rcases List.mem_append.mp front with newest | updated
+      · exact after segment (List.mem_of_mem_take newest)
+      · obtain ⟨previous,member,accepted⟩ := List.mem_filterMap.mp updated
+        exact update_sound valid (old previous member) hp computed written accepted
+    · exact after segment (List.mem_of_mem_drop retained)
   · simpa only [write,beq_iff_eq,if_neg width] using after
 
 /-- An indexed read immediately following the same indexed write returns the
