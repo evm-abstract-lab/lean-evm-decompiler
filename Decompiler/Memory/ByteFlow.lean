@@ -1,6 +1,7 @@
 import Decompiler.Memory.ByteState
 import Decompiler.BoundedHistory
 import Decompiler.Memory.ByteScalar
+import Decompiler.Memory.BytePathFacts
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
@@ -220,14 +221,56 @@ private def pathFacts (guards : List PathGuard) (initial : List Fact := []) : Li
       else if b == numeral 0 then facts := (a,⟨1,UInt256.size-1⟩) :: facts
   return facts
 
+private def contextualIndex (ranges : CooperativeRange.Table) (guards : List PathGuard)
+    (expressions : List Expr) : FactIndex.Context :=
+  (FactIndex.Context.ofFacts (CooperativeRange.forExprs ranges
+    (expressions ++ guards.map (·.condition)))).path
+      (guards.map fun guard => (guard.condition,guard.taken))
+
+private theorem pathFacts_reference (guards : List PathGuard) (initial : List Fact) :
+    pathFacts guards initial = FactIndex.pathReference initial
+      (guards.map fun guard => (guard.condition,guard.taken)) := by
+  simp only [pathFacts,FactIndex.pathReference,List.foldl_map]
+  refine Eq.trans ?_ (List.idRun_forIn_yield_eq_foldl guards
+    (fun guard facts => (FactIndex.assumeReference facts guard.condition guard.taken : Id _)) initial)
+  simp only [bind_pure]
+  apply congrArg (fun next : PathGuard → List Fact → Id (ForInStep (List Fact)) =>
+    (forIn guards initial next).run)
+  funext guard facts
+  simp only [FactIndex.assumeReference,FactIndex.derived]
+  generalize guard.condition.predicate guard.taken = choice
+  obtain ⟨expression,taken⟩ := choice
+  cases expression <;> try rfl
+  rename_i opcode a b
+  by_cases less : opcode = 0x10
+  · subst opcode; cases taken <;> rfl
+  by_cases greater : opcode = 0x11
+  · subst opcode; cases taken <;> rfl
+  by_cases equal : opcode = 0x14
+  · subst opcode
+    cases taken <;>
+      by_cases zeroA : a = numeral 0 <;>
+      by_cases zeroB : b = numeral 0 <;>
+      simp [zeroA,zeroB] <;> rfl
+  · simp [less,greater,equal]
+    rfl
+
+/-- The cached lookup preserves the complete ordered publication, not just
+    its semantic validity. No path predicate or operand fact is dropped. -/
+private theorem contextualIndex_facts (ranges : CooperativeRange.Table)
+    (guards : List PathGuard) (expressions : List Expr) :
+    (contextualIndex ranges guards expressions).facts = pathFacts guards
+      (CooperativeRange.forExprs ranges (expressions ++ guards.map (·.condition))) := by
+  rw [contextualIndex,FactIndex.Context.path_facts,← pathFacts_reference]
+  rfl
+
 private def contextualFacts (ranges : CooperativeRange.Table) (guards : List PathGuard)
     (expressions : List Expr) : List Fact :=
-  pathFacts guards (CooperativeRange.forExprs ranges
-    (expressions ++ guards.map (·.condition)))
+  (contextualIndex ranges guards expressions).facts
 
 private def feasible (ranges : CooperativeRange.Table) (guards : List PathGuard) : Bool :=
-  let facts := contextualFacts ranges guards []
-  facts.all fun (e,_) => !(boundsWith facts e).isEmpty
+  let context := contextualIndex ranges guards []
+  context.facts.all fun (e,_) => !(context.index.bounds e).isEmpty
 
 private def exactUnder (facts : List Fact) (e : Expr) : Expr :=
   let range := boundsWith facts e
@@ -253,6 +296,12 @@ private def simplify (facts : List Fact) : Expr → Expr
       let c := simplify facts c
       exactUnder facts ((scalar op [a,b,c]).getD (.ternary op a b c))
 
+private theorem indexedSimplify_eq (facts : List Fact) (index : FactIndex.Index facts) (expression : Expr) :
+    index.simplify expression = simplify facts expression := by
+  induction expression <;>
+    simp_all only [FactIndex.Index.simplify,simplify,FactIndex.Index.exact,
+      exactUnder,FactIndex.Index.bounds_eq,FactIndex.Index.mask_eq]
+
 /-- Arithmetic/address/length formulas can benefit from a source name.
     Predicates keep their expression spelling, even when their operands are
     large: naming every boolean intermediate makes guards harder to read. -/
@@ -264,14 +313,14 @@ private def namingShape : Expr → Bool
 
 private def availableNames (state : FlowState) (site : Nat)
     (ranges : CooperativeRange.Table := {}) : ScalarNames.Names :=
-  let facts := contextualFacts ranges state.guards (state.scalarNames.map (·.1))
+  let context := contextualIndex ranges state.guards (state.scalarNames.map (·.1))
   -- Availability follows the executed CFG, not numeric PC order. A helper
   -- at an earlier byte address can consume a value computed by its caller
   -- at a larger PC. Cyclic/unknown inputs already clear the relation; only
   -- a self-reference at this exact checkpoint must be excluded here.
   let original := state.scalarNames.filter fun (_,pc) => pc != site
   let refined := original.filterMap fun (e,pc) =>
-    let refined := simplify facts e
+    let refined := context.index.simplify e
     if refined != e && namingShape refined then some (refined,pc) else none
   original ++ refined
 
@@ -290,15 +339,16 @@ private def availableNames (state : FlowState) (site : Nat)
     checker, including path facts and simplification, remains a separate task. -/
 def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Expr) :
     Option Value := do
+  let index := FactIndex.Index.ofFacts facts
   guard (ByteQuery.scalarTotal start && ByteQuery.scalarTotal size)
-  guard (simplify facts size == numeral 32)
+  guard (index.simplify size == numeral 32)
   let .imageWrite previous destination true data := image.value | none
   let .saved _ width := data | none
   guard (ByteQuery.total previous && ByteQuery.scalarTotal destination &&
     ByteQuery.scalarTotal width && ByteQuery.wordSized data)
-  let destination := simplify facts destination
-  let start := simplify facts start
-  let width := simplify facts width
+  let destination := index.simplify destination
+  let start := index.simplify start
+  let width := index.simplify width
   if let some d := constant destination then
     if let some p := constant start then
       if let some n := constant width then
@@ -310,14 +360,14 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
     | .binary 0x16 a b =>
       if a == numeral 31 then some b else if b == numeral 31 then some a else none
     | _ => none
-  guard (0 < (boundsWith facts remainder).lo)
-  guard (summed == simplify facts (add destination length) ||
-    summed == simplify facts (add length destination))
-  let upper := (boundsWith facts length).hi
+  guard (0 < (index.bounds remainder).lo)
+  guard (summed == index.simplify (add destination length) ||
+    summed == index.simplify (add length destination))
+  let upper := (index.bounds length).hi
   guard (upper+31 < UInt256.size && ((upper+31)/32)*32 < UInt256.size)
-  let rounded := simplify facts (.binary 2 (.binary 4 (add length (numeral 31)) (numeral 32)) (numeral 32))
+  let rounded := index.simplify (.binary 2 (.binary 4 (add length (numeral 31)) (numeral 32)) (numeral 32))
   guard (width == rounded)
-  return .slice data (simplify facts (.binary 3 width (numeral 32))) (numeral 32)
+  return .slice data (index.simplify (.binary 3 width (numeral 32))) (numeral 32)
 
 private def FlowState.resolveReport (s : FlowState) (p n : Expr)
     (ranges : CooperativeRange.Table := {}) : Option (Value × Bool) :=
@@ -382,9 +432,10 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
-  let facts := contextualFacts ranges state.guards
+  let context := contextualIndex ranges state.guards
     (args ++ state.heap.segments.flatMap fun segment => [segment.start,segment.size])
-  let get (k : Nat) := simplify facts (args[k]?.getD (.ref (.entry line.pc k)))
+  let facts := context.facts
+  let get (k : Nat) := context.index.simplify (args[k]?.getD (.ref (.entry line.pc k)))
   -- A capture is defined at this physical operation using its actual SSA
   -- operands. Path-local simplifications are analysis facts; they must not
   -- turn a shared capture into a definition valid on only one incoming arm.
@@ -412,7 +463,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     if let some value := accept (resolution.map (·.1)) then
       p := {p with loads := p.loads.insert line.pc value}
       if let some e := scalarValue s.saved 8 value then
-        result := simplify facts e
+        result := context.index.simplify e
         -- Publish the identity already used by byte propagation, so reading
         -- consumers do not recreate a live MLOAD -> memN -> be32 alias chain.
         -- Only a literal is exported globally here. Reference aliases need
@@ -543,7 +594,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
   else if 0x5f ≤ op && op ≤ 0x7f then
     result := numeral line.instruction.pushedValue
   else if let some value := scalar op args then
-    result := boundedExpr result (simplify facts value)
+    result := boundedExpr result (context.index.simplify value)
     if namingShape result && 5 ≤ exprNodes 24 result then
       -- The ordinary scalar projection is built in physical source order,
       -- unlike byte consumers. Keep its alias rule limited to earlier PCs;
@@ -587,7 +638,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let fresh := if raw == refined then [raw] else [raw,refined]
     s := {s with accesses := (fresh ++ s.accesses.filter (!fresh.contains ·)).take 64}
   if line.output.isSome then
-    let bound := boundsWith (facts ++ CooperativeRange.facts ranges result) result
+    let bound := (context.index.append (CooperativeRange.facts ranges result)).bounds result
     p := {p with scalarBounds := p.scalarBounds.insert line.pc bound}
     s := {s with samples := (line.pc :: s.samples.filter (· != line.pc)).take 256}
   if op == 0x51 then
@@ -627,15 +678,16 @@ private def instantiate (header : Nat) (stack : List Expr) (e : Expr) : Expr :=
 private def summarize (ranges : CooperativeRange.Table)
     (summary : MemoryByteLoops.Summary) (state : FlowState) :
     Option (FlowState × FlowPlan) := do
-  let facts := contextualFacts ranges state.guards state.stack
-  let subst := fun e => simplify facts (instantiate summary.header state.stack e)
+  let context := contextualIndex ranges state.guards state.stack
+  let facts := context.facts
+  let subst := fun e => context.index.simplify (instantiate summary.header state.stack e)
   if summary.kind == .pre then
-    guard ((state.stack[summary.indexDepth]?).map (simplify facts) == some (numeral 0))
+    guard ((state.stack[summary.indexDepth]?).map (context.index.simplify) == some (numeral 0))
   let len := subst summary.length
-  if summary.indexStep == 32 then guard ((boundsWith facts len).hi+31 < UInt256.size)
+  if summary.indexStep == 32 then guard ((context.index.bounds len).hi+31 < UInt256.size)
   let count := subst summary.count
-  let span := simplify facts (add (numeral 0) (.binary 2 count (numeral 32)))
-  guard ((boundsWith facts count).hi*32 < UInt256.size)
+  let span := context.index.simplify (add (numeral 0) (.binary 2 count (numeral 32)))
+  guard ((context.index.bounds count).hi*32 < UInt256.size)
   let dst := subst summary.destination
   let src := subst summary.source
   if summary.kind == .post then
@@ -643,29 +695,29 @@ private def summarize (ranges : CooperativeRange.Table)
     -- A posttest executes at least once. Reaching exactly the word modulus
     -- would reset its cursor and may enter another iteration, so this final
     -- cursor check is deliberately strict.
-    guard ((boundsWith facts dst).hi+(boundsWith facts len).hi < UInt256.size &&
+    guard ((context.index.bounds dst).hi+(context.index.bounds len).hi < UInt256.size &&
       normalize (add dst len) == normalize stop)
-    guard ((boundsWith facts dst).hi+(boundsWith facts span).hi < UInt256.size)
+    guard ((context.index.bounds dst).hi+(context.index.bounds span).hi < UInt256.size)
   let resolution := if summary.sourceKind == .memory then state.resolveReport src span ranges else none
   let value ← match summary.sourceKind with
     | .memory => do
-      guard ((boundsWith facts src).hi+(boundsWith facts span).hi ≤ UInt256.size)
+      guard ((context.index.bounds src).hi+(context.index.bounds span).hi ≤ UInt256.size)
       -- Forward copying is snapshot-safe either below the source, or above
       -- its entire window. In the latter case a wrapped destination moves
       -- below already-read source bytes; it cannot clobber a future read.
       -- ByteCopyFacts.copyWordsAlong_wrapped_snapshot proves this criterion.
-      guard (src == dst || (boundsWith facts dst).hi ≤ (boundsWith facts src).lo ||
+      guard (src == dst || (context.index.bounds dst).hi ≤ (context.index.bounds src).lo ||
         before src span dst ||
-        (boundsWith facts src).hi+(boundsWith facts span).hi ≤ (boundsWith facts dst).lo)
+        (context.index.bounds src).hi+(context.index.bounds span).hi ≤ (context.index.bounds dst).lo)
       accept (resolution.map (·.1))
     | .storage => some (.storageWords summary.header src count)
   let saved := Value.saved summary.header span
-  let heap := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
+  let heap := if (context.index.bounds dst).hi+(context.index.bounds span).hi ≤ UInt256.size then
     state.heap.writeUnder facts dst span saved else {}
   let after := (state.capture summary.header value)
   let after := {after with
     heap
-    carriedRegions := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
+    carriedRegions := if (context.index.bounds dst).hi+(context.index.bounds span).hi ≤ UInt256.size then
       ByteLoopRegions.write facts state.carriedRegions dst span saved else []
     image := state.image.bind (fun image => ByteImage.writeWords image dst saved)
     returnedWindows := []
@@ -1017,11 +1069,11 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     plan := claims
     if let some output := line.output then defs := defs.insert output value
     if line.instruction.opcode == 0x56 then
-      let jump := args[0]?.bind (constant ∘ simplify (contextualFacts ranges state.guards args))
+      let jump := args[0]?.bind (constant ∘ (contextualIndex ranges state.guards args).index.simplify)
       state := {state with jump}
     else if line.instruction.opcode == 0x57 then
       if let some target := args[0]?.bind
-          (constant ∘ simplify (contextualFacts ranges state.guards args)) then
+          (constant ∘ (contextualIndex ranges state.guards args).index.simplify) then
         state := {state with branch := some ⟨line.pc,args[1]?.getD (numeral 0),target,line.pc+line.instruction.size⟩}
   let exit := block.exitStack
   let words := (exit.words.take 96).map (lookup defs)
