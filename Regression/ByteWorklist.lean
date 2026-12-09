@@ -260,6 +260,65 @@ private def splitIterations (entry : Invocation) : IO Unit := do
       check ((← ByteContent.inspect program plan input) == 2*count)
         "cross-block loop consumers did not observe this iteration's actual memory"
 
+/-- A source helper executes twice, with two different memory inputs. A
+    context-local copy equation may be valid on each visit without admitting
+    one public capture equation for that physical instruction. Publication
+    must recover a common definition or fall back as a whole; it cannot leave
+    the consumers referring to a capture that disappeared during merging. -/
+private def sharedCopyPublication (entry : Invocation) : IO Unit := do
+  let f := assemble [
+    .push 0,.op 0x35,.push 64,.op 0x52,
+    .target "first",.push 32,.push 64,.push 96,.target "helper",.op 0x56,
+    .label "first",.push 32,.push 96,.site "log" 0xa0,
+    .push 32,.op 0x35,.push 64,.op 0x52,
+    .target "last",.push 32,.push 64,.push 96,.target "helper",.op 0x56,
+    .label "last",.push 32,.push 96,.site "return" 0xf3,
+    .label "helper",.site "copy" 0x5e,.op 0x56]
+  let program := decompile fullTrace f.code
+  let (ranges,_) := MemoryRangeFlow.analyze program.executable
+  for contextual in [false,true] do
+    let plan := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
+      (useContexts := contextual)
+    let published := plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList
+    check (ranges.isSome && plan.complete && plan.closed && published.all fun (_,value) =>
+      value.savedSites.all plan.captures.contains)
+      "physical publication left a shared MCOPY consumer with an undefined capture"
+    for (first,last) in [(7,9),(123,0)] do
+      let input := {entry with environment := {entry.environment with
+        calldata := IR.be32 first ++ IR.be32 last}}
+      let _ ← ByteContent.inspect program plan input
+      check ((← Regression.MemorySSA.execute program input).world.hReturn == IR.be32 last)
+        "the second shared-copy invocation reused its predecessor's dynamic bytes"
+
+/-- The same RETURNDATACOPY helper runs before any CALL and again after a
+    completed CALL. Its first live buffer is empty. A global size alias must
+    not inherit only the second context's call site, and the capture must
+    denote the buffer sampled at each actual copy checkpoint. -/
+private def sharedReturnBufferPublication (entry : Invocation) : IO Unit := do
+  let f := assemble [
+    .target "first",.target "helper",.op 0x56,
+    .label "first",.push 0,.push 0,.push 0,.push 0,.push 0x4321,.push 65535,
+    .site "call" 0xfa,.op 0x50,.target "last",.target "helper",.op 0x56,
+    .label "last",.op 0x00,
+    .label "helper",.site "size" 0x3d,.op 0x80,.push 0,.push 96,
+    .site "copy" 0x3e,.push 96,.site "log" 0xa0,.op 0x56]
+  let program := decompile fullTrace f.code
+  let (ranges,_) := MemoryRangeFlow.analyze program.executable
+  for contextual in [false,true] do
+    let plan := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
+      (useContexts := contextual)
+    let published := plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList
+    check (ranges.isSome && plan.complete && plan.closed &&
+      !plan.returnDataSizes.contains (f.sites.getD "size" 0) &&
+      published.all (fun (_,value) => value.savedSites.all plan.captures.contains))
+      "a shared return-buffer helper published only one of its no-CALL/CALL contexts"
+    for length in [0,32] do
+      let child := assemble [.push 42,.push 0,.op 0x52,.push length,.push 0,.op 0xf3]
+      let input := {entry with
+        gas := 500000
+        accounts := entry.accounts.set 0x4321 {Account.empty with code := child.code}}
+      let _ ← ByteContent.inspect program plan input
+
 private def schedules : IO Unit := do
   let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
   check (Schedule.cyclic dag == some #[false,false,false])
@@ -274,6 +333,8 @@ def run (entry : Invocation) : IO Unit := do
   contextualFragments entry
   indexedRegions entry
   splitIterations entry
+  sharedCopyPublication entry
+  sharedReturnBufferPublication entry
   for (base,padding) in [(0,0),(96,3),(352,9)] do
     let f := backwards base padding
     let (p,ranges,plan) := planned f
