@@ -156,6 +156,19 @@ def run (entry : Invocation) : IO Unit := do
   let some display := prepared.display | throw (IO.userError "WETH byte plan missing")
   let reading ← projection prepared
   let plan := display.1.content
+  -- These real source checkpoints exercise presentation's two separate
+  -- interfaces: the store binding is dead, but its archived RHS still
+  -- identifies the length sampled by the later MLOAD. An old layout must
+  -- recover that scalar instead of resurrecting an undefined byte name or
+  -- retaining the scratch slot. The execution loop below checks the final
+  -- canonical return at each actual EVM consumer, including malformed heads.
+  check (!reading.readingFallback) "bounded WETH capture recovery failed final dependency closure"
+  for (store,length,load) in [(1295,1266,221),(2914,2885,774)] do
+    check (!plan.captures.contains store &&
+      display.1.captureDefinitions[store]? == some (.word (.ref (.word length))))
+      "bounded WETH no longer exercises an omitted capture with its original source equation"
+    check ((reading.values[load]?).map Prod.fst == some (.ref (.word length)))
+      "an archived WETH length capture did not recover its original sampled scalar"
   -- The actual bounded getter copies choose one already-built payload or
   -- empty. A zero-width read of an unrelated header word must not prevent
   -- the production join matcher from sharing the original branch-local

@@ -27,6 +27,13 @@ structure Plan where
   writers : Std.HashSet Nat := {}
   buffers : MemoryBuffer.Plan := {}
   content : MemoryBytes.FlowPlan := {}
+  /-- Source capture equations from the same closed byte analysis, before
+      presentation removes unused bindings. This table authorizes no printed
+      name: a consumer may only inline an equation after checking its dynamic
+      availability, snapshot lifetime and the replacement's dependencies.
+      In particular, layouts can still mention an omitted capture when a
+      forwarded scalar load makes that capture unnecessary at its old site. -/
+  captureDefinitions : Std.HashMap Nat MemoryBytes.Value := {}
   /-- Layout decisions belong to the same analyzed source generation as the
       byte facts. Both final dependency recovery and text generation consume
       these exact structured plans. Inputs prevent reuse for a nested byte
@@ -122,6 +129,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     return {memory := Std.HashSet.ofList ((lines.toList.filter (fun l => memoryOpcode l.instruction.opcode)).map (·.pc)),
             aligned := false,complete := false}
   let fork := (ranges.map (·.fork)).getD .Osaka
+  let captureDefinitions := content.captures
   -- Existing executable word/byte rules already have the smallest reading.
   -- The new content domain fills their gaps rather than wrapping every old
   -- scalar return in a fresh byte variable.
@@ -163,7 +171,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
       opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
         w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
-  let mut plan : Plan := {buffers,content}
+  let mut plan : Plan := {buffers,content,captureDefinitions}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.

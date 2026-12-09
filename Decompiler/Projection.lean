@@ -1280,8 +1280,9 @@ theorem byteScope_index_eq_original (v : View) (pc : Nat) (facts : List MemoryBy
   simp only [byteScope,MemoryBytes.AvailablePath.feasibleWithIndex_eq,
     IndexedMembership.keepCommon_eq,List.all_map,Function.comp_def]
 
-/-- The saved name must exist on every incoming path, and the replacement's
-    own samples/captures must exist there too. Source reads are rejected by
+/-- The source capture must have been available on every incoming path, and
+    the replacement's own samples/captures must exist there too. Its omitted
+    printed name supplies no permission by itself. Source reads are rejected by
     the shared scope checker. Dynamic snapshot agreement is the same explicit
     frontend obligation used by `CaptureValues.rewrite_sound`; mere equality
     of source PCs is never asserted as a semantic theorem here. -/
@@ -1293,8 +1294,19 @@ private def byteCaptureLookup (v : View) (pc : Nat) : Reading.CapturePaths.Looku
       (fun path => path.captures.contains producer))
   -- A materialized join is one shared payload. Expanding its source choice
   -- at each consumer would recreate the decision tree this binding shares.
-  guard (!(v.memoryDisplay.content.captures[producer]?).any (fun value => value matches .select ..))
-  let value ← v.readingCaptures[producer]?
+  let definition : Reading.CaptureValues.Lookup := fun site =>
+    v.memoryDisplay.content.captures[site]? <|> v.memoryDisplay.captureDefinitions[site]?
+  let original := definition producer
+  guard (!original.any (fun value => value matches .select ..))
+  -- A source capture equation remains useful after its printed binding has
+  -- become dead. Inline that RHS, never the missing saved name. The same
+  -- availability and lifetime checks below still apply, and the final value
+  -- admission separately requires definitions for every remaining capture.
+  let value ← (v.readingCaptures[producer]?).orElse fun _ => do
+    let original ← original
+    guard (captureUnchanged v producer pc original)
+    Reading.CaptureValues.prepareLookup (byteNames v producer) (byteAlias v producer)
+      definition producer
   guard (value.nodes ≤ 128 && !(value.savedSites.contains producer))
   -- A captured source slice already shares one bounds check and one byte
   -- value. Even a frozen call source should not be expanded in a fast branch
@@ -1315,6 +1327,10 @@ private def byteWordResolver (v : View) (pc : Nat) (facts : List MemoryBytes.Fac
   let bytes ← Reading.CaptureValues.plain? plan
   let bytes := Reading.CaptureValues.prepare
     (byteNames v pc) (byteAlias v pc) bytes
+  -- Historical load layouts describe the source read, even if a capture
+  -- which they used was later hidden by presentation. Recover its checked
+  -- RHS before the published-name gate instead of reviving that byte name.
+  let bytes := Reading.CapturePaths.expand (byteCaptureLookup v pc) facts bytes
   guard (bytes != .word expression && (byteScope v pc facts).values (.value bytes))
   guard (captureUnchanged v producer pc bytes)
   return bytes
@@ -1448,7 +1464,8 @@ private def refreshBytePlans (v : View) : View := Id.run do
       Reading.CaptureValues.word? (v.memoryDisplay.content.commonFacts.getD pc [])
         (fun producer => do
           guard ((v.memoryDisplay.content.availableCaptures.getD pc []).contains producer)
-          let value ← v.memoryDisplay.content.captures[producer]?
+          let value ← v.memoryDisplay.content.captures[producer]? <|>
+            v.memoryDisplay.captureDefinitions[producer]?
           guard ((byteScope v pc (v.memoryDisplay.content.commonFacts.getD pc [])).values (.value value))
           guard (captureUnchanged v producer pc value)
           return value) bytes

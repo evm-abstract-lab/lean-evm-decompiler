@@ -96,6 +96,31 @@ theorem prepare_eval (env : Environment) (names : ScalarNames.Names)
   induction value <;> simp_all only [Value.substitute,Value.eval,
     Expr.substitute_sound env.words bind bound]
 
+/-- Prepare the RHS of a source capture equation without adding a saved
+    binding. The frontend still checks the equation's checkpoint and all of
+    the replacement's dependencies before moving it to a later consumer. -/
+def prepareLookup (names : ScalarNames.Names) (bind : SSA.Ref → Option Expr)
+    (lookup : Lookup) : Lookup := fun site => (lookup site).map (prepare names bind)
+
+/-- Preparing an archived equation preserves the exact captured bytes,
+    including failure and length. The hypotheses are the same source-name
+    and snapshot equations required by normal capture forwarding; a table
+    entry or a reused physical source PC does not establish them by itself. -/
+theorem prepareLookup_holds (env : Environment) (names : ScalarNames.Names)
+    (named : ScalarNames.Agrees env.words names) (bind : SSA.Ref → Option Expr)
+    (bound : ∀ ref expression, bind ref = some expression →
+      expression.eval env.words = some (env.words ref))
+    (lookup : Lookup) (captured : Holds env lookup) :
+    Holds env (prepareLookup names bind lookup) := by
+  intro site replacement found
+  cases original : lookup site with
+  | none => simp [prepareLookup,original] at found
+  | some value =>
+    simp only [prepareLookup,original,Option.map_some,Option.some.injEq] at found
+    subst replacement
+    rw [prepare_eval env names named bind bound]
+    exact captured site value original
+
 /-- This is the production order: expose checked scalar aliases, forward
     available captured bytes, then close the mask/slice/normalization rules.
     The caller provides snapshot equations; source-PC equality on its own
