@@ -9,6 +9,7 @@ import Decompiler.Memory.ByteAvailability
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
 import Decompiler.Memory.ByteFrameFacts
+import Decompiler.Memory.ByteIndexedRegionFacts
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -264,11 +265,13 @@ private def FlowState.resolveReport (s : FlowState) (p n : Expr)
       segment.start :: segment.size :: segment.value.exprs) ++
       (s.image.map (·.value.exprs)).getD [])
   let result := s.image.bind (fun image => wordRunQuery facts image p n) <|>
-    s.heap.resolveUnder facts p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
+    s.heap.resolveUnder facts p n <|> ByteIndexedRegion.query facts s.heap p n <|>
+    s.image.bind (fun image => ByteImage.resolvePruned image p n)
   -- Normalize the recovered value before scalar recovery and def-use analysis.
   -- Merely cleaning printed strings would leave obsolete captures alive and
   -- would not let a later load reuse the simplified byte result.
   result.map fun value =>
+    let value := ByteIndexedRegion.consumer value n
     let report := ByteNormalize.normalizeUnderReport facts value
     (report.accepted value,report.stable)
 
@@ -347,8 +350,11 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let capture := if op == 0x52 then Value.word (actual 1) else .byte (actual 1)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
+    let regionFacts := contextualFacts ranges s.guards
+      (args ++ s.heap.segments.flatMap (fun segment => [segment.start,segment.size]))
     s := {s with
-      heap := s.heap.writeUnder facts a size (.saved line.pc size)
+      heap := ByteIndexedRegion.write regionFacts s.heap
+        (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size)
       image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
   else if let some kind := sourceKind op then
     let offset := if op == 0x3c then c else b

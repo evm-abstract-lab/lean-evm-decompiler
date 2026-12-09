@@ -148,6 +148,75 @@ private def contextualFragments (entry : Invocation) : IO Unit := do
     let seen ← ByteContent.inspect program plan input
     check (pointer ≥ 256 || seen > 0)
       "the contextual sparse consumer was not checked at source execution"
+/-- Two symbolic word indices may coincide or differ. The RETURN needs the
+    complete newest array version, and the final MLOAD selects the original
+    index after both updates. None of these addresses is a constant offset
+    known to the old sparse-heap splitter. -/
+private def indexedRegion (base : Nat) : Fixture := assemble [
+  .push 128,.push 0,.push base,.site "copy" 0x37,
+  .op 0x34,.push 3,.op 0x16,
+  .op 0x80,.push 32,.op 0x02,.push base,.op 0x01,
+  .op 0x80,.push 128,.op 0x35,.op 0x90,.site "first" 0x52,
+  .op 0x80,.site "same" 0x51,.op 0x50,.op 0x50,
+  .op 0x34,.push 2,.op 0x1c,.push 3,.op 0x16,
+  .op 0x80,.push 32,.op 0x02,.push base,.op 0x01,
+  .op 0x80,.push 160,.op 0x35,.op 0x90,.site "second" 0x52,
+  .op 0x80,.site "newest" 0x51,.op 0x50,.op 0x50,.op 0x50,
+  .push 32,.op 0x02,.push base,.op 0x01,.site "selected" 0x51,.op 0x50,
+  .push 128,.push base,.site "return" 0xf3]
+
+/-- This branch establishes the actual relation i<n. Independent intervals
+    still overlap, so merely checking a small maximum index would lose the
+    symbolic array. The rejecting branch is kept as executable EVM behavior. -/
+private def guardedIndexedRegion (base : Nat) : Fixture := assemble [
+  .op 0x36,.push 32,.op 0x90,.op 0x04,.push 7,.op 0x16,
+  .op 0x80,.push 32,.op 0x02,.push 0,.push base,.site "copy" 0x37,
+  .op 0x34,.push 7,.op 0x16,.op 0x81,.op 0x81,.op 0x10,.op 0x15,
+  .target "reject",.op 0x57,
+  .push 32,.op 0x02,.push base,.op 0x01,
+  .op 0x80,.push 0xa5,.op 0x90,.site "update" 0x52,
+  .site "selected" 0x51,.op 0x50,
+  .push 32,.op 0x02,.push base,.site "return" 0xf3,
+  .label "reject",.op 0x50,.op 0x50,.push 0,.push 0,.op 0xf3]
+
+private def localVersions : Value → Bool
+  | .imageSlice (.imageWrite (.imageWrite (.saved _ _) _ false (.saved _ _)) _ false (.saved _ _)) _ _ => true
+  | _ => false
+
+/-- The indexed-region theorems establish all byte/update laws. These cases
+    test the production adapter not covered by them: scalar wiring, path fact
+    installation, snapshot availability, and real EVM consumer checkpoints. -/
+private def indexedRegions (entry : Invocation) : IO Unit := do
+  for base in [128,352] do
+    let f := indexedRegion base
+    let (program,_,plan) := planned f
+    check (plan.complete && plan.closed &&
+      (plan.consumers[f.sites.getD "return" 0]?).any localVersions &&
+      ["same","newest","selected"].all (fun site => plan.loads.contains (f.sites.getD site 0)))
+      s!"indexed writes did not retain a consumable local region version: {repr (plan.consumers[f.sites.getD "return" 0]?)}; loads={repr plan.loads.toList}"
+    for indices in [0,1,4,5,6,11,15] do
+      for length in [0,63,192] do
+        let bytes : ByteArray := ⟨(Array.range length).map (fun i => UInt8.ofNat (i*17+5))⟩
+        let input := {entry with environment := {entry.environment with
+          calldata := bytes,weiValue := UInt256.ofNat indices}}
+        check ((← ByteContent.inspect program plan input) == 4)
+          "indexed reads/updates were not compared at their actual EVM consumers"
+  let f := guardedIndexedRegion 160
+  let (program,_,plan) := planned f
+  let some returned := plan.consumers[f.sites.getD "return" 0]? |
+    throw (IO.userError "the guarded symbolic array was not returned")
+  check (plan.complete && plan.closed && returned.savedSites.contains (f.sites.getD "copy" 0) &&
+    returned.savedSites.contains (f.sites.getD "update" 0) &&
+    plan.loads.contains (f.sites.getD "selected" 0))
+    "an exact i<n path relation did not reach the indexed region adapter"
+  for count in [0,1,4,7] do
+    for index in [0,3,7] do
+      let bytes : ByteArray := ⟨(Array.range (32*count)).map (fun i => UInt8.ofNat (i*13+9))⟩
+      let input := {entry with environment := {entry.environment with
+        calldata := bytes,weiValue := UInt256.ofNat index}}
+      let compared ← ByteContent.inspect program plan input
+      check (compared == if index < count then 2 else 1)
+        "an indexed path or its rejecting branch skipped concrete validation"
 
 private def schedules : IO Unit := do
   let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
@@ -161,6 +230,7 @@ def run (entry : Invocation) : IO Unit := do
   schedules
   invariantRegions entry
   contextualFragments entry
+  indexedRegions entry
   for (base,padding) in [(0,0),(96,3),(352,9)] do
     let f := backwards base padding
     let (p,ranges,plan) := planned f
