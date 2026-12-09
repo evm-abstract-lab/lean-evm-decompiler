@@ -25,6 +25,7 @@ import Regression.ByteLiftGuards
 import Regression.ReadableReturns
 import Regression.ByteScalarNames
 import Regression.ByteTextScopes
+import Regression.ByteRegionReading
 import Regression.SharedWindowText
 import Regression.ScalarCancellation
 import Regression.ByteWorklist
@@ -948,6 +949,7 @@ def main : IO Unit := do
   Regression.ReadableReturns.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteScalarNames.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteTextScopes.run
+  Regression.ByteRegionReading.run
   Regression.SharedWindowText.run
   Regression.ScalarCancellation.run
   Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))

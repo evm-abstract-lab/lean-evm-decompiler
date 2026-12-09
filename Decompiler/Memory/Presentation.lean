@@ -264,11 +264,15 @@ def Plan.layout? (plan : Plan) (pc : Nat) (value : MemoryBytes.Value) : Option R
   if plan.layoutInputs[pc]? == some expanded then plan.layouts[pc]? else none
 
 def Plan.contentUses (plan : Plan) (pc : Nat) : List SSA.Ref :=
-  ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
+  (((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
     (plan.content.loads[pc]?).toList).flatMap fun value =>
       let expressions := ((plan.layout? pc value).map
         (fun layout => (Reading.SharedWindow.presentation layout).exprs)).getD value.exprs
-      expressions.flatMap scalarRefs
+      expressions.flatMap scalarRefs) ++
+    -- These arguments run after the predecessor instruction, so the normal
+    -- PC-keyed pre-instruction layout/name cache does not describe them.
+    plan.content.regionPhis.flatMap (fun phi =>
+      (phi.incoming.filter (·.source == pc)).flatMap (fun edge => edge.value.exprs.flatMap scalarRefs))
 
 def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
   (plan.contentUses pc).eraseDups
@@ -279,14 +283,20 @@ def Plan.contentRefs (plan : Plan) (pc : Nat) : List SSA.Ref :=
 def Plan.contentUsesWithRows (plan : Plan) (pc : Nat)
     (rowAt : Nat → Option SSA.Line) : List SSA.Ref :=
   plan.contentUses pc ++
-    ((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
+    (((plan.content.captures[pc]?).toList ++ (plan.content.consumers[pc]?).toList ++
       (plan.content.loads[pc]?).toList).flatMap fun value =>
         let sites := ((plan.layout? pc value).map
           (fun layout => (Reading.SharedWindow.presentation layout).sourceSites)).getD value.sourceSites
         sites.filterMap fun site => do
           let row ← rowAt site
           guard (row.instruction.opcode == 0x3c)
-          row.inputs[0]?
+          row.inputs[0]?) ++
+    plan.content.regionPhis.flatMap (fun phi =>
+      (phi.incoming.filter (·.source == pc)).flatMap fun edge =>
+        edge.value.sourceSites.filterMap fun site => do
+          let row ← rowAt site
+          guard (row.instruction.opcode == 0x3c)
+          row.inputs[0]?)
 
 /-- The output write remains visible exactly when the actual residual solver
     retains this writer. `memory` is unsuitable here: for CALL it also records

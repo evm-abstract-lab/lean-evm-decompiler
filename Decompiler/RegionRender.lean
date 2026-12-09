@@ -16,7 +16,7 @@ def emit (out : Array String) (depth : Nat) (s : String) : Array String :=
   else out.push (indent ++ s)
 
 def argsAt (v : View) (pc depth : Nat) (out : Array String) : Array String :=
-  (parameters v pc).foldl (emit · depth ·) out
+  (regionParameters v pc ++ parameters v pc).foldl (emit · depth ·) out
 
 private def bodyRows (v : View) (pc depth : Nat) (ops : Array Instr) (out : Array String) :
     Array String := Id.run do
@@ -205,6 +205,7 @@ private def storageBuilderValue (header : Nat) : MemoryBytes.Value → Bool
   | _ => false
 
 private def collapsible (v : View) (summary : MemoryByteLoops.Summary) : Bool :=
+  !v.memoryDisplay.content.regionPhis.any (·.slot.reference.header == summary.header) &&
   !v.memoryDisplay.memory.contains summary.writePC &&
     !v.memoryDisplay.buffers.captures.contains summary.writePC &&
     (v.memoryDisplay.content.captures[summary.header]?).any fun value =>
@@ -537,6 +538,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       if let some capture := byteCapture v pc then out := emit out depth capture
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
+    else out := (regionParameters v pc).foldl (emit · (depth+1) ·) out
     out := bodyRows v (pc+1) (depth+1) test out
     out := emit out (depth+1) ("if " ++ condition v j true ++ " {")
     out := otherTarget v j (j+1+body.size+w+2) (depth+2) k out
@@ -560,6 +562,7 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       if let some capture := byteCapture v pc then out := emit out depth capture
     out := emit out depth "for (;;) {"
     if !v.edgeMoves then out := argsAt v pc (depth+1) out
+    else out := (regionParameters v pc).foldl (emit · (depth+1) ·) out
     out := renderAt v (pc+1) (depth+1) out body
     out := emit out (depth+1) ("if " ++ condition v j false ++ " { break }")
     out := otherTarget v j pc (depth+1) k out

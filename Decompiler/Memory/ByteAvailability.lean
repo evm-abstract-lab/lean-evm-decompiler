@@ -12,6 +12,9 @@ structure AvailablePath where
   captures : List Nat := []
   reads : List Nat := []
   samples : List Nat := []
+  /-- Region versions bound on this actual path; a sibling branch cannot
+      obtain permission merely from a shared numeric header. -/
+  regions : List RegionRef := []
   deriving DecidableEq, Repr, Inhabited
 
 namespace AvailablePath

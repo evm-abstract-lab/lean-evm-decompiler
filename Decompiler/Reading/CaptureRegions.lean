@@ -75,6 +75,11 @@ private def removedInterior (view : Projection.View) (pc : Nat) : Bool :=
     fallback, another consumer, or a physical forwarding slot prevents the
     producer destination from being reused. -/
 private def onlyReader (view : Projection.View) (join producer : Nat) : Bool :=
+  -- An old capture consumed by a future region edge keeps its own immutable
+  -- name. Reusing its destination for another join would leave that edge
+  -- argument undefined even when all ordinary byte layouts permit renaming.
+  !view.memoryDisplay.content.regionPhis.any (fun phi =>
+    phi.incoming.any (fun edge => edge.value.savedSites.contains producer)) &&
   view.memoryDisplay.layouts.toList.all fun (pc,original) =>
     if pc == join || view.readingDead.contains pc || removedInterior view pc ||
         (view.memoryDisplay.content.captures.contains pc && view.readingDeadCaptures.contains pc) then true

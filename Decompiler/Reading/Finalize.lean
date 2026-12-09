@@ -1,4 +1,5 @@
 import Decompiler.Simplify
+import Decompiler.Memory.ByteValue
 import Std.Data.HashMap
 import Std.Data.HashSet
 import Std.Data.HashSet.Lemmas
@@ -82,11 +83,12 @@ theorem pin_eval (env : Ref → UInt256) (sites : Std.HashSet Nat) (e : Expr) :
   | sampledUnary pc op a => simp only [pin]; split <;> rfl
   | unary | binary | ternary => simp_all only [pin,Expr.eval]
 
-/-- Scalar words and saved byte arrays are different definitions. A recovered
-    consumer may stop using a capture while its physical write is still kept. -/
+/-- Scalar words, saved byte arrays, and loop-region parameters have separate
+    definition namespaces. A header PC cannot stand in for a region binding. -/
 inductive Dependency where
   | scalar (ref : Ref)
   | capture (pc : Nat)
+  | region (reference : MemoryBytes.RegionRef)
   deriving DecidableEq, Hashable, Repr, Inhabited
 
 /-- Dependency closure and multiplicity are separate. A definition is explored
@@ -94,13 +96,23 @@ inductive Dependency where
 structure Graph where
   roots : List (Nat × List Dependency) := []
   inputs : Std.HashMap Dependency (List Dependency) := {}
+  /-- A phi's dependencies are evaluated on its selected predecessor, not
+      at the header. This table preserves those actual use sites without
+      counting a second root occurrence of the same evaluation. -/
+  inputSites : Std.HashMap Dependency (List (Nat × List Dependency)) := {}
 
 def Graph.rootRefs (graph : Graph) : List Dependency := graph.roots.flatMap Prod.snd
 
 def Graph.closed (graph : Graph) (live : List Dependency) : Bool :=
   let members := Std.HashSet.ofList live
   graph.rootRefs.all members.contains &&
-    live.all (fun ref => (graph.inputs.getD ref []).all members.contains)
+    live.all (fun ref => (graph.inputs.getD ref []).all members.contains) &&
+    live.all (fun ref => match ref with
+      | .region _ => graph.inputs.contains ref
+      | _ => true) &&
+    live.all (fun ref => match graph.inputSites[ref]? with
+      | none => true
+      | some sites => sites.flatMap Prod.snd == graph.inputs.getD ref [])
 
 structure Certificate (graph : Graph) where
   live : List Dependency
@@ -110,14 +122,33 @@ theorem Certificate.roots {graph : Graph} (certificate : Certificate graph)
     {ref : Dependency} (root : ref ∈ graph.rootRefs) : ref ∈ certificate.live := by
   have h := certificate.checked
   simp only [Graph.closed,Bool.and_eq_true,List.all_eq_true] at h
-  simpa only [Std.HashSet.contains_ofList,List.contains_iff_mem] using h.1 ref root
+  simpa only [Std.HashSet.contains_ofList,List.contains_iff_mem] using h.1.1.1 ref root
 
 theorem Certificate.inputs {graph : Graph} (certificate : Certificate graph)
     {ref input : Dependency} (used : ref ∈ certificate.live)
     (dependency : input ∈ graph.inputs.getD ref []) : input ∈ certificate.live := by
   have h := certificate.checked
   simp only [Graph.closed,Bool.and_eq_true,List.all_eq_true] at h
-  simpa only [Std.HashSet.contains_ofList,List.contains_iff_mem] using h.2 ref used input dependency
+  simpa only [Std.HashSet.contains_ofList,List.contains_iff_mem] using h.1.1.2 ref used input dependency
+
+/-- A live region reference is backed by an explicit tuple definition. The
+    default empty list returned for an absent graph key cannot certify it. -/
+theorem Certificate.region_defined {graph : Graph} (certificate : Certificate graph)
+    (reference : MemoryBytes.RegionRef) (used : .region reference ∈ certificate.live) :
+    graph.inputs.contains (.region reference) = true := by
+  have h := certificate.checked
+  simp only [Graph.closed,Bool.and_eq_true,List.all_eq_true] at h
+  exact h.1.2 (.region reference) used
+
+/-- Use-site metadata is checked against the very inputs used for closure,
+    preventing a missing edge occurrence from silently changing demand. -/
+theorem Certificate.input_sites {graph : Graph} (certificate : Certificate graph)
+    (ref : Dependency) (used : ref ∈ certificate.live)
+    (sites : List (Nat × List Dependency)) (found : graph.inputSites[ref]? = some sites) :
+    sites.flatMap Prod.snd = graph.inputs.getD ref [] := by
+  have h := certificate.checked
+  simp only [Graph.closed,Bool.and_eq_true,List.all_eq_true] at h
+  simpa only [found,beq_iff_eq] using h.2 ref used
 
 inductive Reachable (graph : Graph) : Dependency → Prop
   | root {ref} : ref ∈ graph.rootRefs → Reachable graph ref
@@ -172,8 +203,13 @@ def uses (graph : Graph) (live : List Dependency) : Uses := Id.run do
   let mut result : Uses := {}
   for (pc,inputs) in graph.roots do result := addUses result pc inputs
   for ref in live do
-    let pc := match ref with | .scalar (.word pc) | .scalar (.entry pc _) | .capture pc => pc
-    result := addUses result pc (graph.inputs.getD ref [])
+    if let some sites := graph.inputSites[ref]? then
+      for (pc,inputs) in sites do result := addUses result pc inputs
+    else
+      let pc := match ref with
+        | .scalar (.word pc) | .scalar (.entry pc _) | .capture pc => pc
+        | .region reference => reference.header
+      result := addUses result pc (graph.inputs.getD ref [])
   return result
 
 inductive Status where
