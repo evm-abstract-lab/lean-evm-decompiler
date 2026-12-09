@@ -241,17 +241,23 @@ private def overwrittenBytes (entry : Invocation) : IO Unit := do
     "overlapping MCOPY no longer reads its old source bytes"
 
 private def capturedBeforeOverwrite (entry : Invocation) : IO Unit := do
-  -- Both stores have a named cross-block consumer. The first MLOAD is
-  -- consumed only after the second capture updates mem64: it must retain
-  -- its sampled v8, rather than substituting a late read of that variable.
+  -- The first MLOAD is consumed only after the second write to the same
+  -- address. Exact scalar recovery may forward the immutable first SLOAD
+  -- sample directly; it must never substitute the second sample or a late
+  -- read of mem64. MSIZE still requires both physical memory effects.
   let p := program "5f546040525b60405160075460405259505b60405160025560015500"
-  let text := render p
-  let afterRead := (text.splitOn "v8 = mem64")[1]?.getD ""
-  check (afterRead.contains "mem64 = evm.sload(7)" &&
-    text.contains "local1 = phi(@16: v8, otherwise: arg1)" &&
-    text.contains "evm.sstore(1, local1)" && !text.contains "evm.sstore(1, mem64)" &&
-    (text.splitOn "evm.sload(0)").length == 2 && (text.splitOn "evm.sload(7)").length == 2)
-    "a later field assignment changed an already sampled reading value"
+  let prepared := prepareReading p
+  for (text,first,entryName) in [(prepared.render,"local1","arg1"),
+      (prepared.renderSourceOrder,"in@17[0]","stack[0]")] do
+    let afterFirst := (text.splitOn "v1 = evm.sload(0)")[1]?.getD ""
+    check (afterFirst.contains "mstore(0x40, v1)" &&
+      afterFirst.contains "v11 = evm.sload(7)" && afterFirst.contains "mstore(0x40, v11)" &&
+      text.contains (first ++ " = phi(@16: v1, otherwise: " ++ entryName ++ ")") &&
+      text.contains ("evm.sstore(1, " ++ first ++ ")") && text.contains "evm.sstore(2, v11)" &&
+      !text.contains "evm.sstore(1, mem64)" && !text.contains "evm.sstore(1, v11)" &&
+      text.contains "evm.msize()" &&
+      (text.splitOn "evm.sload(0)").length == 2 && (text.splitOn "evm.sload(7)").length == 2)
+      "a later field assignment changed an already sampled reading value"
   let storage := (Account.empty.storage.set 0 42).set 7 99
   let account := {Account.empty with code := p.source,storage}
   let input := {entry with accounts := entry.accounts.set entry.environment.address account}
@@ -264,7 +270,8 @@ private def fallbackWiring (entry : Invocation) : IO Unit := do
   -- SSA stores only the selected DUP operand / the two SWAP operands.
   -- Without the range plan, the presentation CFG must still cross the full
   -- source instruction. MSIZE requires the producer to remain an explicit
-  -- store; the cross-block MLOAD uses a captured value with a real assignment.
+  -- store; the cross-block MLOAD forwards the original SLOAD sample with a
+  -- real assignment instead of creating another mutable field alias.
   for wiring in ["6001600281505050","60016002600391505050"] do
     let p := program ("5f546040525950" ++ wiring ++ "5b60405100")
     let loadPC := p.source.size-2
@@ -275,12 +282,12 @@ private def fallbackWiring (entry : Invocation) : IO Unit := do
     -- the same cross-block argument without requiring a dead scalar binding.
     let observed := program ("5f546040525950" ++ wiring ++ "5b60405160015500")
     let observedWithoutRanges := prepareReading observed (rangeBudget := 0)
-    let text := observedWithoutRanges.render
-    check (text.contains "mem64 = evm.sload(0)" && text.contains "mstore(0x40, mem64)" &&
-      text.contains s!"v{loadPC} = mem64" && !text.contains "mload(0x40)" && unambiguous text &&
-      text.contains s!"evm.sstore(1, v{loadPC})" && text.contains "evm.msize()" &&
-      (text.splitOn "evm.sload(0)").length == 2)
-      "fallback lost the captured value, repeated its evaluation, or hid its memory effect"
+    for text in [observedWithoutRanges.render,observedWithoutRanges.renderSourceOrder] do
+      check (text.contains "v1 = evm.sload(0)" && text.contains "mstore(0x40, v1)" &&
+        !text.contains "mload(0x40)" && unambiguous text &&
+        text.contains "evm.sstore(1, v1)" && text.contains "evm.msize()" &&
+        (text.splitOn "evm.sload(0)").length == 2)
+        "fallback lost the captured value, repeated its evaluation, or hid its memory effect"
     let account := {Account.empty with code := p.source,storage := Account.empty.storage.set 0 42}
     let input := {entry with accounts := entry.accounts.set entry.environment.address account}
     check ((← Regression.MemorySSA.execute withoutRanges.program input).values.observe == [42])
