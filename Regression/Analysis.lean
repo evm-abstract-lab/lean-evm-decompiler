@@ -108,22 +108,31 @@ def analysis : IO Unit := do
     (cases.select [UInt256.ofNat 15] == [15] && cases.select [UInt256.ofNat 17] == [17] &&
      cases.select [UInt256.ofNat 999] == [15,17])
 
+private def sourceWords (text : String) : List Nat :=
+  ((text.map fun c => if c.isAlphanum || c == '_' then c else ' ').splitOn " ").filterMap
+    fun token => if token.startsWith "v" then (token.drop 1).toString.toNat? else none
+
+private def codePart (line : String) : String :=
+  (((line.splitOn "/*").head!).splitOn "//").head!
+
+/-- Collect complete source-word identifiers once. A source-PC comment or
+    the prefix of a longer identifier is not a surviving read or definition. -/
+private def printedWords (listing : String) : Std.HashSet Nat :=
+  Std.HashSet.ofList ((listing.splitOn "\n").flatMap fun line => sourceWords (codePart line))
+
 /-- Every printed reference to a source word must have a visible definition,
     including references forwarded through several unnamed stack entries. -/
 private def definedWords (listing : String) : Bool := Id.run do
-  let words (text : String) :=
-    ((text.map fun c => if c.isAlphanum || c == '_' then c else ' ').splitOn " ").filterMap
-      fun token => if token.startsWith "v" then (token.drop 1).toString.toNat? else none
   let mut reads : Std.HashSet Nat := {}
   let mut definitions : Std.HashSet Nat := {}
   for line in listing.splitOn "\n" do
-    let code := (((line.splitOn "/*").head!).splitOn "//").head!
-    for pc in words code do reads := reads.insert pc
+    let code := codePart line
+    for pc in sourceWords code do reads := reads.insert pc
     -- The CALL result and a parallel block interface bind their source words
     -- on the left of one simultaneous assignment. A word mentioned only in
     -- that assignment's RHS is still a use and must have another definition.
     if let lhs::_::_ := code.splitOn " = " then
-      for pc in words lhs do definitions := definitions.insert pc
+      for pc in sourceWords lhs do definitions := definitions.insert pc
   return reads.toList.all definitions.contains
 
 /-- Block-local display names must refer to a materialized argument. Some
@@ -168,6 +177,26 @@ private def capturedMemoryReads (listing : String) : Std.HashSet Nat := Id.run d
     if let some pc := lhs.drop 1 |>.toString.toNat? then sites := sites.insert pc
   return sites
 
+/-- Preserve each original MLOAD's recovery, rather than its temporary's
+    spelling. A materialized capture must agree with the actual projection.
+    An eliminated read must retain either its original scalar-field claim
+    and final deadness, or a literal byte-flow alias used by the final view.
+    In both eliminated cases the instruction and every source-word use must
+    be absent. This does not accept a forgotten claim or a physical MLOAD. -/
+private def preservedMemoryRead (view : Projection.View)
+    (captures words : Std.HashSet Nat) (pc : Nat) : Bool := Id.run do
+  let some row := view.rows[pc]? | return false
+  if row.instruction.opcode != 0x51 then return false
+  let projected := Projection.instruction view row
+  if captures.contains pc then
+    return projected.any fun text => (capturedMemoryReads text).contains pc
+  if words.contains pc || projected.isSome then return false
+  if view.readingDead.contains pc && view.memoryDisplay.loads[pc]? == some 64 then
+    return true
+  match view.memoryDisplay.content.scalarAliases[pc]?, view.values[pc]? with
+  | some (.lit original), some (.lit final, _) => return original == final
+  | _, _ => return false
+
 def corpus : IO Unit := do
   check "source-word audit rejected a simultaneous call or block binding"
     (definedWords "(v1, returndata1) = evm.call()\n(v2, v3) = pair(v1)\nuse(v1, v2, v3)")
@@ -211,6 +240,7 @@ def corpus : IO Unit := do
       (byteExpressions ≥ (if name == "weth9" then 69 else 2))
     let displayView := Projection.build tree lines
       (mode := p.memoryMode.forBody p.executable) (flow := p.valueFlow) (display := prepared.display)
+      (ranges := prepared.program.memoryRanges) (profile := prepared.profile)
     check (name ++ " discarded an existing certified read operand")
       (lines.all fun line =>
         let old := p.memoryMode.ruleAt line.pc
@@ -221,16 +251,18 @@ def corpus : IO Unit := do
     if name == "router02" then
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
+      let words := printedWords listing
       -- The earlier 49-site baseline included 11937, whose six duplicated
-      -- definitions had no consumers. Retain every other recovered read by
-      -- identity, rather than allowing another unrelated capture to hide a
-      -- lost site behind the old total-count threshold.
+      -- definitions had no consumers. Check every other recovered read by
+      -- identity. Complete byte consumers can make its former address-only
+      -- temporary dead, and a proved literal can replace a live field read.
+      -- An unrelated capture must never hide loss of one of these sites.
       let newLiveCaptures := [3572,3661,5205,6533,9905,9994,10055,10098,10199,
         11037,11085,11216,11290,11336,11357,11637,11726,11865,11958,12024,
         12094,12215,12287,12304,12376,12699,15142,15181,15270,19659,19731,
         19760,19832,20755,20827,20880,20952]
       check "Router lost an existing or newly recovered live read-point substitution"
-        (oldCaptures.all captures.contains && newLiveCaptures.all captures.contains)
+        ((oldCaptures ++ newLiveCaptures).all (preservedMemoryRead displayView captures words))
       check "Router retained the unconsumed read at 11937 after final dependency cleanup"
         (!captures.contains 11937 && !listing.contains "v11937")
       let liveReadUses := (listing.splitOn "v11958 = mem64").drop 1
@@ -241,10 +273,16 @@ def corpus : IO Unit := do
       -- the old byte-expression and scalar-argument evidence must survive.
       let fallback := prepareReading p (rangeBudget := 0)
       let fallbackText := fallback.render
+      let fallbackView := Projection.build tree lines
+        (mode := p.memoryMode.forBody p.executable) (flow := p.valueFlow)
+        (ranges := fallback.program.memoryRanges) (display := fallback.display) (profile := fallback.profile)
+      let fallbackCaptures := capturedMemoryReads fallbackText
+      let fallbackWords := printedWords fallbackText
       check "Router range-budget failure erased existing precision"
         (fallback.program.memoryRanges.isNone &&
          (fallbackText.splitOn "be32(").length - 1 ≥ 2 &&
-         oldCaptures.all (capturedMemoryReads fallbackText).contains && definedMemoryFields fallbackText)
+         oldCaptures.all (preservedMemoryRead fallbackView fallbackCaptures fallbackWords) &&
+         definedMemoryFields fallbackText)
     check (name ++ " misplaced source transfer count") (sourceListing.printedGotos == (if name == "weth9" then 38 else 188))
     check (name ++ " entry-ordered view retained nominal transfers") (visible.printedGotos == 0)
     if name == "weth9" then
