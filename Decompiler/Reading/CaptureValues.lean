@@ -209,6 +209,75 @@ def planStable (stable : Value → Bool) (plan : LayoutFacts.Plan) : Bool :=
       | .select _ yes no | .guarded _ yes no => planStable stable yes && planStable stable no
       | _ => true
 
+/-- Compute the selected bytes and their stability together. Each maximal
+    guard-free region invokes `selected` exactly once; the old separate plan
+    and stability traversals would independently repeat its normalization.
+    Resource guards and physical fallbacks keep precisely the same boundary. -/
+def rewritePlanReport (selected : Value → Value × Bool)
+    (plan : LayoutFacts.Plan) : LayoutFacts.Plan × Bool :=
+  match plain? plan with
+  | some bytes =>
+      let report := selected bytes
+      (.raw report.1,report.2)
+  | none => match plan with
+      | .concat left right =>
+          let a := rewritePlanReport selected left
+          let b := rewritePlanReport selected right
+          (.concat a.1 b.1,a.2 && b.2)
+      | .slice bytes offset size =>
+          let report := rewritePlanReport selected bytes
+          (.slice report.1 offset size,report.2)
+      | .select condition yes no =>
+          let a := rewritePlanReport selected yes
+          let b := rewritePlanReport selected no
+          (.select condition a.1 b.1,a.2 && b.2)
+      | .guarded tests yes no =>
+          let a := rewritePlanReport selected yes
+          let b := rewritePlanReport selected no
+          (.guarded tests a.1 b.1,a.2 && b.2)
+      | other => (other,true)
+
+/-- This is an exact implementation equality for every selection function,
+    including refusals. Sharing the traversal changes neither the selected
+    plan nor the conjunction of all existing stability decisions. -/
+theorem rewritePlanReport_eq (selected : Value → Value × Bool)
+    (plan : LayoutFacts.Plan) :
+    rewritePlanReport selected plan =
+      (rewritePlan (fun value => (selected value).1) plan,
+        planStable (fun value => (selected value).2) plan) := by
+  induction plan with
+  | value bytes => rfl
+  | concat left right ih jh =>
+      rw [rewritePlanReport,rewritePlan,planStable]
+      cases found : plain? (.concat left right) with
+      | some bytes => rfl
+      | none => simp only [ih,jh]
+  | slice bytes offset size ih =>
+      rw [rewritePlanReport,rewritePlan,planStable]
+      cases found : plain? (.slice bytes offset size) with
+      | some value => rfl
+      | none => simp only [ih]
+  | select condition yes no ih jh =>
+      rw [rewritePlanReport,rewritePlan,planStable]
+      cases found : plain? (.select condition yes no) with
+      | some bytes => rfl
+      | none => simp only [ih,jh]
+  | guarded tests yes no ih jh =>
+      simp only [rewritePlanReport,rewritePlan,planStable,plain?,ih,jh]
+  | fallback window => rfl
+
+@[simp] theorem rewritePlanReport_fst (selected : Value → Value × Bool)
+    (plan : LayoutFacts.Plan) :
+    (rewritePlanReport selected plan).1 =
+      rewritePlan (fun value => (selected value).1) plan :=
+  congrArg Prod.fst (rewritePlanReport_eq selected plan)
+
+@[simp] theorem rewritePlanReport_snd (selected : Value → Value × Bool)
+    (plan : LayoutFacts.Plan) :
+    (rewritePlanReport selected plan).2 =
+      planStable (fun value => (selected value).2) plan :=
+  congrArg Prod.snd (rewritePlanReport_eq selected plan)
+
 theorem rewritePlan_sound (env : Environment) (rewrite : Value → Value)
     (valid : ∀ value, ByteNormalize.Same ((rewrite value).eval env) (value.eval env))
     (plan : LayoutFacts.Plan) :
@@ -246,5 +315,14 @@ theorem rewritePlan_sound (env : Environment) (rewrite : Value → Value)
       · simpa [LayoutFacts.Plan.eval,chosen] using ih
       · simpa [LayoutFacts.Plan.eval,chosen] using jh
   | fallback window => exact ByteNormalize.Same.refl _
+
+/-- The single traversal inherits the established plan semantics directly;
+    no new evaluator, convergence assumption or reduced safety check is used. -/
+theorem rewritePlanReport_sound (env : Environment) (selected : Value → Value × Bool)
+    (valid : ∀ value, ByteNormalize.Same ((selected value).1.eval env) (value.eval env))
+    (plan : LayoutFacts.Plan) :
+    ByteNormalize.Same ((rewritePlanReport selected plan).1.eval env) (plan.eval env) := by
+  rw [rewritePlanReport_fst]
+  exact rewritePlan_sound env (fun value => (selected value).1) valid plan
 
 end Decompiler.Reading.CaptureValues
