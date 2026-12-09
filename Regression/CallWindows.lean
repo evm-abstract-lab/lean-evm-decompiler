@@ -17,11 +17,14 @@ private def singleLine (text : String) :=
 private def withdraw (entry : Invocation) : IO Unit := do
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let arm := (((render p).splitOn "0x2e1a7d4d => {")[1]!.splitOn "stop").head!
-  -- A residual memory user elsewhere cannot erase the known pointer at
-  -- this call. Both empty windows retain their certified constant offset.
+  -- The empty caller-memory windows disappear from the reading view. The
+  -- tuple still captures the complete child returndata: output capacity zero
+  -- does not mean that the child returned no bytes. The executable operands
+  -- and the real suspended caller checkpoints are checked independently below.
   check (arm.contains "v598 = evm.calldataload(4)" && arm.contains "log2(be32(v598)," &&
     !arm.contains "v2716 = mload(" &&
-    (singleLine arm).contains "evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_offset=0x60,input_size=0,output_offset=0x60,output_size=0)" &&
+    (singleLine arm).contains "(v2724, returndata2724) = evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_data=empty)require(v2724 != 0, failure_data = empty)" &&
+    !arm.contains "input_offset=" && !arm.contains "output_offset=" &&
     !arm.contains "word@" && !arm.contains "otherwise" && !arm.contains "cell[") "withdraw contains an unexplained memory temporary"
   let ir := renderIR p
   check (ir.contains "@2800 v2800 = 0x60" && ir.contains "@2813 v2813 = 0x60" &&
@@ -59,13 +62,16 @@ private def family (entry : Invocation) : IO Unit := do
       program ("6060604052" ++ outSize ++ outOffset ++ "5f5f" ++ invoke ++ "5060405100")
     let named := program ("6001608060026040" ++ invoke ++ "00")
     let call (input : String) := "evm." ++ name ++ "(gas=0xffff, target=0x4321, " ++
-      (if hasValue then "value=0, " else "") ++ input ++ ", output_offset=0x80, output_size=1)"
+      (if hasValue then "value=0, " else "") ++ input ++ ")"
     -- A fresh frame's unwritten input is exactly two zero bytes. Keep the
-    -- named call fields, while presenting this recovered byte value directly.
+    -- named effect fields, while presenting this recovered byte value directly.
+    -- The output write is dead in this fixture, but the executable call still
+    -- contains its original nonzero capacity and offset.
     let known := (call "input_data=zero_bytes(2)").replace ", " ","
     check ((singleLine (render named)).contains known &&
       (singleLine (renderSourceOrder named)).contains known &&
-      (renderIR named).contains ("evm." ++ name ++ "(gas=")) s!"named fields for {name}"
+      (renderIR named).contains ("evm." ++ name ++ "(gas=") &&
+      (renderIR named).contains "output_offset=v2, output_size=v0") s!"named fields for {name}"
     let (ranges,_) := MemoryRangeFlow.analyze named.executable
     let knownPlan := MemoryBytes.analyze named.layout named.source named.sourceSSA ranges
     let echo := {Account.empty with code := Hex.hexToBytes "365f5f37365ff3"}
@@ -73,24 +79,33 @@ private def family (entry : Invocation) : IO Unit := do
     check ((← Regression.ByteContent.inspect named knownPlan input) == 1 &&
       (← Regression.MemorySSA.execute named input).world.returnData == ⟨#[0,0]⟩)
       s!"fresh input bytes for {name} disagree with the real child calldata"
-    -- An earlier unknown call output replaces those bytes. This is a real
-    -- fallback: the later call must retain offset/size naming, and its child
-    -- must receive the first child's returned bytes rather than fresh zeroes.
+    -- An earlier child replaces at most two bytes. Its numeric result is
+    -- unknown, but its immutable byte identity is available to the later call.
+    -- The short-return case must preserve the unwritten fresh zero byte, and
+    -- the long-return case must clip the actual caller-memory write to capacity.
     let unknown := program ("600260405f5f61432261fffffa50" ++
       "6001608060026040" ++ invoke ++ "00")
-    let residual := (call "input_offset=0x40, input_size=2").replace ", " ","
-    check ((singleLine (render unknown)).contains residual &&
-      (singleLine (renderSourceOrder unknown)).contains residual)
-      s!"unknown input window lost its named offset/size for {name}"
+    let callPC := unknown.source.size-2
+    let recovered := (call s!"input_data=bytePart{callPC}_0").replace ", " ","
+    check ((singleLine (render unknown)).contains recovered &&
+      (singleLine (renderSourceOrder unknown)).contains recovered &&
+      (render unknown).contains "prefix(returndata12, 2)" &&
+      !(render unknown).contains "memory[")
+      s!"returned byte identity was not carried into the second {name}"
     let (ranges,_) := MemoryRangeFlow.analyze unknown.executable
     let unknownPlan := MemoryBytes.analyze unknown.layout unknown.source unknown.sourceSSA ranges
-    check (!unknownPlan.consumers.contains (unknown.source.size-2))
-      s!"unknown child output was treated as a known input for {name}"
-    let producer := {Account.empty with code := Hex.hexToBytes "607f5f53609960015360025ff3"}
-    let input := {entry with accounts := (entry.accounts.set 0x4321 echo).set 0x4322 producer}
-    check ((← Regression.ByteContent.inspect unknown unknownPlan input) == 1 &&
-      (← Regression.MemorySSA.execute unknown input).world.returnData == ⟨#[127,153]⟩)
-      s!"unknown input fallback changed the actual child calldata for {name}"
+    check (unknownPlan.consumers.contains callPC)
+      s!"returned byte input for {name} was only a textual rewrite"
+    for (producerCode,expected) in [
+        ("5f5ff3", #[0,0]),
+        ("607f5f5360015ff3", #[127,0]),
+        ("607f5f53609960015360025ff3", #[127,153]),
+        ("607f5f53609960015360aa60025360035ff3", #[127,153])] do
+      let producer := {Account.empty with code := Hex.hexToBytes producerCode}
+      let input := {entry with accounts := (entry.accounts.set 0x4321 echo).set 0x4322 producer}
+      check ((← Regression.ByteContent.inspect unknown unknownPlan input) == 2 &&
+        (← Regression.MemorySSA.execute unknown input).world.returnData == ⟨expected⟩)
+        s!"returned byte input changed the actual child calldata for {name}"
     for (n,off,dynamic,declaredWord,actualWord,value) in [
         ("5f","5f35",95,true,true,96),        -- empty, even with an unknown address
         ("6001","6060",0,true,true,96),       -- starts immediately after the slot
@@ -133,7 +148,7 @@ private def readWindows : IO Unit := do
   let p := program "60015f5260026020525f5f60045f61432161fffffa00"
   let text := render p
   check (!text.contains "bytes3" &&
-    (singleLine text).contains "input_data=pad_slice(be32(1), 0, 4),output_offset=0,output_size=0" &&
+    (singleLine text).contains "input_data=pad_slice(be32(1), 0, 4))" &&
     !text.contains "mstore(" && !text.contains "be32(2)" && !text.contains "memory[" &&
     (renderIR p).contains "@8 word@8 = ")
     "call input did not consume the captured four-byte prefix or retained a disjoint temporary"
