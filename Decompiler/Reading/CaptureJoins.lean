@@ -207,6 +207,91 @@ def candidate? (target : Nat) (input : Value) : Option (Candidate target input) 
         congrArg (Option.map (target,·)) (leaves_project env found member selected)
       complete := fun env bytes success => leaves_complete env found (by simp [Path.Holds]) success }
 
+/-- Source bindings demanded by a coalesced continuation. This is derived
+    from the same production leaves, not from assignment destinations or
+    from a second, independently constructed dependency list. -/
+def sourceSites (branches : List Leaf) : List Nat :=
+  (branches.filterMap fun leaf => leaf.source.map Prod.fst).eraseDups
+
+theorem sourceSites_mem {branches : List Leaf} {site : Nat} :
+    site ∈ sourceSites branches ↔
+      ∃ leaf ∈ branches, ∃ size, leaf.source = some (site,size) := by
+  simp only [sourceSites,List.mem_eraseDups,List.mem_filterMap]
+  constructor
+  · rintro ⟨leaf,member,found⟩
+    cases source : leaf.source with
+    | none => simp [source] at found
+    | some pair =>
+        rcases pair with ⟨producer,size⟩
+        have equal : producer = site := by simpa [source] using found
+        subst producer
+        exact ⟨leaf,member,size,source⟩
+  · rintro ⟨leaf,member,size,source⟩
+    exact ⟨leaf,member,by simp [source]⟩
+
+/-- The source-region adapter may replace a saved query by the complete
+    captured binding only when its requested width successfully evaluates to
+    that binding's actual size. Empty leaves have no source-width obligation.
+    Successful scalar evaluation is explicit: width failure cannot vanish. -/
+def Leaf.Full (env : Environment) (leaf : Leaf) : Prop :=
+  match leaf.source with
+  | none => True
+  | some (site,size) => ∃ word, size.eval env.words = some word ∧
+      word.toNat = (env.saved site).size
+
+theorem Leaf.full_eval (env : Environment) (leaf : Leaf) {site : Nat} {size : Expr}
+    (source : leaf.source = some (site,size)) {word : UInt256}
+    (evaluated : size.eval env.words = some word)
+    (width : word.toNat = (env.saved site).size) :
+    ByteNormalize.Same (leaf.value.eval env) (some (Sequence.ofBytes (env.saved site))) := by
+  have same := Sequence.slice_whole (Sequence.ofBytes (env.saved site))
+  simpa [Leaf.value,source,Value.eval,evaluated,width,Sequence.ofBytes] using
+    (ByteNormalize.Same.values same)
+
+private theorem same_symm {first last : Option Sequence} (same : ByteNormalize.Same first last) :
+    ByteNormalize.Same last first := by
+  cases same with
+  | failed => exact .failed
+  | values equal => exact .values ⟨equal.1.symm,fun index => (equal.2 index).symm⟩
+
+/-- Once the full-width contract is established, a leaf reads the complete
+    source bytes. Different successful width expressions add no independent
+    observation. The complete captured array must still be the same sample. -/
+theorem Leaf.full_depends (first last : Environment) (leaf : Leaf)
+    (firstFull : leaf.Full first) (lastFull : leaf.Full last)
+    (captured : ∀ site size, leaf.source = some (site,size) → first.saved site = last.saved site) :
+    ByteNormalize.Same (leaf.value.eval first) (leaf.value.eval last) := by
+  cases source : leaf.source with
+  | none => simp only [Leaf.value,source]; exact .refl _
+  | some pair =>
+      rcases pair with ⟨site,size⟩
+      simp only [Leaf.Full,source] at firstFull lastFull
+      obtain ⟨firstWord,firstEval,firstWidth⟩ := firstFull
+      obtain ⟨lastWord,lastEval,lastWidth⟩ := lastFull
+      have firstValue := leaf.full_eval first source firstEval firstWidth
+      have lastValue := leaf.full_eval last source lastEval lastWidth
+      rw [captured site size source] at firstValue
+      exact firstValue.trans (same_symm lastValue)
+
+/-- Demand transfer for an actually selected production leaf. The original
+    source control supplies the same qualified path in both environments;
+    the hidden identity-copy continuation then depends only on the source
+    bindings listed by sourceSites. Source path matching and full-width
+    agreement remain explicit frontend obligations, never consequences of
+    assigning the continuation's own target. -/
+theorem Candidate.sources_depends {target : Nat} {input : Value}
+    (candidate : Candidate target input) (first last : Environment) (leaf : Leaf)
+    (member : leaf ∈ candidate.branches)
+    (firstPath : Path.Holds first.words leaf.path) (lastPath : Path.Holds last.words leaf.path)
+    (firstFull : leaf.Full first) (lastFull : leaf.Full last)
+    (captured : ∀ site ∈ sourceSites candidate.branches, first.saved site = last.saved site) :
+    ByteNormalize.Same (input.eval first) (input.eval last) := by
+  rw [← leaves_project first candidate.checked member firstPath,
+    ← leaves_project last candidate.checked member lastPath]
+  apply leaf.full_depends first last firstFull lastFull
+  intro site size source
+  exact captured site (sourceSites_mem.mpr ⟨leaf,member,size,source⟩)
+
 /-- Scope-local placement metadata. A producer keeps its original source
     position and effect order while writing the common continuation binding.
     The checked production branches supply the semantic projection contract. -/
@@ -214,6 +299,9 @@ structure Placement where
   targets : Std.HashMap Nat Nat := {}
   joins : Std.HashSet Nat := {}
   initializers : Std.HashMap Nat (List Nat) := {}
+  /-- Actual branch-source capture dependencies of each hidden continuation.
+      The original control roots continue to own its path predicates. -/
+  inputs : Std.HashMap Nat (List Nat) := {}
   deriving Inhabited
 
 end Decompiler.Reading.CaptureJoins
