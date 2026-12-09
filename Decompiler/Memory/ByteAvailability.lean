@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteContext
+import Decompiler.Memory.ByteFactIndex
 
 namespace Decompiler.MemoryBytes
 
@@ -31,6 +32,19 @@ def feasible (facts : List Fact) (path : AvailablePath) : Bool :=
     let range := boundsWith facts condition
     if taken then 0 < range.hi else range.lo == 0
 
+/-- Reuse one fact index across the conditions of every incoming path. The
+    index is tied to these exact facts; unknown predicates keep the same
+    feasible result as the original list-based interval query. -/
+def feasibleWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+    (path : AvailablePath) : Bool :=
+  path.conditions.all fun (condition,taken) =>
+    let range := index.bounds condition
+    if taken then 0 < range.hi else range.lo == 0
+
+theorem feasibleWithIndex_eq {facts : List Fact} (index : FactIndex.Index facts)
+    (path : AvailablePath) : path.feasibleWithIndex index = path.feasible facts := by
+  simp only [feasibleWithIndex,feasible,FactIndex.Index.bounds_eq]
+
 theorem feasible_of_matches (env : SSA.Ref → UInt256) (facts : List Fact)
     (valid : FactsHold env facts) (path : AvailablePath) (actual : path.Matches env) :
     path.feasible facts = true := by
@@ -57,6 +71,18 @@ def permits (facts : List Fact) (paths : List AvailablePath)
     (property : AvailablePath → Bool) : Bool :=
   let remaining := paths.filter (·.feasible facts)
   !remaining.isEmpty && remaining.all property
+
+def permitsWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+    (paths : List AvailablePath) (property : AvailablePath → Bool) : Bool :=
+  let remaining := paths.filter (·.feasibleWithIndex index)
+  !remaining.isEmpty && remaining.all property
+
+/-- The complete availability decision is unchanged, including the refusal
+    when no feasible path remains. No path or property is memoized by PC. -/
+theorem permitsWithIndex_eq {facts : List Fact} (index : FactIndex.Index facts)
+    (paths : List AvailablePath) (property : AvailablePath → Bool) :
+    permitsWithIndex index paths property = permits facts paths property := by
+  simp only [permitsWithIndex,permits,feasibleWithIndex_eq]
 
 theorem permits_actual (env : SSA.Ref → UInt256) (facts : List Fact)
     (valid : FactsHold env facts) (paths : List AvailablePath)

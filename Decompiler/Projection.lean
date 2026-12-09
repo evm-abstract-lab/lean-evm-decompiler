@@ -24,6 +24,8 @@ import Decompiler.Reading.LayoutCache
 import Decompiler.Reading.InvariantCopies
 import Decompiler.Reading.SnapshotScope
 import Decompiler.Reading.SnapshotTargets
+import Decompiler.Reading.SampleBarriers
+import Decompiler.IndexedMembership
 import Decompiler.Reading.CapturePaths
 import Decompiler.Reading.CaptureJoins
 import Decompiler.Reading.ByteCanonicalNames
@@ -60,6 +62,9 @@ private def incomingSources (incoming : Std.HashMap Nat (Array Incoming)) :
   incoming.toList.map fun (destination,edges) =>
     (destination,edges.toList.map (·.source))
 
+private def rowInstructions (rows : Std.HashMap Nat Line) : Reading.SampleBarriers.Input :=
+  rows.toList.map fun (_,row) => (row.pc,row.instruction.opcode)
+
 structure View where
   /-- Reading hypotheses belong to this prepared view. The executable HIR and
       the unrestricted source semantics are never changed by this field. -/
@@ -74,6 +79,9 @@ structure View where
   memoryWriters : Std.HashSet Nat := {}
   memoryDisplay : MemoryPresentation.Plan := {}
   rows : Std.HashMap Nat Line := {}
+  /-- The exact source rows used by sampled-operation barrier checks. A
+      changed row table requires a new certificate, never a stale PC index. -/
+  sampleBarriers : Option (Reading.SampleBarriers.Cache (rowInstructions rows)) := none
   names : Std.HashMap Ref String := {}
   /-- A displayed final cursor can stand for an interior post-loop parameter.
       Keep that identity explicitly; a name string alone cannot tell final
@@ -180,6 +188,25 @@ theorem View.snapshotDestinations_eq_original (v : View) (source : Nat) :
   simp only [Reading.SnapshotTargets.targets,incomingSources,List.filterMap_map,
     List.contains_eq_any_beq,List.any_map,Array.any_toList,Function.comp_def]
   simp only [BEq.comm]
+
+private def View.sampleBarrierBetween (v : View) (kind : Reading.SampleBarriers.Kind)
+    (first last : Nat) : Bool :=
+  match v.sampleBarriers with
+  | some cache => cache.between kind first last
+  | none => Reading.SampleBarriers.occurs (rowInstructions v.rows) kind first last
+
+/-- This is the exact full-row predicate used by finalSampleOK before
+    indexing. The open interval, opcode policy and source PCs are unchanged. -/
+theorem View.sampleBarrierBetween_eq_original (v : View) (kind : Reading.SampleBarriers.Kind)
+    (first last : Nat) :
+    v.sampleBarrierBetween kind first last = v.rows.toList.any (fun (_,row) =>
+      first < row.pc && row.pc < last && kind.opcodes.contains row.instruction.opcode) := by
+  have same : v.sampleBarrierBetween kind first last =
+      Reading.SampleBarriers.occurs (rowInstructions v.rows) kind first last := by
+    cases found : v.sampleBarriers with
+    | none => simp only [sampleBarrierBetween,found]
+    | some cache => simpa only [sampleBarrierBetween,found] using cache.between_eq kind first last
+  simpa only [Reading.SampleBarriers.occurs,rowInstructions,List.any_map,Function.comp_def] using same
 
 /-- The authoritative operand snapshot. A final use graph is an output of
     rewriting this snapshot, never the next round's replacement for it. -/
@@ -581,7 +608,7 @@ private def buildInitial (tree : Region) (lines : Array Line) (placed : Graph.Hi
       if [0x56,0x57].contains last.instruction.opcode then
         v := {v with jumpStacks := v.jumpStacks.insert last.pc b.exitStack}
     for l in b.lines do v := {v with owners := v.owners.insert l.pc b.pc}
-  for line in lines do v := {v with rows := v.rows.insert line.pc line}
+  for line in lines do v := {v with rows := v.rows.insert line.pc line,sampleBarriers := none}
   v := demand v lines discharged
   let interfaceWords := keepExportedWords img flow {}
   -- The rewritten operation-use graph may discard an address calculation
@@ -1177,18 +1204,38 @@ theorem byteSnapshotExpr_eval (v : View) (consumer : Nat) (env : Ref → UInt256
     Expr.substitute_sound env _ bound]
 
 private def byteScope (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) : Reading.LayoutSharing.Scope :=
+  let index := MemoryBytes.FactIndex.Index.ofFacts facts
   let paths := v.memoryDisplay.content.availablePaths.getD pc []
-  let paths := paths.filter (·.feasible facts)
+  let paths := paths.filter (·.feasibleWithIndex index)
   let samples := if let some first := paths.head? then
-      first.samples.filter fun sample => paths.all (fun path => path.samples.contains sample)
+      IndexedMembership.keepCommon first.samples (paths.map (·.samples))
     else v.memoryDisplay.content.availableSamples.getD pc []
   let captures := if let some first := paths.head? then
-      first.captures.filter fun capture => paths.all (fun path => path.captures.contains capture)
+      IndexedMembership.keepCommon first.captures (paths.map (·.captures))
     else v.memoryDisplay.content.availableCaptures.getD pc []
   ({input := .empty,context := {},profile := v.profile,
     samples,captures,returns := samples.filter v.memoryDisplay.content.callResults.contains,
     regions := v.memoryDisplay.content.availableRegions.getD pc []} :
     Reading.LayoutCache.Request).scope
+
+/-- The production scope has exactly the old path set, binding lists and
+    sharing callbacks. Indexing interval facts changes only repeated lookup
+    work; it cannot authorize a sample absent on an admitted incoming path. -/
+theorem byteScope_index_eq_original (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) :
+    byteScope v pc facts =
+      let paths := (v.memoryDisplay.content.availablePaths.getD pc []).filter (·.feasible facts)
+      let samples := if let some first := paths.head? then
+          first.samples.filter fun sample => paths.all (fun path => path.samples.contains sample)
+        else v.memoryDisplay.content.availableSamples.getD pc []
+      let captures := if let some first := paths.head? then
+          first.captures.filter fun capture => paths.all (fun path => path.captures.contains capture)
+        else v.memoryDisplay.content.availableCaptures.getD pc []
+      ({input := .empty,context := {},profile := v.profile,
+        samples,captures,returns := samples.filter v.memoryDisplay.content.callResults.contains,
+        regions := v.memoryDisplay.content.availableRegions.getD pc []} :
+        Reading.LayoutCache.Request).scope := by
+  simp only [byteScope,MemoryBytes.AvailablePath.feasibleWithIndex_eq,
+    IndexedMembership.keepCommon_eq,List.all_map,Function.comp_def]
 
 /-- The saved name must exist on every incoming path, and the replacement's
     own samples/captures must exist there too. Source reads are rejected by
@@ -1198,7 +1245,8 @@ private def byteScope (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) : Re
 private def byteCaptureLookup (v : View) (pc : Nat) : Reading.CapturePaths.Lookup := fun facts producer => do
   guard (producer != pc)
   guard ((v.memoryDisplay.content.availableCaptures.getD pc []).contains producer ||
-    MemoryBytes.AvailablePath.permits facts (v.memoryDisplay.content.availablePaths.getD pc [])
+    MemoryBytes.AvailablePath.permitsWithIndex (MemoryBytes.FactIndex.Index.ofFacts facts)
+      (v.memoryDisplay.content.availablePaths.getD pc [])
       (fun path => path.captures.contains producer))
   -- A materialized join is one shared payload. Expanding its source choice
   -- at each consumer would recreate the decision tree this binding shares.
@@ -1217,7 +1265,8 @@ private def byteWordResolver (v : View) (pc : Nat) (facts : List MemoryBytes.Fac
   let .ref (.word producer) := expression | none
   guard (producer != pc && (v.rows[producer]?).any (·.instruction.opcode == 0x51))
   guard ((v.memoryDisplay.content.availableSamples.getD pc []).contains producer ||
-    MemoryBytes.AvailablePath.permits facts (v.memoryDisplay.content.availablePaths.getD pc [])
+    MemoryBytes.AvailablePath.permitsWithIndex (MemoryBytes.FactIndex.Index.ofFacts facts)
+      (v.memoryDisplay.content.availablePaths.getD pc [])
       (fun path => path.samples.contains producer))
   let plan ← v.readingBytePlans[producer]? <|> v.memoryDisplay.layouts[producer]?
   let bytes ← Reading.CaptureValues.plain? plan
@@ -2449,13 +2498,11 @@ private def finalSampleOK (v : View) (uses : Reading.Finalize.Uses) (pc : Nat) :
       v.owners[pc]? != v.owners[consumer]? || v.owners[pc]? != v.owners[finalUse]? then return false
   if row.instruction.opcode == 0x5a then
     return consumer == pc+row.instruction.size && finalUse == consumer
-  let barriers := if row.instruction.opcode == 0x20 then
-      [0x52,0x53,0x37,0x39,0x3c,0x3e,0x5e,0xf0,0xf1,0xf2,0xf4,0xf5,0xfa]
+  let kind : Reading.SampleBarriers.Kind := if row.instruction.opcode == 0x20 then .memory
     else if IR.DefUse.ordered row.instruction.opcode then
-      [0x55,0x5d,0xf0,0xf1,0xf2,0xf4,0xf5,0xfa,0xff]
-    else [0xf0,0xf1,0xf2,0xf4,0xf5,0xfa]
-  return !(v.rows.toList.any fun (_,other) => pc < other.pc && other.pc < finalUse &&
-    barriers.contains other.instruction.opcode)
+      .ordered
+    else .calls
+  return !v.sampleBarrierBetween kind pc finalUse
 
 /-- An entry used outside its defining block must survive occurrence-local
     substitution. Compute this from the same closed graph as final demand:
@@ -2687,7 +2734,10 @@ def View.finalize (initial : View) (budget : Nat := 0) : View :=
   let cached := match initial.snapshotTargets with
     | some cached => cached
     | none => Reading.SnapshotTargets.compute (incomingSources initial.incoming)
-  let initial := {initial with snapshotTargets := some cached}
+  let barriers := match initial.sampleBarriers with
+    | some cached => cached
+    | none => Reading.SampleBarriers.compute (rowInstructions initial.rows)
+  let initial := {initial with snapshotTargets := some cached,sampleBarriers := some barriers}
   let result := finalizeCore {initial with sourceInputs := some inputs} budget
   {result with sourceInputs := some inputs,pinnedWords := initial.pinnedWords}
 
