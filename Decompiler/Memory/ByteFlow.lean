@@ -20,6 +20,11 @@ structure FlowPlan where
   consumers : Std.HashMap Nat Value := {}
   loads : Std.HashMap Nat Value := {}
   captures : Std.HashMap Nat Value := {}
+  /-- Source-bound operands of every memory access, including unresolved
+      readers. An operand is published only when every incoming alternative
+      supplies the same expression. Residual demand must still check that its
+      word/entry snapshots are not rebound while walking predecessor edges. -/
+  accessArgs : Std.HashMap Nat (List (Option Expr)) := {}
   /-- Repeated reads and complex pure computations may reuse a previously
       evaluated word. These are scalar identities, not new evaluations:
       consumers retain the original producer's sampling point. -/
@@ -70,6 +75,12 @@ def consumerIndex : UInt8 → Option Nat
   | _ => none
 
 def copyOpcode (op : UInt8) : Bool := [0x37,0x39,0x3e,0x3c,0x5e].contains op
+
+/-- Access metadata is useful even when no byte-content claim can be made.
+    Keep this separate from a successful query: otherwise precisely the raw
+    readers that seed residual demand lose their symbolic operand identities. -/
+def memoryAccessOpcode (op : UInt8) : Bool :=
+  (consumerIndex op).isSome || copyOpcode op || [0x51,0x52,0x53,0x59].contains op
 
 private def exprNodes : Nat → Expr → Nat
   | 0,_ => 129
@@ -405,7 +416,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
         p := {p with scalarAliases := p.scalarAliases.insert line.pc (.ref (.word producer))}
       else
         s := {s with scalarNames := ((result,line.pc) :: s.scalarNames).take 32}
-  if p.captures.contains line.pc || p.consumers.contains line.pc || p.loads.contains line.pc then
+  if memoryAccessOpcode op then
+    p := {p with
+      accessArgs := p.accessArgs.insert line.pc
+        ((List.range args.length).map fun k => some (get k))}
+  if memoryAccessOpcode op || p.captures.contains line.pc ||
+      p.consumers.contains line.pc || p.loads.contains line.pc then
     p := {p with
       scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc ranges)
       commonFacts := p.commonFacts.insert line.pc facts
@@ -664,6 +680,14 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   guard (plans.all fun (_,plan) => plan.captures.toList.all fun (pc,_) => captures.contains pc)
   let consumers := mergeValues plans (·.consumers)
   let loads := mergeValues plans (·.loads)
+  -- Preserve each operand independently. A varying CALL target, for example,
+  -- must not discard a common input window. Missing predecessor metadata is
+  -- unknown, never an excuse to publish one path's address as unconditional.
+  let firstArgs := (plans.head?.map (·.2.accessArgs)).getD {}
+  let accessArgs := Std.HashMap.ofList (firstArgs.toList.map fun (pc,args) =>
+    (pc,args.zipIdx.map fun (arg,k) =>
+      arg.filter fun e => plans.all fun (_,plan) =>
+        ((plan.accessArgs[pc]?).bind (·[k]?)).join == some e))
   -- An alias is available only when every reached incoming state agrees on
   -- the same sampled producer. Unlike byte values, aliases cannot be lifted
   -- through a conditional because that would change definition scope.
@@ -706,7 +730,7 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
   let normalizationLimited := plans.any (·.2.normalizationLimited)
-  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
+  return {consumers,loads,captures,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (input : FlowState) :
@@ -780,6 +804,7 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     consumers := part.consumers.fold (fun result pc value => result.insert pc value) all.consumers
     loads := part.loads.fold (fun result pc value => result.insert pc value) all.loads
     captures := part.captures.fold (fun result pc value => result.insert pc value) all.captures
+    accessArgs := part.accessArgs.fold (fun result pc args => result.insert pc args) all.accessArgs
     scalarAliases := part.scalarAliases.fold
       (fun result pc value => result.insert pc value) all.scalarAliases
     scalarNames := part.scalarNames.fold
