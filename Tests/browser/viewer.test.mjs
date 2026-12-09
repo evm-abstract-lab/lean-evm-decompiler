@@ -90,10 +90,60 @@ function checkTransferCopies(text) {
     const end = lines.findIndex((line, index) => index > start && line === padding + "}");
     assert.ok(end > start, `unterminated transfer selector 0x${selector}`);
     const arm = lines.slice(start + 1, end).join("\n");
-    assert.doesNotMatch(arm, /\blocal(?:15|16|17|19|20|21)\b/,
-      `transfer selector 0x${selector} retained a dead copy component`);
-    assert.match(arm, /^\s*local18 = /m);
-    assert.match(arm, /if local18 != 0 \{/);
+    // Local numbering changes when an earlier byte consumer loses a copy.
+    // Check the actual demand: one shared branch result, two definitions,
+    // and its subsequent conditional read. An assignment cannot justify its
+    // own retention, and no other tuple component may survive under any name.
+    const locals = arm.match(/\blocal\d+\b/g) || [];
+    const targets = [...new Set(locals)];
+    assert.equal(targets.length, 1, `transfer selector 0x${selector} retained an extra copy component`);
+    const [target] = targets;
+    const definitions = [...arm.matchAll(new RegExp(`^\\s*${target} = (.+)$`, "gm"))];
+    assert.equal(definitions.length, 2, `transfer selector 0x${selector} lost a branch definition`);
+    for (const definition of definitions) assert.doesNotMatch(definition[1], /\blocal\d+\b/,
+      `transfer selector 0x${selector} kept a self-supporting copy`);
+    assert.equal((arm.match(new RegExp(`\\bif ${target} != 0 \\{`, "g")) || []).length, 1,
+      `transfer selector 0x${selector} lost the retained target's real conditional read`);
+    assert.equal(locals.length, 3, `transfer selector 0x${selector} introduced another local use or assignment`);
+  }
+}
+
+function checkBoundedStringGetters(text) {
+  const lines = text.split("\n");
+  for (const [selector, slot] of [["06fdde03", "0"], ["95d89b41", "1"]]) {
+    const start = lines.findIndex(line => line.trim() === `0x${selector} => {`);
+    assert.ok(start >= 0, `missing bounded getter 0x${selector}`);
+    const padding = lines[start].match(/^\s*/)[0];
+    const end = lines.findIndex((line, index) => index > start && line === padding + "}");
+    assert.ok(end > start, `unterminated bounded getter 0x${selector}`);
+    const bodyLines = lines.slice(start + 1, end);
+    const body = bodyLines.join("\n");
+    assert.ok(bodyLines.length <= 20,
+      `bounded getter 0x${selector} expanded beyond its storage builder and common return`);
+    assert.doesNotMatch(body, /overlay_slice\(|layout_checks\(|evm\.exp\(|decode32\(|\b(?:mem\d+|local\d+|paddedLength\d+|bytePart\d+(?:_\d+)?)\b/,
+      `bounded getter 0x${selector} retained an unreachable fallback, tail mask or dead scratch alias`);
+    const returned = /return_bytes\(abi_dynamic_frame\(offset_word=be32\(0x20\),\s*length_word=be32\((length\d+)\),\s*payload=pad_right_32\(pad_slice\((bytes\d+), 0, \1\)\)\)\)/.exec(body);
+    assert.ok(returned, `bounded getter 0x${selector} did not return its single checked padded prefix`);
+    const [, length, payload] = returned;
+    assert.match(body, new RegExp(`^\\s*${length} = `, "m"));
+    assert.match(body, new RegExp(`^\\s*storageHead\\d+ = evm\\.sload\\(${slot}\\)$`, "m"));
+    assert.equal((body.match(/\breturn_bytes\(/g) || []).length, 1);
+    assert.equal((body.match(/\bpad_right_32\(/g) || []).length, 1);
+    assert.equal((body.match(/^\s*if /gm) || []).length, 2,
+      `bounded getter 0x${selector} repeated its length choices after production`);
+    assert.equal((body.match(/\bevm\.sload\(/g) || []).length, 2,
+      `bounded getter 0x${selector} duplicated its storage head or per-word read`);
+    assert.deepEqual([...new Set(body.match(/\bbytes\d+\b/g) || [])], [payload],
+      `bounded getter 0x${selector} retained a redundant copied payload`);
+    const initial = bodyLines.findIndex(line => line.trim() === `${payload} = empty`);
+    const loop = bodyLines.findIndex(line => /^\s*for \(i\d+ = 0; /.test(line));
+    assert.ok(initial >= 0 && initial < loop, `bounded getter 0x${selector} lacks its empty-path initializer`);
+    const index = /for \((i\d+) = 0;/.exec(bodyLines[loop])[1];
+    const append = bodyLines.findIndex(line => new RegExp(
+      `^\\s*${payload} = ${payload} \\+\\+ be32\\(evm\\.sload\\(add256\\(\\w+, ${index}\\)\\)\\)$`).test(line));
+    const closing = bodyLines.findIndex((line, position) => position > loop && line.trim() === "}");
+    assert.ok(loop < append && append < closing,
+      `bounded getter 0x${selector} did not produce its returned payload inside the loop`);
   }
 }
 
@@ -297,23 +347,36 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
-  const expectListing = async (view, args, selectedFixture = fixture) => {
+  const readListing = async (view) => {
     await page.waitForFunction((id) => document.querySelector("#tab-" + id).getAttribute("aria-selected") === "true" &&
       document.querySelector("#editor").getAttribute("aria-busy") === "false" && !document.querySelector("#listing").hidden, view);
-    const actual = (await page.locator(".line code").allTextContents()).join("\n");
+    return (await page.locator(".line code").allTextContents()).join("\n");
+  };
+  const expectListing = async (view, args, selectedFixture = fixture) => {
+    const actual = await readListing(view);
+    const context = await page.locator("#reading-context").inputValue();
     // The Router listing exceeds Node's default one-megabyte stdout cap.
     // Preserve the complete CLI text so this comparison cannot pass on a
     // truncated listing or lose later producing assignments.
-    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", selectedFixture],
+    const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--reading-context", context, "--file", selectedFixture],
       {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
     assert.equal(actual + "\n", expected);
     assert.doesNotMatch(actual, /[\u001b-\u001f]/, `${view} leaked typed reading metadata`);
     return actual;
   };
 
-  const firstResult = page.waitForResponse(response => response.url().endsWith("/api/decompile?address=" + weth));
-  await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth);
+  const waitForDecompile = (address, context) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/decompile" && url.searchParams.get("address")?.toLowerCase() === address &&
+      url.searchParams.get("context") === context;
+  });
+  // Unrestricted execution retains the exact overlays. Keep their original
+  // folding and dependency assertions independent of the bounded projection.
+  const firstResult = waitForDecompile(weth, "unrestricted");
+  await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth + "&context=unrestricted");
   const metadata = await (await firstResult).json();
+  assert.equal(metadata.listing.readingContext, "unrestricted");
+  assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
   const fullText = await expectListing("structured", []);
   checkReadingWidth(fullText, "WETH structured");
   checkSampleBindings(fullText, "WETH structured");
@@ -342,7 +405,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await detailButton.click();
   assert.equal(await detailButton.getAttribute("aria-pressed"), "true");
   assert.ok(await firstLayoutDetail.isHidden());
-  const builderLine = page.locator(".line").filter({hasText: /bytes\d+ = bytes\d+ \+\+ chunk\d+/}).first();
+  const builderLine = page.locator(".line").filter({hasText: /bytes\d+ = bytes\d+ \+\+ be32\(evm\.sload\(/}).first();
   assert.ok(await builderLine.isVisible(), "focusing the layout must not hide the byte-producing loop");
   for (const selector of ["06fdde03", "95d89b41"]) {
     const start = detailLines.findIndex(line => line.trim() === `0x${selector} => {`);
@@ -386,30 +449,31 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   // The loop must produce its result inside the displayed body. A prebuilt
   // storage_words_at followed by an otherwise empty loop is not sufficient.
   assert.doesNotMatch(fullText, /storage_words_at\(/);
-  const byteLoopHeaders = fullText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || [];
+  const byteLoopHeaders = fullText.match(/^\s*for \((i\d+) = 0; \1 < (?:wordCount|v)\d+; \1 \+= 1\) \{/gm) || [];
   // Storage reads construct new values; copying a complete immutable value
   // is the identity and must not reintroduce a second accumulator loop.
   assert.equal(byteLoopHeaders.length, 2);
   assert.doesNotMatch(fullText, /sourceBytes\d+ =|chunk(?:241|794) =/);
   const byteLoop = page.locator(".line").filter({hasText: "for (i1366 ="});
-  const wordChunk = page.locator(".line code").filter({hasText: /^\s*chunk1366 = be32\(evm\.sload\(add256\(firstKey1366, i1366\)\)\)$/});
-  const appended = page.locator(".line code").filter({hasText: /^\s*bytes1366 = bytes1366 \+\+ chunk1366$/});
+  // The storage read is the append's actual RHS. Do not require one-use key,
+  // count or chunk aliases merely to obtain foldable rows or help tokens.
+  const appended = page.locator(".line code").filter({hasText:
+    /^\s*(bytes\d+) = \1 \+\+ be32\(evm\.sload\(add256\(v1364, i1366\)\)\)$/});
+  assert.equal(await appended.count(), 1);
   await byteLoop.scrollIntoViewIfNeeded();
-  assert.ok(await wordChunk.isVisible());
   assert.ok(await appended.isVisible());
   await byteLoop.getByRole("button").click();
-  assert.ok(await wordChunk.isHidden());
   assert.ok(await appended.isHidden());
   await byteLoop.getByRole("button").click();
-  await appended.locator(".reg", {hasText: /^chunk1366$/}).click();
-  assert.match(await page.locator("#symbol-help").textContent(), /当前这一轮产生/);
+  await appended.locator(".reg", {hasText: /^bytes\d+$/}).first().click();
+  assert.match(await page.locator("#symbol-help").textContent(), /字节值/);
   await page.locator("#tab-sourceOrder").click();
   const sourceText = await expectListing("sourceOrder", ["--source-order"]);
   checkReadingWidth(sourceText, "WETH source order");
   checkSampleBindings(sourceText, "WETH source order");
   assert.doesNotMatch(sourceText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   assert.doesNotMatch(sourceText, /storage_words_at\(/);
-  assert.equal((sourceText.match(/^\s*for \(i\d+ = 0; i\d+ < wordCount\d+; i\d+ \+= 1\) \{/gm) || []).length, 2);
+  assert.equal((sourceText.match(/^\s*for \((i\d+) = 0; \1 < (?:wordCount|v)\d+; \1 \+= 1\) \{/gm) || []).length, 2);
   assert.doesNotMatch(sourceText, /sourceBytes\d+ =|chunk(?:241|794) =/);
   assert.doesNotMatch(sourceText, /bytes_generate\(/);
   await checkByteLocalHelp(page, sourceText);
@@ -437,6 +501,56 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.ok(await page.locator("#copy").isDisabled());
   await page.getByRole("button", {name:"WETH9"}).click();
   await expectListing("structured", []);
+  // The same runtime has two reading projections. A profile change must not
+  // reuse the other profile's cached listing, whereas changing only the tab
+  // (including history navigation) can reuse the current response.
+  const readsBeforeContext = codeReads;
+  const boundedResult = waitForDecompile(weth, "evm64");
+  await page.locator("#reading-context").selectOption("evm64");
+  const boundedMetadata = await (await boundedResult).json();
+  const boundedText = await expectListing("structured", []);
+  assert.equal(boundedMetadata.listing.readingContext, "evm64");
+  assert.equal(boundedMetadata.listing.codeHash, metadata.listing.codeHash);
+  assert.equal(boundedMetadata.blockHash, metadata.blockHash);
+  assert.equal(new URL(page.url()).searchParams.get("context"), null);
+  assert.equal(new URL(page.url()).searchParams.get("view"), null);
+  assert.match(boundedText, /^\/\/ Reading assumptions: Osaka; fresh invocation; entry\.gas < 2\^64\.$/m);
+  checkReadingWidth(boundedText, "WETH bounded structured");
+  checkSampleBindings(boundedText, "WETH bounded structured");
+  checkTransferCopies(boundedText);
+  checkBoundedStringGetters(boundedText);
+  assert.equal(codeReads, readsBeforeContext + 1);
+  await page.locator("#tab-sourceOrder").click();
+  const boundedSource = await expectListing("sourceOrder", ["--source-order"]);
+  checkReadingWidth(boundedSource, "WETH bounded source order");
+  checkSampleBindings(boundedSource, "WETH bounded source order");
+  assert.doesNotMatch(boundedSource, /overlay_slice\(|layout_checks\(/,
+    "bounded source-order listing restored an unreachable layout fallback");
+  assert.equal(new URL(page.url()).searchParams.get("view"), "sourceOrder");
+  assert.equal(new URL(page.url()).searchParams.get("context"), null);
+  assert.equal(codeReads, readsBeforeContext + 1);
+  await page.goBack();
+  assert.equal(await readListing("structured"), boundedText);
+  assert.equal(await page.locator("#reading-context").inputValue(), "evm64");
+  assert.equal(codeReads, readsBeforeContext + 1, "tab history unnecessarily refetched the runtime");
+  const previousContext = waitForDecompile(weth, "unrestricted");
+  await page.goBack();
+  assert.equal((await (await previousContext).json()).listing.readingContext, "unrestricted");
+  assert.equal(await readListing("structured"), fullText);
+  assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
+  assert.equal(new URL(page.url()).searchParams.get("context"), "unrestricted");
+  const nextContext = waitForDecompile(weth, "evm64");
+  await page.goForward();
+  assert.equal((await (await nextContext).json()).listing.readingContext, "evm64");
+  assert.equal(await readListing("structured"), boundedText);
+  assert.equal(await page.locator("#reading-context").inputValue(), "evm64");
+  assert.equal(codeReads, readsBeforeContext + 3);
+  const restoredContext = waitForDecompile(weth, "unrestricted");
+  await page.locator("#reading-context").selectOption("unrestricted");
+  assert.equal((await (await restoredContext).json()).listing.readingContext, "unrestricted");
+  assert.equal(await readListing("structured"), fullText);
+  assert.equal(new URL(page.url()).searchParams.get("context"), "unrestricted");
+  assert.equal(codeReads, readsBeforeContext + 4);
   await page.getByRole("button", {name: "Uniswap V2 Router02"}).click();
   await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === "0x7a250d5630b4cf539739df2c5dacb4c659f2488d" &&
@@ -513,7 +627,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     document.querySelector("#editor").getAttribute("aria-busy") === "false", dynamicBytes);
   const byteOutput = (await page.locator(".line code").allTextContents()).join("\n");
   checkReadingWidth(byteOutput, "Dynamic bytes structured");
-  assert.equal(byteOutput + "\n", execFileSync(root + ".lake/build/bin/decompile", [dynamicCode], {cwd: root, encoding: "utf8"}));
+  assert.equal(byteOutput + "\n", execFileSync(root + ".lake/build/bin/decompile",
+    ["--reading-context", "unrestricted", dynamicCode], {cwd: root, encoding: "utf8"}));
   assert.match(byteOutput, /bytes\d+ = calldata\[/);
   assert.match(byteOutput, /return_bytes\(bytes\d+\)/);
   assert.doesNotMatch(byteOutput, /calldatacopy\(|memory\[/);
@@ -546,6 +661,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     "    nat(1) <= nat(2)",
     ")",
     "bytes902 = be32(0)",
+    "chunk906 = be32(1)",
+    "bytePart905_0 = pad_right_32(pad_slice(bytes902, 0, 1))",
     "bytePart903_0 = overlay_slice(",
     "    start=0, length=0x20,",
     "    background=empty, writes=[",
@@ -556,7 +673,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     "return_bytes(bytePart903_0)"
   ].join("\n");
   checkReadingWidth(signatureText, "Continued parameter fixture");
-  const route = new RegExp(`/api/decompile\\?address=${multilineInputs}$`);
+  const route = new RegExp(`/api/decompile\\?address=${multilineInputs}&context=unrestricted$`);
   await page.route(route, request => request.fulfill({
     status: 200, contentType: "application/json",
     body: JSON.stringify({...metadata, address: multilineInputs,
@@ -569,6 +686,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     document.querySelector("#editor").getAttribute("aria-busy") === "false", multilineInputs);
   assert.equal((await page.locator(".line code").allTextContents()).join("\n"), signatureText);
   await checkOverlayFolding(page, signatureText, false);
+  const padPrimitive = page.locator(".line code").filter({hasText: /^bytePart905_0 =/})
+    .locator(".prim", {hasText: /^pad_right_32$/});
+  await padPrimitive.click();
+  assert.match(await page.locator("#symbol-help").textContent(), /右侧追加最少的零字节.*32 的倍数.*空序列.*已经对齐.*保持原样/);
+  await page.locator(".line code").filter({hasText: /^chunk906 =/})
+    .locator(".reg", {hasText: /^chunk906$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /当前这一轮产生/);
   const guardHeading = page.locator(".line").filter({hasText: "byteLayout904_0 = layout_checks("});
   const guardOperand = page.locator(".line").filter({hasText: "nat(0) <= nat(1),"});
   const guardClose = page.locator(`.line[data-n="${signatureText.split("\n").findIndex(line => line === "    nat(1) <= nat(2)") + 2}"]`);

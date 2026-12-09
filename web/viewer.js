@@ -66,7 +66,7 @@ function tokenClass(word) {
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
-       "pad_slice","zero_bytes","byte","byte_at","storage_words_at",
+       "pad_slice","pad_right_32","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
        "return_data_slice","check_return_data_range","overlay_slice","linear","word_starts_wrap",
        "layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
@@ -108,6 +108,7 @@ const roles = {
 const primitiveHelp = {
   layout_checks: "括号内的自然数布局条件必须全部成立。否则进入原样字节覆盖回退，不假定地址不会回绕。",
   abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
+  pad_right_32: "保留原字节序列，在右侧追加最少的零字节，使总长度成为 32 的倍数。空序列和长度已经对齐的序列保持原样；只使用已捕获的字节值。",
   overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
   linear: "将已捕获的字节片段从 at 指定的自然数地址连续放置；字节地址不回绕。",
   word_starts_wrap: "逐个放置 32 字节片段，各片段的起点按 2^256 回绕；同一个片段内部仍使用连续自然数地址，不把越过 2^256 的尾字节绕回零。"
