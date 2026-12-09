@@ -288,22 +288,45 @@ def Plan.contentUsesWithRows (plan : Plan) (pc : Nat)
           guard (row.instruction.opcode == 0x3c)
           row.inputs[0]?
 
+/-- The output write remains visible exactly when the actual residual solver
+    retains this writer. `memory` is unsuitable here: for CALL it also records
+    an unresolved input read. Without a whole-program residual analysis, keep
+    the output window. Budget exhaustion already retains every possible
+    writer in `residual.writers`, so it needs no optimistic special case. -/
+def Plan.callOutputVisible (plan : Plan) (pc : Nat) : Bool :=
+  !plan.residual.analyzed || plan.residual.writers.contains pc
+
+/-- Omitting a call's physical output always uses a production residual
+    result for this writer, never the input-reading display decision.
+    This is a representation contract; the residual transfer's soundness
+    assumptions remain those of `ResidualDemandFacts`. -/
+theorem Plan.callOutputVisible_eq_false (plan : Plan) (pc : Nat) :
+    plan.callOutputVisible pc = false ↔
+      plan.residual.analyzed = true ∧ plan.residual.writers.contains pc = false := by
+  simp [Plan.callOutputVisible]
+
 /-- Original operands replaced by the actual reading representation. A CALL
-    still prints its output offset and capacity; LOG topics and CREATE's
-    value/salt likewise survive. Hidden source copies still need their source
-    offset/length, and EXTCODECOPY's address is an implicit `code_at` operand
-    of ByteText.sourceText even though it is absent from Value.exprs. -/
+    keeps its output offset/capacity only while a residual physical consumer
+    needs that write. LOG topics and CREATE's value/salt survive. Hidden source
+    copies still need their source offset/length, and EXTCODECOPY's address is
+    an implicit `code_at` operand of ByteText.sourceText even though it is
+    absent from Value.exprs. -/
 def Plan.omitInputs (plan : Plan) (pc : Nat) (op : UInt8) : List Nat :=
-  if plan.content.loads.contains pc || plan.loads.contains pc || plan.buffers.loads.contains pc then [0]
-  else if plan.content.consumers.contains pc then
-    ((MemoryBytes.consumerIndex op).map fun i => [i,i+1]).getD []
-  else if !plan.memory.contains pc && plan.content.captures.contains pc then
-    if [0x52,0x53,0x37,0x39,0x3e].contains op then [0]
-    else if op == 0x3c then [1]
-    else if op == 0x5e then [0,1,2]
+  let replaced :=
+    if plan.content.loads.contains pc || plan.loads.contains pc || plan.buffers.loads.contains pc then [0]
+    else if plan.content.consumers.contains pc then
+      ((MemoryBytes.consumerIndex op).map fun i => [i,i+1]).getD []
+    else if !plan.memory.contains pc && plan.content.captures.contains pc then
+      if [0x52,0x53,0x37,0x39,0x3e].contains op then [0]
+      else if op == 0x3c then [1]
+      else if op == 0x5e then [0,1,2]
+      else []
+    else if plan.hiddenStores.contains pc && op == 0x3e then [0]
     else []
-  else if plan.hiddenStores.contains pc && op == 0x3e then [0]
-  else []
+  let output := if plan.content.callResults.contains pc && !plan.callOutputVisible pc then
+      ((Graph.callOutputIndex? op).map fun i => [i,i+1]).getD []
+    else []
+  replaced ++ output
 
 /-- The capture replaces these original operand uses, rather than adding a
     second evaluation. Visible source-copy operations retain an independent

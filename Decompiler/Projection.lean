@@ -1447,7 +1447,8 @@ private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List Str
   let fields := ["gas=" ++ arg 0,"target=" ++ arg 1] ++
     (if i == 3 then ["value=" ++ arg 2] else []) ++
     ["input_data=" ++ data] ++
-    (if callOutputEmpty v pc then [] else
+    (if callOutputEmpty v pc || (v.memoryDisplay.content.callResults.contains pc &&
+        !v.memoryDisplay.callOutputVisible pc) then [] else
       ["output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)])
   return callResultLhs v pc lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
 
@@ -1862,6 +1863,12 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
     let omitted := plan.omitInputs pc op
     let surviving := (List.range row.inputs.length).filter (!omitted.contains ·)
     return rawDependencies v row surviving ++ byteDependencies v pc value
+  if plan.content.callResults.contains pc then
+    -- The tuple-call fallback can still read its input from physical memory.
+    -- Output liveness is independent: retain the raw input operands while
+    -- dropping only the output fields that the same printer omits.
+    let omitted := plan.omitInputs pc op
+    return rawDependencies v row ((List.range row.inputs.length).filter (!omitted.contains ·))
   if plan.buffers.loads.contains pc || plan.loads.contains pc then return []
   if (v.scalarStore pc).isSome || plan.buffers.captures.contains pc then
     return rawDependencies v row (if plan.memory.contains pc then [0,1] else [1])

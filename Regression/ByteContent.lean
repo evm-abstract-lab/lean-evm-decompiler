@@ -237,7 +237,10 @@ private def callInputs (entry : Invocation) : IO Unit := do
         accounts := entry.accounts.set 0x4321 child
         environment := {entry.environment with calldata := payload n}}
       let _ ← inspect p plan input
-    check ((render p).contains "input_data=bytes") "CALL input still names a residual memory window"
+    let text := render p
+    check (text.contains "input_data=bytes" && !text.contains "output_offset=" &&
+      !text.contains "output_size=")
+      "CALL input or its zero-capacity output kept an unnecessary memory window"
 
 private def returnedCode (size : Nat) (halt : UInt8) : ByteArray :=
   (assemble [.push 0x123456,.push 0,.op 0x52,
@@ -262,8 +265,9 @@ private def callResults (entry : Invocation) : IO Unit := do
       plan.consumers.contains (f.sites.getD "consumer" 0))
       "call results failed to preserve overlapping input/output byte contents"
     let text := render p
-    check (text.contains s!", returndata{site}) = evm." && text.contains "input_data=")
-      "completed call did not bind its independent full return buffer"
+    check (text.contains s!", returndata{site}) = evm." && text.contains "input_data=" &&
+      !text.contains "output_offset=" && !text.contains "output_size=")
+      "completed call lost its full return buffer or retained a lifted output window"
     for halt in [0xf3,0xfd] do
       for size in [0,1,32,64,96] do
         let child := {Account.empty with code := returnedCode size halt}
@@ -288,6 +292,81 @@ private def callResults (entry : Invocation) : IO Unit := do
     accounts := (entry.accounts.set entry.environment.address Account.empty).set 0x4321
       {Account.empty with code := returnedCode 32 0xf3}}
   pure ()
+
+/-- Native reading integration separates the input read from the output
+    write. Exhaust the complete-image budget and use an unknown input length
+    so that the call must keep a raw input window. Its aliased output is dead
+    until a real unresolved reader consumes it. Physical trace comparison
+    additionally checks empty/short/full child results and the old tail. -/
+private def callOutputVisibility (entry : Invocation) : IO Unit := do
+  let warmup := (List.range 70).flatMap fun value =>
+    [Item.push value,.push 128,.op 0x52]
+  for op in [0xf1,0xf2,0xf4,0xfa] do
+    for capacity in [0,32] do
+      for observed in [false,true] do
+        -- Dead output-only scalar samples must disappear with their fields.
+        -- At execution these dynamic coordinates still alias the input.
+        let output := if capacity != 0 && !observed then
+            [Item.push 64,.op 0x35,.push 32,.op 0x35]
+          else [.push capacity,.push 128]
+        let f := assemble <| warmup ++
+          output ++ [.push 0,.op 0x35,.push 128] ++
+          (if op == 0xf1 || op == 0xf2 then [.push 0] else []) ++
+          [.push 0x4321,.push 65535,.site "call" op,.op 0x50] ++
+          (if observed then [.push 128,.site "reader" 0x51,.push 1,.op 0x55] else []) ++
+          [.op 0x00]
+        let p := decompile fullTrace f.code
+        let prepared := prepareReading p (profile := .unrestricted)
+        let some (plan,_) := prepared.display
+          | throw (IO.userError "call-output visibility lost its actual reading plan")
+        let site := f.sites.getD "call" 0
+        let physical := observed && capacity != 0
+        check (plan.residual.analyzed && plan.residual.complete &&
+          plan.memory.contains site && !plan.content.consumers.contains site &&
+          plan.residual.writers.contains site == physical &&
+          plan.callOutputVisible site == physical)
+          "call-output liveness confused a raw input read with an observed output write"
+        for text in [prepared.render,prepared.renderSourceOrder] do
+          check (text.contains s!", returndata{site}) = evm." &&
+            text.contains "input_data=memory[0x80, length=" &&
+            text.contains "output_offset=0x80" == physical &&
+            text.contains "output_size=0x20" == physical &&
+            text.contains "mload(" == physical &&
+            !text.contains "calldataload(0x20)" && !text.contains "calldataload(0x40)")
+            "tuple-call rendering or scalar dependencies disagreed with residual output liveness"
+        -- A deliberately exhausted residual solver must retain the capacity
+        -- even when the eventual complete analysis could drop it. Reuse its
+        -- actual fallback plan in the public region renderer.
+        if op == 0xfa && capacity == 32 && !observed then
+          let source := prepared.program
+          let mode := source.memoryMode.forBody source.executable
+          let limited := MemoryPresentation.build source.source source.sourceSSA mode
+            source.memoryRanges plan.buffers plan.content (some 0)
+          let flow := limited.flow source.source source.sourceSSA mode source.valueFlow
+          let text := renderRegion source.layout source.sourceSSA mode source.valueFlow
+            source.memoryRanges (some (limited,flow)) .unrestricted
+          check (limited.residual.budgetFallback && limited.callOutputVisible site &&
+            text.contains "output_offset=" && text.contains "output_size=" &&
+            text.contains "calldataload(0x20)" && text.contains "calldataload(0x40)")
+            "an unfinished residual analysis silently removed a possible call-output write"
+        for size in [0,1,32] do
+          -- The child derives its tail from the pre-call input. A one-byte
+          -- return leaves the caller's old 69 untouched; a full return writes
+          -- 70. Both replace the first byte with 127 when capacity is nonzero.
+          let child := {Account.empty with code := (assemble [
+            .push 0,.op 0x35,.push 1,.op 0x01,.push 0,.op 0x52,
+            .push 127,.push 0,.op 0x53,.push size,.push 0,.op 0xf3]).code}
+          let input := {entry with
+            gas := 500000
+            accounts := entry.accounts.set 0x4321 child
+            environment := {entry.environment with
+              calldata := IR.be32 32 ++ IR.be32 128 ++ IR.be32 (UInt256.ofNat capacity)}}
+          let result ← Regression.MemorySSA.execute p input 4096
+          if observed then
+            let expected := if capacity == 0 || size == 0 then 69 else
+              UInt256.ofNat (127*256^31 + if size < 32 then 69 else 70)
+            check ((result.world.accountMap entry.environment.address).storage 1 == expected)
+              "call-output visibility changed aliased input sampling or a short-return old tail"
 
 /-- Deliberately exceed the complete-image budget before the call. Coverage
     must come from the sparse call region and its real size guard, including
@@ -449,6 +528,7 @@ def run (entry : Invocation) : IO Unit := do
   returndataBounds entry
   callInputs entry
   callResults entry
+  callOutputVisibility entry
   guardedCallResults entry
   guardedJoin entry
   dynamicHeader entry

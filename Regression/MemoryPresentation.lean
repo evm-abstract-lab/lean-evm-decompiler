@@ -117,7 +117,7 @@ private def residualPayload (entry : Invocation) : IO Unit := do
   let text := render p
   check (plan.closed && plan.loads.contains 5 && plan.consumers.contains (p.source.size-1) &&
     !text.contains "mstore(" && !text.contains "mload(" &&
-    text.contains "output_offset=0x1f" && text.contains "output_size=1" &&
+    !text.contains "output_offset=" && !text.contains "output_size=" &&
     text.contains "prefix(returndata" && text.contains "evm.sstore(1," &&
     usesGenerated text "return_bytes" && unambiguous text)
     "a call-output byte value lost its earlier sample or its short-result background"
@@ -145,7 +145,7 @@ private def callOutput (entry : Invocation) : IO Unit := do
   check (!text.contains "mstore(" && !text.contains "mload(" &&
     text.contains "be32(0x60)" && text.contains "prefix(returndata" &&
     usesGenerated text "v21 = decode32" &&
-    text.contains "output_offset=0x5f" && text.contains "output_size=1" &&
+    !text.contains "output_offset=" && !text.contains "output_size=" &&
     text.contains "evm.sstore(1, v21)" && unambiguous text)
     "call output alias lost the exact partial overwrite in the byte value"
   for (code,expected) in [("5f5ff3",96),("607f5f5360015ff3",127)] do
@@ -164,7 +164,7 @@ private def shortCallOutput (entry : Invocation) : IO Unit := do
   let text := render p
   check (text.contains "be32(0x2a)" && text.contains "prefix(returndata" &&
     usesGenerated text "return_bytes" && !text.contains "mstore(" &&
-    text.contains "output_size=0x20" && unambiguous text)
+    !text.contains "output_offset=" && !text.contains "output_size=" && unambiguous text)
     "a call output capacity incorrectly killed the earlier byte producer"
   for (code,expected) in [("5f5ff3",be32 42),
       ("607f5f5360015ff3",(⟨#[127]⟩ : ByteArray) ++ ⟨Array.replicate 30 0⟩ ++ ⟨#[42]⟩)] do
