@@ -261,9 +261,20 @@ def corpus : IO Unit := do
       -- Complete byte consumers no longer require that reader interface;
       -- both getters must return their actual recovered byte result instead.
       -- ReadableReturns checks their lengths and contents against execution.
-      check "WETH getter lost its recovered return value"
-        (listing.contains "return_bytes(bytePart326_0)" &&
-         listing.contains "return_bytes(bytePart879_0)")
+      for selector in ["06fdde03","95d89b41"] do
+        let after := (listing.splitOn "\n").dropWhile fun line =>
+          line.trimAscii.toString != s!"0x{selector} => " ++ "{"
+        let first :: rest := after |
+          throw (IO.userError "WETH getter selector disappeared")
+        let closing := String.ofList (first.toList.takeWhile Char.isWhitespace) ++ "}"
+        let body := String.intercalate "\n" (rest.takeWhile (· != closing))
+        -- Inspect the actual returned ABI payload, not a former byte-local
+        -- name. One return and one padded prefix must occur in each getter;
+        -- the next check ties both consumers to the recovered byte plans.
+        check "WETH getter lost its recovered return value"
+          (rest.contains closing && (body.splitOn "return_bytes(").length == 2 &&
+           body.contains "return_bytes(abi_dynamic_frame(" &&
+           (body.splitOn "pad_right_32(pad_slice(").length == 2)
       -- Complete byte values replace the old memory[offset, length=...]
       -- operand. Require real consumer claims at both getters; ByteImages
       -- compares their contents and lengths at actual EVM checkpoints.
