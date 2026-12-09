@@ -56,3 +56,9 @@ text = true
 name = "decompile-web"
 root = "WebMain"
 needs = ["webAssets"]
+
+[[lean_exe]]
+name = "router_region_checks"
+root = "Regression.RouterRegionChecks"
+needs = ["batchWorkerStartup"]
+moreLeancArgs = ["-include", "BatchWorkerStartup.h"]
