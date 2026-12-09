@@ -643,6 +643,94 @@ theorem entails_sound (env : Environment) (previous next : Test)
         have result : x ≤ y := by omega
         simp [Test.eval,hx,hy,result]
 
+/-- Contextual natural intervals use the same path/resource bounds as word
+    analysis. The unbounded natural sum is not an EVM ADD: only the word
+    atoms are evaluated modulo 2^256. Missing byte widths stay unknown. -/
+def intervalWith (facts : List Fact) : Natural → Option (Nat × Nat)
+  | .word value => some ((boundsWith facts value).lo,(boundsWith facts value).hi)
+  | .length value => do
+      let size ← ByteQuery.width value
+      guard (ByteQuery.scalarTotal size)
+      return ((boundsWith facts size).lo,(boundsWith facts size).hi)
+  | .literal n => some (n,n)
+  | .add left right => do
+      let a ← intervalWith facts left
+      let b ← intervalWith facts right
+      return (a.1+b.1,a.2+b.2)
+  | .sub left right => do
+      let a ← intervalWith facts left
+      let b ← intervalWith facts right
+      return (a.1-b.2,a.2-b.1)
+
+theorem intervalWith_sound (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (input : Natural) {lo hi value : Nat}
+    (known : intervalWith facts input = some (lo,hi))
+    (actual : input.eval env = some value) : lo ≤ value ∧ value ≤ hi := by
+  induction input generalizing lo hi value with
+  | word expression =>
+    cases h : expression.eval env.words with
+    | none => simp [Natural.eval,h] at actual
+    | some n =>
+      have same : value = n.toNat := by simpa [Natural.eval,h] using actual.symm
+      have shape : (boundsWith facts expression).lo = lo ∧
+          (boundsWith facts expression).hi = hi := by simpa [intervalWith] using known
+      have bound := boundsWith_sound env.words facts expression valid h
+      change (boundsWith facts expression).lo ≤ n.toNat ∧
+        n.toNat ≤ (boundsWith facts expression).hi at bound
+      simpa [← shape.1,← shape.2,same] using bound
+  | length bytes =>
+    simp [intervalWith,Option.bind_eq_some_iff,guard] at known
+    obtain ⟨size,width,sizeTotal,low,high⟩ := known
+    obtain ⟨n,hn⟩ := ByteQuery.scalarTotal_sound env.words size sizeTotal
+    cases hb : bytes.eval env with
+    | none => simp [Natural.eval,hb] at actual
+    | some data =>
+      have actualSize : data.size = value := by simpa [Natural.eval,hb] using actual
+      have same : value = n.toNat := actualSize.symm.trans (ByteQuery.width_sound width hb hn)
+      have bound := boundsWith_sound env.words facts size valid hn
+      change (boundsWith facts size).lo ≤ n.toNat ∧ n.toNat ≤ (boundsWith facts size).hi at bound
+      simpa [← low,← high,same] using bound
+  | literal n =>
+    simp [intervalWith] at known
+    have actual : n = value := by simpa [Natural.eval] using actual
+    omega
+  | add left right ih jh | sub left right ih jh =>
+    cases ha : intervalWith facts left with
+    | none => simp [intervalWith,ha] at known
+    | some l =>
+      cases hb : intervalWith facts right with
+      | none => simp [intervalWith,ha,hb] at known
+      | some r =>
+        simp [intervalWith,ha,hb] at known
+        cases hl : left.eval env with
+        | none => simp [Natural.eval,hl] at actual
+        | some a =>
+          cases hr : right.eval env with
+          | none => simp [Natural.eval,hl,hr] at actual
+          | some b =>
+            have boundA := ih ha hl
+            have boundB := jh hb hr
+            simp [Natural.eval,hl,hr] at actual
+            omega
+
+def rangedWith (facts : List Fact) (left right : Natural) : Bool :=
+  (intervalWith facts left).any fun l => (intervalWith facts right).any fun r => l.2 ≤ r.1
+
+theorem rangedWith_sound (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (left right : Natural) {a b : Nat}
+    (checked : rangedWith facts left right = true)
+    (hl : left.eval env = some a) (hr : right.eval env = some b) : a ≤ b := by
+  cases first : intervalWith facts left with
+  | none => simp [rangedWith,first] at checked
+  | some l =>
+    cases second : intervalWith facts right with
+    | none => simp [rangedWith,first,second] at checked
+    | some r =>
+      have separated : l.2 ≤ r.1 := by simpa [rangedWith,first,second] using checked
+      have lower := intervalWith_sound env facts valid left first hl
+      have upper := intervalWith_sound env facts valid right second hr
+      omega
+
 /-- Residual additive terms retain lower bounds from the exact path. This
     proves, for example, `d ≤ d+r-32` from `r ≥ 32` after common terms cancel. -/
 def lower (facts : List Fact) : Natural → Nat
@@ -664,17 +752,18 @@ theorem lower_sound (env : Environment) (facts : List Fact)
   | length | literal | add | sub => exact Nat.zero_le _
 
 def atMostWith (facts : List Fact) (left right : Natural) : Bool :=
-  atMost left right || NaturalFacts.atMostLower (lower facts) left right
+  atMost left right || NaturalFacts.atMostLower (lower facts) left right || rangedWith facts left right
 
 theorem atMostWith_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (left right : Natural) {a b : Nat}
     (checked : atMostWith facts left right = true)
     (hl : left.eval env = some a) (hr : right.eval env = some b) : a ≤ b := by
-  simp only [atMostWith,Bool.or_eq_true] at checked
-  rcases checked with plain | contextual
+  simp only [atMostWith,Bool.or_eq_true,or_assoc] at checked
+  rcases checked with plain | contextual | intervals
   · exact atMost_sound env left right plain hl hr
   · exact NaturalFacts.atMostLower_sound env (lower facts) (lower_sound env facts valid)
       left right contextual hl hr
+  · exact rangedWith_sound env facts valid left right intervals hl hr
 
 /-- Bit-mask path facts retain word alignment even when rounding has already
     simplified to the original length. This is information exchange between
