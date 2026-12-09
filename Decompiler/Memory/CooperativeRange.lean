@@ -25,14 +25,16 @@ def facts (table : Table) : Expr → List Fact
   | .ternary _ a b c => facts table a ++ facts table b ++ facts table c
   | _ => []
 
-private def sourceKey : Expr → Nat
+/-- A bucket key for source atoms. Complete expression equality below still
+    decides duplicate membership; this key alone never identifies a fact. -/
+def sourceKey : Expr → Nat
   | .ref (.word pc) | .sampledHash pc | .sampledUnary pc _ _ => pc
   | _ => 0
 
 /-- Repeated guard operands often mention the same source sample dozens of
     times. Keep distinct expression spellings in a per-source bucket, so fact
     selection is sparse without changing the facts justified by the table. -/
-private def distinct : List Fact → Std.HashMap Nat (List Expr) → List Fact
+def distinct : List Fact → Std.HashMap Nat (List Expr) → List Fact
   | [],_ => []
   | item :: rest,seen =>
       let key := sourceKey item.1
@@ -40,7 +42,7 @@ private def distinct : List Fact → Std.HashMap Nat (List Expr) → List Fact
       if bucket.contains item.1 then distinct rest seen
       else item :: distinct rest (seen.insert key (item.1 :: bucket))
 
-private theorem distinct_member (items : List Fact) (seen : Std.HashMap Nat (List Expr))
+theorem distinct_member (items : List Fact) (seen : Std.HashMap Nat (List Expr))
     (item : Fact) (member : item ∈ distinct items seen) : item ∈ items := by
   induction items generalizing seen with
   | nil => simp [distinct] at member
