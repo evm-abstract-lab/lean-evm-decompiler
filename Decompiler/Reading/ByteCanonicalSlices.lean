@@ -1,5 +1,6 @@
 import Decompiler.Reading.ByteCanonicalFacts
 import Decompiler.Reading.LayoutArithmetic
+import Decompiler.Reading.ByteCanonicalScalars
 
 namespace Decompiler.Reading.ByteCanonical.Slices
 
@@ -55,18 +56,28 @@ def slice (facts : List Fact) (bytes : Value) (offset size : Expr) :
 private theorem add_nat (left right : UInt256) (small : left.toNat+right.toNat < UInt256.size) :
     (UInt256.add left right).toNat = left.toNat+right.toNat := Nat.mod_eq_of_lt small
 
+/-- Guarded layout arithmetic and totality-checked word cancellation must
+    agree on the equality used by the byte checker. In particular a zero
+    slice origin contributes no offset, and `(length - remainder) + remainder`
+    returns the original length even when the intermediate word wraps. -/
+def scalar (facts : List Fact) (expression : Expr) : Expr :=
+  Scalars.normalize (LayoutArithmetic.normalize facts expression)
+
+theorem scalar_eval (env : SSA.Ref → UInt256) (facts : List Fact)
+    (valid : FactsHold env facts) (expression : Expr) :
+    (scalar facts expression).eval env = expression.eval env := by
+  rw [scalar,Scalars.normalize_eval,LayoutArithmetic.normalize_eval env facts valid]
+
 private theorem adjacent_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (source : Value) (start first next last : Expr)
-    (sameOffset : LayoutArithmetic.normalize facts next =
-      LayoutArithmetic.normalize facts (.binary 1 start first))
+    (sameOffset : scalar facts next = scalar facts (.binary 1 start first))
     (offsetBound : (boundsWith facts start).hi+(boundsWith facts first).hi < UInt256.size)
     (lengthBound : (boundsWith facts first).hi+(boundsWith facts last).hi < UInt256.size) :
-    Same ((Value.slice source start (WordLayout.normalize (.binary 1 first last))).eval env)
+    Same ((Value.slice source start (Scalars.normalize (.binary 1 first last))).eval env)
       ((Value.concat (.slice source start first) (.slice source next last)).eval env) := by
   have offsetEval : next.eval env.words = (.binary 1 start first : Expr).eval env.words := by
-    rw [← LayoutArithmetic.normalize_eval env.words facts valid next,sameOffset,
-      LayoutArithmetic.normalize_eval env.words facts valid]
-  simp only [Value.eval,WordLayout.normalize_eval,offsetEval,Expr.eval,Word.binary]
+    rw [← scalar_eval env.words facts valid next,sameOffset,scalar_eval env.words facts valid]
+  simp only [Value.eval,Scalars.normalize_eval,offsetEval,Expr.eval,Word.binary]
   cases hs : source.eval env with
   | none => exact .failed
   | some sequence =>
@@ -95,11 +106,10 @@ def adjacent (facts : List Fact) (left right : Value) : Option (Rewrite facts (.
   match left,right with
   | .slice source start first,.slice other next last =>
       if checked : source = other ∧
-          LayoutArithmetic.normalize facts next =
-            LayoutArithmetic.normalize facts (.binary 1 start first) ∧
+          scalar facts next = scalar facts (.binary 1 start first) ∧
           (boundsWith facts start).hi+(boundsWith facts first).hi < UInt256.size ∧
           (boundsWith facts first).hi+(boundsWith facts last).hi < UInt256.size then
-        some ⟨.slice source start (WordLayout.normalize (.binary 1 first last)),by
+        some ⟨.slice source start (Scalars.normalize (.binary 1 first last)),by
           intro env valid
           rcases checked with ⟨rfl,same,offsetBound,lengthBound⟩
           exact adjacent_sound env facts valid source start first next last same offsetBound lengthBound⟩

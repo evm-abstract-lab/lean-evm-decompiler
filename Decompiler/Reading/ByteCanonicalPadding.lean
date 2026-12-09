@@ -45,10 +45,9 @@ theorem padRight32_suffix (bytes : Sequence) (index : Nat) (after : bytes.size �
 
 private theorem normalized_equal (env : SSA.Ref → UInt256) (facts : List Fact)
     (valid : FactsHold env facts) (left right : Expr)
-    (same : LayoutArithmetic.normalize facts left = LayoutArithmetic.normalize facts right) :
+    (same : Slices.scalar facts left = Slices.scalar facts right) :
     left.eval env = right.eval env := by
-  rw [← LayoutArithmetic.normalize_eval env facts valid left,same,
-    LayoutArithmetic.normalize_eval env facts valid]
+  rw [← Slices.scalar_eval env facts valid left,same,Slices.scalar_eval env facts valid]
 
 private theorem and_swap (left right : UInt256) : UInt256.land left right = UInt256.land right left := by
   apply congrArg UInt256.mk
@@ -63,8 +62,7 @@ structure PaddingRule (facts : List Fact) (length extra : Expr) : Type where
     ∃ padding, extra.eval env = some padding ∧ padding.toNat = paddingSize n.toNat
 
 private def smallPadding (facts : List Fact) (length extra : Expr)
-    (shape : LayoutArithmetic.normalize facts extra =
-      LayoutArithmetic.normalize facts (.binary 3 (.lit 32) length))
+    (shape : Slices.scalar facts extra = Slices.scalar facts (.binary 3 (.lit 32) length))
     (positive : 0 < (boundsWith facts length).lo)
     (bound : (boundsWith facts length).hi ≤ 32) : PaddingRule facts length extra :=
   ⟨by
@@ -78,8 +76,8 @@ private def smallPadding (facts : List Fact) (length extra : Expr)
     · rw [sub32_nat n inside,paddingSize_small n.toNat nonzero inside]⟩
 
 private def partialPadding (facts : List Fact) (length extra : Expr) (swap : Bool)
-    (shape : LayoutArithmetic.normalize facts extra =
-      LayoutArithmetic.normalize facts (.binary 3 (.lit 32)
+    (shape : Slices.scalar facts extra =
+      Slices.scalar facts (.binary 3 (.lit 32)
         (if swap then .binary 0x16 (.lit 31) length else .binary 0x16 length (.lit 31))))
     (partial_ : LayoutArithmetic.partialKnown facts length = true) : PaddingRule facts length extra :=
   ⟨by
@@ -93,16 +91,15 @@ private def partialPadding (facts : List Fact) (length extra : Expr) (swap : Boo
     · rw [sub32_nat _ maskBound,MemoryBuffer.tail_mask,paddingSize_partial n.toNat nonzero]⟩
 
 def paddingRule? (facts : List Fact) (length extra : Expr) : Option (PaddingRule facts length extra) :=
-  if checked : LayoutArithmetic.normalize facts extra =
-      LayoutArithmetic.normalize facts (.binary 3 (.lit 32) length) ∧
+  if checked : Slices.scalar facts extra = Slices.scalar facts (.binary 3 (.lit 32) length) ∧
       0 < (boundsWith facts length).lo ∧ (boundsWith facts length).hi ≤ 32 then
     some (smallPadding facts length extra checked.1 checked.2.1 checked.2.2)
-  else if checked : LayoutArithmetic.normalize facts extra =
-      LayoutArithmetic.normalize facts (.binary 3 (.lit 32) (.binary 0x16 length (.lit 31))) ∧
+  else if checked : Slices.scalar facts extra =
+      Slices.scalar facts (.binary 3 (.lit 32) (.binary 0x16 length (.lit 31))) ∧
       LayoutArithmetic.partialKnown facts length = true then
     some (partialPadding facts length extra false checked.1 checked.2)
-  else if checked : LayoutArithmetic.normalize facts extra =
-      LayoutArithmetic.normalize facts (.binary 3 (.lit 32) (.binary 0x16 (.lit 31) length)) ∧
+  else if checked : Slices.scalar facts extra =
+      Slices.scalar facts (.binary 3 (.lit 32) (.binary 0x16 (.lit 31) length)) ∧
       LayoutArithmetic.partialKnown facts length = true then
     some (partialPadding facts length extra true checked.1 checked.2)
   else none
