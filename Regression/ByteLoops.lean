@@ -10,6 +10,65 @@ open Decompiler EvmSemantics EVM
 private def check (ok : Bool) (message : String) : IO Unit :=
   unless ok do throw (IO.userError message)
 
+private def literalOperand (text : String) : Bool :=
+  text.toNat?.isSome || (text.startsWith "0x" &&
+    let digits := text.toList.drop 2
+    !digits.isEmpty && digits.all fun c => c.isDigit ||
+      ['a','b','c','d','e','f','A','B','C','D','E','F'].contains c)
+
+private def operandAvailable (lines : List String) (operand : String) : Bool :=
+  literalOperand operand || lines.any fun line =>
+    line.startsWith (operand ++ " = ") ||
+      ((line.startsWith "block @" || line.startsWith "receive @") &&
+        ["(" ++ operand ++ ")","(" ++ operand ++ ",",", " ++ operand ++ ")",", " ++ operand ++ ","].any
+          (fun field => line.contains field))
+
+/-- A destination is not its own downstream reader. In particular a second
+    initialization or append cannot justify retaining an otherwise dead loop. -/
+private def readsPayload (line payload : String) : Bool :=
+  match line.splitOn " = " with
+  | [target,rhs] => target != payload && rhs.contains payload
+  | _ => line.contains payload
+
+/-- Storage builders may reuse already bound key/count words and append their
+    newly read chunk directly into a region's shared payload. Check the actual
+    loop operands and produced bytes, without requiring redundant firstKey,
+    wordCount, chunk or old capture-name assignments. -/
+private def checkStorageBuilder (text : String) (header : Nat) (sourceOrder : Bool) : IO Unit := do
+  let lines := (text.splitOn "\n").map (·.trimAscii.toString)
+  let index := s!"i{header}"
+  let headingPrefix := s!"for ({index} = 0; {index} < "
+  let suffix := s!"; {index} += 1) " ++ "{"
+  let starts := (List.range lines.length).filter fun i =>
+    ((lines[i]?).getD "").startsWith headingPrefix
+  check (!starts.isEmpty && !text.contains "storage_words_at(")
+    s!"storage builder {header} has no counted producer or precomputes its contents"
+  for first in starts do
+    let heading := (lines[first]?).getD ""
+    let count := (((heading.splitOn headingPrefix)[1]?.getD "").splitOn suffix).headD ""
+    check (!count.isEmpty && heading == headingPrefix ++ count ++ suffix)
+      s!"storage builder {header} changed its count or unit stride"
+    let before := lines.take first
+    let body := lines.drop (first+1)
+    let close := body.findIdx (· == "}")
+    check (close == 1 && close < body.length)
+      s!"storage builder {header} must append exactly one newly read word per iteration"
+    let statement := body.headD ""
+    let [payload,rhs] := statement.splitOn " = " |
+      throw (IO.userError s!"storage builder {header} does not assign its produced payload")
+    let sourcePrefix := payload ++ " ++ be32(evm.sload(add256("
+    let sourceSuffix := ", " ++ index ++ ")))"
+    let key := (((rhs.splitOn sourcePrefix)[1]?.getD "").splitOn sourceSuffix).headD ""
+    check (payload.startsWith "bytes" && !key.isEmpty && rhs == sourcePrefix ++ key ++ sourceSuffix &&
+      (statement.splitOn "evm.sload(").length == 2 && before.contains (payload ++ " = empty"))
+      s!"storage builder {header} lost empty initialization, its sampled word, or its append"
+    let available := if sourceOrder then lines else before
+    check (operandAvailable available count && operandAvailable available key)
+      s!"storage builder {header} uses a key or count before its definition"
+    let consumers := if sourceOrder then lines else body.drop (close+1)
+    check (consumers.any (readsPayload · payload))
+      s!"storage builder {header} has no real downstream payload reader"
+
 /-- A storage builder is a visible producer, not a precomputed whole value
     followed by an empty loop. A checked whole-word copy may be represented
     directly by its captured source; concrete checks below compare that source
@@ -20,6 +79,9 @@ private def check (ok : Bool) (message : String) : IO Unit :=
     execution checks below separately establish the produced byte contents. -/
 def checkBuilder (text : String) (header : Nat) (storage : Bool)
     (sourceOrder : Bool := false) : IO Unit := do
+  if storage then
+    checkStorageBuilder text header sourceOrder
+    return
   let payload := s!"bytes{header}"
   let initial := payload ++ " = empty"
   let count := s!"wordCount{header} = "
@@ -29,11 +91,20 @@ def checkBuilder (text : String) (header : Nat) (storage : Bool)
   let lines := (text.splitOn "\n").map (·.trimAscii.toString)
   if !storage && !text.contains loop then
     let definitions := lines.filter (·.startsWith (payload ++ " = "))
-    check (!definitions.isEmpty && !text.contains s!"sourceBytes{header} = " &&
+    check (!text.contains s!"sourceBytes{header} = " &&
       !text.contains s!"wordCount{header} = " && !text.contains s!"chunk{header} = ")
-      s!"identity copy {header} retained a redundant accumulator or lost its source value"
-    check (lines.any fun line => line.contains payload && !line.startsWith (payload ++ " = "))
-      s!"identity copy {header} has no downstream payload consumer"
+      s!"identity copy {header} retained a redundant accumulator"
+    if definitions.isEmpty then
+      -- A complete immutable copy can be forwarded all the way to RETURN.
+      -- In that case its old name must disappear entirely, while the actual
+      -- byte consumer remains. The concrete monitors below still compare
+      -- every source read and returned byte with physical EVM execution.
+      check (!text.contains payload && text.contains "return_bytes(" &&
+        !text.contains "return_bytes(memory[")
+        s!"forwarded identity copy {header} left an unbound name or lost its byte consumer"
+    else
+      check (lines.any (readsPayload · payload))
+        s!"identity copy {header} has no downstream payload consumer"
     return
   let starts := (List.range lines.length).filter fun i => lines[i]? == some initial
   check (!starts.isEmpty && !text.contains "storage_words_at(")
@@ -62,8 +133,7 @@ def checkBuilder (text : String) (header : Nat) (storage : Bool)
     -- the consumer after production; both views require a genuine read of
     -- the payload, separately from initialization and loop accumulation.
     let consumers := if sourceOrder then lines else body.drop (closeIndex+1)
-    check (consumers.any fun line =>
-      line.contains payload && line != initial && line != append)
+    check (consumers.any (readsPayload · payload))
       s!"builder {header} has no downstream payload consumer"
 
 private structure BuilderRun where
