@@ -3,6 +3,7 @@ import Decompiler.BoundedHistory
 import Decompiler.CertifiedCache
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.BytePathFactsSound
+import Decompiler.Memory.ByteCoordinatesFacts
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
@@ -181,6 +182,10 @@ structure FlowState where
       join cost. Checked loop cuts retire component-local producers, so a PC
       alone never identifies values from successive dynamic iterations. -/
   scalarNames : ScalarNames.Names := []
+  /-- Exact equations for completed MLOAD samples. Region coordinates may
+      use their common physical names across different caller expressions;
+      these equations retire with either side's dynamic source bindings. -/
+  readNames : ByteCoordinates.Names := []
   saved : List (Nat × Value) := []
   reads : List Nat := []
   samples : List Nat := []
@@ -427,6 +432,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
       p := {p with loads := p.loads.insert line.pc value}
       if let some e := scalarValue s.saved 8 value then
         result := context.index.simplify e
+        if result != sampled line && !(result matches .lit _) then
+          s := {s with readNames := ByteCoordinates.remember s.readNames line.pc result}
         -- Publish the identity already used by byte propagation, so reading
         -- consumers do not recreate a live MLOAD -> memN -> be32 alias chain.
         -- Only a literal is exported globally here. Reference aliases need
@@ -800,6 +807,7 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    returnData := if a.returnData == b.returnData then a.returnData else none
    returnedWindows := a.returnedWindows.filter b.returnedWindows.contains
    scalarNames := a.scalarNames.filter b.scalarNames.contains
+   readNames := a.readNames.filter b.readNames.contains
    saved := a.saved.filter b.saved.contains
    reads := a.reads.filter b.reads.contains
    samples := a.samples.filter b.samples.contains
@@ -874,6 +882,7 @@ private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
     -- asserting that the current storage slot still equals it is not one.
     storage := []
     scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
+    readNames := ByteCoordinates.stable frame state.readNames
     saved := state.saved.filter fun (site,value) =>
       outside site && ByteFrame.stableValueWith frame.rebinds frame.rebindsRegion value
     reads := state.reads.filter outside
@@ -1074,6 +1083,7 @@ private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
       if stable expression then expression else .ref (.entry block.pc depth)
     storage := state.storage.filter fun (key,value) => stable key && stable value
     scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
+    readNames := ByteCoordinates.stable frame state.readNames
     saved := state.saved.filter fun (site,value) =>
       outside site && ByteFrame.stableValue frame.rebinds value
     reads := state.reads.filter outside
@@ -1101,6 +1111,45 @@ private def regionFacts (ranges : CooperativeRange.Table) (state : FlowState)
         segment.start :: segment.size :: segment.value.exprs))
   (ResourceFacts.extend profile context state.accesses).facts
 
+/-- Re-express one current snapshot using actual available word samples.
+    Heap coordinates, stored RHSs, stack values and path predicates move
+    together. The equations are consumed in the old environment; no source
+    word or entry parameter is rebound by this operation. The independent
+    ByteCoordinates evaluator and heap theorems justify this same rewrite.
+
+    Keeping this at region boundaries avoids changing ordinary scalar
+    propagation just to obtain a physical name shared by several callers. -/
+private def coordinateState (ranges : CooperativeRange.Table) (state : FlowState)
+    (names : ByteCoordinates.Names) (profile : Reading.Profile) : FlowState :=
+  let names := names.filter fun (_,site) => state.samples.contains site
+  let facts := regionFacts ranges state [] profile
+  let scalar := ByteCoordinates.scalar facts names
+  let value := ByteCoordinates.value facts names
+  {state with
+    heap := ByteCoordinates.heap facts names state.heap
+    carriedRegions := state.carriedRegions.map fun current =>
+      {slot := {current.slot with start := scalar current.slot.start,size := scalar current.slot.size}
+       value := value current.value}
+    image := state.image.map fun image => ⟨value image.value⟩
+    stack := state.stack.map scalar
+    storage := state.storage.map fun (key,stored) => (scalar key,scalar stored)
+    returnedWindows := state.returnedWindows.map fun window =>
+      {window with
+        start := scalar window.start
+        capacity := scalar window.capacity
+        lengths := window.lengths.map scalar}
+    scalarNames := state.scalarNames.map fun (expression,site) => (scalar expression,site)
+    readNames := state.readNames.map fun (expression,site) => (scalar expression,site)
+    saved := state.saved.map fun (site,bytes) => (site,value bytes)
+    accesses := state.accesses.map fun access => {access with address := scalar access.address}
+    guards := state.guards.map fun guard => {guard with condition := scalar guard.condition}
+    branch := state.branch.map fun branch => {branch with condition := scalar branch.condition}}
+
+private def regionCoordinates (ranges : CooperativeRange.Table) (state : FlowState)
+    (slots : List ByteRegionPhi.Slot) (profile : Reading.Profile) : FlowState :=
+  let sites := slots.flatMap fun slot => ByteCoordinates.sites slot.start ++ ByteCoordinates.sites slot.size
+  coordinateState ranges state (state.readNames.filter fun (_,site) => sites.contains site) profile
+
 /-- Freeze arguments before retiring either the destination's old scalar
     samples or its old region versions. The returned state denotes the fresh
     simultaneous parameters; `ByteRegionPhi.transfer` supplies the concrete
@@ -1110,6 +1159,7 @@ private def regionArrival (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (slots : List ByteRegionPhi.Slot) (state : FlowState) (profile : Reading.Profile := .unrestricted) :
     Except (List RegionRef) FlowState := do
   if slots.isEmpty then return state
+  let state := regionCoordinates ranges state slots profile
   let facts := regionFacts ranges state slots profile
   let missing := slots.filter fun slot =>
     (ByteLoopRegions.source slot facts (regionHeap state)).isNone
@@ -1143,8 +1193,19 @@ private def incomingWithRegions (sourceSize : Nat) (ranges : CooperativeRange.Ta
     let mutableDepths := entryDepths.getD block.pc []
     -- This is an additional loss of scalar precision, never a fact imported
     -- from the first solve. Each name is the actual target entry parameter.
+    let coordinateSites := selected.flatMap fun slot =>
+      ByteCoordinates.sites slot.start ++ ByteCoordinates.sites slot.size
     let stack := normalized.stack.zipIdx.map fun (value,depth) =>
-      if mutableDepths.contains depth then Expr.ref (.entry block.pc depth) else value
+      -- The first solve may have generalized a depth merely because several
+      -- callers used different expanded expressions. A real shared read can
+      -- now identify that current value. Keep only that exact available
+      -- source word; no baseline RHS or alleged invariant is imported. A
+      -- changed backedge still intersects to the ordinary entry parameter.
+      let namedCoordinate := match value with
+        | .ref (.word site) => coordinateSites.contains site &&
+          normalized.samples.contains site && normalized.readNames.any (fun (_,name) => name == site)
+        | _ => false
+      if mutableDepths.contains depth && !namedCoordinate then Expr.ref (.entry block.pc depth) else value
     result := {normalized with stack} :: result
   return result.reverse.eraseDups
 
@@ -1171,6 +1232,7 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (pro
       image := none
       storage := []
       scalarNames := []
+      readNames := []
       saved := []
       reads := []
       samples := []
@@ -1286,7 +1348,7 @@ private def discoverRegionSlots (sourceSize : Nat) (ranges : CooperativeRange.Ta
   let mut result := []
   for header in headers do
     let mut frame : ByteFrame.Frame := {sourceSize,writes := some []}
-    let mut alternatives : List ByteLoopRegions.Alternative := []
+    let mut incomingStates : List FlowState := []
     let mut covered := true
     for (block,id) in blocks.toList.zipIdx do
       if block.pc != header then continue
@@ -1301,9 +1363,12 @@ private def discoverRegionSlots (sourceSize : Nat) (ranges : CooperativeRange.Ta
         if component.isSome && (components[predecessor]?).join == component then continue
         for state in (outputs[predecessor]?.join).getD [] do
           if let some incoming := arriving ranges state header then
-            alternatives := (regionFacts ranges incoming [] profile,regionHeap incoming) :: alternatives
+            incomingStates := incoming :: incomingStates
     if covered then
-      result := result ++ ByteLoopRegions.candidates frame header alternatives.reverse
+      let alternatives := incomingStates.reverse.map fun incoming =>
+        let current := coordinateState ranges incoming (ByteCoordinates.stable frame incoming.readNames) profile
+        (regionFacts ranges current [] profile,regionHeap current)
+      result := result ++ ByteLoopRegions.candidates frame header alternatives
   return result
 
 private def availablePath (state : FlowState) : AvailablePath := {
@@ -1344,8 +1409,9 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
         -- an explicit edge interface, it cannot supply a normal source edge.
         if macros.contains origin.pc then throw [slot.reference]
         let some last := origin.lines.back? | throw [slot.reference]
-        let states := ((outputs[predecessor]?.join).getD []).filterMap
-          (arriving ranges · block.pc)
+        let states := (((outputs[predecessor]?.join).getD []).filterMap
+          (arriving ranges · block.pc)).map fun state =>
+            regionCoordinates ranges state [slot] profile
         if states.isEmpty then continue
         grouped := grouped.insert last.pc ((grouped.getD last.pc []) ++ states)
     let mut incoming : List RegionEdgeValue := []
