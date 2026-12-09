@@ -2,6 +2,7 @@ import Decompiler.Graph.Flow
 import Decompiler.Memory.Text
 import Decompiler.Memory.Presentation
 import Decompiler.Memory.BufferFlow
+import Decompiler.Memory.ByteBuilderFacts
 import Decompiler.Region
 import Decompiler.Simplify
 import Decompiler.IR.Mask
@@ -1087,6 +1088,33 @@ def byteNames (v : View) (pc : Nat) : MemoryBytes.ScalarNames.Names :=
 def byteAnalysisValue (v : View) (pc : Nat) (value : MemoryBytes.Value) : MemoryBytes.Value :=
   MemoryBytes.ScalarNames.expandValue (byteNames v pc) value
 
+/-- A collapsed memory copy of a complete immutable word sequence has no
+    independent byte result observation. Its actual readers, any demanded
+    final cursors, and physical memory obligations still have their own
+    roots. Storage-producing loops are deliberately excluded. Demand and
+    emission use this same checked predicate rather than rooting a capture
+    merely because it is an assignment destination. -/
+def View.identityByteCopy (v : View) (summary : MemoryByteLoops.Summary) : Bool :=
+  summary.sourceKind == .memory &&
+    !v.memoryDisplay.memory.contains summary.writePC &&
+    !v.memoryDisplay.buffers.captures.contains summary.writePC &&
+    (v.memoryDisplay.content.captures[summary.header]?).any fun value =>
+      MemoryBytes.ByteQuery.wordSized (byteAnalysisValue v summary.header value)
+
+/-- The actual shared identity-copy guard implies the existing exact copy
+    theorem. This removes reconstruction of the same bytes, while the source
+    snapshot is still evaluated at its retained producer or real consumer. -/
+theorem View.identityByteCopy_sound (v : View) (summary : MemoryByteLoops.Summary)
+    (env : MemoryBytes.Environment) (value : MemoryBytes.Value) (source : MemoryBytes.Sequence)
+    (capture : v.memoryDisplay.content.captures[summary.header]? = some value)
+    (checked : v.identityByteCopy summary = true)
+    (evaluated : (byteAnalysisValue v summary.header value).eval env = some source) :
+    (MemoryBytes.Builder.copy source (source.size/32)).Equivalent source := by
+  apply MemoryBytes.Builder.copy_checked (value := byteAnalysisValue v summary.header value) ?_ evaluated
+  unfold View.identityByteCopy at checked
+  have shape := (Bool.and_eq_true_iff.mp checked).2
+  simpa only [capture,Option.any_some] using shape
+
 /-- Use the same lifetime-checked copy and scalar-name equations when matching
     a source predicate with a later byte choice. Entry-copy identities are
     established at their actual source visit; unknown or redefined sources
@@ -1969,7 +1997,10 @@ private def finalGraph (v : View) (budget : Nat) :
   if !owners.isEmpty then
     return none
   for (_,summary) in v.collapsed.toList do
-    graph := {graph with roots := (summary.header,[.capture summary.header]) :: graph.roots}
+    -- A pure identity copy is retained only by a real reader. Producing its
+    -- own destination cannot justify an otherwise unused assignment.
+    if !v.identityByteCopy summary then
+      graph := {graph with roots := (summary.header,[.capture summary.header]) :: graph.roots}
     for depth in (v.loopResults.map (·.getD summary.header [])).getD summary.changedDepths do
       if let some value := summary.exitStack[depth]? then
         graph := {graph with roots := (summary.header,expressionDependencies v value) :: graph.roots}

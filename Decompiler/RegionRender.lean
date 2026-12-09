@@ -254,12 +254,13 @@ private def storageBuilder (v : View) (header depth : Nat) (out : Array String) 
     An unproved length retains the explicit append loop below. -/
 private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
     (depth : Nat) (out : Array String) : Array String :=
-  if v.capturePlacement.joins.contains summary.header then out else
+  if v.capturePlacement.joins.contains summary.header ||
+      (v.identityByteCopy summary && v.readingDeadCaptures.contains summary.header) then out else
   match v.memoryDisplay.content.captures[summary.header]? with
   | none => out
   | some value =>
     if summary.sourceKind == .storage then storageBuilder v summary.header depth out value
-    else if MemoryBytes.ByteQuery.wordSized (byteAnalysisValue v summary.header value) then
+    else if v.identityByteCopy summary then
       emit out depth (byteAssignment v summary.header value (v.captureName summary.header))
     else
       let source := s!"sourceBytes{summary.header}"

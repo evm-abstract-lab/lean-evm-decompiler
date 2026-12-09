@@ -149,8 +149,9 @@ def analyze (v : View) (summaries : List MemoryByteLoops.Summary) : Option Resul
       todo := push none inputs ++ todo
   for summary in summaries do
     if !v.memoryDisplay.content.captures.contains summary.header then return none
-    let some inputs := v.captureInputs summary.header | return none
-    todo := push (some summary.header) inputs ++ todo
+    if !v.identityByteCopy summary || !v.readingDeadCaptures.contains summary.header then
+      let some inputs := v.captureInputs summary.header | return none
+      todo := push (some summary.header) inputs ++ todo
     if preserveAll.contains summary.header then
       todo := push (some summary.header)
         ((v.depths.getD summary.header []).map (Ref.entry summary.header)) ++ todo

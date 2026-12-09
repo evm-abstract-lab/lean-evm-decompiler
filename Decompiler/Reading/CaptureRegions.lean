@@ -140,8 +140,7 @@ def plan (view : Projection.View) (pc : Nat) (tree : Region) : Placement := Id.r
     -- An ordinary capture or a storage-producing loop still has an actual
     -- evaluation at its source location and cannot become a hidden join.
     let some summary := view.collapsed[join]? | continue
-    if summary.sourceKind != .memory ||
-        !ByteQuery.wordSized (Projection.byteAnalysisValue view join input) then continue
+    if !view.identityByteCopy summary then continue
     let some (site,sources) := candidateAt view join input choices | continue
     -- Destinations are one scope-local renaming, not an alias chain. A
     -- hidden continuation cannot itself become another continuation's
