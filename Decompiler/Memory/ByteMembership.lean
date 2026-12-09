@@ -1,6 +1,7 @@
 import Decompiler.IndexedMembership
 import Decompiler.Memory.ByteFactIndex
 import Decompiler.Memory.ByteAccess
+import Decompiler.Memory.ByteMergeLists
 
 namespace Decompiler.MemoryBytes.ByteMembership
 
@@ -22,6 +23,21 @@ local instance : LawfulBEq MemoryRange.Range where
 
 local instance : Hashable CompletedStore := ⟨fun observation =>
   hash (observation.site,observation.address)⟩
+
+/-- Range facts use their existing lawful field comparison. The optimized
+    merge only removes the source table's redundant self-membership checks. -/
+def commonFactTables {α : Type} (inputs : List α)
+    (field : α → Std.HashMap Nat (List Fact)) : Std.HashMap Nat (List Fact) :=
+  ByteMergeLists.common inputs field
+
+theorem commonFactTables_eq {α : Type} (inputs : List α)
+    (field : α → Std.HashMap Nat (List Fact)) :
+    commonFactTables inputs field =
+      let first := (inputs.head?.map field).getD {}
+      Std.HashMap.ofList (first.toList.map fun (site,candidates) =>
+        (site,candidates.filter fun candidate =>
+          inputs.all fun input => ((field input).getD site []).contains candidate)) :=
+  ByteMergeLists.common_eq inputs field
 
 def commonFacts (candidates : List Fact) (sources : List (List Fact)) : List Fact :=
   IndexedMembership.keepCommon candidates sources

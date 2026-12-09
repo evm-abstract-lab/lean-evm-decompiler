@@ -4,6 +4,7 @@ import Decompiler.CertifiedCache
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.BytePathFactsSound
 import Decompiler.Memory.ByteCoordinatesFacts
+import Decompiler.Memory.ByteMembership
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
@@ -983,38 +984,17 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let aliases := (plans.head?.map (·.2.scalarAliases)).getD {}
   let scalarAliases := Std.HashMap.ofList (aliases.toList.filter fun (pc,value) =>
     plans.all fun (_,plan) => plan.scalarAliases[pc]? == some value)
-  let names := (plans.head?.map (·.2.scalarNames)).getD {}
-  let scalarNames := Std.HashMap.ofList (names.toList.map fun (pc,available) =>
-    (pc,available.filter fun name =>
-      plans.all fun (_,plan) => (plan.scalarNames[pc]?).any (·.contains name)))
+  let scalarNames := ByteMergeLists.common plans (fun (_,plan) => plan.scalarNames)
   let firstBounds := (plans.head?.map (·.2.scalarBounds)).getD {}
   let scalarBounds := firstBounds.fold (fun all pc bound =>
     let bounds := plans.map fun (_,plan) => plan.scalarBounds.getD pc MemoryRange.Range.top
     all.insert pc (bounds.foldl MemoryRange.Range.join bound)) ({} : CooperativeRange.Table)
-  let firstFacts := (plans.head?.map (·.2.commonFacts)).getD {}
-  let commonFacts := Std.HashMap.ofList (firstFacts.toList.map fun (pc,facts) =>
-    (pc,facts.filter fun fact => plans.all fun (_,plan) =>
-      (plan.commonFacts.getD pc []).contains fact))
-  let firstReads := (plans.head?.map (·.2.availableReads)).getD {}
-  let availableReads := Std.HashMap.ofList (firstReads.toList.map fun (pc,reads) =>
-    (pc,reads.filter fun read => plans.all fun (_,plan) =>
-      (plan.availableReads.getD pc []).contains read))
-  let firstSamples := (plans.head?.map (·.2.availableSamples)).getD {}
-  let availableSamples := Std.HashMap.ofList (firstSamples.toList.map fun (pc,samples) =>
-    (pc,samples.filter fun sample => plans.all fun (_,plan) =>
-      (plan.availableSamples.getD pc []).contains sample))
-  let firstCaptures := (plans.head?.map (·.2.availableCaptures)).getD {}
-  let availableCaptures := Std.HashMap.ofList (firstCaptures.toList.map fun (pc,captures) =>
-    (pc,captures.filter fun capture => plans.all fun (_,plan) =>
-      (plan.availableCaptures.getD pc []).contains capture))
-  let firstRegions := (plans.head?.map (·.2.availableRegions)).getD {}
-  let availableRegions := Std.HashMap.ofList (firstRegions.toList.map fun (pc,regions) =>
-    (pc,regions.filter fun reference => plans.all fun (_,plan) =>
-      (plan.availableRegions.getD pc []).contains reference))
-  let firstAccesses := (plans.head?.map (·.2.availableAccesses)).getD {}
-  let availableAccesses := Std.HashMap.ofList (firstAccesses.toList.map fun (pc,accesses) =>
-    (pc,accesses.filter fun access => plans.all fun (_,plan) =>
-      (plan.availableAccesses.getD pc []).contains access))
+  let commonFacts := ByteMembership.commonFactTables plans (fun (_,plan) => plan.commonFacts)
+  let availableReads := ByteMergeLists.common plans (fun (_,plan) => plan.availableReads)
+  let availableSamples := ByteMergeLists.common plans (fun (_,plan) => plan.availableSamples)
+  let availableCaptures := ByteMergeLists.common plans (fun (_,plan) => plan.availableCaptures)
+  let availableRegions := ByteMergeLists.common plans (fun (_,plan) => plan.availableRegions)
+  let availableAccesses := ByteMergeLists.common plans (fun (_,plan) => plan.availableAccesses)
   let firstPaths := (plans.head?.map (·.2.availablePaths)).getD {}
   let availablePaths := Std.HashMap.ofList (firstPaths.toList.map fun (pc,_) =>
     (pc,(plans.flatMap fun (_,plan) => plan.availablePaths.getD pc [{}]).eraseDups))
