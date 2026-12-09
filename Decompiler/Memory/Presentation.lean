@@ -6,6 +6,7 @@ import Decompiler.IR.DefUse
 import Decompiler.Memory.Text
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.SharedWindow
+import Decompiler.Reading.CaptureDefinitions
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ResidualDemandFacts
 import Decompiler.Memory.ResidualControlFacts
@@ -258,6 +259,31 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     loads := Std.HashMap.ofList (plan.content.loads.toList.filter fun (pc,_) =>
       !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
   return {plan with content}
+
+/-- A historical MLOAD layout may still need a store snapshot after ordinary
+    scalar forwarding made its original byte binding dead. Keep that exact
+    source-site definition available to the final use graph. Structured
+    scopes can inline it and discard the binding; a source-order scope with
+    an unresolved jump can retain the frozen bytes without forwarding an RHS
+    across that jump. This restores only ordinary word/byte stores, never a
+    loop summary, raw source read or region parameter with a separate scope.
+
+    This must run before `flow`: newly materializable definitions then have
+    the same source operand accounting as every other published capture. -/
+def Plan.materializeLayoutStores (plan : Plan) (source : ByteArray)
+    (lines : Array SSA.Line) : Plan :=
+  let rows := Std.HashMap.ofList (lines.toList.map fun row => (row.pc,row))
+  let needed := plan.layouts.toList.flatMap fun (pc,layout) =>
+    if (rows[pc]?).any (·.instruction.opcode == 0x51) then layout.savedSites else []
+  let allowed := fun pc value => (rows[pc]?).any fun row =>
+    row.pc == pc && source[pc]? == some row.instruction.opcode &&
+      match value with
+      | .word _ => row.instruction.opcode == 0x52
+      | .byte _ => row.instruction.opcode == 0x53
+      | _ => false
+  let captures := Reading.CaptureDefinitions.restore plan.captureDefinitions allowed
+    plan.content.captures needed
+  {plan with content := {plan.content with captures}}
 
 /-- Recovered values keep their sampled scalar dependencies. These are uses
     at the capture or consumer, not permission to re-run an effectful producer. -/

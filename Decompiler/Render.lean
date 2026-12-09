@@ -22,6 +22,7 @@ private def readingDisplay (program : Program) (profile : Reading.Profile) : Opt
       layoutInputs := analysis.layouts.inputs
       layouts := analysis.layouts.plans
       cooperation := some analysis.report}
+    let display := display.materializeLayoutStores source program.sourceSSA
     some (display,display.flow source program.sourceSSA mode program.valueFlow)
 
 /-- A preparation belongs to one exact implementation program. Both reading
