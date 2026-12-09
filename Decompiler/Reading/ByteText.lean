@@ -8,6 +8,7 @@ import Decompiler.Reading.SharedWindow
 import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.ByteCanonicalPadding
 import Decompiler.Reading.BytePresentation
+import Decompiler.Reading.ByteImageView
 
 namespace Decompiler.Reading.ByteText
 
@@ -371,15 +372,62 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
     modify fun s => {s with values := (v,result) :: s.values}
     pure result
   | .imageSlice previous start size =>
+    if let some view := ByteImageView.patch? v then
+      return ← patchWindow ctx view.patch
     let result ← fresh "bytePart"
     generate ctx result previous start size
     modify fun s => {s with values := (v,result) :: s.values}
     pure result
-  | .imageWrite .. =>
-    -- This form denotes a whole image, not the usual bounded window. Keep
-    -- its original extent/evaluation convention; production queries use
-    -- imageSlice above, so no new allocation assumption is introduced.
-    bindValue ctx v (ctx.legacyText v)
+  | .imageWrite previous start words data =>
+    imageWrite ctx ⟨previous,start,words,data⟩
+
+/-- Keep partial, source-backed, or visibly sampled operands at their recursive evaluation
+    position. A later child can emit a lazy decision before the final compact
+    call is printed; leaving an earlier failing/source operand inline there
+    would reverse the original order. Bindings stay in the selected scope. -/
+private partial def imageWord (ctx : Context) (expression : Expr) : Build String := do
+  let text ← word ctx expression
+  if ByteQuery.scalarTotal expression &&
+      !containsSample ctx.sampledRef (ctx.prepare expression) then return text
+  if (← get).scalars.any (fun (_,name) => name == text) then return text
+  let name ← fresh "byteScalar"
+  emit (name ++ " = " ++ text)
+  modify fun state => {state with scalars := (ctx.prepare expression,name) :: state.scalars}
+  return name
+
+private partial def imageValue (ctx : Context) (input : Value) : Build String := do
+  let text ← value ctx input
+  if ByteQuery.total input && input.sourceSites.isEmpty &&
+      !input.exprs.any (fun expression => containsSample ctx.sampledRef (ctx.prepare expression)) then return text
+  if (← get).values.any (fun (old,_) => old == input) then return text
+  let name ← fresh "bytePart"
+  emit (name ++ " = " ++ text)
+  modify fun state => {state with values := (input,name) :: state.values}
+  return name
+
+/-- Whole images used inside local updates are ordinary immutable values.
+    Traverse each child through the lexical cache instead of recursively
+    duplicating its full per-byte formula in both length and selection tests.
+    The pure primitive retains exact extent and the word-width check. -/
+private partial def imageWrite (ctx : Context) (write : ByteImageView.Write) : Build String := do
+  let previous ← imageValue ctx write.previous
+  let start ← imageWord ctx write.start
+  let data ← imageValue ctx write.data
+  let mode := if write.words then "word_starts_wrap" else "linear"
+  bindValue ctx write.value ("overlay_image(background=" ++ previous ++
+    ", writes=[" ++ mode ++ "(at=" ++ start ++ ", data=" ++ data ++ ")])")
+
+/-- This exact finite-window view is used only when the existing plan emits
+    a nested raw Value. Its conservative image dependencies remain intact;
+    no top-level layout plan or its chosen dependency spelling is bypassed. -/
+private partial def patchWindow (ctx : Context) (patch : ByteImageView.Patch) : Build String := do
+  let base ← imageWord ctx patch.base
+  let size ← imageWord ctx patch.size
+  let previous ← imageValue ctx patch.previous
+  let point ← imageWord ctx patch.point
+  let data ← imageValue ctx patch.data
+  bindValue ctx patch.value ("patch_window(base=" ++ base ++ ", length=" ++ size ++
+    ", before=" ++ previous ++ ", at=" ++ point ++ ", data=" ++ data ++ ")")
 
 private partial def frameText (ctx : Context) (offset length payload : Value) : Build String := do
   let offset ← value ctx offset
@@ -424,7 +472,10 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
     emit "} else {"
     inScope (assignValue noContext target no) (some (scalarUses noContext no))
     emit "}"
-  | .imageSlice previous start size => generate ctx target previous start size
+  | .imageSlice previous start size =>
+    if let some view := ByteImageView.patch? v then
+      emit (target ++ " = " ++ (← patchWindow ctx view.patch))
+    else generate ctx target previous start size
   | .concat left right =>
     if let some (offset,length,payload) := dynamicFrame ctx v then
       emit (target ++ " = " ++ (← frameText ctx offset length payload))
