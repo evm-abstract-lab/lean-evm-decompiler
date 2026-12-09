@@ -1,5 +1,6 @@
 import Decompiler.Memory.ByteState
 import Decompiler.BoundedHistory
+import Decompiler.CertifiedCache
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.BytePathFacts
 import Decompiler.Memory.ByteImage
@@ -1220,6 +1221,34 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
   let some plan := mergePlans guarded | return (unknownExit,{},states.map fun state => (state.guards,{}))
   return (results.map (·.1),plan,guarded)
 
+/-- The immutable solve configuration is part of the cache's computation
+    type. Its dynamic key keeps both the exact context node and the complete
+    incoming states, including every byte/scalar/source/region namespace. -/
+private def transferAt (source : ByteArray) (ranges : CooperativeRange.Table)
+    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
+    (request : Nat × List FlowState) :
+    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
+  match blocks[request.1]? with
+  | none => ([],{},[])
+  | some block => transfer source ranges block summaries[block.pc]? request.2
+
+private theorem transferAt_found (source : ByteArray) (ranges : CooperativeRange.Table)
+    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
+    (id : Nat) (states : List FlowState) (block : Graph.Block)
+    (found : blocks[id]? = some block) :
+    transferAt source ranges blocks summaries (id,states) =
+      transfer source ranges block summaries[block.pc]? states := by
+  simp only [transferAt,found]
+
+private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
+    (id : Nat) (states : List FlowState) (block : Graph.Block)
+    (previous : Option (CertifiedCache.Entry (transferAt source ranges blocks summaries)))
+    (found : blocks[id]? = some block) :
+    (CertifiedCache.resolve (transferAt source ranges blocks summaries) (id,states) previous).result =
+      transfer source ranges block summaries[block.pc]? states := by
+  rw [CertifiedCache.resolve_result,transferAt_found source ranges blocks summaries id states block found]
+
 private def loopCount : Region → Nat
   | .payloadCases _ body | .single _ body => loopCount body
   | .postLoop _ body => 1 + loopCount body
@@ -1374,8 +1403,9 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
     inside that component. Local dynamic samples are retired in every binding
     space; a physical PC never identifies values from two iterations.
 
-    Every local claim is rebuilt from the final inputs. A separate closure
-    pass replays transfers and checks every propagated edge before publication;
+    Every local claim is computed from the final inputs. A separate closure
+    pass replays transfers (or reuses a certified result for exactly the same
+    inputs) and checks every propagated edge before publication;
     an exhausted budget or an unclosed dependency returns no byte claims. This
     operational checker is distinct from a proof connecting the whole frontend
     and printed text to concrete EVM execution. -/
@@ -1479,6 +1509,9 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     {unknown 0 with image := some ByteImage.empty}
   let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
   let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
+  let execute := transferAt source refinements blocks byHeader
+  let mut transfers : Array (Option (CertifiedCache.Entry execute)) :=
+    Array.replicate blocks.size none
   inputs := inputs.set! entry (some [initial])
   let mut pending := [entry]
   let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
@@ -1493,7 +1526,9 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     spent := spent+cost
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
     processed := processed+block.lines.size*states.length
-    let (after,_,_) := transfer source refinements block byHeader[block.pc]? states
+    let executed := CertifiedCache.capture execute (id,states)
+    transfers := transfers.set! id (some executed)
+    let (after,_,_) := executed.result
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
@@ -1514,9 +1549,10 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
           pending := enqueueByRank cuts target pending
           queued := queued.insert target
   if !pending.isEmpty then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
-  -- Rebuild claims from closed inputs rather than retaining optimistic facts
-  -- emitted before another predecessor arrived. Verify scheduling separately
-  -- from transfer logic; a missed re-enqueue cannot survive this check.
+  -- Claims must come from these exact final inputs, never an earlier join.
+  -- Full input equality permits the certified pure result to be reused; a
+  -- changed input recomputes transfer and still faces the output/edge checks.
+  -- The logical transfer cost below is deliberately unchanged on a hit.
   if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] regionSlots !=
       (inputs[entry]?.join).getD [] then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
   let mut plan : FlowPlan := {
@@ -1528,7 +1564,8 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
-    let (after,claims,parts) := transfer source refinements block byHeader[block.pc]? states
+    let executed := CertifiedCache.resolve execute (id,states) (transfers[id]?.join)
+    let (after,claims,parts) := executed.result
     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
@@ -1548,7 +1585,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
     else plan := appendPlan plan claims
   -- A source instruction still has one published reading contract. Merge
-  -- the actual guarded claims already recomputed by closure, without a third
+  -- the actual guarded claims already validated by closure, without a third
   -- transfer pass. Every mandatory definition must be publishable across all
   -- contexts; otherwise a later context could refer to a missing saved/call
   -- binding. Reject that whole contextual attempt instead of dropping only
