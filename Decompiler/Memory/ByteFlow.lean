@@ -2,6 +2,7 @@ import Decompiler.Memory.ByteState
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
+import Decompiler.Memory.ByteHeapContextFacts
 import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteAccess
 import Decompiler.Memory.ByteAvailability
@@ -259,9 +260,11 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
 private def FlowState.resolveReport (s : FlowState) (p n : Expr)
     (ranges : CooperativeRange.Table := {}) : Option (Value × Bool) :=
   let facts := contextualFacts ranges s.guards
-    ([p,n] ++ (s.image.map (·.value.exprs)).getD [])
+    ([p,n] ++ s.heap.segments.flatMap (fun segment =>
+      segment.start :: segment.size :: segment.value.exprs) ++
+      (s.image.map (·.value.exprs)).getD [])
   let result := s.image.bind (fun image => wordRunQuery facts image p n) <|>
-    s.heap.resolve p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
+    s.heap.resolveUnder facts p n <|> s.image.bind (fun image => ByteImage.resolvePruned image p n)
   -- Normalize the recovered value before scalar recovery and def-use analysis.
   -- Merely cleaning printed strings would leave obsolete captures alive and
   -- would not let a later load reuse the simplified byte result.
@@ -300,7 +303,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
-  let facts := contextualFacts ranges state.guards args
+  let facts := contextualFacts ranges state.guards
+    (args ++ state.heap.segments.flatMap fun segment => [segment.start,segment.size])
   let get (k : Nat) := simplify facts (args[k]?.getD (.ref (.entry line.pc k)))
   -- A capture is defined at this physical operation using its actual SSA
   -- operands. Path-local simplifications are analysis facts; they must not
@@ -344,7 +348,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
     s := {s with
-      heap := s.heap.write a size (.saved line.pc size)
+      heap := s.heap.writeUnder facts a size (.saved line.pc size)
       image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
   else if let some kind := sourceKind op then
     let offset := if op == 0x3c then c else b
@@ -356,7 +360,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
     s := {s with
-      heap := s.heap.write dst size (.saved line.pc size)
+      heap := s.heap.writeUnder facts dst size (.saved line.pc size)
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
     -- Read the entire MCOPY input before replacing any destination bytes.
@@ -364,12 +368,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
-    s := {s with heap := s.heap.erase a c,image := none}
+    s := {s with heap := s.heap.eraseUnder facts a c,image := none}
     if let some value := copied then
       p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
       s := s.capture line.pc value
       s := {s with
-        heap := s.heap.write a c (.saved line.pc c)
+        heap := s.heap.writeUnder facts a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
     if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then
@@ -395,7 +399,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     -- CALL may write an unknown prefix of its output capacity. Zero capacity
     -- preserves the exact image; otherwise all total-image facts are dropped.
     s := {s with
-      heap := s.heap.erase (get idx) width
+      heap := s.heap.eraseUnder facts (get idx) width
       image := if width == numeral 0 then s.image else none
       storage := if op == 0xfa then s.storage else []}
   else if op == 0xf0 || op == 0xf5 then
@@ -520,7 +524,7 @@ private def summarize (ranges : CooperativeRange.Table)
     | .storage => some (.storageWords summary.header src count)
   let saved := Value.saved summary.header span
   let heap := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
-    state.heap.write dst span saved else {}
+    state.heap.writeUnder facts dst span saved else {}
   let after := (state.capture summary.header value)
   let after := {after with
     heap

@@ -125,6 +125,30 @@ private def invariantRegions (entry : Invocation) : IO Unit := do
         calldata := ⟨Array.replicate count 0⟩,weiValue := 73}}
       let _ ← ByteContent.inspect p claims input
 
+/-- Exhaust the complete-image allowance before forming two overlapping
+    symbolic stores. The source guard, rather than a guessed allocator bound,
+    proves the address addition cannot wrap. This exercises the real sparse
+    frontend and its branch-fact adapter after the image fallback is gone. -/
+private def contextualFragments (entry : Invocation) : IO Unit := do
+  let prefill := (List.range 70).flatMap fun i =>
+    [Item.push (i+1),.push (4096+32*i),.op 0x52]
+  let f := assemble <| prefill ++ [
+    .push 0,.op 0x35,
+    .push 256,.op 0x81,.op 0x10,.op 0x15,.target "reject",.op 0x57,
+    .push (0xdeadbeef * 256^28),.op 0x81,.site "selector" 0x52,
+    .push 29,.op 0x81,.push 4,.op 0x01,.site "argument" 0x52,
+    .push 36,.op 0x90,.site "result" 0xf3,
+    .label "reject",.op 0]
+  let (program,_,plan) := planned f
+  check (plan.complete && plan.closed && plan.consumers.contains (f.sites.getD "result" 0))
+    "guarded sparse p/p+4 stores lost their prefix or failed to concatenate"
+  for pointer in [0,1,32,255,256] do
+    let input := {entry with environment := {entry.environment with
+      calldata := IR.be32 (UInt256.ofNat pointer)}}
+    let seen ← ByteContent.inspect program plan input
+    check (pointer ≥ 256 || seen > 0)
+      "the contextual sparse consumer was not checked at source execution"
+
 private def schedules : IO Unit := do
   let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
   check (Schedule.cyclic dag == some #[false,false,false])
@@ -136,6 +160,7 @@ private def schedules : IO Unit := do
 def run (entry : Invocation) : IO Unit := do
   schedules
   invariantRegions entry
+  contextualFragments entry
   for (base,padding) in [(0,0),(96,3),(352,9)] do
     let f := backwards base padding
     let (p,ranges,plan) := planned f
