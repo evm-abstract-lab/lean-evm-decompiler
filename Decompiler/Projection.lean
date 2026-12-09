@@ -20,6 +20,7 @@ import Decompiler.Reading.FrameDemand
 import Decompiler.Reading.NameAliases
 import Decompiler.Reading.Profile
 import Decompiler.Reading.CaptureValues
+import Decompiler.Reading.ScalarCopies
 import Decompiler.Reading.LayoutCache
 import Decompiler.Reading.InvariantCopies
 import Decompiler.Reading.SnapshotScope
@@ -1473,16 +1474,33 @@ private def refreshBytePlans (v : View) : View := Id.run do
       let .word expression ← Reading.CaptureValues.plain? plan | none
       return MemoryBytes.ScalarNames.scalar
         (byteNames v pc) expression
-    let some named := direct <|> recovered | continue
-    match named with
-    | .lit _ => result := {result with values := result.values.insert pc (named,1)}
-    | .ref (.word producer) =>
-      let outside := v.blockEnds.toList.foldl (fun last item => max last item.2) 0 + 1
-      if producer != pc &&
-          (v.memoryDisplay.content.availableSamples.getD pc []).contains producer &&
-          captureUnchanged v pc outside (.word named) then
-        result := {result with values := result.values.insert pc (named,1)}
-    | _ => pure ()
+    let publishable := fun named => do
+      match named with
+      | .lit _ => return named
+      | .ref (.word producer) =>
+        -- The ordinary scalar pass has already substituted cheap producers.
+        -- Publishing their old name here would undo that pass every round:
+        -- a literal PUSH still has a source row, but no printed declaration.
+        -- Follow only checked literals/copies to a terminal binding. Refuse
+        -- complex inline values and cycles instead of reviving a dead name.
+        guard (producer != pc &&
+          (v.memoryDisplay.content.availableSamples.getD pc []).contains producer)
+        let replacement ← Reading.ScalarCopies.resolve
+          (fun source => (result.values[source]?).map Prod.fst)
+          (fun source consumer expression => captureUnchanged result source consumer (.word expression))
+          (min 256 (result.values.size+1)) pc producer
+        let outside := v.blockEnds.toList.foldl (fun last item => max last item.2) 0 + 1
+        guard (captureUnchanged v pc outside (.word named) &&
+          captureUnchanged v pc outside (.word replacement))
+        guard (byteValueAvailable result pc
+          (v.memoryDisplay.content.commonFacts.getD pc []) (.word replacement))
+        return replacement
+      | _ => none
+    -- A source identity which cannot be published does not block an already
+    -- canonical literal or terminal scalar. If both refuse, retain the
+    -- existing scalar/byte representation unchanged.
+    let some named := direct.bind publishable <|> recovered.bind publishable | continue
+    result := {result with values := result.values.insert pc (named,1)}
   return result
 
 private def refreshScalarSlots (v : View) : View := Id.run do

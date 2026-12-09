@@ -79,12 +79,13 @@ private def independentFields (entry : Invocation) : IO Unit := do
   -- the former mem64 / MLOAD alias chain or a dead scalar capture.
   let p := program "602a5f52600760405260aa601f535f5160405100"
   let observed := program "602a5f52600760405260aa601f535f5160405160015560025500"
-  let text := render observed
-  check (text.contains "v15 = decode32((pad_slice(be32(0x2a), 0, 0x1f) ++ byte(0xaa)))" &&
-    text.contains "evm.sstore(1, 7)" && text.contains "evm.sstore(2, v15)" &&
-    !text.contains "mem64" && !text.contains "v18 = " &&
-    !text.contains "mload(" && !text.contains "mstore(" && !text.contains "mstore8(" && unambiguous text)
-    "exact byte recovery lost either the partial field or the disjoint scalar value"
+  let prepared := prepareReading observed
+  for text in [prepared.render,prepared.renderSourceOrder] do
+    check (text.contains "v15 = decode32((pad_slice(be32(0x2a), 0, 0x1f) ++ byte(0xaa)))" &&
+      text.contains "evm.sstore(1, 7)" && text.contains "evm.sstore(2, v15)" &&
+      !text.contains "mem64" && !text.contains "v18 = " && !text.contains "v4" &&
+      !text.contains "mload(" && !text.contains "mstore(" && !text.contains "mstore8(" && unambiguous text)
+      "exact byte recovery lost either the partial field or the disjoint scalar value"
   check ((← Regression.MemorySSA.execute p entry).values.observe == [7,170])
     "independent memory regions changed execution"
   let state := (← Regression.MemorySSA.execute observed entry).world.accountMap entry.environment.address
