@@ -47,17 +47,18 @@ theorem source_sound {env : Environment} {memory : ByteArray} {facts : List Fact
   cases resolved : heap.resolveUnder facts slot.start slot.size with
   | none => simp [source,resolved] at accepted
   | some value =>
-    have shape : result = ⟨slot,⟨slot.start,slot.size,value⟩⟩ := by
+    have shape : result = ⟨slot,⟨slot.start,slot.size,ByteIndexedRegion.consumer value slot.size⟩⟩ := by
       simpa [source,resolved] using accepted.symm
     rw [shape]
-    exact ⟨address,width,hp,hn,Heap.resolveUnder_sound factsValid known 48 hp hn resolved⟩
+    exact ⟨address,width,hp,hn,ByteIndexedRegion.consumer_sound
+      (Heap.resolveUnder_sound factsValid known 48 hp hn resolved) hn⟩
 
 theorem source_target {facts : List Fact} {heap : Heap} {slot : Slot} {result : Incoming}
     (accepted : source slot facts heap = some result) : result.target = slot := by
   cases resolved : heap.resolveUnder facts slot.start slot.size with
   | none => simp [source,resolved] at accepted
   | some value =>
-    have shape : result = ⟨slot,⟨slot.start,slot.size,value⟩⟩ := by
+    have shape : result = ⟨slot,⟨slot.start,slot.size,ByteIndexedRegion.consumer value slot.size⟩⟩ := by
       simpa [source,resolved] using accepted.symm
     rw [shape]
 

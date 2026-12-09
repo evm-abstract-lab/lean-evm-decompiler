@@ -64,7 +64,9 @@ def candidates (frame : ByteFrame.Frame) (header : Nat)
 
 def source (slot : Slot) (facts : List Fact) (heap : Heap) : Option Incoming := do
   let value ← heap.resolveUnder facts slot.start slot.size
-  return ⟨slot,⟨slot.start,slot.size,value⟩⟩
+  -- A relative indexed update describes exactly this local extent. Preserve
+  -- that checked bound when handing it to the edge's byte-expression reader.
+  return ⟨slot,⟨slot.start,slot.size,ByteIndexedRegion.consumer value slot.size⟩⟩
 
 /-- No source is replaced with an unconstrained memory capture when a window
     is missing. The entire edge tuple fails, allowing the caller to fall back

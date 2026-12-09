@@ -71,6 +71,24 @@ private def coordinates : IO Unit := do
   check ((ByteRegionPhi.transfer emptyEnv emptyEnv [invalid]).isNone)
     "zero-width binding hid an invalid returndata source"
 
+/-- Candidate discovery must consider every external entry. A full parent
+    window is preferred to a newer element, but an alternative with an
+    unknown hole cannot supply that parent or a fabricated zero suffix. -/
+private def candidateEntries : IO Unit := do
+  let frame : ByteFrame.Frame := {sourceSize := 2000,writes := some [
+    ⟨MemoryRange.Range.exact 96,MemoryRange.Range.exact 64⟩]}
+  let full : Heap := ⟨[
+    ⟨numeral 96,numeral 32,.word (numeral 7)⟩,
+    ⟨numeral 96,numeral 64,.concat (.word (numeral 7)) (.zero (numeral 32))⟩]⟩
+  let incomplete : Heap := ⟨[⟨numeral 96,numeral 32,.word (numeral 7)⟩]⟩
+  let candidates := ByteLoopRegions.candidates frame 700 [([],full)]
+  check (candidates.head?.any (·.size == numeral 64)) "whole array lost priority to its first element"
+  let combined := ByteLoopRegions.candidates frame 700 [([],full),([],incomplete)]
+  check (combined.all (·.size != numeral 64)) "candidate ignored an incomplete external entry"
+  let fullSlot : ByteRegionPhi.Slot := ⟨⟨700,0,0⟩,numeral 96,numeral 64⟩
+  check ((ByteLoopRegions.incoming [fullSlot] [] incomplete).isNone)
+    "edge tuple invented a suffix for an incomplete incoming region"
+
 /-- Replay repeated actual machine writes and short/empty call returns. Each
     backedge freezes the whole updated array, then reuses the same static
     region and producer names on the next iteration. Old dynamic values must
@@ -99,6 +117,10 @@ private def effectfulIterations : IO Unit := do
       (numeral point) (numeral 32) (.word (.ref (.word 1700)))
     check (updated.length == 1) "word write discarded a complete carried region"
     memory := MachineState.writeBytes memory (IR.be32 word) point
+    let wordEdge ← require (ByteLoopRegions.incoming [slot] [] (ByteLoopRegions.currentHeap updated))
+      "complete indexed word update did not produce an incoming edge"
+    check ((← bytes env wordEdge[0]!.source.value) == MachineState.readPadded memory 96 64)
+      "bounded indexed edge changed the full array contents"
     let out : ByteArray := if iteration%2 == 0 then ⟨#[0xab,UInt8.ofNat iteration]⟩ else .empty
     env := {env with sources := fun kind site =>
       if kind == .returndata && site == 1800 then out else .empty}
@@ -109,14 +131,16 @@ private def effectfulIterations : IO Unit := do
     let expected := MachineState.readPadded memory 96 64
     check ((← bytes env current.value) == expected) s!"body region differs after iteration {iteration}"
     check (current.value.nodes ≤ 16) "one-iteration region history unexpectedly grew"
-    let incoming : ByteRegionPhi.Incoming := ⟨slot,current.segment⟩
-    env ← require (ByteRegionPhi.transfer env emptyEnv [incoming]) "updated backedge region failed to bind"
+    let incoming ← require (ByteLoopRegions.incoming [slot] [] (ByteLoopRegions.currentHeap returned))
+      "complete short-call update did not produce an incoming edge"
+    env ← require (ByteRegionPhi.transfer env emptyEnv incoming) "updated backedge region failed to bind"
     check ((← bytes env (.region reference slot.size)) == expected)
       s!"backedge rebound stale or padded bytes after iteration {iteration}"
 
 def run : IO Unit := do
   simultaneous
   coordinates
+  candidateEntries
   effectfulIterations
 
 end Regression.ByteRegionPhi
