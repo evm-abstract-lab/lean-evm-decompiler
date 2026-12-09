@@ -141,6 +141,12 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
           s!"region tuple disagrees with actual EVM memory at {pc}"
         regions.modify (·.insert phi.slot.reference bytes)
       env := transferred
+    -- Cell assertions are independent of the region tuple. Check every
+    -- accepted invariant at every real header visit, even when no published
+    -- load happens to consume it on this particular concrete path.
+    for seed in plan.cellInvariants.filter (·.header == pc) do
+      check (seed.cell.test env state.memory)
+        s!"loop cell invariant disagrees with actual EVM memory at {pc}: {repr seed.cell}"
     let regionTable ← regions.get
     let some row := rows[pc]? | return
     previous.set row.output

@@ -49,7 +49,8 @@ private def sameBytes (left right : FlowPlan) : Bool :=
     sameMap left.consumers right.consumers && sameMap left.loads right.loads &&
     sameMap left.captures right.captures && sameMap left.scalarAliases right.scalarAliases &&
     sameMap left.callResults right.callResults && sameMap left.returnDataSizes right.returnDataSizes &&
-    left.regionPhis == right.regionPhis && sameMap left.availableRegions right.availableRegions &&
+    left.regionPhis == right.regionPhis && left.cellInvariants == right.cellInvariants &&
+    sameMap left.availableRegions right.availableRegions &&
     sameMap left.scalarNames right.scalarNames &&
     CooperativeRange.same left.scalarBounds right.scalarBounds &&
     sameMap left.commonFacts right.commonFacts && sameMap left.availableReads right.availableReads &&

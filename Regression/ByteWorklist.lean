@@ -112,9 +112,31 @@ private def invariantRegions (entry : Invocation) : IO Unit := do
         calldata := ⟨Array.replicate count 0⟩,weiValue := UInt256.ofNat value}}
       check ((← ByteContent.inspect program plan input) ≥ 1)
         "the loop invariant was not checked at the actual returned-byte consumer"
-  let unbounded := MemoryBytes.analyze program.layout program.source program.sourceSSA none
-  check (!unbounded.consumers.contains (f.sites.getD "return" 0))
+  let noFootprint := MemoryBytes.analyze program.layout program.source program.sourceSSA none
+    (useRegions := false)
+  check (!noFootprint.consumers.contains (f.sites.getD "return" 0))
     "a missing writer footprint was mistaken for a write-free component"
+  -- The frame rule above still needs complete writer rows. The separate
+  -- cell solver may now establish this exact equality by checking every
+  -- actual MSTORE transfer and every incoming edge, without those rows.
+  let unbounded := MemoryBytes.analyze program.layout program.source program.sourceSSA none
+  let returned := f.sites.getD "return" 0
+  check (unbounded.complete && unbounded.closed && unbounded.consumers.contains returned &&
+    unbounded.cellInvariants.any (fun seed => seed.header == f.sites.getD "loop" 0 &&
+      seed.cell.address == MemoryBytes.numeral 128 &&
+      seed.cell.predicate == .equal (.ref (.word 0))))
+    "missing-footprint recovery had no independently closed original-word cell invariant"
+  for count in [0,1,2,5] do
+    for value in [0,73,UInt256.size-1] do
+      let input := {entry with environment := {entry.environment with
+        calldata := ⟨Array.replicate count 0⟩,weiValue := UInt256.ofNat value}}
+      let seen ← IO.mkRef false
+      let _ ← ByteContent.inspect program unbounded input fun pc _ _ bytes => do
+        if pc == returned then
+          check (bytes == IR.be32 (UInt256.ofNat value))
+            "closed original-word cell changed the independently expected return word"
+          seen.set true
+      check (← seen.get) "missing-footprint cell recovery escaped its real consumer checkpoint"
   for (destination,byteWrite) in [(some 128,false),(some 159,true),(none,false)] do
     let changed := invariantRegion destination byteWrite
     let (p,_,claims) := planned changed
