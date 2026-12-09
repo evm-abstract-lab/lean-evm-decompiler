@@ -57,6 +57,10 @@ structure FlowPlan where
   /-- Candidate discovery has no execution or rendering effect. Only a
       separately closed second solve may promote these slots to regionPhis. -/
   regionCandidates : List ByteRegionPhi.Slot := []
+  /-- Mutable scalar positions already generalized by the closed first
+      solve. The second solve forgets their first-arrival literals up front,
+      so later loop guards do not meet an obsolete literal-only history. -/
+  regionEntryDepths : Std.HashMap Nat (List Nat) := {}
   regionRejected : List RegionRef := []
   regionAttempts : Nat := 0
   regionAttemptCost : Nat := 0
@@ -1087,14 +1091,21 @@ private def regionArrival (sourceSize : Nat) (ranges : CooperativeRange.Table)
       ByteFrame.stableValueWith frame.rebinds frame.rebindsRegion value }
 
 private def incomingWithRegions (sourceSize : Nat) (ranges : CooperativeRange.Table)
-    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (states : List FlowState) :
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot)
+    (entryDepths : Std.HashMap Nat (List Nat)) (states : List FlowState) :
     Except (List RegionRef) (List FlowState) := do
   let selected := slots.filter (·.reference.header == block.pc)
   if selected.isEmpty then return incomingAtBlock sourceSize ranges block states
   let mut result := []
   for state in states.filterMap (arriving ranges · block.pc) do
     let frozen ← regionArrival sourceSize ranges selected state
-    result := retireBlockBindings sourceSize block frozen :: result
+    let normalized := retireBlockBindings sourceSize block frozen
+    let mutableDepths := entryDepths.getD block.pc []
+    -- This is an additional loss of scalar precision, never a fact imported
+    -- from the first solve. Each name is the actual target entry parameter.
+    let stack := normalized.stack.zipIdx.map fun (value,depth) =>
+      if mutableDepths.contains depth then Expr.ref (.entry block.pc depth) else value
+    result := {normalized with stack} :: result
   return result.reverse.eraseDups
 
 /-- Reverse finishing ranks process acyclic dependencies before their users.
@@ -1298,7 +1309,8 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
 private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
-    (regionSlots : List ByteRegionPhi.Slot := []) : FlowPlan := Id.run do
+    (regionSlots : List ByteRegionPhi.Slot := [])
+    (entryDepths : Std.HashMap Nat (List Nat) := {}) : FlowPlan := Id.run do
   if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
   if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -1415,7 +1427,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival := incomingWithRegions source.size refinements destination regionSlots after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected,failure := some s!"incomplete region argument entering {pc}"}
@@ -1450,7 +1462,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival := incomingWithRegions source.size refinements destination regionSlots after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots entryDepths after
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected,failure := some s!"incomplete final region argument entering {pc}"}
@@ -1478,8 +1490,17 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
         failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
       plan := appendPlan plan claims
   if regionSlots.isEmpty then
-    plan := {plan with regionCandidates :=
-      discoverRegionSlots source.size refinements blocks graph cuts components frames outputs}
+    let candidates := discoverRegionSlots source.size refinements blocks graph cuts components frames outputs
+    let headers := candidates.map (·.reference.header)
+    let mut depths : Std.HashMap Nat (List Nat) := {}
+    for (block,id) in blocks.toList.zipIdx do
+      if !headers.contains block.pc then continue
+      let height := (contextual.bind (fun data => data.nodes[id]?)).map (·.key.2.height) |>.getD 96
+      for state in (inputs[id]?.join).getD [] do
+        for (value,depth) in (state.stack.take height).zipIdx do
+          if value == Expr.ref (.entry block.pc depth) then
+            depths := depths.insert block.pc ((depth :: depths.getD block.pc []).eraseDups.mergeSort)
+    plan := {plan with regionCandidates := candidates,regionEntryDepths := depths}
   else
     match publishRegionPhis refinements regionSlots blocks graph outputs byHeader with
     | .ok phis => plan := {plan with regionPhis := phis}
@@ -1557,7 +1578,8 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   -- first solve without weakening any ordinary memory-demand requirement.
   for _ in [:min 8 (slots.length+1)] do
     if slots.isEmpty then break
-    let refined := analyzeCore tree source lines ranges budget refinements baseline.contextualControl slots
+    let refined := analyzeCore tree source lines ranges budget refinements baseline.contextualControl
+      slots baseline.regionEntryDepths
     attempts := attempts+1
     cost := cost+refined.analysisCost
     if refined.complete then return {refined with
@@ -1565,6 +1587,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       contextAttemptCost := baseline.contextAttemptCost
       contextFailure := baseline.contextFailure
       regionCandidates := baseline.regionCandidates
+      regionEntryDepths := baseline.regionEntryDepths
       regionAttempts := attempts
       regionAttemptCost := cost
       regionRejected := rejected
