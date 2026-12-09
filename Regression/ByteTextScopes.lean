@@ -123,6 +123,21 @@ private def frames : IO Unit := do
   check (!(ByteText.renderAssignment frameContext 1000 nearMiss "result").contains "abi_dynamic_frame(")
     "a partial length word was misidentified as an ABI frame"
 
+/-- These assertions cover native formatter names and their real slice
+    consumers. Region denotation, dependency namespaces and rebinding laws
+    are proved independently in ByteRegionFacts/ByteFrameFacts. -/
+private def regionNames : IO Unit := do
+  for reference in [({header := 9,context := 3,slot := 4} : RegionRef),
+      {header := 9,context := 4,slot := 4},{header := 9,context := 3,slot := 5}] do
+    let value := Value.region reference (numeral 32)
+    let name := s!"region{reference.header}_{reference.context}_{reference.slot}"
+    check (ByteText.renderAssignment context 1001 value "result" == "result = " ++ name)
+      "a region parameter lost its header/context/slot identity or became a source capture"
+    let selected := Value.slice value (numeral 1) (numeral 7)
+    check (ByteText.renderAssignment context 1001 selected "result" ==
+      "result = pad_slice(" ++ name ++ ", 1, 7)")
+      "the byte slice did not consume its separately named region binding"
+
 /-- Scope entry/exit is checked by the formatter's `inScope_run` theorem.
     This public rendering boundary additionally checks the occurrence policy:
     one short predicate in each exclusive arm needs no local, a formula used
@@ -159,6 +174,7 @@ private def branchUseCounts : IO Unit := do
 
 def run : IO Unit := do
   frames
+  regionNames
   branchUseCounts
   -- Only the fallback needs this lazy background. Its unselected arm must
   -- remain unevaluated even while the renderer prepares the fast-path guard.

@@ -22,7 +22,7 @@ def multiple32 : Expr → Bool
 
 def wordSized : Value → Bool
   | .empty | .word _ | .storageWords _ _ _ => true
-  | .zero n | .saved _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => multiple32 n
+  | .zero n | .saved _ n | .region _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => multiple32 n
   | .concat a b | .select _ a b => wordSized a && wordSized b
   | _ => false
 
@@ -32,7 +32,7 @@ def wordSized : Value → Bool
     the real producing checkpoint and any source check remain frontend duties. -/
 def total : Value → Bool
   | .empty => true
-  | .word e | .byte e | .zero e | .saved _ e | .returnedPrefix _ e => scalarTotal e
+  | .word e | .byte e | .zero e | .saved _ e | .region _ e | .returnedPrefix _ e => scalarTotal e
   | .source kind _ p n => kind != .returndata && scalarTotal p && scalarTotal n
   | .storageWords _ p n => scalarTotal p && scalarTotal n
   | .concat a b => total a && total b
@@ -47,7 +47,7 @@ def width : Value → Option Expr
   | .empty => some (numeral 0)
   | .word _ => some (numeral 32)
   | .byte _ => some (numeral 1)
-  | .zero n | .saved _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
+  | .zero n | .saved _ n | .region _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
   | _ => none
 
 /-- A word scatter can use an ordinary interval only when its entire byte

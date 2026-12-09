@@ -54,7 +54,7 @@ theorem expand_sound (env : Environment) (lookup : Lookup) (captured : Holds env
           simpa [expand,Value.eval,evaluated,zero] using ih _ localFacts
   | imageWrite previous offset words bytes ih jh => exact (ih facts valid).write (jh facts valid) _ _
   | imageSlice previous offset size ih => exact (ih facts valid).query _ _
-  | empty | word | byte | zero | source | returnedPrefix | storageWords => exact .refl _
+  | empty | word | byte | zero | source | region | returnedPrefix | storageWords => exact .refl _
 
 def input (facts : List Fact) (names : ScalarNames.Names) (bind : SSA.Ref → Option Expr)
     (lookup : Lookup) (value : Value) : Value :=

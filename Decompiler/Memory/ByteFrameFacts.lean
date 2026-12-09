@@ -8,14 +8,33 @@ open EvmSemantics
 /-- Dynamic bindings outside the component agree. Byte sources and storage
     snapshots are captured at their source occurrence, not read again here.
     The frontend must establish this for its complete source component. -/
-structure AgreesOutside (rebound : Rebound) (before after : Environment) : Prop where
+structure AgreesOutsideWith (rebound : Rebound) (regions : RegionRebound)
+    (before after : Environment) : Prop where
   words : ∀ ref, stableRef rebound ref = true → before.words ref = after.words ref
   saved : ∀ pc, rebound pc = false → before.saved pc = after.saved pc
   sources : ∀ kind pc, rebound pc = false → before.sources kind pc = after.sources kind pc
   storage : ∀ pc, rebound pc = false → before.storage pc = after.storage pc
+  regionVersions : ∀ reference, regions reference = false →
+    before.regionVersions reference = after.regionVersions reference
 
-theorem stableExpr_eval {rebound : Rebound} {before after : Environment}
-    (agreement : AgreesOutside rebound before after) (expression : Expr)
+/-- A source-only transition leaves every region binding unchanged. The
+    header's numeric PC never substitutes for a region-version obligation. -/
+abbrev AgreesOutside (rebound : Rebound) (before after : Environment) : Prop :=
+  AgreesOutsideWith rebound (fun _ => false) before after
+
+/-- Source retirement checks the region's scalar extent, while leaving its
+    independent parameter identity untouched. -/
+@[simp] theorem stableValue_region (rebound : Rebound) (reference : RegionRef) (size : Expr) :
+    stableValue rebound (.region reference size) = stableExpr rebound size := by
+  simp [stableValue,stableValueWith]
+
+theorem stableValueWith_region_rebound (rebound : Rebound) (regions : RegionRebound)
+    (reference : RegionRef) (size : Expr) (changed : regions reference = true) :
+    stableValueWith rebound regions (.region reference size) = false := by
+  simp [stableValueWith,changed]
+
+theorem stableExpr_eval {rebound : Rebound} {regions : RegionRebound} {before after : Environment}
+    (agreement : AgreesOutsideWith rebound regions before after) (expression : Expr)
     (stable : stableExpr rebound expression = true) :
     expression.eval before.words = expression.eval after.words := by
   induction expression with
@@ -36,9 +55,9 @@ theorem stableExpr_eval {rebound : Rebound} {before after : Environment}
 
 /-- The real byte evaluator, including exceptional source slices and word
     placement guards, is unchanged when only retired bindings are rebound. -/
-theorem stableValue_eval {rebound : Rebound} {before after : Environment}
-    (agreement : AgreesOutside rebound before after) (value : Value)
-    (stable : stableValue rebound value = true) :
+theorem stableValueWith_eval {rebound : Rebound} {regions : RegionRebound} {before after : Environment}
+    (agreement : AgreesOutsideWith rebound regions before after) (value : Value)
+    (stable : stableValueWith rebound regions value = true) :
     value.eval before = value.eval after := by
   induction value with
   | empty => rfl
@@ -48,6 +67,11 @@ theorem stableValue_eval {rebound : Rebound} {before after : Environment}
       have parts := Bool.and_eq_true_iff.mp stable
       have outside : rebound pc = false := by simpa using parts.1
       simp only [Value.eval,stableExpr_eval agreement size parts.2,agreement.saved pc outside]
+  | region reference size =>
+      have parts := Bool.and_eq_true_iff.mp stable
+      have outside : regions reference = false := by simpa using parts.1
+      simp only [Value.eval,stableExpr_eval agreement size parts.2,
+        agreement.regionVersions reference outside]
   | returnedPrefix pc capacity =>
       have parts := Bool.and_eq_true_iff.mp stable
       have outside : rebound pc = false := by simpa using parts.1
@@ -87,9 +111,15 @@ theorem stableValue_eval {rebound : Rebound} {before after : Environment}
       simp only [Value.eval,ih first.1,stableExpr_eval agreement position first.2,
         stableExpr_eval agreement size parts.2]
 
-theorem stableSegment_holds {rebound : Rebound} {before after : Environment}
-    (agreement : AgreesOutside rebound before after) (segment : Segment)
-    (stable : stableSegment rebound segment = true) {memory : ByteArray}
+theorem stableValue_eval {rebound : Rebound} {before after : Environment}
+    (agreement : AgreesOutside rebound before after) (value : Value)
+    (stable : stableValue rebound value = true) :
+    value.eval before = value.eval after :=
+  stableValueWith_eval agreement value stable
+
+theorem stableSegmentWith_holds {rebound : Rebound} {regions : RegionRebound} {before after : Environment}
+    (agreement : AgreesOutsideWith rebound regions before after) (segment : Segment)
+    (stable : stableSegmentWith rebound regions segment = true) {memory : ByteArray}
     (known : segment.Holds before memory) : segment.Holds after memory := by
   have parts := Bool.and_eq_true_iff.mp stable
   have first := Bool.and_eq_true_iff.mp parts.1
@@ -97,7 +127,13 @@ theorem stableSegment_holds {rebound : Rebound} {before after : Environment}
   refine ⟨start,size,?_,?_,sequence,?_,length,contents⟩
   · exact (stableExpr_eval agreement segment.start first.1).symm.trans hs
   · exact (stableExpr_eval agreement segment.size first.2).symm.trans hn
-  · exact (stableValue_eval agreement segment.value parts.2).symm.trans hv
+  · exact (stableValueWith_eval agreement segment.value parts.2).symm.trans hv
+
+theorem stableSegment_holds {rebound : Rebound} {before after : Environment}
+    (agreement : AgreesOutside rebound before after) (segment : Segment)
+    (stable : stableSegment rebound segment = true) {memory : ByteArray}
+    (known : segment.Holds before memory) : segment.Holds after memory :=
+  stableSegmentWith_holds agreement segment stable known
 
 theorem separated_sound {env : Environment} {facts : List Fact}
     (valid : FactsHold env.words facts) {segment : Segment}
@@ -182,12 +218,12 @@ theorem Frame.projectHeap_iteration (frame : Frame) (facts : List Fact) {heap : 
     {before after : Environment} {memory : ByteArray} (known : heap.Holds before memory)
     (valid : FactsHold before.words facts) (writes : List (Nat × ByteArray))
     (covered : ∀ write ∈ writes, frame.CoversWrite write.1 write.2.size)
-    (agreement : AgreesOutside frame.rebinds before after) :
+    (agreement : AgreesOutsideWith frame.rebinds frame.rebindsRegion before after) :
     (frame.projectHeap facts heap).Holds after
       (writes.foldl (fun memory write => MachineState.writeBytes memory write.2 write.1) memory) := by
   intro segment member
   have kept := (frame.projectHeap_subset facts heap segment member).2
-  exact stableSegment_holds agreement segment (Bool.and_eq_true_iff.mp kept).1
+  exact stableSegmentWith_holds agreement segment (Bool.and_eq_true_iff.mp kept).1
     (frame.projectHeap_writes facts known valid writes covered segment member)
 
 end Decompiler.MemoryBytes.ByteFrame

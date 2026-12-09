@@ -19,7 +19,7 @@ private def knownSize : Value → Option Expr
   | .empty => some (numeral 0)
   | .word _ => some (numeral 32)
   | .byte _ => some (numeral 1)
-  | .zero n | .saved _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
+  | .zero n | .saved _ n | .region _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
   | _ => none
 
 private def bounded (v : Value) : Option Image :=

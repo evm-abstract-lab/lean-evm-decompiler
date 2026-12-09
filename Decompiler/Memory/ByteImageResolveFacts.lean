@@ -11,7 +11,7 @@ private def sizeShape : Value → Option Expr
   | .empty => some (numeral 0)
   | .word _ => some (numeral 32)
   | .byte _ => some (numeral 1)
-  | .zero n | .saved _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
+  | .zero n | .saved _ n | .region _ n | .source _ _ _ n | .slice _ _ n | .imageSlice _ _ n => some n
   | _ => none
 
 private theorem sizeShape_sound {env : Environment} {value : Value} {size : Expr}
@@ -54,6 +54,12 @@ private theorem sizeShape_sound {env : Environment} {value : Value} {size : Expr
   | saved site length =>
     have sizeEq : size = length := by simpa [sizeShape] using known.symm
     have sequenceEq : sequence = (Sequence.ofBytes (env.saved site)).slice 0 n.toNat := by
+      simpa [Value.eval,← sizeEq,actual] using computed.symm
+    rw [sequenceEq]
+    rfl
+  | region reference length =>
+    have sizeEq : size = length := by simpa [sizeShape] using known.symm
+    have sequenceEq : sequence = (Sequence.ofBytes (env.regionVersions reference)).slice 0 n.toNat := by
       simpa [Value.eval,← sizeEq,actual] using computed.symm
     rw [sequenceEq]
     rfl
@@ -170,7 +176,7 @@ theorem ByteImage.resolve_sound {image : Image} {env : Environment} {memory : By
           · apply fallback_sound
             simpa [shape,direct] using hit
       | empty => exact False.elim (blank shape)
-      | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
+      | word | byte | zero | source | saved | region | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
         exact fallback_sound (by simpa only [shape] using hit)
 
 end Decompiler.MemoryBytes

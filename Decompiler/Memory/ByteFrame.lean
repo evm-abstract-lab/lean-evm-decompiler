@@ -11,6 +11,10 @@ open EvmSemantics
     immutable dynamic sample. -/
 abbrev Rebound := Nat → Bool
 
+/-- Region parameters are rebound by their explicit tuple interface, not by
+    executing a source instruction whose PC happens to equal their header. -/
+abbrev RegionRebound := RegionRef → Bool
+
 def stableRef (rebound : Rebound) : SSA.Ref → Bool
   | .word pc | .entry pc _ => !rebound pc
 
@@ -25,34 +29,43 @@ def stableExpr (rebound : Rebound) : Expr → Bool
   | .binary _ a b => stableExpr rebound a && stableExpr rebound b
   | .ternary _ a b c => stableExpr rebound a && stableExpr rebound b && stableExpr rebound c
 
-/-- Scalar references, saved bytes and sampled byte sources have independent
-    binding spaces. All three must survive before a byte value crosses a loop
-    iteration. This follows the actual Value representation. -/
-def stableValue (rebound : Rebound) : Value → Bool
+/-- Source bindings and region-version bindings have separate retirement
+    predicates. A byte value may cross a transition only when all bindings
+    it actually reads survive that transition. -/
+def stableValueWith (rebound : Rebound) (regions : RegionRebound) : Value → Bool
   | .empty => true
   | .word e | .byte e | .zero e => stableExpr rebound e
   | .saved pc size | .returnedPrefix pc size => !rebound pc && stableExpr rebound size
+  | .region reference size => !regions reference && stableExpr rebound size
   | .source _ pc offset size | .storageWords pc offset size =>
       !rebound pc && stableExpr rebound offset && stableExpr rebound size
-  | .concat a b => stableValue rebound a && stableValue rebound b
+  | .concat a b => stableValueWith rebound regions a && stableValueWith rebound regions b
   | .slice value offset size =>
-      stableValue rebound value && stableExpr rebound offset && stableExpr rebound size
+      stableValueWith rebound regions value && stableExpr rebound offset && stableExpr rebound size
   | .select condition yes no =>
-      stableExpr rebound condition && stableValue rebound yes && stableValue rebound no
+      stableExpr rebound condition && stableValueWith rebound regions yes && stableValueWith rebound regions no
   | .imageWrite previous position _ data =>
-      stableValue rebound previous && stableExpr rebound position && stableValue rebound data
+      stableValueWith rebound regions previous && stableExpr rebound position && stableValueWith rebound regions data
   | .imageSlice previous position size =>
-      stableValue rebound previous && stableExpr rebound position && stableExpr rebound size
+      stableValueWith rebound regions previous && stableExpr rebound position && stableExpr rebound size
+
+/-- Ordinary source-block retirement does not rebind region parameters. -/
+def stableValue (rebound : Rebound) : Value → Bool :=
+  stableValueWith rebound (fun _ => false)
+
+def stableSegmentWith (rebound : Rebound) (regions : RegionRebound) (segment : Segment) : Bool :=
+  stableExpr rebound segment.start && stableExpr rebound segment.size &&
+    stableValueWith rebound regions segment.value
 
 def stableSegment (rebound : Rebound) (segment : Segment) : Bool :=
-  stableExpr rebound segment.start && stableExpr rebound segment.size &&
-    stableValue rebound segment.value
+  stableSegmentWith rebound (fun _ => false) segment
 
 /-- `none` means that a memory writer has no checked output window, not that
     the component writes nothing. Windows use natural byte endpoints; word
     arithmetic used to form an address is not circular memory. -/
 structure Frame where
   rebound : Std.HashSet Nat := {}
+  regionRebound : Std.HashSet RegionRef := {}
   sourceSize : Nat := 0
   writes : Option (List MemoryRangeFlow.Window)
   deriving Inhabited
@@ -60,13 +73,15 @@ structure Frame where
 def Frame.rebinds (frame : Frame) : Rebound := fun pc =>
   pc ≥ frame.sourceSize || frame.rebound.contains pc
 
+def Frame.rebindsRegion (frame : Frame) : RegionRebound := frame.regionRebound.contains
+
 def separated (facts : List Fact) (segment : Segment)
     (window : MemoryRangeFlow.Window) : Bool :=
   (boundsWith facts segment.start).disjoint (boundsWith facts segment.size).hi
     window.start window.size.hi
 
 def Frame.keeps (frame : Frame) (facts : List Fact) (segment : Segment) : Bool :=
-  stableSegment frame.rebinds segment &&
+  stableSegmentWith frame.rebinds frame.rebindsRegion segment &&
     frame.writes.any (fun windows => windows.all (separated facts segment))
 
 /-- Retain exact contents only for invariant fragments. A mutable region does
@@ -79,7 +94,8 @@ def Frame.projectHeap (frame : Frame) (facts : List Fact) (heap : Heap) : Heap :
     memory. With writes, sparse regions are the surviving knowledge; there is
     no invented zero background and no unbounded iteration history. -/
 def Frame.projectImage (frame : Frame) (image : Option ByteImage.Image) : Option ByteImage.Image :=
-  image.filter fun image => frame.writes == some [] && stableValue frame.rebinds image.value
+  image.filter fun image => frame.writes == some [] &&
+    stableValueWith frame.rebinds frame.rebindsRegion image.value
 
 /-- Recognize every memory-writing opcode independently of the cached rows.
     A missing writer row must not be interpreted as an empty footprint. -/

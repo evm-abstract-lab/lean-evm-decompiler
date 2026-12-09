@@ -72,7 +72,7 @@ theorem capturedWord_sound (env : Environment) (content : FlowPlan)
         simp [Value.eval,numeral,Expr.eval,show (UInt256.ofNat 32).toNat = 32 from rfl,
           show UInt256.ofNat 0 = (0 : UInt256) from rfl,decode32_zero32]
       · simp [capturedWord,width] at decoded
-    | empty | byte | source | returnedPrefix | storageWords | concat | select | imageWrite | imageSlice =>
+    | empty | byte | source | region | returnedPrefix | storageWords | concat | select | imageWrite | imageSlice =>
       simp [capturedWord] at decoded
 
 /-- Reverse expansion is licensed by the same relation as forward naming.

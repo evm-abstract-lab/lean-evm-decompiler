@@ -175,6 +175,7 @@ def value : Value → Value
   | .zero n => .zero (normalize n)
   | .source kind pc offset size => .source kind pc (normalize offset) (normalize size)
   | .saved pc size => .saved pc (normalize size)
+  | .region reference size => .region reference (normalize size)
   | .returnedPrefix pc capacity => .returnedPrefix pc (normalize capacity)
   | .storageWords pc key count => .storageWords pc (normalize key) (normalize count)
   | .concat left right => .concat (value left) (value right)

@@ -48,6 +48,9 @@ private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat Byt
     (returns : List Nat) :
     MemoryBytes.Value → Bool
   | .saved pc _ => saved.contains pc
+  -- Region tuples need their own checkpoint adapter; the source-capture
+  -- inspector must never treat the default empty environment as a binding.
+  | .region _ _ => false
   | .returnedPrefix pc _ => returns.contains pc
   | .concat a b => defined env saved returns a && defined env saved returns b
   | .slice a _ _ => defined env saved returns a

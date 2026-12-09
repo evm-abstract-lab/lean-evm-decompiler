@@ -9,6 +9,7 @@ import Decompiler.Memory.ByteImageResolveFacts
 import Decompiler.Memory.ByteBuilderFacts
 import Decompiler.Memory.ByteQueryFacts
 import Decompiler.Memory.ByteCallFacts
+import Decompiler.Memory.ByteRegionFacts
 import Decompiler.Memory.ByteWordQueryFacts
 import Decompiler.Memory.ByteScalarFacts
 import Decompiler.Memory.ByteNormalizeFacts

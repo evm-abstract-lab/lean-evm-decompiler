@@ -334,6 +334,7 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
   match v with
   | .empty => pure "empty"
   | .saved pc _ => pure ("bytes" ++ toString pc)
+  | .region reference _ => pure reference.text
   | .returnedPrefix pc capacity =>
     return "prefix(returndata" ++ toString pc ++ ", " ++ (← word ctx capacity) ++ ")"
   | .word e => return "be32(" ++ (← word ctx e) ++ ")"

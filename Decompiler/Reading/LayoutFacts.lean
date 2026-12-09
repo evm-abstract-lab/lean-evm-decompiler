@@ -55,6 +55,7 @@ def Plan.values : Plan → List Value
 
 def Plan.savedSites (plan : Plan) : List Nat := plan.values.flatMap Value.savedSites
 def Plan.sourceSites (plan : Plan) : List Nat := plan.values.flatMap Value.sourceSites
+def Plan.regionRefs (plan : Plan) : List RegionRef := plan.values.flatMap Value.regionRefs
 
 /-- Expose every nested choice to the common plan consumer, including values
     retained because a recovery budget is exhausted. No later renderer pass

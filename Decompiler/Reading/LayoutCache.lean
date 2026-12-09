@@ -18,6 +18,9 @@ structure Request where
       They participate in request identity because sharing can move their
       byte expressions only after the corresponding result binding. -/
   returns : List Nat := []
+  /-- Region parameters have their own scope and namespace. A source sample
+      at the same numeric header cannot authorize one of these bindings. -/
+  regions : List RegionRef := []
   /-- Assumption contexts are part of query identity even when the currently
       recovered plan happens not to use their additional facts. -/
   profile : Profile := .unrestricted
@@ -43,9 +46,11 @@ def Request.scope (request : Request) : LayoutSharing.Scope :=
   let samples := Std.HashSet.ofList request.samples
   let captures := Std.HashSet.ofList request.captures
   let returns := Std.HashSet.ofList request.returns
+  let regions := Std.HashSet.ofList request.regions
   let words := fun expressions => expressions.all (availableExpr samples)
   let bytes := fun values => values.all fun (value : Value) =>
-    value.sourceSites.all returns.contains && value.savedSites.all captures.contains
+    value.sourceSites.all returns.contains && value.savedSites.all captures.contains &&
+      value.regionRefs.all regions.contains
   {tests := fun tests => words (tests.flatMap ByteLift.Test.exprs) &&
       bytes (tests.flatMap ByteLift.Test.values)
    values := fun plan => words plan.exprs && bytes plan.values}

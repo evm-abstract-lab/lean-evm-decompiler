@@ -70,7 +70,7 @@ theorem splitCommon_restore (left right : List Block) :
     and can be shown directly inside its selected list of placements. -/
 def plain : Value → Bool
   | .empty => true
-  | .word value | .byte value | .zero value | .saved _ value => ByteQuery.scalarTotal value
+  | .word value | .byte value | .zero value | .saved _ value | .region _ value => ByteQuery.scalarTotal value
   | .concat left right => plain left && plain right
   | .slice bytes offset size => plain bytes && ByteQuery.scalarTotal offset && ByteQuery.scalarTotal size
   | .select condition yes no => ByteQuery.scalarTotal condition && plain yes && plain no
@@ -151,6 +151,7 @@ structure Inputs where
 
 def Inputs.savedSites (inputs : Inputs) : List Nat := inputs.values.flatMap Value.savedSites
 def Inputs.sourceSites (inputs : Inputs) : List Nat := inputs.values.flatMap Value.sourceSites
+def Inputs.regionRefs (inputs : Inputs) : List RegionRef := inputs.values.flatMap Value.regionRefs
 
 private def queryExprs (yes no : Expr) : List Expr := if yes == no then [yes] else [yes,no]
 
@@ -240,7 +241,7 @@ theorem presentationExprs_mem (expression : Expr) (plan : Plan) :
         simp only [presentation,found,View.inputs_exprs_mem,restored.1,restored.2.1,restored.2.2,
           Plan.exprs,List.mem_cons,List.mem_append]
 
-private theorem image_sites (sites : Value → List Nat)
+private theorem image_sites {α : Type} (sites : Value → List α)
     (write : ∀ (block : Block) (previous : Value), sites (block.write previous) = sites previous ++ sites block.data)
     (blocks : List Block) (background : Value) :
     sites (blocks.foldl (fun previous block => block.write previous) background) =
@@ -251,26 +252,26 @@ private theorem image_sites (sites : Value → List Nat)
       rw [List.foldl_cons,ih,write]
       simp only [List.flatMap_cons,List.append_assoc]
 
-private theorem window_sites (sites : Value → List Nat)
+private theorem window_sites {α : Type} (sites : Value → List α)
     (write : ∀ (block : Block) (previous : Value), sites (block.write previous) = sites previous ++ sites block.data)
     (slice : ∀ previous start size, sites (.imageSlice previous start size) = sites previous)
     (window : Window) : sites window.source = sites window.background ++
       window.blocks.flatMap (fun block => sites block.data) := by
   rw [Window.source,slice,Window.image,image_sites sites write]
 
-private theorem view_sites_mem (sites : Value → List Nat)
+private theorem view_sites_mem {α : Type} (sites : Value → List α)
     (write : ∀ (block : Block) (previous : Value), sites (block.write previous) = sites previous ++ sites block.data)
     (slice : ∀ previous start size, sites (.imageSlice previous start size) = sites previous)
-    (site : Nat) (view : View) :
+    (site : α) (view : View) :
     site ∈ view.inputs.values.flatMap sites ↔
       site ∈ sites (view.resolve true).source ∨ site ∈ sites (view.resolve false).source := by
   simp [View.inputs,window_sites sites write slice,View.resolve,
     List.flatMap_map,or_assoc,or_left_comm]
 
-private theorem presentation_sites_mem (sites : Value → List Nat)
+private theorem presentation_sites_mem {α : Type} (sites : Value → List α)
     (write : ∀ (block : Block) (previous : Value), sites (block.write previous) = sites previous ++ sites block.data)
     (slice : ∀ previous start size, sites (.imageSlice previous start size) = sites previous)
-    (site : Nat) (plan : Plan) :
+    (site : α) (plan : Plan) :
     site ∈ (presentation plan).values.flatMap sites ↔ site ∈ plan.values.flatMap sites := by
   induction plan with
   | value | fallback => rfl
@@ -297,5 +298,9 @@ theorem presentationSavedSites_mem (site : Nat) (plan : Plan) :
 theorem presentationSourceSites_mem (site : Nat) (plan : Plan) :
     site ∈ (presentation plan).sourceSites ↔ site ∈ plan.sourceSites :=
   presentation_sites_mem Value.sourceSites (fun _ _ => rfl) (fun _ _ _ => rfl) site plan
+
+theorem presentationRegionRefs_mem (reference : RegionRef) (plan : Plan) :
+    reference ∈ (presentation plan).regionRefs ↔ reference ∈ plan.regionRefs :=
+  presentation_sites_mem Value.regionRefs (fun _ _ => rfl) (fun _ _ _ => rfl) reference plan
 
 end Decompiler.Reading.SharedWindow

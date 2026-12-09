@@ -11,6 +11,19 @@ inductive Source where
   | calldata | code | returndata | externalCode
   deriving Repr, DecidableEq, Inhabited
 
+/-- A reading-only region parameter belongs to one header context and slot.
+    Its binding is independent of source PCs: executing an instruction at
+    `header` does not by itself rebind this parameter. Entry/backedge transfer
+    must first sample all incoming byte values, then bind their region tuple. -/
+structure RegionRef where
+  header : Nat
+  context : Nat
+  slot : Nat
+  deriving Repr, DecidableEq, Hashable, Inhabited
+
+def RegionRef.text (reference : RegionRef) : String :=
+  s!"region{reference.header}_{reference.context}_{reference.slot}"
+
 /-- A finite symbolic byte value, independent of the memory address where it
     was assembled. `slice` is an exact-length, right-zero-padded slice.
     These are analysis expressions, not a new executable HIR language. -/
@@ -21,6 +34,10 @@ inductive Value where
   | zero (size : Expr)
   | source (kind : Source) (site : Nat) (offset size : Expr)
   | saved (site : Nat) (size : Expr)
+  /-- A frozen incoming region version, in its own binding namespace.
+      The declared size has the same right-zero-padded meaning as `saved`.
+      Availability and simultaneous rebinding are frontend obligations. -/
+  | region (reference : RegionRef) (size : Expr)
   /-- The bytes actually copied into caller memory at resumption. `site`
       names the completed call's immutable, full returndata snapshot. A
       short result has a short prefix: it never zero-fills the output window.
@@ -104,6 +121,7 @@ structure Environment where
   sources : Source → Nat → ByteArray
   saved : Nat → ByteArray
   storage : Nat → UInt256 → UInt256
+  regionVersions : RegionRef → ByteArray := fun _ => .empty
 
 def Value.eval (env : Environment) : Value → Option Sequence
   | .empty => some (Sequence.zero 0)
@@ -121,6 +139,8 @@ def Value.eval (env : Environment) : Value → Option Sequence
       else return (Sequence.ofBytes data).slice p.toNat n.toNat
   | .saved site size => do
       return (Sequence.ofBytes (env.saved site)).slice 0 (← size.eval env.words).toNat
+  | .region reference size => do
+      return (Sequence.ofBytes (env.regionVersions reference)).slice 0 (← size.eval env.words).toNat
   | .returnedPrefix site capacity => do
       let n ← capacity.eval env.words
       let data := env.sources .returndata site
@@ -149,7 +169,7 @@ def Value.eval (env : Environment) : Value → Option Sequence
     projection so an eliminated memory producer cannot erase their definitions. -/
 def Value.exprs : Value → List Expr
   | .empty => []
-  | .word e | .byte e | .zero e | .saved _ e | .returnedPrefix _ e => [e]
+  | .word e | .byte e | .zero e | .saved _ e | .region _ e | .returnedPrefix _ e => [e]
   | .source _ _ p n | .storageWords _ p n => [p,n]
   | .concat a b => a.exprs ++ b.exprs
   | .slice a p n => a.exprs ++ [p,n]
@@ -173,6 +193,16 @@ def Value.sourceSites : Value → List Nat
   | .imageSlice previous _ _ => previous.sourceSites
   | _ => []
 
+/-- Region parameters are neither source snapshots nor physical captures.
+    Keep their dependencies separate through every byte-value constructor. -/
+def Value.regionRefs : Value → List RegionRef
+  | .region reference _ => [reference]
+  | .concat a b | .select _ a b => a.regionRefs ++ b.regionRefs
+  | .slice a _ _ => a.regionRefs
+  | .imageWrite previous _ _ value => previous.regionRefs ++ value.regionRefs
+  | .imageSlice previous _ _ => previous.regionRefs
+  | _ => []
+
 def Value.nodes : Value → Nat
   | .concat a b | .select _ a b => 1+a.nodes+b.nodes
   | .slice a _ _ => 1+a.nodes
@@ -187,6 +217,7 @@ def Value.substitute (bind : SSA.Ref → Option Expr) : Value → Value
   | .zero e => .zero (e.substitute bind)
   | .source k pc p n => .source k pc (p.substitute bind) (n.substitute bind)
   | .saved pc n => .saved pc (n.substitute bind)
+  | .region reference n => .region reference (n.substitute bind)
   | .returnedPrefix pc n => .returnedPrefix pc (n.substitute bind)
   | .storageWords pc p n => .storageWords pc (p.substitute bind) (n.substitute bind)
   | .concat a b => .concat (a.substitute bind) (b.substitute bind)
@@ -213,6 +244,7 @@ partial def Value.text (showExpr : Expr → String) : Value → String
   | .source k pc p n => k.text ++ "_at(" ++ toString pc ++ ")[" ++
       showExpr p ++ ", length=" ++ showExpr n ++ "]"
   | .saved pc _ => "bytes" ++ toString pc
+  | .region reference _ => reference.text
   | .returnedPrefix pc n => "prefix(returndata" ++ toString pc ++ ", " ++ showExpr n ++ ")"
   | .storageWords pc p n => "storage_words_at(" ++ toString pc ++
       ", first_key=" ++ showExpr p ++ ", count=" ++ showExpr n ++ ")"
