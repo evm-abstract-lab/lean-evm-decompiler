@@ -47,10 +47,25 @@ function checkSampleBindings(text, view) {
   // proof. In particular it catches old block interfaces referring to words
   // whose definitions were removed after byte-valued memory replacement.
   const code = text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-  const names = value => value.match(/\b(?:v|local|bytes|storageHead|length|wordCount|paddedLength)\d+\b/g) || [];
+  const names = value => value.match(/\b(?:(?:v|local|bytes|storageHead|length|wordCount|paddedLength|returndata)\d+|region\d+_\d+_\d+)\b/g) || [];
+  const frozen = name => /^(?:returndata\d+|region\d+_\d+_\d+)$/.test(name);
   const defined = new Set();
   for (const match of code.matchAll(/^\s*(\w+|\(\s*\w+(?:\s*,\s*\w+)*\s*\))\s*=(?!=)/gm)) {
-    for (const name of names(match[1])) defined.add(name);
+    for (const name of names(match[1])) if (!frozen(name)) defined.add(name);
+  }
+  // A snapshot belongs to the same CALL tuple as its success flag. An
+  // ordinary assignment or a source signature must not certify a missing
+  // call. Names retain their source PC even when the tuple wraps lines.
+  for (const match of code.matchAll(/^\s*\(\s*(v(\d+)|_)\s*,\s*(returndata(\d+))\s*\)\s*=\s*evm\.(?:call|delegatecall|staticcall|callcode)\(/gm)) {
+    if (match[2]) assert.equal(match[2], match[4],
+      `${view} binds a return-data snapshot to another CALL's success flag`);
+    defined.add(match[3]);
+  }
+  // Region references have their own namespace. A backedge may read the
+  // previous version of its own phi tuple; presence is necessary, while
+  // the Lean availability/edge checks establish its actual lazy scope.
+  for (const match of code.matchAll(/^\s*\(\s*region\d+_\d+_\d+(?:\s*,\s*region\d+_\d+_\d+)*\s*\)\s*=\s*phi_bytes\s*\{/gm)) {
+    for (const name of names(match[0])) defined.add(name);
   }
   // Source/receive signatures can span lines and contain nested skip(...)
   // fields. A receive field can also have an initializer; only its left side
@@ -68,15 +83,108 @@ function checkSampleBindings(text, view) {
     for (let i = 0; i <= signature.length; i++) {
       if (i === signature.length || (signature[i] === "," && nesting === 0)) {
         const target = signature.slice(fieldStart, i).split("=", 1)[0];
-        for (const name of names(target)) defined.add(name);
+        for (const name of names(target)) if (!frozen(name)) defined.add(name);
         fieldStart = i + 1;
       } else if (signature[i] === "(") nesting++;
       else if (signature[i] === ")") nesting--;
     }
   }
   assert.deepEqual([...new Set(names(code))].filter(name => !defined.has(name)), [],
-    `${view} references a word, byte sample, or local with no producing definition`);
+    `${view} references a word, byte sample, snapshot, region, or local with no producing definition`);
 }
+
+function checkRouterCallSnapshots(text) {
+  const lines = text.split("\n");
+  const calls = lines.flatMap((line, index) =>
+    line.trim() === "(v20373, returndata20373) = evm.staticcall(" ? [index] : []);
+  assert.ok(calls.length > 0, "Router lost STATICCALL 20373's result tuple");
+  for (const start of calls) {
+    const indent = lines[start].match(/^[ \t]*/)[0];
+    const end = lines.findIndex((line, index) => index > start && line === indent + ")");
+    assert.ok(end > start, "Router STATICCALL 20373 has no closing argument list");
+    assert.equal(lines[start + 1].trim(), "gas=evm.gas(),",
+      "the GAS sample must remain adjacent to its own CALL");
+    assert.ok(lines.slice(start + 1, end).some(line => /^input_data=bytePart20373_\d+,?$/.test(line.trim())),
+      "Router STATICCALL 20373 lost its sampled input bytes");
+    // Check every printed occurrence and its immediately following success
+    // and length guards. A guard elsewhere, or on a different call's buffer,
+    // cannot justify decoding these returned bytes.
+    const next = lines.slice(end + 1, end + 6).map(line => line.trim());
+    assert.equal(next[0], "v20374 = iszero(v20373)");
+    assert.equal(next[1], "require(v20374 == 0, failure_data = returndata[0, length=evm.returndatasize()])");
+    assert.equal(next[2], "require(uint256(length(returndata20373)) >= 0x20, failure_data = empty)");
+    const decoded = /^(bytePart20414_\d+) = return_data_slice\(returndata20373, 0, 0x20\)$/.exec(next[3]);
+    assert.ok(decoded, "Router reads a word from a different return-data snapshot");
+    assert.equal(next[4], `v20414 = decode32(${decoded[1]})`);
+  }
+}
+
+async function checkRegionHelp(page, text) {
+  const tuple = /^\s*\(\s*region\d+_\d+_\d+(?:\s*,\s*region\d+_\d+_\d+)*\s*\)\s*=\s*phi_bytes\s*\{/m.exec(text);
+  assert.ok(tuple, "Router must expose a live region phi definition");
+  const reference = /region(\d+)_(\d+)_(\d+)/.exec(tuple[0]);
+  const rowAt = offset => page.locator(`.line[data-n="${text.slice(0, offset).split("\n").length}"]`);
+  const definition = rowAt(tuple.index + reference.index);
+  await definition.scrollIntoViewIfNeeded();
+  await definition.locator(".reg", {hasText: new RegExp(`^${reference[0]}$`)}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), new RegExp(
+    `进入块 PC ${reference[1]}.*同时绑定.*上下文 ${reference[2]}，槽 ${reference[3]}.*上一轮.*不会重新读取内存`));
+  const phiOffset = tuple.index + tuple[0].indexOf("phi_bytes");
+  const phiRow = rowAt(phiOffset);
+  await phiRow.locator(".prim", {hasText: /^phi_bytes$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /实际到达的前驱.*旧版本.*全部 yield.*同时绑定.*未选择的分支不求值/);
+  const nextLine = text.indexOf("\n", phiOffset) + 1;
+  assert.ok(nextLine > 0 && /^\s*from @\d+: lazy \{/.test(text.slice(nextLine)),
+    "a region phi must keep its predecessor-selected lazy RHS");
+  const incoming = rowAt(nextLine);
+  await phiRow.getByRole("button").click();
+  assert.ok(await incoming.isHidden(), "folding a region tuple must hide its edge RHS");
+  assert.ok(await phiRow.isVisible());
+  await phiRow.getByRole("button").click();
+  assert.ok(await incoming.isVisible());
+}
+
+async function checkCompactImageHelp(page, text) {
+  for (const [name, explanation] of [
+    ["overlay_image", /不可变 background.*从旧到新.*空片段.*不会重新读取/],
+    ["patch_window", /before.*base.*at.*data.*自然数地址.*旧字节.*不读取或写入/],
+    ["prefix", /至多.*实际返回较短时不补零.*旧尾部/]
+  ]) {
+    assert.match(text, new RegExp(`\\b${name}\\(`), `Router must exercise ${name}`);
+    const row = page.locator(".line").filter({hasText: new RegExp(`\\b${name}\\(`)}).first();
+    await row.scrollIntoViewIfNeeded();
+    await row.locator(".prim", {hasText: new RegExp(`^${name}$`)}).first().click();
+    assert.match(await page.locator("#symbol-help").textContent(), explanation);
+  }
+}
+
+test("sample bindings require call snapshots and region phi definitions", () => {
+  const listing = `
+(v7, returndata7) = evm.staticcall(gas=1, target=2, input_data=empty)
+require(uint256(length(returndata7)) >= 0x20, failure_data = empty)
+(
+    region42_3_1,
+    region42_3_2
+) = phi_bytes {
+    from @9: lazy { yield (return_data_slice(returndata7, 0, 0x20), empty) }
+    from @48: lazy { yield (region42_3_2, region42_3_1) }
+}
+v49 = decode32(region42_3_1)
+`;
+  checkSampleBindings(listing, "snapshot/region fixture");
+  assert.throws(() => checkSampleBindings(listing.replace("length(returndata7)", "length(returndata8)"), "missing snapshot"),
+    /no producing definition/);
+  assert.throws(() => checkSampleBindings(listing.replace("(v7, returndata7)", "(v8, returndata7)"), "wrong call"),
+    /another CALL's success flag/);
+  assert.throws(() => checkSampleBindings("returndata7 = empty\nv8 = length(returndata7)", "forged snapshot"),
+    /no producing definition/);
+  assert.throws(() => checkSampleBindings("region42_3_1 = empty\nv8 = decode32(region42_3_1)", "forged region"),
+    /no producing definition/);
+  assert.throws(() => checkSampleBindings(listing.replace("yield (region42_3_2,", "yield (region42_9_2,"), "missing region"),
+    /no producing definition/);
+  assert.throws(() => checkSampleBindings("receive @12(local1 = v9)", "undefined receive input"),
+    /no producing definition/);
+});
 
 function checkTransferCopies(text) {
   // The generic copy laws are proved in Lean. These assertions check that the
@@ -496,14 +604,23 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const withdraw = fullText.split("0x2e1a7d4d => {")[1].split("stop")[0];
   assert.ok(withdraw.includes("log2(be32(v598),"));
   assert.ok(!withdraw.includes("v2716 = mload("));
-  assert.match(withdraw, /evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_offset=0x60,\s+input_size=0,\s+output_offset=0x60,\s+output_size=0\s+\)/);
-  const callRow = page.locator(".line").filter({hasText: "v2724 = evm.call("});
-  const outputSize = page.locator(".line code").filter({hasText: /^\s*output_size=0$/}).first();
+  // The zero output window does not imply empty returned data. Keep the
+  // same call effect and success guard, bind its full immutable snapshot,
+  // and fold the actual empty input instead of demanding dead write fields.
+  assert.match(withdraw, /\(v2724, returndata2724\) = evm\.call\(\s+gas=\(iszero\(v598\) \* 0x8fc\),\s+target=msg\.sender,\s+value=v598,\s+input_data=empty\s+\)\s+require\(v2724 != 0, failure_data = empty\)/);
+  assert.doesNotMatch(withdraw, /input_offset=|input_size=|output_offset=|output_size=/);
+  const callRow = page.locator(".line").filter({hasText: "(v2724, returndata2724) = evm.call("});
+  const inputData = page.locator(".line code").filter({hasText: /^\s*input_data=empty$/}).first();
   await callRow.getByRole("button").click();
-  assert.ok(await outputSize.isHidden());
+  assert.ok(await inputData.isHidden());
+  assert.ok(await page.locator(".line").filter({hasText: "require(v2724 != 0, failure_data = empty)"}).isVisible());
   assert.ok(await page.locator(".line").filter({hasText: "log2(be32(v598),"}).isVisible());
   await callRow.getByRole("button").click();
-  assert.ok(await outputSize.isVisible());
+  assert.ok(await inputData.isVisible());
+  await callRow.getByText("returndata2724", {exact: true}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 2724.*完整返回数据快照.*同一元组.*不是 output_size.*后续调用不会改变/);
+  await callRow.getByText("v2724", {exact: true}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 2724/);
   assert.doesNotMatch(withdraw, /word@|otherwise|cell\[/);
   const storageWord = page.locator(".line").filter({hasText: "storageHead1249 = evm.sload(0)"}).getByText("storageHead1249", {exact: true});
   await storageWord.click();
@@ -674,8 +791,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.match(routerOutput, /bytes20278 = be32\(v3374\)/);
   assert.match(routerOutput, /mstore\(0x84, v3374\)/);
   assert.match(routerOutput, /bytes20286 = be32\(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2\)/);
-  assert.match(routerOutput, /v20373 = evm\.staticcall\(\n\s+gas=evm\.gas\(\),/);
-  assert.match(routerOutput, /require\(evm\.returndatasize\(\) >= 0x20, failure_data = empty\)/);
+  checkRouterCallSnapshots(routerOutput);
+  const routerCall = page.locator(".line").filter({hasText: "(v20373, returndata20373) = evm.staticcall("}).first();
+  await routerCall.scrollIntoViewIfNeeded();
+  await routerCall.locator(".reg", {hasText: /^returndata20373$/}).click();
+  assert.match(await page.locator("#symbol-help").textContent(), /PC 20373.*完整返回数据快照.*同一元组/);
+  await checkRegionHelp(page, routerOutput);
+  await checkCompactImageHelp(page, routerOutput);
   assert.doesNotMatch(routerOutput, /^\s*v(?:20273|20281|20372|20398) =/m);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
   // A required block interface may copy these already sampled arguments
@@ -699,6 +821,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const routerSource = await expectListing("sourceOrder", ["--source-order"], "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerSource, "Router source order");
   checkSampleBindings(routerSource, "Router source order");
+  await checkRegionHelp(page, routerSource);
   await page.locator("#tab-structured").click();
   stage("Router interactions passed; joined scalar fixture requested");
   // A complete scalar region has visible producing assignments. Keep its

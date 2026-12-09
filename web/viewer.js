@@ -4,7 +4,7 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for let yield require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
+const words = new Set("if else for let yield require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise from lazy value".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
@@ -62,14 +62,14 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:(?:v|mem|bytes)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem|bytes|returndata)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
        "pad_slice","pad_right_32","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
-       "return_data_slice","check_return_data_range","overlay_slice","linear","word_starts_wrap",
-       "layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
+       "return_data_slice","check_return_data_range","overlay_slice","overlay_image","patch_window","linear","word_starts_wrap",
+       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -110,6 +110,11 @@ const primitiveHelp = {
   abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
   pad_right_32: "保留原字节序列，在右侧追加最少的零字节，使总长度成为 32 的倍数。空序列和长度已经对齐的序列保持原样；只使用已捕获的字节值。",
   overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
+  overlay_image: "在不可变 background 上按从旧到新顺序覆盖 writes，得到新的完整字节图像。长度保留原图像与各写入终点的最大值，空片段也可能扩展长度；不会重新读取 EVM 内存。",
+  patch_window: "把 before 从 base 开始放置，再从 at 覆盖 data，最后取 base 开始、length 长的补零切片。使用自然数地址，保留未被覆盖的旧字节；只计算已捕获的值，不读取或写入 EVM 内存。",
+  phi_bytes: "按实际到达的前驱选择 lazy 分支，先用进入本块之前的旧版本计算全部 yield 字节值，再同时绑定左侧区域元组。未选择的分支不求值；它本身不读取或写入 EVM 内存。",
+  prefix: "取不可变字节值的前至多指定数量的字节。实际返回较短时不补零，所以 CALL 的短输出不会覆盖内存窗口剩下的旧尾部。",
+  return_data_slice: "从标明的返回数据快照或当前指令检查点截取字节。源范围越界会失败，长度为零也仍检查偏移；后续 CALL 不会改变已经捕获的字节值。",
   linear: "将已捕获的字节片段从 at 指定的自然数地址连续放置；字节地址不回绕。",
   word_starts_wrap: "逐个放置 32 字节片段，各片段的起点按 2^256 回绕；同一个片段内部仍使用连续自然数地址，不把越过 2^256 的尾字节绕回零。"
 };
@@ -161,6 +166,10 @@ function declaredInputs(listing) {
 
 function symbolHelp(word) {
   if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节捕获值。取值见当前路径最近一次显式赋值；使用此变量不读取内存，仍需保留的内存写入另由 mstore 等操作表示。";
+  const returned = /^returndata(\d+)$/.exec(word);
+  if (returned) return "PC " + returned[1] + " 的 CALL 返回到调用方时绑定的完整返回数据快照，与同一元组的成功标志对应。失败也可能包含 REVERT 数据；它不是 output_size 指定的写回窗口，后续调用不会改变此快照。";
+  const region = /^region(\d+)_(\d+)_(\d+)$/.exec(word);
+  if (region) return "进入块 PC " + region[1] + " 时由 phi_bytes 同时绑定的区域字节版本（上下文 " + region[2] + "，槽 " + region[3] + "）。回边先读取上一轮的旧版本，再一起绑定下一轮；引用此值不会重新读取内存。";
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");
@@ -293,7 +302,7 @@ function showListing() {
   foldedByView.set(view, folded);
   const details = $("byte-details");
   const detailHeads = view === "ssa" ? [] : [...ends.keys()].filter(index =>
-    /^\s*\w+ = (?:layout_checks|overlay_slice)\($/.test(rows[index]));
+    /^\s*\w+ = (?:layout_checks|overlay_slice|overlay_image|patch_window)\($/.test(rows[index]));
   details.hidden = detailHeads.length === 0;
   const detailSet = new Set(detailHeads);
   function syncDetailsButton() {
