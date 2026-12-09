@@ -1213,21 +1213,50 @@ private def canonicalBytePlan (v : View) (pc : Nat) (plan : Reading.LayoutFacts.
     if (v.memoryDisplay.content.captures[pc]?).any (fun value => value matches .select ..) then
       fun _ _ => none
     else byteCaptureLookup v pc
-  let factsFor := fun value =>
-    let prepared := Reading.CaptureValues.prepare names (byteAlias v pc) value
-    v.memoryDisplay.content.commonFacts.getD pc [] ++
-      MemoryBytes.CooperativeRange.forExprs v.memoryDisplay.content.scalarBounds prepared.exprs
+  let bind := byteAlias v pc
   let selected := fun value =>
-    let facts := factsFor value
-    let report := Reading.CapturePaths.rewriteReport facts names (byteAlias v pc)
-      lookup (byteWordResolver v pc facts) value
-    let prepared := Reading.CapturePaths.input facts names (byteAlias v pc) lookup value
+    -- Facts still come from scalar preparation, before conditional capture
+    -- expansion. Reuse these exact inputs for both the candidate and its
+    -- convergence report instead of redoing preparation and normalization.
+    let scalarPrepared := Reading.CaptureValues.prepare names bind value
+    let facts := v.memoryDisplay.content.commonFacts.getD pc [] ++
+      MemoryBytes.CooperativeRange.forExprs v.memoryDisplay.content.scalarBounds scalarPrepared.exprs
+    let prepared := Reading.CapturePaths.expand lookup facts scalarPrepared
+    let report := Reading.ByteCanonical.canonicalizeReport facts (byteWordResolver v pc facts) prepared
     let candidate := report.accepted prepared
     if candidate == value || byteValueAvailable v pc facts candidate then (candidate,report.stable)
     else (value,false)
-  let rewrite := fun value => (selected value).1
-  let stable := fun value => (selected value).2
-  (Reading.CaptureValues.rewritePlan rewrite plan,Reading.CaptureValues.planStable stable plan)
+  Reading.CaptureValues.rewritePlanReport selected plan
+
+/-- Sharing preparation and traversing the plan once changes neither output
+    nor stability, for every View and every Plan. The reference expression
+    retains the original facts, availability gate and conservative fallback;
+    this is exact implementation equality, with no semantic assumptions. -/
+theorem canonicalBytePlan_preserves_selection (v : View) (pc : Nat)
+    (plan : Reading.LayoutFacts.Plan) :
+    canonicalBytePlan v pc plan =
+      let names := byteNames v pc
+      let lookup : Reading.CapturePaths.Lookup :=
+        if (v.memoryDisplay.content.captures[pc]?).any (fun value => value matches .select ..) then
+          fun _ _ => none
+        else byteCaptureLookup v pc
+      let factsFor := fun value =>
+        let prepared := Reading.CaptureValues.prepare names (byteAlias v pc) value
+        v.memoryDisplay.content.commonFacts.getD pc [] ++
+          MemoryBytes.CooperativeRange.forExprs v.memoryDisplay.content.scalarBounds prepared.exprs
+      let selected := fun value =>
+        let facts := factsFor value
+        let report := Reading.CapturePaths.rewriteReport facts names (byteAlias v pc)
+          lookup (byteWordResolver v pc facts) value
+        let prepared := Reading.CapturePaths.input facts names (byteAlias v pc) lookup value
+        let candidate := report.accepted prepared
+        if candidate == value || byteValueAvailable v pc facts candidate then (candidate,report.stable)
+        else (value,false)
+      (Reading.CaptureValues.rewritePlan (fun value => (selected value).1) plan,
+        Reading.CaptureValues.planStable (fun value => (selected value).2) plan) := by
+  simp only [canonicalBytePlan,Reading.CaptureValues.rewritePlanReport_eq,
+    Reading.CapturePaths.rewriteReport,Reading.CapturePaths.input]
+  rfl
 
 /-- Scalar rewrites, capture forwarding and byte algebra cooperate with the
     final use graph. Each round rebuilds from source snapshots; newly dead
