@@ -1,22 +1,21 @@
 import Decompiler.Projection
 import Decompiler.Reading.CaptureJoins
 import Decompiler.Reading.CaptureWidths
+import Decompiler.Reading.PathNormalization
 
 namespace Decompiler.Reading.CaptureRegions
 
 open EvmSemantics MemoryBytes CaptureJoins
 
 private def expression (view : Projection.View) (join : Nat) (input : Expr) : Expr :=
-  let prepared := Projection.byteScalarExpr view input
-  match Projection.byteAnalysisValue view join (.word prepared) with
-  | .word scalar => ByteCanonical.Scalars.normalize (MemoryBytes.normalize scalar)
-  | _ => prepared
+  let prepared := Projection.byteSnapshotExpr view join input
+  ByteCanonical.Scalars.normalize (MemoryBytes.normalize prepared)
 
 private def predicate (view : Projection.View) (join : Nat) (condition : Expr) (taken : Bool) : Expr × Bool :=
-  (expression view join condition).predicate taken
+  PathNormalization.condition (expression view join) (condition,taken)
 
 private def path (view : Projection.View) (join : Nat) (conditions : Path) : Path :=
-  conditions.map fun (condition,taken) => predicate view join condition taken
+  PathNormalization.path (expression view join) conditions
 
 /-- Every returned capture remains at its actual source location. Structured
     branches add their real EVM predicate and polarity. An unrecognized

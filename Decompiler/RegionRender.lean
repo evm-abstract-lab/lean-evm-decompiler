@@ -223,17 +223,25 @@ private def storageBuilder (v : View) (header depth : Nat) (out : Array String) 
     let out := storageBuilder v header (depth+1) out no
     emit out depth "}"
   | .storageWords _ firstKey count =>
-    let key := s!"firstKey{header}"
-    let words := s!"wordCount{header}"
+    let firstKey := byteScalarExpr v firstKey
+    let count := byteScalarExpr v count
+    -- Already bound words and literals can be used directly. A sampled or
+    -- compound key/count still receives its one loop-entry evaluation.
+    let bound := fun expression => match expression with
+      | .lit _ | .ref (.entry ..) => true
+      | .ref (.word pc) => !v.inlineSamples.contains pc
+      | _ => false
+    let key := if bound firstKey then formatExpr v firstKey else s!"firstKey{header}"
+    let words := if bound count then formatExpr v count else s!"wordCount{header}"
     let index := s!"i{header}"
     let bytes := v.captureName header
-    let chunk := s!"chunk{header}"
-    let out := emit out depth (key ++ " = " ++ byteScalarText v firstKey)
-    let out := emit out depth (words ++ " = " ++ byteScalarText v count)
-    let out := emit out depth (bytes ++ " = empty")
+    let out := if bound firstKey then out else emit out depth (key ++ " = " ++ formatExpr v firstKey)
+    let out := if bound count then out else emit out depth (words ++ " = " ++ formatExpr v count)
+    let out := if v.capturePlacement.targets.contains header then out else
+      emit out depth (bytes ++ " = empty")
     let out := emit out depth ("for (" ++ index ++ " = 0; " ++ index ++ " < " ++ words ++ "; " ++ index ++ " += 1) {")
-    let out := emit out (depth+1) (chunk ++ " = be32(evm.sload(add256(" ++ key ++ ", " ++ index ++ ")))")
-    let out := emit out (depth+1) (bytes ++ " = " ++ bytes ++ " ++ " ++ chunk)
+    let out := emit out (depth+1) (bytes ++ " = " ++ bytes ++
+      " ++ be32(evm.sload(add256(" ++ key ++ ", " ++ index ++ ")))")
     emit out depth "}"
   | _ => out -- `collapsible` rejects every other storage capture shape.
 

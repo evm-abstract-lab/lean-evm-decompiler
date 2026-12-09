@@ -27,6 +27,7 @@ import Decompiler.Reading.CaptureJoins
 import Decompiler.Reading.ByteCanonicalNames
 import Decompiler.Reading.ByteCanonicalLocalNames
 import Decompiler.Reading.EmptyBranch
+import Decompiler.Reading.ValueAvailability
 
 namespace Decompiler.Projection
 
@@ -921,6 +922,18 @@ def byteScalarExpr (v : View) (value : Expr) : Expr :=
 def byteScalarText (v : View) (value : Expr) : String :=
   printExpr v (byteScalarExpr v value)
 
+/-- A physical MSTORE can consume a literal or an already sampled scalar
+    without reading its auxiliary byte capture. Both emission and demand use
+    this exact choice; an inline sample remains a captured evaluation. -/
+def View.physicalStoreScalar (v : View) (pc : Nat) : Option Expr := do
+  guard ((v.rows[pc]?).any (·.instruction.opcode == 0x52))
+  let .word rhs ← v.memoryDisplay.content.captures[pc]? | none
+  let scalar := byteScalarExpr v rhs
+  match scalar with
+  | .ref (.word source) => if v.inlineSamples.contains source then none else some scalar
+  | .lit _ | .ref (.entry ..) => some scalar
+  | _ => none
+
 /-- Byte operands use the same scalar bindings as the surrounding listing.
     Source arrays are mentioned only at their capture checkpoint; subsequent
     consumers name the saved value, so a CALL cannot change an old returndata
@@ -1074,6 +1087,26 @@ def byteNames (v : View) (pc : Nat) : MemoryBytes.ScalarNames.Names :=
 def byteAnalysisValue (v : View) (pc : Nat) (value : MemoryBytes.Value) : MemoryBytes.Value :=
   MemoryBytes.ScalarNames.expandValue (byteNames v pc) value
 
+/-- Use the same lifetime-checked copy and scalar-name equations when matching
+    a source predicate with a later byte choice. Entry-copy identities are
+    established at their actual source visit; unknown or redefined sources
+    remain explicit and make a region match fail conservatively. -/
+def byteSnapshotExpr (v : View) (consumer : Nat) (expression : Expr) : Expr :=
+  (expression.substitute (byteAlias v consumer)).substitute
+    (MemoryBytes.ScalarNames.expandRef (byteNames v consumer))
+
+/-- The actual path-preparation function uses the same explicit source
+    equations as byte preparation. Lifetime checks do not manufacture these
+    equations: they remain obligations of the source/SSA snapshot adapter. -/
+theorem byteSnapshotExpr_eval (v : View) (consumer : Nat) (env : Ref → UInt256)
+    (named : MemoryBytes.ScalarNames.Agrees env (byteNames v consumer))
+    (bound : ∀ ref replacement, byteAlias v consumer ref = some replacement →
+      replacement.eval env = some (env ref)) (expression : Expr) :
+    (byteSnapshotExpr v consumer expression).eval env = expression.eval env := by
+  unfold byteSnapshotExpr
+  rw [Expr.substitute_sound env _ (MemoryBytes.ScalarNames.expandRef_eval env _ named),
+    Expr.substitute_sound env _ bound]
+
 private def byteScope (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) : Reading.LayoutSharing.Scope :=
   let paths := v.memoryDisplay.content.availablePaths.getD pc []
   let paths := paths.filter (·.feasible facts)
@@ -1119,6 +1152,32 @@ private def byteWordResolver (v : View) (pc : Nat) (facts : List MemoryBytes.Fac
   guard (captureUnchanged v producer pc bytes)
   return bytes
 
+/-- Byte equivalence does not manufacture a declaration on an unselected
+    source path. In particular, an empty sequence can be mathematically equal
+    to a zero-width query of an unavailable capture. The reading view only
+    accepts the new spelling when every newly selected path has its bindings.
+    Raw source reads stay at their own producer; frozen captures are separate
+    obligations and may be referenced at later authorized consumers. -/
+private def byteValueAvailable (v : View) (pc : Nat) (facts : List MemoryBytes.Fact)
+    (value : MemoryBytes.Value) : Bool :=
+  let permits := fun facts property => MemoryBytes.AvailablePath.permits facts
+    (v.memoryDisplay.content.availablePaths.getD pc []) property
+  let sample := fun facts producer =>
+    (v.memoryDisplay.content.availableSamples.getD pc []).contains producer ||
+      permits facts (fun path => path.samples.contains producer)
+  let rec scalar (facts : List MemoryBytes.Fact) : Expr → Bool
+    | .lit _ => true
+    | .ref (.word producer) => sample facts producer
+    | .ref (.entry block _) => v.owners[pc]? == some block
+    | .unary _ a => scalar facts a
+    | .binary _ a b => scalar facts a && scalar facts b
+    | .ternary _ a b c => scalar facts a && scalar facts b && scalar facts c
+    | .sampledHash _ | .sampledUnary .. => false
+  let capture := fun facts producer =>
+    (v.memoryDisplay.content.availableCaptures.getD pc []).contains producer ||
+      permits facts (fun path => path.captures.contains producer)
+  Reading.ValueAvailability.check scalar capture (fun _ producer => producer == pc) facts value
+
 private def canonicalBytePlan (v : View) (pc : Nat) (plan : Reading.LayoutFacts.Plan) :
     Reading.LayoutFacts.Plan × Bool :=
   let names := byteNames v pc
@@ -1130,10 +1189,16 @@ private def canonicalBytePlan (v : View) (pc : Nat) (plan : Reading.LayoutFacts.
     let prepared := Reading.CaptureValues.prepare names (byteAlias v pc) value
     v.memoryDisplay.content.commonFacts.getD pc [] ++
       MemoryBytes.CooperativeRange.forExprs v.memoryDisplay.content.scalarBounds prepared.exprs
-  let rewrite := fun value => Reading.CapturePaths.rewrite (factsFor value) names (byteAlias v pc)
-    lookup (byteWordResolver v pc (factsFor value)) value
-  let stable := fun value => (Reading.CapturePaths.rewriteReport (factsFor value) names (byteAlias v pc)
-    lookup (byteWordResolver v pc (factsFor value)) value).stable
+  let selected := fun value =>
+    let facts := factsFor value
+    let report := Reading.CapturePaths.rewriteReport facts names (byteAlias v pc)
+      lookup (byteWordResolver v pc facts) value
+    let prepared := Reading.CapturePaths.input facts names (byteAlias v pc) lookup value
+    let candidate := report.accepted prepared
+    if candidate == value || byteValueAvailable v pc facts candidate then (candidate,report.stable)
+    else (value,false)
+  let rewrite := fun value => (selected value).1
+  let stable := fun value => (selected value).2
   (Reading.CaptureValues.rewritePlan rewrite plan,Reading.CaptureValues.planStable stable plan)
 
 /-- Scalar rewrites, capture forwarding and byte algebra cooperate with the
@@ -1571,23 +1636,15 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     let effect := if v.memoryDisplay.memory.contains l.pc then
       "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
     return some (capture ++ bytes ++ effect)
+  if v.memoryDisplay.memory.contains l.pc then
+    if let some scalar := v.physicalStoreScalar l.pc then
+      let effect := "mstore(" ++ (args[0]?.getD "?") ++ ", " ++ printExpr v scalar ++ ")"
+      let capture := ((byteCapture v l.pc).map (· ++ "\n")).getD ""
+      return some (capture ++ effect)
   if let some captured := byteCapture v l.pc then
     if !v.memoryDisplay.memory.contains l.pc then return some captured
     let effect := if op == 0x52 then
-        let scalar := do
-          let .word rhs ← v.memoryDisplay.content.captures[l.pc]? | none
-          let bound := byteScalarExpr v rhs
-          -- A literal or an already sampled word can feed the physical
-          -- store directly. Do not expand a sampled operation twice merely
-          -- to avoid decode32(be32(...)); its byte capture remains the one
-          -- evaluation shared by this write and subsequent byte consumers.
-          match bound with
-          | .ref (.word pc) =>
-            if v.inlineSamples.contains pc then none else some (printExpr v bound)
-          | .lit _ | .ref (.entry ..) => some (printExpr v bound)
-          | _ => none
-        "mstore(" ++ (args[0]?.getD "?") ++ ", " ++
-          scalar.getD s!"decode32(bytes{l.pc})" ++ ")"
+        "mstore(" ++ (args[0]?.getD "?") ++ s!", decode32(bytes{l.pc}))"
       else if op == 0x53 then
         "mstore8(" ++ (args[0]?.getD "?") ++ s!", byte_at(bytes{l.pc}, 0))"
       else (v.memoryMode.accessText v.memoryWriters op l.pc args lhs (explicitMemory := true)).getD ""
@@ -1705,6 +1762,8 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
     return []
   if plan.content.captures.contains pc then
     if plan.memory.contains pc then
+      if let some scalar := v.physicalStoreScalar pc then
+        return rawDependencies v row [0] ++ expressionDependencies v scalar
       let physical := if op == 0x52 || op == 0x53 then [0] else List.range row.inputs.length
       return Reading.Finalize.Dependency.capture pc :: rawDependencies v row physical
     else if op == 0x3e then return rawDependencies v row [1,2]
