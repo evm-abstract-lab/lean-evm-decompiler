@@ -215,6 +215,66 @@ structure FlowState where
   unknownExit : Bool := false
   deriving Inhabited, DecidableEq, Repr
 
+/-- A shared immutable field needs no structural traversal. The fallback is
+    the complete original comparison, and the runtime shortcut is admitted
+    only with its reflexivity proof. Distinct allocations are never identified
+    by an address, a source PC, or a hash. -/
+private def sameSharedField {α : Type} [DecidableEq α] (left right : α) : Bool :=
+  withPtrEq left right (fun _ => decide (left = right))
+    (by intro same; simp only [same,decide_true])
+
+private theorem sameSharedField_iff {α : Type} [DecidableEq α] (left right : α) :
+    sameSharedField left right = true ↔ left = right := by
+  simp only [sameSharedField,withPtrEq,decide_eq_true_eq]
+
+/-- Queue, join and exact-memo comparisons inspect all state fields. The
+    fields are immutable and often shared even when the enclosing state was
+    rebuilt by one instruction. Test that sharing separately for each field;
+    an unequal field still takes its full structural comparison. -/
+private def sameStateFields (left right : FlowState) : Bool :=
+  sameSharedField left.heap right.heap &&
+  sameSharedField left.carriedRegions right.carriedRegions &&
+  sameSharedField left.boundRegions right.boundRegions &&
+  sameSharedField left.entryScopes right.entryScopes &&
+  sameSharedField left.image right.image &&
+  sameSharedField left.stack right.stack &&
+  sameSharedField left.storage right.storage &&
+  sameSharedField left.returnData right.returnData &&
+  sameSharedField left.returnedWindows right.returnedWindows &&
+  sameSharedField left.scalarNames right.scalarNames &&
+  sameSharedField left.readNames right.readNames &&
+  sameSharedField left.cells right.cells &&
+  sameSharedField left.provenFacts right.provenFacts &&
+  sameSharedField left.saved right.saved &&
+  sameSharedField left.reads right.reads &&
+  sameSharedField left.samples right.samples &&
+  sameSharedField left.accesses right.accesses &&
+  sameSharedField left.guards right.guards &&
+  sameSharedField left.branch right.branch &&
+  sameSharedField left.jump right.jump &&
+  sameSharedField left.unknownExit right.unknownExit
+
+private theorem sameStateFields_iff (left right : FlowState) :
+    sameStateFields left right = true ↔ left = right := by
+  cases left
+  cases right
+  simp only [sameStateFields,Bool.and_eq_true,sameSharedField_iff,FlowState.mk.injEq,and_assoc]
+
+/-- This instance changes the execution cost of equality only. Its result
+    remains Lean's decidable equality proposition for the entire state, so
+    existing memo certificates and closure conditions retain their inputs. -/
+private def sharedStateDecEq (left right : FlowState) : Decidable (left = right) :=
+  withPtrEqDecEq left right fun _ =>
+    if checked : sameStateFields left right = true then
+      isTrue ((sameStateFields_iff left right).mp checked)
+    else isFalse (fun same => checked ((sameStateFields_iff left right).mpr same))
+
+private theorem sharedStateDecEq_eq (left right : FlowState) :
+    sharedStateDecEq left right = instDecidableEqFlowState left right :=
+  Subsingleton.elim _ _
+
+local instance (priority := high) : DecidableEq FlowState := sharedStateDecEq
+
 private def unknown (pc : Nat) : FlowState :=
   {stack := (List.range 96).map fun d => Expr.ref (.entry pc d),entryScopes := [pc]}
 
