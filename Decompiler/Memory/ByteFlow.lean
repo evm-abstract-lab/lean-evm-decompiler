@@ -1698,69 +1698,83 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
     result := result ++ [{slot := slot,incoming := incoming}]
   return result
 
-/-- Solve source-bound byte-content equations with a real dependency queue.
+/-- The complete immutable control preparation for one source/certificate,
+    budget and context mode. Region and cell proposals do not participate in
+    these checks; their per-attempt frames and all closure work remain below.
+    `spent` is the original logical charge, replayed on every solver attempt
+    even when this preparation is reused. -/
+private structure PreparedControl where
+  image : Graph.Image
+  summaries : Std.HashMap Nat MemoryByteLoops.Summary
+  contextual : Option ByteControl.Data
+  blocks : Array Graph.Block
+  graph : Schedule.Graph
+  components : Array (Option Nat)
+  cuts : Schedule.CutPlan
+  cyclic : Array Bool
+  entry : Option Nat
+  spent : Nat
 
-    `none` is bottom: no execution has contributed to that block yet. A reached
-    block with `heap=[]` and `image=none` is instead unknown content. Ordinary
-    edges propagate regardless of PC order. Checked loop shapes become macro
-    edges; their value checks either produce an exact summary or an unknown
-    exit. Ordinary cyclic components retain local facts between checked
-    feedback cuts. Every dynamic revisit must cross a cut, which preserves
-    only write-disjoint regions and captured inputs that cannot be rebound
-    inside that component. Local dynamic samples are retired in every binding
-    space; a physical PC never identifies values from two iterations.
+/-- A source/graph rejection or the valid empty-source answer is a complete
+    early result. Keeping it alongside successful preparation preserves every
+    original failure flag and charged budget, including failures before a
+    dependency queue exists. -/
+private inductive ControlPreparation where
+  | done (plan : FlowPlan)
+  | ready (control : PreparedControl)
 
-    Every local claim is computed from the final inputs. A separate closure
-    pass replays transfers (or reuses a certified result for exactly the same
-    inputs) and checks every propagated edge before publication;
-    an exhausted budget or an unclosed dependency returns no byte claims. This
-    operational checker is distinct from a proof connecting the whole frontend
-    and printed text to concrete EVM execution. -/
-private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line)
-    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
-    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
-    (regionSlots : List ByteRegionPhi.Slot := [])
-    (entryDepths : Std.HashMap Nat (List Nat) := {})
-    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
-    StateM (TransferMemo source refinements profile) FlowPlan := do
-  if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
-  if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
+private def ControlPreparation.run {m : Type → Type} [Pure m]
+    (preparation : ControlPreparation) (next : PreparedControl → m FlowPlan) : m FlowPlan :=
+  match preparation with
+  | .done plan => pure plan
+  | .ready control => next control
+
+/-- This is the original source admission and graph-preparation path. In
+    particular, the checked ByteControl result remains the single context
+    entry point; reuse cannot substitute a graph with fewer source edges.
+    The variable scalar refinement table, region slots and cell seeds are
+    deliberately absent from the input because this prefix never reads them. -/
+private def prepareControl (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat) (useContexts : Bool) :
+    ControlPreparation := Id.run do
+  if lines.size > budget then return .done {complete := false,failure := some "source admission or summary budget"}
+  if lines[0]?.any (·.pc != 0) then return .done {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
-  if encoded != source then return {complete := false,failure := some "source admission or summary budget"}
-  let some layout := tree.encode 0 | return {complete := false,failure := some "source admission or summary budget"}
-  if layout.ops != lines.map (·.instruction) then return {complete := false,failure := some "source admission or summary budget"}
+  if encoded != source then return .done {complete := false,failure := some "source admission or summary budget"}
+  let some layout := tree.encode 0 | return .done {complete := false,failure := some "source admission or summary budget"}
+  if layout.ops != lines.map (·.instruction) then return .done {complete := false,failure := some "source admission or summary budget"}
   let img := Graph.index source (lines.map (·.instruction)).toList
-  if img.blocks.flatMap (·.lines) != lines then return {complete := false,failure := some "source admission or summary budget"}
+  if img.blocks.flatMap (·.lines) != lines then return .done {complete := false,failure := some "source admission or summary budget"}
   if ranges.any (fun p => !(p.matchesBody (IR.Body.compile (IR.Code.compile source) p.fork))) then
-    return {complete := false,failure := some "source admission or summary budget"}
+    return .done {complete := false,failure := some "source admission or summary budget"}
   -- Empty input has no transfer work, but still belongs to this exact source,
   -- SSA sequence and layout. An empty claim must not certify mismatched input.
-  if lines.isEmpty then return {closed := true}
+  if lines.isEmpty then return .done {closed := true}
   let summaryCost := lines.size*(loopCount tree+1)
-  if summaryCost > budget then return {complete := false,failure := some "source admission or summary budget"}
+  if summaryCost > budget then return .done {complete := false,failure := some "source admission or summary budget"}
   let mut spent := summaryCost
   if let some range := ranges then
     for destinations in range.edges do
       spent := spent+1
-      if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+      if spent > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
       for _ in destinations do
         spent := spent+1
-        if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+        if spent > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let mut successors := Array.replicate img.blocks.size ([] : List Nat)
   for (block,id) in img.blocks.toList.zipIdx do
     if ranges.isNone then
       let dynamicJump := block.lines.back?.any (fun line =>
         line.instruction.opcode == 0x56 || line.instruction.opcode == 0x57) && block.literal?.isNone
       let maximum := if dynamicJump then img.sortedLabels.size+1 else 2
-      if spent+maximum > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+      if spent+maximum > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
     let next := blockSuccessors img block ranges
     spent := spent+next.length+1
-    if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+    if spent > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
     successors := successors.set! id next
-  let some rawGraph := Schedule.build successors | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some rawGraph := Schedule.build successors | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let summaries := MemoryByteLoops.analyze tree source lines ranges
   spent := spent+summaries.size*(img.blocks.size+rawGraph.edges+1)
-  if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  if spent > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let mut byHeader : Std.HashMap Nat MemoryByteLoops.Summary := {}
   let mut owner : Array (Option Nat) := Array.replicate img.blocks.size none
   for summary in summaries do
@@ -1790,7 +1804,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     (ByteControl.build range img (budget-spent)).map (·.toData) else none
   let blockOptions := contextual.map (fun data => data.nodes.mapM fun node => img.blocks[node.block]?)
     |>.getD (some img.blocks)
-  let some blocks := blockOptions | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some blocks := blockOptions | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let physical := contextual.map (fun data => data.nodes.map (·.block))
     |>.getD (Array.range img.blocks.size)
   let controlEntry := contextual.map (·.entry) <|> img.blockIndex[0]?
@@ -1800,18 +1814,62 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
   for (block,id) in blocks.toList.zipIdx do
     if let some summary := byHeader[block.pc]? then
       let some macroPlan := ByteControlMacro.build blocks routing id
-        summary.header summary.exitPC (budget-spent) | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+        summary.header summary.exitPC (budget-spent) | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
       spent := spent+macroPlan.processed
       successors := successors.set! id macroPlan.exits
     else if (owner[physical[id]!]?).join.isSome then successors := successors.set! id []
-  let some graph := Schedule.build successors | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some graph := Schedule.build successors | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   spent := spent+10*blocks.size+7*graph.edges+1
-  if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
-  let some components := Schedule.componentIds graph | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  if spent > budget then return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some components := Schedule.componentIds graph | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   -- Failure of a traversal or its per-edge certificate publishes no claims.
   -- In particular, an unverified proposed header never suppresses retirement.
-  let some cuts := Schedule.feedbackCuts graph | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some cuts := Schedule.feedbackCuts graph | return .done {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let cyclic := components.map Option.isSome
+  return .ready {
+    image := img
+    summaries := byHeader
+    contextual,blocks,graph,components,cuts,cyclic
+    entry := controlEntry
+    spent }
+
+/-- Solve source-bound byte-content equations with a real dependency queue.
+
+    `none` is bottom: no execution has contributed to that block yet. A reached
+    block with `heap=[]` and `image=none` is instead unknown content. Ordinary
+    edges propagate regardless of PC order. Checked loop shapes become macro
+    edges; their value checks either produce an exact summary or an unknown
+    exit. Ordinary cyclic components retain local facts between checked
+    feedback cuts. Every dynamic revisit must cross a cut, which preserves
+    only write-disjoint regions and captured inputs that cannot be rebound
+    inside that component. Local dynamic samples are retired in every binding
+    space; a physical PC never identifies values from two iterations.
+
+    Every local claim is computed from the final inputs. A separate closure
+    pass replays transfers (or reuses a certified result for exactly the same
+    inputs) and checks every propagated edge before publication;
+    an exhausted budget or an unclosed dependency returns no byte claims. This
+    operational checker is distinct from a proof connecting the whole frontend
+    and printed text to concrete EVM execution. -/
+private def analyzePrepared (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat)
+    (refinements : CooperativeRange.Table) (useContexts : Bool)
+    (preparation : ControlPreparation)
+    (regionSlots : List ByteRegionPhi.Slot := [])
+    (entryDepths : Std.HashMap Nat (List Nat) := {})
+    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
+    StateM (TransferMemo source refinements profile) FlowPlan :=
+  preparation.run fun control => do
+  let img := control.image
+  let byHeader := control.summaries
+  let contextual := control.contextual
+  let blocks := control.blocks
+  let graph := control.graph
+  let components := control.components
+  let cuts := control.cuts
+  let cyclic := control.cyclic
+  let controlEntry := control.entry
+  let mut spent := control.spent
   let frames := componentFrames source.size blocks lines components byHeader ranges regionSlots
   let some entry := controlEntry | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let initial := if cyclic[entry]?.getD true then unknown 0 else
@@ -1980,6 +2038,66 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     failure := some "region binding unavailable at a published byte checkpoint"}
   return plan
 
+/-- Reference composition with a fresh control preparation. The queue and
+    publication algorithm are shared with the replay path, rather than being
+    reimplemented as a separate model for the optimization proof. -/
+private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
+    (regionSlots : List ByteRegionPhi.Slot := [])
+    (entryDepths : Std.HashMap Nat (List Nat) := {})
+    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
+    StateM (TransferMemo source refinements profile) FlowPlan :=
+  analyzePrepared source lines ranges budget refinements useContexts
+    (prepareControl tree source lines ranges budget useContexts)
+    regionSlots entryDepths profile cellSeeds
+
+/-- The certificate fixes every input used by admission and graph construction.
+    Its Bool input selects the original context mode; it cannot lend a result
+    to another source, range certificate or budget. Pure preparation does not
+    alter the transfer memo, and its original `spent` starts every attempt. -/
+private def analyzeCorePrepared (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat)
+    (refinements : CooperativeRange.Table)
+    (prepared : CertifiedCache.Entry (prepareControl tree source lines ranges budget))
+    (regionSlots : List ByteRegionPhi.Slot := [])
+    (entryDepths : Std.HashMap Nat (List Nat) := {})
+    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
+    StateM (TransferMemo source refinements profile) FlowPlan :=
+  analyzePrepared source lines ranges budget refinements prepared.input prepared.result
+    regionSlots entryDepths profile cellSeeds
+
+/-- All-input equality of the actual replayed solver and the fresh composition,
+    including early failures, logical costs, transfer-memo updates and every
+    final claim. Neither candidate acceptance nor closure is assumed here. -/
+private theorem analyzeCorePrepared_eq (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat)
+    (refinements : CooperativeRange.Table)
+    (prepared : CertifiedCache.Entry (prepareControl tree source lines ranges budget))
+    (regionSlots : List ByteRegionPhi.Slot) (entryDepths : Std.HashMap Nat (List Nat))
+    (profile : Reading.Profile) (cellSeeds : List ByteCellInvariant.Seed) :
+    analyzeCorePrepared tree source lines ranges budget refinements prepared
+        regionSlots entryDepths profile cellSeeds =
+      analyzeCore tree source lines ranges budget refinements prepared.input
+        regionSlots entryDepths profile cellSeeds := by
+  simp only [analyzeCorePrepared,analyzeCore,prepared.correct]
+
+/-- The retry selector preserves the exact requested mode as well as the
+    complete solver result. A context-construction fallback cannot accidentally
+    replay a context-enabled plan when the original driver requested false. -/
+private theorem analyzeCoreResolved_eq (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat)
+    (refinements : CooperativeRange.Table) (useContexts : Bool)
+    (previous : Option (CertifiedCache.Entry (prepareControl tree source lines ranges budget)))
+    (regionSlots : List ByteRegionPhi.Slot) (entryDepths : Std.HashMap Nat (List Nat))
+    (profile : Reading.Profile) (cellSeeds : List ByteCellInvariant.Seed) :
+    analyzeCorePrepared tree source lines ranges budget refinements
+        (CertifiedCache.resolve (prepareControl tree source lines ranges budget) useContexts previous)
+        regionSlots entryDepths profile cellSeeds =
+      analyzeCore tree source lines ranges budget refinements useContexts
+        regionSlots entryDepths profile cellSeeds := by
+  rw [analyzeCorePrepared_eq,CertifiedCache.resolve_input]
+
 /-- Context expansion is an optional precision step. If its larger finite
     system cannot close within its allowance, rerun the complete physical
     graph solver instead of publishing either partial contextual claims or
@@ -1988,12 +2106,22 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
     (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := (do
-  let result ← analyzeCore tree source lines ranges budget refinements useContexts (profile := profile)
-  let baseline ← if result.complete || !useContexts || ranges.isNone then pure result else do
-    let fallback ← analyzeCore tree source lines ranges budget refinements false (profile := profile)
-    pure {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
+  let prepare := prepareControl tree source lines ranges budget
+  let firstControl := CertifiedCache.capture prepare useContexts
+  let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl (profile := profile)
+  let (baseline,baselineControl) ← if result.complete || !useContexts || ranges.isNone then
+    pure (result,firstControl)
+  else do
+    let physicalControl := CertifiedCache.capture prepare false
+    let fallback ← analyzeCorePrepared tree source lines ranges budget refinements physicalControl (profile := profile)
+    let recorded := {fallback with controlFallback := true,contextAttemptCost := result.analysisCost,contextFailure := result.failure}
+    pure (recorded,physicalControl)
   if !baseline.complete || !useRegions ||
       (baseline.regionCandidates.isEmpty && baseline.cellCandidates.isEmpty) then return baseline
+  -- A context attempt may itself have used its checked physical fallback.
+  -- Resolve that exact mode once before retries; do not eagerly build a mode
+  -- that this invocation never uses. Every retry retains its original charge.
+  let retryControl := CertifiedCache.resolve prepare baseline.contextualControl (some baselineControl)
   let mut attempts := 0
   let mut cost := 0
   let mut failure := none
@@ -2014,7 +2142,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     let mut cells := if withCells then baseline.cellCandidates else []
     for _ in [:min 8 (slots.length+cells.length+1)] do
       if slots.isEmpty && cells.isEmpty then break
-      let refined ← analyzeCore tree source lines ranges budget refinements baseline.contextualControl
+      let refined ← analyzeCorePrepared tree source lines ranges budget refinements retryControl
         slots baseline.regionEntryDepths profile cells
       if withCells then
         cellAttempts := cellAttempts+1
