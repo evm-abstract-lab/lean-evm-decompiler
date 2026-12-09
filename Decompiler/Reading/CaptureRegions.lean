@@ -108,7 +108,8 @@ private def candidateAt (view : Projection.View) (join : Nat) (input : Value)
   let sources := candidate.branches.filterMap (·.source)
   guard (!sources.isEmpty && sources.length ≤ 8)
   guard (sources.all fun (producer,size) =>
-    producer != join && onlyReader view join producer && sameWidth view join producer size &&
+    producer != join && ByteQuery.scalarTotal size && onlyReader view join producer &&
+    sameWidth view join producer size &&
     !view.memoryDisplay.memory.contains producer && (view.scalarStore producer).isNone &&
     !view.memoryDisplay.buffers.captures.contains producer)
   let branch ← choices.find? fun (pc,tree) => Id.run do
@@ -122,7 +123,7 @@ private def candidateAt (view : Projection.View) (join : Nat) (input : Value)
     return candidate.branches.all (Leaf.matches (path view join)
       [(condition.1,!condition.2)] found)
   let .single key _ := branch.2 | none
-  return (branch.1+key.bytes,(sources.map Prod.fst).eraseDups)
+  return (branch.1+key.bytes,CaptureJoins.sourceSites candidate.branches)
 
 /-- Plan branch-local destinations after byte/alias/demand closure. Captures
     are analyzed as existing values and keep their source read order. The
@@ -130,15 +131,30 @@ private def candidateAt (view : Projection.View) (join : Nat) (input : Value)
     placement checker additionally requires exact typed path/width matches and
     no other retained reader of the branch-local name. -/
 def plan (view : Projection.View) (pc : Nat) (tree : Region) : Placement := Id.run do
+  if view.readingFallback then return {}
   let choices := regions pc tree
   let mut result : Placement := {}
   for (join,input) in view.memoryDisplay.content.captures.toList.mergeSort (fun a b => a.1 ≤ b.1) do
     if view.readingDeadCaptures.contains join then continue
+    -- RegionRender omits only this already checked whole-word identity copy.
+    -- An ordinary capture or a storage-producing loop still has an actual
+    -- evaluation at its source location and cannot become a hidden join.
+    let some summary := view.collapsed[join]? | continue
+    if summary.sourceKind != .memory ||
+        !ByteQuery.wordSized (Projection.byteAnalysisValue view join input) then continue
     let some (site,sources) := candidateAt view join input choices | continue
-    if sources.any result.targets.contains then continue
+    -- Destinations are one scope-local renaming, not an alias chain. A
+    -- hidden continuation cannot itself become another continuation's
+    -- producer without composing their placement certificates first.
+    if result.targets.contains join || sources.any (fun source =>
+        result.targets.contains source || result.joins.contains source) then continue
     let targets := sources.foldl (fun targets producer => targets.insert producer join) result.targets
     let initializers := result.initializers.insert site (join :: result.initializers.getD site [])
-    result := {result with targets,joins := result.joins.insert join,initializers}
+    result := {result with
+      targets := targets
+      joins := result.joins.insert join
+      initializers := initializers
+      inputs := result.inputs.insert join sources}
   return result
 
 end Decompiler.Reading.CaptureRegions

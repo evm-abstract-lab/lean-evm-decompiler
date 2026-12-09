@@ -7,6 +7,7 @@ import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.SharedWindow
 import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.ByteCanonicalPadding
+import Decompiler.Reading.BytePresentation
 
 namespace Decompiler.Reading.ByteText
 
@@ -82,10 +83,10 @@ private def expressionUses (ctx : Context) (expressions : List Expr) : List (Exp
   expressions.foldl (fun counts e => countScalar counts (ctx.prepare e)) []
 
 private def scalarUses (ctx : Context) (input : Value) : List (Expr × Nat) :=
-  expressionUses ctx input.exprs
+  expressionUses ctx (BytePresentation.valueInputs ctx.facts.ranges input).exprs
 
 private def planUses (ctx : Context) (plan : LayoutFacts.Plan) : List (Expr × Nat) :=
-  expressionUses ctx (SharedWindow.presentationExprs plan)
+  expressionUses ctx (BytePresentation.planInputs ctx.facts plan).exprs
 
 private def fresh (role : String) : Build String := do
   let s ← get
@@ -314,6 +315,7 @@ private def cachedPlan (values : List (Value × String)) (plan : LayoutFacts.Pla
 private def smallPlanText (ctx : Context) (plan : LayoutFacts.Plan) : Option String := do
   let bytes ← plainValue plan
   guard (bytes.nodes ≤ 6)
+  guard (BytePresentation.legacyCompatible ctx.facts.ranges bytes)
   let text := ctx.legacyText bytes
   guard (ctx.textWidth text ≤ 88)
   return text
@@ -324,8 +326,11 @@ mutual
     Small expressions retain the established lazy notation. -/
 private partial def value (ctx : Context) (v : Value) : Build String := do
   if let some (_,name) := (← get).values.find? (·.1 == v) then return name
-  if let some padded := ByteCanonical.rightPad? ctx.facts.ranges v then
+  if let some padded := BytePresentation.padding? ctx.facts.ranges v then
     return ← bindValue ctx v ("pad_right_32(" ++ (← value ctx padded.body) ++ ")")
+  if let some projected := BytePresentation.prefix? ctx.facts.ranges v then
+    return ← bindValue ctx v (s!"pad_slice(bytes{projected.site}, 0, " ++
+      (← word ctx projected.size) ++ ")")
   match v with
   | .empty => pure "empty"
   | .saved pc _ => pure ("bytes" ++ toString pc)
@@ -355,7 +360,7 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
   | .select condition yes no =>
     -- Keeping a genuinely small conditional inline also keeps both arms
     -- lazy. Never emit either arm's prerequisites before the condition.
-    if v.nodes ≤ 6 then
+    if v.nodes ≤ 6 && BytePresentation.legacyCompatible ctx.facts.ranges v then
       let inline_ := ctx.legacyText v
       if ctx.textWidth inline_ ≤ 88 then return inline_
     let result ← fresh "bytePart"
@@ -394,23 +399,27 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
   if let some (_,name) := (← get).values.find? (·.1 == v) then
     emit (target ++ " = " ++ name)
     return
-  if let some padded := ByteCanonical.rightPad? ctx.facts.ranges v then
+  if let some padded := BytePresentation.padding? ctx.facts.ranges v then
     emit (target ++ " = pad_right_32(" ++ (← value ctx padded.body) ++ ")")
+    return
+  if let some projected := BytePresentation.prefix? ctx.facts.ranges v then
+    emit (target ++ s!" = pad_slice(bytes{projected.site}, 0, " ++
+      (← word ctx projected.size) ++ ")")
     return
   match v with
   | .select condition yes no =>
-    if v.nodes ≤ 6 then
+    if v.nodes ≤ 6 && BytePresentation.legacyCompatible ctx.facts.ranges v then
       let inline_ := ctx.legacyText v
       if ctx.textWidth inline_ ≤ 88 then
         emit (target ++ " = " ++ inline_)
         return
     let conditionText ← word ctx condition
     emit ("if " ++ conditionText ++ " != 0 {")
-    inScope (assignValue {ctx with facts := ctx.facts.branch condition true} target yes)
-      (some (scalarUses ctx yes))
+    let yesContext := {ctx with facts := ctx.facts.branch condition true}
+    let noContext := {ctx with facts := ctx.facts.branch condition false}
+    inScope (assignValue yesContext target yes) (some (scalarUses yesContext yes))
     emit "} else {"
-    inScope (assignValue {ctx with facts := ctx.facts.branch condition false} target no)
-      (some (scalarUses ctx no))
+    inScope (assignValue noContext target no) (some (scalarUses noContext no))
     emit "}"
   | .imageSlice previous start size => generate ctx target previous start size
   | .concat left right =>
@@ -441,8 +450,12 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
     emit (target ++ " = " ++ name)
     return
   if let some bytes := plainValue plan then
-    if let some padded := ByteCanonical.rightPad? ctx.facts.ranges bytes then
+    if let some padded := BytePresentation.padding? ctx.facts.ranges bytes then
       emit (target ++ " = pad_right_32(" ++ (← value ctx padded.body) ++ ")")
+      return
+    if let some projected := BytePresentation.prefix? ctx.facts.ranges bytes then
+      emit (target ++ s!" = pad_slice(bytes{projected.site}, 0, " ++
+        (← word ctx projected.size) ++ ")")
       return
   match plan with
   | .value bytes => assignValue ctx target bytes
@@ -468,11 +481,11 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
         return
       let text ← word ctx condition
       emit ("if " ++ text ++ " != 0 {")
-      inScope (assignPlan {ctx with facts := ctx.facts.branch condition true} target yes)
-        (some (planUses ctx yes))
+      let yesContext := {ctx with facts := ctx.facts.branch condition true}
+      let noContext := {ctx with facts := ctx.facts.branch condition false}
+      inScope (assignPlan yesContext target yes) (some (planUses yesContext yes))
       emit "} else {"
-      inScope (assignPlan {ctx with facts := ctx.facts.branch condition false} target no)
-        (some (planUses ctx no))
+      inScope (assignPlan noContext target no) (some (planUses noContext no))
       emit "}"
   | .guarded checked yes no => do
       let mut words := []
@@ -500,8 +513,9 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
               emit (test ++ (if k+1 == tests.length then "" else ","))
           emit ")"
           emit ("if " ++ layout ++ " {")
-        inScope (assignPlan {ctx with facts := {ctx.facts with
-          assumptions := checked ++ ctx.facts.assumptions}} target yes) (some (planUses ctx yes))
+        let yesContext := {ctx with facts := {ctx.facts with
+          assumptions := checked ++ ctx.facts.assumptions}}
+        inScope (assignPlan yesContext target yes) (some (planUses yesContext yes))
         emit "} else {"
         inScope (assignPlan ctx target no) (some (planUses ctx no))
         emit "}"
@@ -509,8 +523,11 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
 private partial def planValue (ctx : Context) (plan : LayoutFacts.Plan) : Build String := do
   if let some name := cachedPlan (← get).values plan then return name
   if let some bytes := plainValue plan then
-    if let some padded := ByteCanonical.rightPad? ctx.facts.ranges bytes then
+    if let some padded := BytePresentation.padding? ctx.facts.ranges bytes then
       return ← bindValue ctx bytes ("pad_right_32(" ++ (← value ctx padded.body) ++ ")")
+    if let some projected := BytePresentation.prefix? ctx.facts.ranges bytes then
+      return ← bindValue ctx bytes (s!"pad_slice(bytes{projected.site}, 0, " ++
+        (← word ctx projected.size) ++ ")")
   match plan with
   | .value bytes => value ctx bytes
   | plan@(.concat left right) => do

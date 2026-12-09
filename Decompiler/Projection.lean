@@ -1724,8 +1724,19 @@ def byteLayout (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.Layou
   | none => Reading.LayoutFacts.recover ctx.facts (ctx.analyze value)
 
 private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) : List ReadingDependency :=
+  -- This identity-copy join is no longer an evaluated saved-width query.
+  -- Its existing branch producers now assign the continuation binding
+  -- directly. Keep those real sources; their controlling Region operations
+  -- remain ordinary graph roots. CaptureRegions checks full source widths,
+  -- paths, lifetime and sole readership before publishing these inputs.
+  let joined := if v.capturePlacement.joins.contains pc &&
+      v.memoryDisplay.content.captures[pc]? == some value then
+    v.capturePlacement.inputs[pc]? else none
+  if let some sources := joined then
+    sources.map Reading.Finalize.Dependency.capture
+  else
   let plan := byteLayout v pc value
-  let inputs := Reading.SharedWindow.presentation plan
+  let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
   let names := byteNames v pc
   let words := inputs.exprs.flatMap fun expression =>
     let expression := MemoryBytes.ScalarNames.scalar names expression
@@ -2069,6 +2080,10 @@ def View.sameFinalRelations (a b : View) : Bool :=
   sameMap a.values b.values && sameMap a.locals b.locals && sameMap a.depths b.depths &&
     sameMap a.readingCaptures b.readingCaptures && sameMap a.readingBytePlans b.readingBytePlans &&
     sameMap a.readingScalarNames b.readingScalarNames &&
+    sameMap a.capturePlacement.targets b.capturePlacement.targets &&
+    sameMap a.capturePlacement.inputs b.capturePlacement.inputs &&
+    sameMap a.capturePlacement.initializers b.capturePlacement.initializers &&
+    sameSet a.capturePlacement.joins b.capturePlacement.joins &&
     a.readingNormalizationLimited == b.readingNormalizationLimited &&
     sameMap a.names b.names && sameMap a.readingAliases b.readingAliases &&
     sameSet a.readingDead b.readingDead &&
@@ -2184,6 +2199,7 @@ private def finalizerRefusal (initial : View) (rounds : Nat) : View :=
     readingDead := {}
     readingDeadCaptures := {}
     emptyBranches := {}
+    capturePlacement := {}
     finalizeReport := {status := .incomplete,limited := true,rounds,unresolved := 1}}
 
 private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
