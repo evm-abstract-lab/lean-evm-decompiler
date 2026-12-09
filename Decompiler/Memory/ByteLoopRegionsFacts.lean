@@ -1,5 +1,6 @@
 import Decompiler.Memory.ByteLoopRegions
 import Decompiler.Memory.ByteHeapContextFacts
+import Decompiler.Memory.ByteIndexedRegionFacts
 import Decompiler.Memory.ByteRegionPatchFacts
 import Decompiler.Memory.ByteRegionPhiFacts
 
@@ -111,6 +112,29 @@ theorem edge_sound {before after bound : Environment} {memory : ByteArray} {fact
     ∀ item ∈ result, item.target.segment.Holds bound memory :=
   ByteRegionPhi.transfer_sound (incoming_sound factsValid known total resolved) accepted
 
+theorem indexedOne_sound {env : Environment} {facts : List Fact}
+    (factsValid : FactsHold env.words facts) {memory bytes : ByteArray}
+    {current result : Current} (known : current.segment.Holds env memory)
+    {point : Expr} {address : UInt256} {data : Value} {sequence : Sequence}
+    (hp : point.eval env.words = some address)
+    (computed : data.eval env = some sequence) (written : sequence.toBytes = bytes)
+    (accepted : indexedOne facts current point data = some result) :
+    result.segment.Holds env (MachineState.writeBytes memory bytes address.toNat) := by
+  cases updated : ByteIndexedRegion.update facts current.segment point data with
+  | none => simp [indexedOne,updated] at accepted
+  | some next =>
+    have parts : (next.start = current.slot.start ∧ next.size = current.slot.size) ∧
+        result = {current with value := next.value} := by
+      simpa [indexedOne,updated] using accepted.symm
+    rw [parts.2]
+    have contents := ByteIndexedRegion.update_sound factsValid known hp computed written updated
+    have same : ({current with value := next.value} : Current).segment = next := by
+      cases next
+      simp only [Current.segment] at parts ⊢
+      simp only [← parts.1.1,← parts.1.2]
+    rw [same]
+    exact contents
+
 theorem writeOne_sound {env : Environment} {facts : List Fact}
     (factsValid : FactsHold env.words facts) {memory bytes : ByteArray}
     {current result : Current} (known : current.segment.Holds env memory)
@@ -124,13 +148,19 @@ theorem writeOne_sound {env : Environment} {facts : List Fact}
   · have same : result = current := by simpa [writeOne,separate] using accepted.symm
     rw [same]
     exact Segment.disjointUnder_write factsValid known hp hn extent separate
-  · by_cases small : (ByteRegionPatch.segment current.segment point data).value.nodes ≤ 128
-    · have same : result = {current with value :=
-          (ByteRegionPatch.segment current.segment point data).value} := by
-        simpa [writeOne,separate,ByteRegionPatch.update,small] using accepted.symm
+  · cases indexed : indexedOne facts current point data with
+    | some next =>
+      have same : result = next := by simpa [writeOne,separate,indexed] using accepted.symm
       rw [same]
-      exact ByteRegionPatch.segment_sound known hp computed written
-    · simp [writeOne,separate,ByteRegionPatch.update,small] at accepted
+      exact indexedOne_sound factsValid known hp computed written indexed
+    | none =>
+      by_cases small : (ByteRegionPatch.segment current.segment point data).value.nodes ≤ 128
+      · have same : result = {current with value :=
+            (ByteRegionPatch.segment current.segment point data).value} := by
+          simpa [writeOne,separate,indexed,ByteRegionPatch.update,small] using accepted.symm
+        rw [same]
+        exact ByteRegionPatch.segment_sound known hp computed written
+      · simp [writeOne,separate,indexed,ByteRegionPatch.update,small] at accepted
 
 theorem write_sound {env : Environment} {facts : List Fact}
     (factsValid : FactsHold env.words facts) {memory bytes : ByteArray}

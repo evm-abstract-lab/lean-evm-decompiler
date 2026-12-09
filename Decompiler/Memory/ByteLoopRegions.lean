@@ -1,5 +1,6 @@
 import Decompiler.Memory.ByteFrame
 import Decompiler.Memory.ByteHeapContext
+import Decompiler.Memory.ByteIndexedRegion
 import Decompiler.Memory.ByteRegionPatch
 import Decompiler.Memory.ByteRegionPhi
 
@@ -76,14 +77,27 @@ def incoming (slots : List Slot) (facts : List Fact) (heap : Heap) : Option (Lis
       let later ← incoming rest facts heap
       return first :: later
 
-/-- Preserve known disjoint versions directly. Otherwise build the exact
-    restricted-memory patch; unknown aliasing is not assumed away. `size`
-    is the actual written byte length, not a call's output capacity. -/
+/-- Reuse the independently checked word-index view when the actual byte
+    address, nonwrapping extent and index range are all established. The
+    resulting version is a relative element update, not an absolute overlay
+    containing the surrounding scratch memory. -/
+def indexedOne (facts : List Fact) (current : Current) (point : Expr)
+    (data : Value) : Option Current := do
+  let next ← ByteIndexedRegion.update facts current.segment point data
+  if next.start == current.slot.start && next.size == current.slot.size then
+    return {current with value := next.value}
+  else none
+
+/-- Preserve known disjoint versions directly. Try a checked indexed update,
+    then use the exact restricted-memory patch for every other overlap;
+    unknown aliasing is not assumed away. `size` is the actual written byte
+    length, not a call's output capacity. -/
 def writeOne (facts : List Fact) (current : Current) (point size : Expr)
     (data : Value) : Option Current :=
   if disjointWith facts current.slot.start current.slot.size point size then some current else
-  (ByteRegionPatch.update current.segment point data).map fun next =>
-    {current with value := next.value}
+  indexedOne facts current point data <|>
+    (ByteRegionPatch.update current.segment point data).map fun next =>
+      {current with value := next.value}
 
 def write (facts : List Fact) (current : List Current) (point size : Expr)
     (data : Value) : List Current :=
