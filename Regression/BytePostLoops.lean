@@ -194,10 +194,14 @@ private def sourceCursorBindings (text : String) (s : MemoryByteLoops.Summary)
     (direct : Bool) : IO Unit := do
   let lines := (text.splitOn "\n").map (·.trimAscii.toString)
   let indices := List.range lines.length
-  let source := lines.findIdx (·.startsWith s!"firstKey{s.header} = ")
   let loop := lines.findIdx (·.startsWith s!"for (i{s.header} = ")
   let close := loop+1+(lines.drop (loop+1)).findIdx (· == "}")
-  check (source < loop && loop < close && close < lines.length)
+  -- The initial key can be used directly by SLOAD. Its deleted pure alias
+  -- cannot be the availability anchor: inspect the actual source read inside
+  -- the builder, while requiring header bindings before the loop itself.
+  let source := loop+1+(lines.drop (loop+1)).findIdx
+    (·.contains "evm.sload(add256(")
+  check (loop < source && source < close && close < lines.length)
     "source-order cursor check could not locate the complete byte builder"
   let lhs := fun (line : String) => (line.splitOn " = ").headD ""
   let assignments := fun (name : String) => indices.filter fun i =>
@@ -211,7 +215,7 @@ private def sourceCursorBindings (text : String) (s : MemoryByteLoops.Summary)
       throw (IO.userError "a retained loop-header parameter has no source-order binding")
     let initial := lines[first]?.getD ""
     let rhs := String.intercalate " = " ((initial.splitOn " = ").drop 1)
-    check (first == lines.findIdx (·.contains name) && first < source &&
+    check (first == lines.findIdx (·.contains name) && first < loop &&
       !rhs.contains s!"in@{s.header}[")
       "source-order capture or final value reads an unbound loop-entry parameter"
     check (updates.all (close < ·) && updates.length ≤ 1 &&
@@ -221,15 +225,27 @@ private def sourceCursorBindings (text : String) (s : MemoryByteLoops.Summary)
   check (finalLines.eraseDups.length ≤ 1)
     "final cursor assignments lost their simultaneous old-entry semantics"
   if direct then
-    check (text.contains s!"firstKey{s.header} = 7")
+    check ((lines[source]?.getD "").contains s!"evm.sload(add256(7, i{s.header}))")
       "the reduced direct builder lost its actual initial storage key"
   else
+    check (s.changedDepths == [0,1])
+      "the enclosing diamond lost one of its two stored final cursors"
     for depth in s.changedDepths do
       let name := s!"in@{s.header}[{depth}]"
       let [_,final] := assignments name |
         throw (IO.userError "the enclosing join lost a required final cursor definition")
-      check ((lines.drop (final+1)).any (·.contains name))
-        "the enclosing join no longer consumes its required final cursor"
+      let downstream := lines.drop (final+1)
+      -- The diamond stores the final destination at slot 12 and the final
+      -- source at slot 13. An edge mentioning the old name is insufficient:
+      -- follow the joining phi to the actual SSTORE consumer of each result.
+      let slot := if depth == 0 then "0xc" else "0xd"
+      let stored := fun (value : String) =>
+        downstream.contains s!"evm.sstore({slot}, {value})"
+      check (stored name || downstream.any (fun line =>
+        line.contains " = phi(" &&
+        (String.intercalate " = " ((line.splitOn " = ").drop 1)).contains name &&
+        stored (lhs line)))
+        "the enclosing join no longer stores its required final cursor"
 
 /-- The original header/exit stacks have distinct SSA names. Replacing its
     memory recurrence with a byte builder must still bind every needed entry
