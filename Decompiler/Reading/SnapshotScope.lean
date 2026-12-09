@@ -201,7 +201,7 @@ theorem check_known_root {next : Next} {producer consumer : Nat}
   | some initial => exact ⟨initial,rfl⟩
 
 /-- A reachable resampling site forces refusal for every analysis budget;
-    a larger budget cannot change an unsafe lifetime into a certificate. -/
+    a larger budget cannot change an invalid lifetime into a certificate. -/
 theorem check_rejects_dependency {next : Next} {producer consumer : Nat}
     {dependencies : List Nat} {site budget : Nat}
     (path : Reaches next producer consumer site)
