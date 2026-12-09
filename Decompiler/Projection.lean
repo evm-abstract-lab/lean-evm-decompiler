@@ -24,6 +24,7 @@ import Decompiler.Reading.LayoutCache
 import Decompiler.Reading.InvariantCopies
 import Decompiler.Reading.SnapshotScope
 import Decompiler.Reading.SnapshotTargets
+import Decompiler.Reading.SnapshotControl
 import Decompiler.Reading.SampleBarriers
 import Decompiler.IndexedMembership
 import Decompiler.Reading.CapturePaths
@@ -143,6 +144,10 @@ structure View where
       No partially collapsed byte plan is printed on this path. -/
   readingFallback : Bool := false
   dischargedTargets : Std.HashSet Nat := {}
+  /-- Complete successor queries for the unchanged source relation. The
+      table caches neither a lifetime decision nor a dependency set. -/
+  snapshotControl : Option (Reading.SnapshotControl.Cache rows dischargedTargets
+    (incomingSources incoming)) := none
   /-- Nullary samples whose sole printed use is at a checked source position.
       The expression stays an SSA reference to the original checkpoint;
       this set only selects its reading spelling. -/
@@ -207,6 +212,60 @@ theorem View.sampleBarrierBetween_eq_original (v : View) (kind : Reading.SampleB
     | none => simp only [sampleBarrierBetween,found]
     | some cache => simpa only [sampleBarrierBetween,found] using cache.between_eq kind first last
   simpa only [Reading.SampleBarriers.occurs,rowInstructions,List.any_map,Function.comp_def] using same
+
+private def View.snapshotSuccessors (v : View) (pc : Nat) : Option (List Nat) :=
+  match v.snapshotControl with
+  | some cache => cache.entries.getD pc none
+  | none => Reading.SnapshotControl.next v.rows v.dischargedTargets v.snapshotDestinations pc
+
+/-- Every query equals the original row/target computation, including none
+    for an unresolved transfer. Returned lists keep their exact traversal
+    order, so a finite scope-search budget cannot change its result. -/
+theorem View.snapshotSuccessors_eq (v : View) (pc : Nat) :
+    v.snapshotSuccessors pc =
+      Reading.SnapshotControl.next v.rows v.dischargedTargets v.snapshotDestinations pc := by
+  cases found : v.snapshotControl with
+  | none => simp only [snapshotSuccessors,found]
+  | some cache =>
+      simp only [snapshotSuccessors,found]
+      exact (cache.lookup_eq pc).trans (congrArg
+        (fun destinations => Reading.SnapshotControl.next v.rows v.dischargedTargets destinations pc)
+        (funext fun source => (v.snapshotDestinations_eq source).symm))
+
+/-- Explicitly connect the extracted successor query to the original
+    captureUnchanged callback, including its literal UInt256 conversion. -/
+theorem View.snapshotSuccessors_eq_original (v : View) (pc : Nat) :
+    v.snapshotSuccessors pc = (do
+      let row ← v.rows[pc]?
+      let op := row.instruction.opcode
+      if [0x00,0xf3,0xfd,0xfe,0xff].contains op then return []
+      let fall := pc+row.instruction.size
+      if op != 0x56 && op != 0x57 then
+        return if v.rows.contains fall then [fall] else []
+      let destination : Option Expr := do
+        let .word source ← row.inputs[0]? | none
+        let sourceRow ← v.rows[source]?
+        guard (literal sourceRow.instruction.opcode)
+        return Expr.lit (UInt256.ofNat sourceRow.instruction.pushedValue)
+      let targets ← match destination with
+        | some (.lit word) => some [word.toNat]
+        | _ => if v.dischargedTargets.contains pc then some (v.snapshotDestinations pc) else none
+      return (if op == 0x57 && v.rows.contains fall then fall :: targets else targets).eraseDups) := by
+  rw [v.snapshotSuccessors_eq]
+  rfl
+
+/-- This is exact equality of the production lifetime-check result for all
+    producer/consumer PCs, dependency lists and budgets. Rebinding checks,
+    source boundaries and incomplete searches remain inside SnapshotScope. -/
+theorem View.snapshotScope_eq_original (v : View) (producer consumer : Nat)
+    (dependencies : List Nat) (budget : Nat) :
+    Reading.SnapshotScope.check v.snapshotSuccessors producer consumer dependencies budget =
+      Reading.SnapshotScope.check
+        (Reading.SnapshotControl.next v.rows v.dischargedTargets v.snapshotDestinations)
+        producer consumer dependencies budget := by
+  rw [show v.snapshotSuccessors =
+    Reading.SnapshotControl.next v.rows v.dischargedTargets v.snapshotDestinations from
+    funext v.snapshotSuccessors_eq]
 
 /-- The authoritative operand snapshot. A final use graph is an output of
     rewriting this snapshot, never the next round's replacement for it. -/
@@ -608,7 +667,9 @@ private def buildInitial (tree : Region) (lines : Array Line) (placed : Graph.Hi
       if [0x56,0x57].contains last.instruction.opcode then
         v := {v with jumpStacks := v.jumpStacks.insert last.pc b.exitStack}
     for l in b.lines do v := {v with owners := v.owners.insert l.pc b.pc}
-  for line in lines do v := {v with rows := v.rows.insert line.pc line,sampleBarriers := none}
+  for line in lines do v := {v with
+    rows := v.rows.insert line.pc line
+    sampleBarriers := none,snapshotControl := none}
   v := demand v lines discharged
   let interfaceWords := keepExportedWords img flow {}
   -- The rewritten operation-use graph may discard an address calculation
@@ -1040,26 +1101,8 @@ private def captureUnchanged (v : View) (producer consumer : Nat)
     (Reading.Finalize.refs expression).filterMap fun
       | .word pc | .entry pc _ => some pc)
   if dependencies.isEmpty then return true
-  let next (pc : Nat) : Option (List Nat) := do
-    let row ← v.rows[pc]?
-    let op := row.instruction.opcode
-    if [0x00,0xf3,0xfd,0xfe,0xff].contains op then return []
-    let fall := pc+row.instruction.size
-    if op != 0x56 && op != 0x57 then
-      return if v.rows.contains fall then [fall] else []
-    let destination : Option Expr := do
-      let .word source ← row.inputs[0]? | none
-      let sourceRow ← v.rows[source]?
-      guard (literal sourceRow.instruction.opcode)
-      return Expr.lit (UInt256.ofNat sourceRow.instruction.pushedValue)
-    let targets ← match destination with
-      | some (.lit word) => some [word.toNat]
-      | _ =>
-        if v.dischargedTargets.contains pc then
-          some (v.snapshotDestinations pc)
-        else none
-    return (if op == 0x57 && v.rows.contains fall then fall :: targets else targets).eraseDups
-  return Reading.SnapshotScope.check next producer consumer dependencies (min 512 (v.rows.size+1))
+  return Reading.SnapshotScope.check v.snapshotSuccessors producer consumer dependencies
+    (min 512 (v.rows.size+1))
 
 /-- A loop-invariant copy is initialized by every real outside edge. Its
     backedges preserve the parameter, and the checked macro neither updates
@@ -2750,7 +2793,13 @@ def View.finalize (initial : View) (budget : Nat := 0) : View :=
   let barriers := match initial.sampleBarriers with
     | some cached => cached
     | none => Reading.SampleBarriers.compute (rowInstructions initial.rows)
-  let initial := {initial with snapshotTargets := some cached,sampleBarriers := some barriers}
+  let control := match initial.snapshotControl with
+    | some cached => cached
+    | none => Reading.SnapshotControl.compute initial.rows initial.dischargedTargets
+        (incomingSources initial.incoming) cached
+  let initial := {initial with
+    snapshotTargets := some cached,sampleBarriers := some barriers
+    snapshotControl := some control}
   let result := finalizeCore {initial with sourceInputs := some inputs} budget
   {result with sourceInputs := some inputs,pinnedWords := initial.pinnedWords}
 

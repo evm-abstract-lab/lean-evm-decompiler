@@ -79,14 +79,14 @@ private def relaysAndExternalAddresses : IO Unit := do
   let relay := {view with
     depths := view.depths.insert 35 [0]
     incoming := view.incoming.insert 35 #[⟨34,⟨30,0,[.entry 30 0]⟩⟩]
-    snapshotTargets := none}
+    snapshotTargets := none,snapshotControl := none}
   let result ← demand relay
   check (finalDepths result == [0] && (result.entries.getD 35 []).contains 0)
     "an independently placed relay lost its final cursor argument"
   let view := baseView []
   let captured := {view with
     rows := view.rows.insert 40 (row 40 0x3c [.entry 30 1,.word 1,.word 2,.word 12])
-    sampleBarriers := none
+    sampleBarriers := none,snapshotControl := none
     memoryDisplay := {view.memoryDisplay with content := {view.memoryDisplay.content with
       captures := view.memoryDisplay.content.captures.insert 40
         (.source .externalCode 40 (number 0) (number 32))}}}
@@ -100,7 +100,7 @@ private def relaysAndExternalAddresses : IO Unit := do
   let called := {view with
     rows := view.rows.insert 40 (row 40 0xfa
       [.word 10,.word 11,.entry 30 0,.word 12,.entry 30 1,.word 12] true)
-    sampleBarriers := none
+    sampleBarriers := none,snapshotControl := none
     memoryDisplay := {view.memoryDisplay with content := {view.memoryDisplay.content with
       consumers := view.memoryDisplay.content.consumers.insert 40 (.saved 20 (number 32))}}}
   let result ← demand called
@@ -115,7 +115,7 @@ private def conservativeFallbacks : IO Unit := do
   check (fallback.loopResults.isNone && (fallback.depths.getD 20 []).contains 0 &&
     (fallback.depths.getD 20 []).contains 1)
     "incomplete demand did not retain the original final cursor interface"
-  let unwired := {baseView [] with incoming := {}, snapshotTargets := none}
+  let unwired := {baseView [] with incoming := {}, snapshotTargets := none,snapshotControl := none}
   check ((Reading.LoopDemand.analyze unwired [summary]).isNone)
     "missing loop-entry wiring authorized interface deletion"
   let invalid := baseView [.entry 30 1024]
@@ -130,7 +130,7 @@ private def opaqueTail : IO Unit := do
   let view := baseView []
   let unresolved := {view with
     rows := (view.rows.insert 9 (row 9 0x35 [.word 10] true)).insert 40 (row 40 0x56 [.word 9])
-    sampleBarriers := none
+    sampleBarriers := none,snapshotControl := none
     owners := Std.HashMap.ofList [(1,0),(2,0),(3,0),(9,0),(10,0),(11,0),(12,0),(19,0),
       (20,20),(22,20),(23,20),(25,20),(27,20),(29,20),(30,30),(40,30)]
     blockEnds := Std.HashMap.ofList [(0,20),(20,30),(30,41)]
@@ -140,13 +140,14 @@ private def opaqueTail : IO Unit := do
     (result.entries.getD 30 []).mergeSort == [0,1])
     "an implicit opaque-transfer tail lost the old header, exit, or final cursor interface"
   let missing := {unresolved with
-    rows := unresolved.rows.insert 40 (row 40 0x56 [.word 1]),sampleBarriers := none}
+    rows := unresolved.rows.insert 40 (row 40 0x56 [.word 1]),
+    sampleBarriers := none,snapshotControl := none}
   -- Keep another opaque transfer in the image, but make the loop's immediate
   -- literal edge to 160 absent. Reachability must fail closed, not conclude
   -- that the opaque transfer is unreachable using an incomplete edge table.
   let missing := {missing with
     rows := missing.rows.insert 100 (row 100 0x56 [.word 9])
-    sampleBarriers := none
+    sampleBarriers := none,snapshotControl := none
     owners := missing.owners.insert 100 100
     blockEnds := missing.blockEnds.insert 100 101}
   check ((Reading.LoopDemand.analyze missing [summary]).isNone)
