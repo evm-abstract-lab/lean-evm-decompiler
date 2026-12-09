@@ -14,6 +14,7 @@ import Decompiler.Memory.ByteIndexedRegionFacts
 import Decompiler.Memory.ByteScheduleCutFacts
 import Decompiler.Memory.ByteControlFacts
 import Decompiler.Memory.ByteControlMacroFacts
+import Decompiler.Memory.ByteRegionPlan
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -45,6 +46,17 @@ structure FlowPlan where
   /-- RETURNDATASIZE samples linked to the most recent completed call on
       every incoming path. The value remains a word-sized length sample. -/
   returnDataSizes : Std.HashMap Nat Nat := {}
+  /-- Complete simultaneous byte parameters, checked on every actual
+      incoming edge before the reading view may reference a region. -/
+  regionPhis : List RegionPhiPlan := []
+  availableRegions : Std.HashMap Nat (List RegionRef) := {}
+  /-- Candidate discovery has no execution or rendering effect. Only a
+      separately closed second solve may promote these slots to regionPhis. -/
+  regionCandidates : List ByteRegionPhi.Slot := []
+  regionRejected : List RegionRef := []
+  regionAttempts : Nat := 0
+  regionAttemptCost : Nat := 0
+  regionFailure : Option String := none
   /-- Repeated reads and complex pure computations may reuse a previously
       evaluated word. These are scalar identities, not new evaluations:
       consumers retain the original producer's sampling point. -/
