@@ -67,21 +67,33 @@ private def Reading.Prepared.annotate (prepared : Reading.Prepared) (text : Stri
 
 def Reading.Prepared.renderSourceOrder (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  prepared.annotate <| Reading.TextLayout.render <|
-    if prepared.display.isNone then renderIR program
-    else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
+  if prepared.display.isNone then Reading.TextLayout.render (renderIR program)
+  else prepared.annotate <| Reading.TextLayout.render <|
+    Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
       (program.memoryMode.forBody program.executable) program.valueFlow
       (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile) program.code.targets
 
 def Reading.Prepared.render (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  prepared.annotate <| Reading.TextLayout.render <|
-    if prepared.display.isNone then renderIR program
-    else
-      let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
-        (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile
-      if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
-      else Reading.withDestinations text program.code.targets
+  if prepared.display.isNone then Reading.TextLayout.render (renderIR program)
+  else
+    let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
+      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile
+    if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then
+      Reading.TextLayout.render (renderIR program)
+    else prepared.annotate <| Reading.TextLayout.render <| Reading.withDestinations text program.code.targets
+
+/-- A rejected source layout keeps the physical listing's unrestricted
+    interpretation. Reading-context metadata belongs only to reading output. -/
+theorem Reading.Prepared.render_without_display (prepared : Reading.Prepared)
+    (absent : prepared.display = none) :
+    prepared.render = Reading.TextLayout.render (renderIR prepared.program) := by
+  simp [Reading.Prepared.render,absent]
+
+theorem Reading.Prepared.source_without_display (prepared : Reading.Prepared)
+    (absent : prepared.display = none) :
+    prepared.renderSourceOrder = Reading.TextLayout.render (renderIR prepared.program) := by
+  simp [Reading.Prepared.renderSourceOrder,absent]
 
 def renderSourceOrder (program : Program) (profile : Reading.Profile := .evm64) : String :=
   (prepareReading program (profile := profile)).renderSourceOrder
