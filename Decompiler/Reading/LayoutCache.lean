@@ -14,6 +14,10 @@ structure Request where
   context : LayoutFacts.Context
   samples : List Nat
   captures : List Nat
+  /-- Completed call snapshots, never a call's pre-instruction source state.
+      They participate in request identity because sharing can move their
+      byte expressions only after the corresponding result binding. -/
+  returns : List Nat := []
   /-- Assumption contexts are part of query identity even when the currently
       recovered plan happens not to use their additional facts. -/
   profile : Profile := .unrestricted
@@ -38,9 +42,10 @@ private def availableExpr (samples : Std.HashSet Nat) : Expr → Bool
 def Request.scope (request : Request) : LayoutSharing.Scope :=
   let samples := Std.HashSet.ofList request.samples
   let captures := Std.HashSet.ofList request.captures
+  let returns := Std.HashSet.ofList request.returns
   let words := fun expressions => expressions.all (availableExpr samples)
   let bytes := fun values => values.all fun (value : Value) =>
-    value.sourceSites.isEmpty && value.savedSites.all captures.contains
+    value.sourceSites.all returns.contains && value.savedSites.all captures.contains
   {tests := fun tests => words (tests.flatMap ByteLift.Test.exprs) &&
       bytes (tests.flatMap ByteLift.Test.values)
    values := fun plan => words plan.exprs && bytes plan.values}

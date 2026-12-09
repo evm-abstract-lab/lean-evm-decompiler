@@ -757,7 +757,9 @@ private partial def printWith (v : View) (hash : Nat → String) (value : Expr) 
   | .ref r => match r with
     | .word pc =>
       if v.inlineSamples.contains pc then
-        "evm." ++ ((v.rows[pc]?).map (fun l => (instrName l.instruction).toLower)).getD "sample" ++ "()"
+        match v.memoryDisplay.content.returnDataSizes[pc]? with
+        | some site => s!"uint256(length(returndata{site}))"
+        | none => "evm." ++ ((v.rows[pc]?).map (fun l => (instrName l.instruction).toLower)).getD "sample" ++ "()"
       else refName v r
     | _ => refName v r
   | .lit n => numeral n
@@ -942,10 +944,12 @@ def View.physicalStoreScalar (v : View) (pc : Nat) : Option Expr := do
 def byteText (v : View) (value : MemoryBytes.Value) : String :=
   let showScalar := byteScalarText v
   let rec show_ : MemoryBytes.Value → String
-    | .source .returndata _ offset size =>
+    | .source .returndata site offset size =>
       -- RETURNDATACOPY has a source bounds check even when size is zero.
       -- An ordinary padded slice would silently turn failure into bytes.
-      "return_data_slice(" ++ showScalar offset ++ ", " ++ showScalar size ++ ")"
+      "return_data_slice(" ++
+        (if v.memoryDisplay.content.callResults.contains site then s!"returndata{site}, " else "") ++
+        showScalar offset ++ ", " ++ showScalar size ++ ")"
     | .source kind site offset size =>
       let source := match kind with
         | .externalCode =>
@@ -967,7 +971,7 @@ def byteText (v : View) (value : MemoryBytes.Value) : String :=
     The latter records a binding, not the lifetime of a particular value. -/
 private def captureUnchanged (v : View) (producer consumer : Nat)
     (value : MemoryBytes.Value) : Bool := Id.run do
-  let dependencies := value.savedSites ++ value.exprs.flatMap (fun expression =>
+  let dependencies := value.savedSites ++ value.sourceSites ++ value.exprs.flatMap (fun expression =>
     (Reading.Finalize.refs expression).filterMap fun
       | .word pc | .entry pc _ => some pc)
   if dependencies.isEmpty then return true
@@ -1145,7 +1149,8 @@ private def byteScope (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) : Re
       first.captures.filter fun capture => paths.all (fun path => path.captures.contains capture)
     else v.memoryDisplay.content.availableCaptures.getD pc []
   ({input := .empty,context := {},profile := v.profile,
-    samples,captures} : Reading.LayoutCache.Request).scope
+    samples,captures,returns := samples.filter v.memoryDisplay.content.callResults.contains} :
+    Reading.LayoutCache.Request).scope
 
 /-- The saved name must exist on every incoming path, and the replacement's
     own samples/captures must exist there too. Source reads are rejected by
@@ -1162,6 +1167,10 @@ private def byteCaptureLookup (v : View) (pc : Nat) : Reading.CapturePaths.Looku
   guard (!(v.memoryDisplay.content.captures[producer]?).any (fun value => value matches .select ..))
   let value ← v.readingCaptures[producer]?
   guard (value.nodes ≤ 128 && !(value.savedSites.contains producer))
+  -- A captured source slice already shares one bounds check and one byte
+  -- value. Even a frozen call source should not be expanded in a fast branch
+  -- while another branch still retains the original capture definition.
+  guard (value.sourceSites.isEmpty)
   guard ((byteScope v pc facts).values (.value value))
   guard (captureUnchanged v producer pc value)
   return value
@@ -1204,7 +1213,11 @@ private def byteValueAvailable (v : View) (pc : Nat) (facts : List MemoryBytes.F
   let capture := fun facts producer =>
     (v.memoryDisplay.content.availableCaptures.getD pc []).contains producer ||
       permits facts (fun path => path.captures.contains producer)
-  Reading.ValueAvailability.check scalar capture (fun _ producer => producer == pc) facts value
+  let source := fun facts producer =>
+    if v.memoryDisplay.content.callResults.contains producer then
+      producer != pc && sample facts producer
+    else producer == pc
+  Reading.ValueAvailability.check scalar capture source facts value
 
 private def canonicalBytePlan (v : View) (pc : Nat) (plan : Reading.LayoutFacts.Plan) :
     Reading.LayoutFacts.Plan × Bool :=
@@ -1364,7 +1377,9 @@ private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
       | _ => return false
     sourceText := fun kind site offset size =>
       match kind with
-      | .returndata => "return_data_slice(" ++ offset ++ ", " ++ size ++ ")"
+      | .returndata => "return_data_slice(" ++
+          (if v.memoryDisplay.content.callResults.contains site then s!"returndata{site}, " else "") ++
+          offset ++ ", " ++ size ++ ")"
       | _ =>
         let source := match kind with
           | .externalCode =>
@@ -1393,6 +1408,20 @@ theorem byteCapture_isSome (v : View) (pc : Nat) :
     (byteCapture v pc).isSome = (v.retainedCapture pc).isSome := by
   simp [byteCapture]
 
+/-- One output binding denotes the full immutable buffer. The residual
+    output window, when present, still describes the actual prefix write and
+    is not confused with the returned buffer's length. A zero-capacity call
+    may still return arbitrary bytes and therefore still binds returndata. -/
+private def callResultLhs (v : View) (pc : Nat) (lhs : String) : String :=
+  if v.memoryDisplay.content.callResults.contains pc then
+    let flag := (((v.rows[pc]?).bind (·.output)).map (refNameBare v)).getD "_"
+    "(" ++ flag ++ s!", returndata{pc}) = "
+  else lhs
+
+private def callOutputEmpty (v : View) (pc : Nat) : Bool :=
+  (v.memoryDisplay.content.callResults[pc]?).any fun result =>
+    byteScalarExpr v result.outputCapacity == MemoryBytes.numeral 0
+
 private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs data : String) : Option String := do
   let arg (i : Nat) := args[i]?.getD "?"
@@ -1417,8 +1446,10 @@ private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List Str
     else if op == 0xf4 then "delegatecall" else "staticcall"
   let fields := ["gas=" ++ arg 0,"target=" ++ arg 1] ++
     (if i == 3 then ["value=" ++ arg 2] else []) ++
-    ["input_data=" ++ data,"output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)]
-  return lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
+    ["input_data=" ++ data] ++
+    (if callOutputEmpty v pc then [] else
+      ["output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)])
+  return callResultLhs v pc lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
 
 private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs : String) (value : MemoryBytes.Value) : Option String := do
@@ -1669,11 +1700,19 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
       !v.memoryDisplay.content.captures.contains l.pc then return none
   let name := (instrName l.instruction).toLower
   let lhs := l.output.map (fun r => refNameBare v r ++ " = ") |>.getD ""
+  if op == 0x3d then
+    if let some site := v.memoryDisplay.content.returnDataSizes[l.pc]? then
+      return some (lhs ++ s!"uint256(length(returndata{site}))")
   if let some value := v.memoryDisplay.content.loads[l.pc]? then
     let code := byteCode v l.pc value
     return some (code.finish (lhs ++ "decode32(" ++ code.value ++ ")"))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
     if let some line := byteConsumer v l.pc op args lhs value then return some line
+  if v.memoryDisplay.content.callResults.contains l.pc then
+    if let some index := MemoryBytes.consumerIndex op then
+      let data := if (v.memoryRule l.pc).call.any (fun call => call.input.size == some 0) then "empty"
+        else "memory[" ++ args[index]?.getD "?" ++ ", length=" ++ args[index+1]?.getD "?" ++ "]"
+      if let some line := byteConsumerWith v l.pc op args lhs data then return some line
   if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then
     -- This is the value sampled by the last iteration, not a fresh memory
     -- read or a repeated evaluation of the source expression.

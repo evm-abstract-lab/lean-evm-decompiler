@@ -5,6 +5,7 @@ import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
 import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteAccess
+import Decompiler.Memory.ByteCall
 import Decompiler.Memory.ByteAvailability
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
@@ -17,6 +18,15 @@ namespace Decompiler.MemoryBytes
 
 open EvmSemantics SSA
 
+/-- A call result is bound on normal caller resumption, after all input bytes
+    have been sampled. It is deliberately separate from pre-instruction
+    `captures`. These operands are the actual SSA output window, not a
+    path-specific simplification or the full returndata length. -/
+structure CallResultPlan where
+  outputOffset : Expr
+  outputCapacity : Expr
+  deriving Repr, DecidableEq, Inhabited
+
 /-- Every claim is keyed by a source instruction. Values refer to immutable
     snapshots defined at their actual producer, never a later re-evaluation. -/
 structure FlowPlan where
@@ -28,6 +38,10 @@ structure FlowPlan where
       supplies the same expression. Residual demand must still check that its
       word/entry snapshots are not rebound while walking predecessor edges. -/
   accessArgs : Std.HashMap Nat (List (Option Expr)) := {}
+  callResults : Std.HashMap Nat CallResultPlan := {}
+  /-- RETURNDATASIZE samples linked to the most recent completed call on
+      every incoming path. The value remains a word-sized length sample. -/
+  returnDataSizes : Std.HashMap Nat Nat := {}
   /-- Repeated reads and complex pure computations may reuse a previously
       evaluated word. These are scalar identities, not new evaluations:
       consumers retain the original producer's sampling point. -/
@@ -113,6 +127,12 @@ structure FlowState where
   image : Option ByteImage.Image := none
   stack : List Expr := []
   storage : List (Expr × Expr) := []
+  /-- Current live EVM return buffer. Older call snapshots remain immutable;
+      this field selects only the buffer read by a new size/copy operation. -/
+  returnData : Option Nat := none
+  /-- Partial call-output regions survive without a complete memory image.
+      Their lengths become usable only after a matching size sample/guard. -/
+  returnedWindows : List ByteCall.ReturnedWindow := []
   /-- Availability of actual pure producers, capped to bound comparison and
       join cost. Unknown cyclic entries clear the whole relation, so a PC
       alone never identifies values from successive dynamic iterations. -/
@@ -263,8 +283,10 @@ private def FlowState.resolveReport (s : FlowState) (p n : Expr)
   let facts := contextualFacts ranges s.guards
     ([p,n] ++ s.heap.segments.flatMap (fun segment =>
       segment.start :: segment.size :: segment.value.exprs) ++
-      (s.image.map (·.value.exprs)).getD [])
-  let result := s.image.bind (fun image => wordRunQuery facts image p n) <|>
+      (s.image.map (·.value.exprs)).getD [] ++
+      s.returnedWindows.flatMap (fun window => window.start :: window.capacity :: window.lengths))
+  let result := ByteCall.resolve s.returnedWindows facts p n <|>
+    s.image.bind (fun image => wordRunQuery facts image p n) <|>
     s.heap.resolveUnder facts p n <|> ByteIndexedRegion.query facts s.heap p n <|>
     s.image.bind (fun image => ByteImage.resolvePruned image p n)
   -- Normalize the recovered value before scalar recovery and def-use analysis.
@@ -277,6 +299,16 @@ private def FlowState.resolveReport (s : FlowState) (p n : Expr)
 
 private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
   {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}
+
+/-- A repeated dynamic visit rebinds its call-result name. Discard direct
+    references to the previous visit before inserting the new result. Frozen
+    `saved` arrays have their own binding and retain their old bytes; their
+    source equations may no longer be expanded through this redefinition. -/
+private def FlowState.retireReturn (s : FlowState) (pc : Nat) : FlowState :=
+  {s with
+    heap := ⟨s.heap.segments.filter fun segment => !segment.value.sourceSites.contains pc⟩
+    image := s.image.filter fun image => !image.value.sourceSites.contains pc
+    returnedWindows := s.returnedWindows.filter (·.site != pc)}
 
 private def sampled (line : Line) : Expr := .ref (line.output.getD (.word line.pc))
 
@@ -320,7 +352,9 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
   -- its old result before exposing this checkpoint to later consumers.
   let accesses := if line.output.isSome then CompletedStore.retire line.pc state.accesses
     else state.accesses
-  let mut s := {state with accesses}
+  let returnedWindows := if line.output.isSome then ByteCall.retire state.returnedWindows line.pc
+    else state.returnedWindows
+  let mut s := {state with accesses,returnedWindows}
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
@@ -355,18 +389,21 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     s := {s with
       heap := ByteIndexedRegion.write regionFacts s.heap
         (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size)
+      returnedWindows := ByteCall.erase s.returnedWindows facts a size
       image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
   else if let some kind := sourceKind op then
     let offset := if op == 0x3c then c else b
     let size := if op == 0x3c then get 3 else c
     let dst := if op == 0x3c then b else a
-    let value := Value.source kind line.pc offset size
-    let capture := Value.source kind line.pc (actual (if op == 0x3c then 2 else 1))
+    let site := if kind == .returndata then s.returnData.getD line.pc else line.pc
+    let value := Value.source kind site offset size
+    let capture := Value.source kind site (actual (if op == 0x3c then 2 else 1))
       (actual (if op == 0x3c then 3 else 2))
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
     s := {s with
       heap := s.heap.writeUnder facts dst size (.saved line.pc size)
+      returnedWindows := ByteCall.erase s.returnedWindows facts dst size
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
     -- Read the entire MCOPY input before replacing any destination bytes.
@@ -374,7 +411,10 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
-    s := {s with heap := s.heap.eraseUnder facts a c,image := none}
+    s := {s with
+      heap := s.heap.eraseUnder facts a c
+      image := none
+      returnedWindows := ByteCall.erase s.returnedWindows facts a c}
     if let some value := copied then
       p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
       s := s.capture line.pc value
@@ -402,14 +442,25 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     s := {s with storage := ((a,b) :: kept).take 32}
   else if let some idx := Graph.callOutputIndex? op then
     let width := get (idx+1)
-    -- CALL may write an unknown prefix of its output capacity. Zero capacity
-    -- preserves the exact image; otherwise all total-image facts are dropped.
+    -- Input resolution above uses the entire pre-call memory, including when
+    -- input and output overlap. Only now bind the post-call return buffer.
+    p := {p with callResults := p.callResults.insert line.pc {
+      outputOffset := actual idx,outputCapacity := actual (idx+1)}}
+    s := s.retireReturn line.pc
+    let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
     s := {s with
       heap := s.heap.eraseUnder facts (get idx) width
-      image := if width == numeral 0 then s.image else none
+      image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
+      returnData := some line.pc
+      returnedWindows := if width == numeral 0 then surviving else
+        (⟨line.pc,get idx,width,[]⟩ :: surviving).take 32
       storage := if op == 0xfa then s.storage else []}
   else if op == 0xf0 || op == 0xf5 then
-    s := {s with storage := []}
+    s := {s with storage := [],returnData := none}
+  else if op == 0x3d then
+    if let some site := s.returnData then
+      p := {p with returnDataSizes := p.returnDataSizes.insert line.pc site}
+      s := {s with returnedWindows := ByteCall.observeLength s.returnedWindows site (sampled line)}
   else if op == 0x38 then
     result := numeral source.size
   else if 0x5f ≤ op && op ≤ 0x7f then
@@ -432,7 +483,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       accessArgs := p.accessArgs.insert line.pc
         ((List.range args.length).map fun k => some (get k))}
   if memoryAccessOpcode op || p.captures.contains line.pc ||
-      p.consumers.contains line.pc || p.loads.contains line.pc then
+      p.consumers.contains line.pc || p.loads.contains line.pc ||
+      p.callResults.contains line.pc || p.returnDataSizes.contains line.pc then
     p := {p with
       scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc ranges)
       commonFacts := p.commonFacts.insert line.pc facts
@@ -535,6 +587,7 @@ private def summarize (ranges : CooperativeRange.Table)
   let after := {after with
     heap
     image := state.image.bind (fun image => ByteImage.writeWords image dst saved)
+    returnedWindows := []
     stack := summary.exitStack.map subst ++ state.stack.drop 32
     -- Repeated producers cannot keep observations of their previous dynamic
     -- values. Addresses captured entirely before this loop remain valid.
@@ -588,7 +641,11 @@ private def arriving (ranges : CooperativeRange.Table) (state : FlowState)
     (pc : Nat) : Option FlowState := do
   if let some destination := state.jump then guard (pc == destination)
   let mut next := if state.unknownExit then {unknown pc with guards := state.guards} else state
-  next := {next with branch := none,jump := none,unknownExit := false}
+  next := {next with
+    branch := none
+    jump := none
+    unknownExit := false
+    returnedWindows := ByteCall.retireEntry next.returnedWindows pc}
   if let some branch := state.branch then
     if branch.takenPC == branch.fallPC then
       guard (pc == branch.takenPC)
@@ -625,6 +682,8 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    image := if a.image == b.image then a.image else none
    stack
    storage := a.storage.filter b.storage.contains
+   returnData := if a.returnData == b.returnData then a.returnData else none
+   returnedWindows := a.returnedWindows.filter b.returnedWindows.contains
    scalarNames := a.scalarNames.filter b.scalarNames.contains
    saved := a.saved.filter b.saved.contains
    reads := a.reads.filter b.reads.contains
@@ -765,6 +824,15 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
     (pc,args.zipIdx.map fun (arg,k) =>
       arg.filter fun e => plans.all fun (_,plan) =>
         ((plan.accessArgs[pc]?).bind (·[k]?)).join == some e))
+  let firstCalls := (plans.head?.map (·.2.callResults)).getD {}
+  let callResults := Std.HashMap.ofList (firstCalls.toList.filter fun (pc,result) =>
+    plans.all fun (_,plan) => plan.callResults[pc]? == some result)
+  -- Outgoing images can mention these post-call definitions just as they
+  -- mention captures. Never publish an image with a missing call binding.
+  guard (plans.all fun (_,plan) => plan.callResults.toList.all fun (pc,_) => callResults.contains pc)
+  let firstSizes := (plans.head?.map (·.2.returnDataSizes)).getD {}
+  let returnDataSizes := Std.HashMap.ofList (firstSizes.toList.filter fun (pc,site) =>
+    plans.all fun (_,plan) => plan.returnDataSizes[pc]? == some site)
   -- An alias is available only when every reached incoming state agrees on
   -- the same sampled producer. Unlike byte values, aliases cannot be lifted
   -- through a conditional because that would change definition scope.
@@ -807,7 +875,7 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
   let normalizationLimited := plans.any (·.2.normalizationLimited)
-  return {consumers,loads,captures,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
+  return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (input : FlowState) :
@@ -857,6 +925,10 @@ private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
   return {state with
     heap := frame.projectHeap [] state.heap
     image := frame.projectImage state.image
+    returnData := state.returnData.filter outside
+    returnedWindows := (state.returnedWindows.filter fun window =>
+      outside window.site && stable window.start && stable window.capacity).map fun window =>
+        {window with lengths := window.lengths.filter stable}
     stack := state.stack.zipIdx.map fun (expression,depth) =>
       if stable expression then expression else .ref (.entry block.pc depth)
     storage := state.storage.filter fun (key,value) => stable key && stable value
@@ -911,6 +983,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     loads := part.loads.fold (fun result pc value => result.insert pc value) all.loads
     captures := part.captures.fold (fun result pc value => result.insert pc value) all.captures
     accessArgs := part.accessArgs.fold (fun result pc args => result.insert pc args) all.accessArgs
+    callResults := part.callResults.fold (fun result pc value => result.insert pc value) all.callResults
+    returnDataSizes := part.returnDataSizes.fold (fun result pc value => result.insert pc value) all.returnDataSizes
     scalarAliases := part.scalarAliases.fold
       (fun result pc value => result.insert pc value) all.scalarAliases
     scalarNames := part.scalarNames.fold

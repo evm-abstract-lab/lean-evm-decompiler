@@ -44,16 +44,18 @@ private def planned (fixture : Fixture) : Program × FlowPlan :=
   let (ranges,_) := MemoryRangeFlow.analyze p.executable
   (p,MemoryBytes.analyze p.layout p.source p.sourceSSA ranges)
 
-private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat ByteArray) :
+private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat ByteArray)
+    (returns : List Nat) :
     MemoryBytes.Value → Bool
   | .saved pc _ => saved.contains pc
-  | .concat a b => defined env saved a && defined env saved b
-  | .slice a _ _ => defined env saved a
-  | .imageWrite previous _ _ value => defined env saved previous && defined env saved value
-  | .imageSlice previous _ _ => defined env saved previous
+  | .returnedPrefix pc _ => returns.contains pc
+  | .concat a b => defined env saved returns a && defined env saved returns b
+  | .slice a _ _ => defined env saved returns a
+  | .imageWrite previous _ _ value => defined env saved returns previous && defined env saved returns value
+  | .imageSlice previous _ _ => defined env saved returns previous
   | .select c a b => match c.eval env.words with
     | none => false
-    | some w => if w.toNat == 0 then defined env saved b else defined env saved a
+    | some w => if w.toNat == 0 then defined env saved returns b else defined env saved returns a
   | _ => true
 
 /-- Compare every claimed value with the real memory at the consuming EVM
@@ -66,12 +68,21 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
   let sources ← IO.mkRef ([] : List ((Source × Nat) × ByteArray))
   let storages ← IO.mkRef ([] : List (Nat × (UInt256 → UInt256)))
   let previous ← IO.mkRef (none : Option SSA.Ref)
+  let pendingCall ← IO.mkRef (none : Option Nat)
+  let returns ← IO.mkRef ([] : List Nat)
   let count ← IO.mkRef 0
   let rows := Std.HashMap.ofList (p.sourceSSA.toList.map fun row => (row.pc,row))
   let image := Graph.index p.source (p.sourceSSA.map (·.instruction)).toList
   let _ ← Regression.MemorySSA.execute p input 4096 fun activation => do
     if !activation.shell.running || !activation.callers.isEmpty then return
     let state := activation.observe
+    -- Child checkpoints are skipped. The first running caller checkpoint
+    -- therefore observes either real resumption or an immediate failed call;
+    -- input captures at the call itself still use the old pre-call state.
+    if let some site ← pendingCall.get then
+      sources.modify (((.returndata,site),state.returnData) :: ·)
+      returns.modify (site :: ·)
+    pendingCall.set none
     if let some ref ← previous.get then
       if let some value := state.stack.head? then words.modify (·.insert ref value)
     previous.set none
@@ -80,10 +91,12 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
       for (value,depth) in state.stack.zipIdx do words.modify (·.insert (.entry pc depth) value)
     let some row := rows[pc]? | return
     previous.set row.output
+    if plan.callResults.contains pc then pendingCall.set (some pc)
     let table ← words.get
     let captures ← saved.get
     let snapshots ← sources.get
     let storageSnapshots ← storages.get
+    let returnedSites ← returns.get
     let env : MemoryBytes.Environment := {
       words := fun ref => table.getD ref 0
       sources := fun kind site => (snapshots.lookup (kind,site)).getD .empty
@@ -98,7 +111,7 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
       let snapshot := (state.accountMap state.executionEnv.address).storage
       let env := {env with sources := fun kind site => if site == pc then source kind else env.sources kind site
                            storage := fun site key => if site == pc then snapshot key else env.storage site key}
-      check (defined env captures value) s!"undefined byte snapshot at capture {pc}"
+      check (defined env captures returnedSites value) s!"undefined byte snapshot at capture {pc}"
       let some seq := value.eval env | throw (IO.userError s!"byte capture did not evaluate at {pc}")
       check (seq.size ≤ 1024) "regression unexpectedly materialized an unbounded value"
       saved.modify (·.insert pc seq.toBytes)
@@ -109,7 +122,7 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
         let index := (consumerIndex row.instruction.opcode).getD 0
         (value,index,(state.stack[index+1]?.getD 0).toNat)) ++
         ((plan.loads[pc]?).toList.map fun value => (value,0,32)) do
-      check (defined env captures value) s!"consumer used an undefined byte snapshot at {pc}"
+      check (defined env captures returnedSites value) s!"consumer used an undefined byte snapshot at {pc}"
       let some seq := value.eval env | throw (IO.userError s!"byte operand did not evaluate at {pc}")
       let address := (state.stack[index]?.getD 0).toNat
       check (seq.size == size && seq.size ≤ 1024) s!"byte operand has wrong length at {pc}"
@@ -183,8 +196,13 @@ private def returndataVersion (entry : Invocation) : IO Unit := do
       environment := {entry.environment with calldata := payload n}}
     let _ ← inspect p plan input
   let text := render p
-  check (text.contains " = return_data_slice(" && text.contains "return_bytes(bytes")
-    "old returndata was resampled in the final consumer instead of captured"
+  let some (.source .returndata site _ _) := plan.captures[f.sites.getD "copy" 0]? |
+    throw (IO.userError "returndata copy lost its source snapshot identity")
+  let beforeSecond := (text.splitOn "target=0x4322").head?.getD ""
+  check (text.contains s!"return_data_slice(returndata{site}, " &&
+    beforeSecond.contains s!", returndata{site}) = evm.call(" &&
+    (beforeSecond.contains "check_return_data_range(" || beforeSecond.contains " = return_data_slice("))
+    "old returndata or its original bounds check was resampled after a later call"
 
 private def returndataBounds (entry : Invocation) : IO Unit := do
   -- A dead copy still checks the source range, including zero length with
@@ -220,6 +238,90 @@ private def callInputs (entry : Invocation) : IO Unit := do
         environment := {entry.environment with calldata := payload n}}
       let _ ← inspect p plan input
     check ((render p).contains "input_data=bytes") "CALL input still names a residual memory window"
+
+private def returnedCode (size : Nat) (halt : UInt8) : ByteArray :=
+  (assemble [.push 0x123456,.push 0,.op 0x52,
+    .push 0xabcdef,.push 32,.op 0x52,.push 0x56789a,.push 64,.op 0x52,
+    .push size,.push 0,.op halt]).code
+
+/-- Semantic prefix algebra is proved in ByteImageFacts/ByteCallFacts. These
+    integration cases exercise the source checkpoint adapter: CALL inputs
+    precede overlapping writes, results are captured after child resumption,
+    and all four opcodes preserve the short-result old tail in real execution. -/
+private def callResults (entry : Invocation) : IO Unit := do
+  for op in [0xf1,0xf2,0xf4,0xfa] do
+    let f := assemble <| [
+      .push 96,.push 0,.push 128,.op 0x37,
+      .push 65,.push 128,.push 96,.push 128] ++
+      (if op == 0xf1 || op == 0xf2 then [.push 0] else []) ++
+      [.push 0x4321,.push 65535,.site "call" op,.op 0x50,
+        .push 96,.push 128,.site "consumer" 0xf3]
+    let (p,plan) := planned f
+    let site := f.sites.getD "call" 0
+    check (plan.callResults.contains site && plan.consumers.contains site &&
+      plan.consumers.contains (f.sites.getD "consumer" 0))
+      "call results failed to preserve overlapping input/output byte contents"
+    let text := render p
+    check (text.contains s!", returndata{site}) = evm." && text.contains "input_data=")
+      "completed call did not bind its independent full return buffer"
+    for halt in [0xf3,0xfd] do
+      for size in [0,1,32,64,96] do
+        let child := {Account.empty with code := returnedCode size halt}
+        let input := {entry with
+          gas := 500000
+          accounts := entry.accounts.set 0x4321 child
+          environment := {entry.environment with calldata := payload 96}}
+        let _ ← inspect p plan input
+    let exceptional := {Account.empty with code := Hex.hexToBytes "fe"}
+    let _ ← inspect p plan {entry with
+      gas := 500000
+      accounts := entry.accounts.set 0x4321 exceptional
+      environment := {entry.environment with calldata := payload 96}}
+  -- Insufficient balance completes CALL immediately with empty returndata;
+  -- the apparent output capacity must not replace any old bytes.
+  let failed := assemble [.push 0x42,.push 128,.op 0x52,
+    .push 32,.push 128,.push 0,.push 0,.push 1,.push 0x4321,.push 65535,
+    .site "call" 0xf1,.op 0x50,.push 32,.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned failed
+  let _ ← inspect p plan {entry with
+    gas := 500000
+    accounts := (entry.accounts.set entry.environment.address Account.empty).set 0x4321
+      {Account.empty with code := returnedCode 32 0xf3}}
+  pure ()
+
+/-- Deliberately exceed the complete-image budget before the call. Coverage
+    must come from the sparse call region and its real size guard, including
+    a non-word query. Intervening writes and newer return-buffer epochs test
+    invalidation rather than the already-proved byte arithmetic. -/
+private def guardedCallResults (entry : Invocation) : IO Unit := do
+  let warmup := (List.range 70).flatMap fun value =>
+    [Item.push value,.push 128,.op 0x52]
+  let invokeWithOutput := [Item.push 96,.push 128,.push 0,.push 0,
+    .push 0x4321,.push 65535,.site "call" 0xfa,.op 0x50]
+  let query := [Item.push 32,.op 0x3d,.op 0x10,.target "short",.op 0x57,
+    .push 25,.push 135,.site "consumer" 0xf3,.label "short",.op 0x00]
+  for (write,recovered) in [([],true),([Item.push 0xff,.push 512,.op 0x53],true),
+      ([Item.push 0xff,.push 136,.op 0x53],false),
+      ([Item.push 0xff,.push 0,.op 0x35,.op 0x53],false)] do
+    let f := assemble (warmup ++ invokeWithOutput ++ write ++ query)
+    let (p,plan) := planned f
+    let consumer := f.sites.getD "consumer" 0
+    check (plan.consumers.contains consumer == recovered)
+      "guarded call-prefix recovery ignored capacity, aliasing or the incomplete old image"
+    if recovered then
+      for size in [0,31,32,64] do
+        let child := {Account.empty with code := returnedCode size 0xf3}
+        let observed ← IO.mkRef false
+        let _ ← inspect p plan {entry with
+          gas := 500000
+          accounts := entry.accounts.set 0x4321 child} fun pc _ _ _ =>
+            if pc == consumer then observed.set true else pure ()
+        check ((← observed.get) == (size ≥ 32)) "guarded call query escaped its actual return-length condition"
+  let newer := invoke 0x4322
+  let f := assemble (warmup ++ invokeWithOutput ++ newer ++ query)
+  let (_,plan) := planned f
+  check (!plan.consumers.contains (f.sites.getD "consumer" 0))
+    "a newer call's length guard certified an older output window"
 
 private def guardedJoin (entry : Invocation) : IO Unit := do
   let f := assemble [
@@ -303,15 +405,20 @@ private def invalidation (entry : Invocation) : IO Unit := do
   check (plan.consumers.contains (crossing.sites.getD "consumer" 0))
     "complete fresh-frame image forgot an untouched zero byte"
   let _ ← inspect p plan {entry with environment := {entry.environment with calldata := payload 65}}
-  -- A sparse heap still cannot invent zeroes. An unmodelled call output also
-  -- invalidates the total image, even if a concrete child returns no bytes.
+  -- A call now preserves the total image with its exact returned prefix.
+  -- The byte after the output capacity remains the original fresh zero.
   let unknownOutput := assemble [
     .push 32,.push 0,.push 128,.op 0x37,
     .push 1,.push 128,.push 0,.push 0,.push 0,.push 0x4321,.push 65535,.op 0xf1,.op 0x50,
     .push 33,.push 128,.site "consumer" 0xf3]
-  let (_,unknownPlan) := planned unknownOutput
-  check (!unknownPlan.consumers.contains (unknownOutput.sites.getD "consumer" 0))
-    "an unknown call output inherited a fresh zero image"
+  let (outputProgram,unknownPlan) := planned unknownOutput
+  check (unknownPlan.consumers.contains (unknownOutput.sites.getD "consumer" 0))
+    "a completed call discarded the exact old image outside its returned prefix"
+  for size in [0,1,32] do
+    let _ ← inspect outputProgram unknownPlan {entry with
+      gas := 500000
+      accounts := entry.accounts.set 0x4321 {Account.empty with code := returnedCode size 0xf3}
+      environment := {entry.environment with calldata := payload 65}}
   let shift := assemble [
     .push 123,.push (UInt256.size-1),.op 0x1c,.op 0x80,.push 0,.push 128,.op 0x37,
     .push 128,.site "consumer" 0xf3]
@@ -341,6 +448,8 @@ def run (entry : Invocation) : IO Unit := do
   returndataVersion entry
   returndataBounds entry
   callInputs entry
+  callResults entry
+  guardedCallResults entry
   guardedJoin entry
   dynamicHeader entry
   externalAndCreation entry

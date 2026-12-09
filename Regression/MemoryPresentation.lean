@@ -109,17 +109,18 @@ private def residualPayload (entry : Invocation) : IO Unit := do
     check ((← Regression.MemorySSA.execute p input).world.hReturn ==
       MachineState.readPadded (be32 42) 0 n)
       "dynamic return did not preserve its known word and zero-padded suffix"
-  -- An unknown child output genuinely destroys byte knowledge. Preserve the
-  -- store and residual RETURN together, while the earlier MLOAD still uses
-  -- its already sampled value. A one-byte capacity may also write nothing.
+  -- An unknown child output contributes its immutable clipped prefix. The
+  -- old word remains the background for a short result, while the earlier
+  -- MLOAD still uses its already sampled value.
   let p := program "5f355f525f516001556001601f5f5f61432161fffffa506020355ff3"
   let plan := contentPlan p
   let text := render p
-  check (plan.closed && plan.loads.contains 5 && !plan.consumers.contains (p.source.size-1) &&
-    text.contains "mstore(0," && !text.contains "v5 = mload(" &&
+  check (plan.closed && plan.loads.contains 5 && plan.consumers.contains (p.source.size-1) &&
+    !text.contains "mstore(" && !text.contains "mload(" &&
     text.contains "output_offset=0x1f" && text.contains "output_size=1" &&
-    text.contains "evm.sstore(1," && text.contains "return_bytes(memory[" && unambiguous text)
-    "a residual byte consumer erased an earlier known read or hid its store"
+    text.contains "prefix(returndata" && text.contains "evm.sstore(1," &&
+    usesGenerated text "return_bytes" && unambiguous text)
+    "a call-output byte value lost its earlier sample or its short-result background"
   for (code,word) in [("5f5ff3",42),("607f5f5360015ff3",127)] do
     let child := {Account.empty with code := Hex.hexToBytes code}
     for n in ([32,64] : List Nat) do
@@ -134,17 +135,19 @@ private def residualPayload (entry : Invocation) : IO Unit := do
         "call output changed the earlier sample or discarded the unwritten suffix"
 
 private def callOutput (entry : Invocation) : IO Unit := do
-  -- The output window overlaps the last byte of the tracked word. CALL's
-  -- memory effect must keep the earlier store and later load in one region.
+  -- The output window overlaps the last byte of the tracked word. The byte
+  -- expression must combine the captured old word and the actual prefix.
   let p := program "60606040526001605f5f5f61432161fffffa5060405100"
   -- The original final read is dead in the reading view. Observe the same
   -- overlapping read with SSTORE, keeping the source execution check too.
   let observed := program "60606040526001605f5f5f61432161fffffa5060405160015500"
   let text := render observed
-  check (text.contains "mstore(0x40, 0x60)" && text.contains "mload(0x40)" &&
+  check (!text.contains "mstore(" && !text.contains "mload(" &&
+    text.contains "be32(0x60)" && text.contains "prefix(returndata" &&
+    usesGenerated text "v21 = decode32" &&
     text.contains "output_offset=0x5f" && text.contains "output_size=1" &&
     text.contains "evm.sstore(1, v21)" && unambiguous text)
-    "call output alias did not close the residual-memory display region"
+    "call output alias lost the exact partial overwrite in the byte value"
   for (code,expected) in [("5f5ff3",96),("607f5f5360015ff3",127)] do
     let child := {Account.empty with code := Hex.hexToBytes code}
     let input := {entry with accounts := entry.accounts.set 0x4321 child}
@@ -159,7 +162,9 @@ private def shortCallOutput (entry : Invocation) : IO Unit := do
   -- the old bytes when the child returns nothing or just its first byte.
   let p := program "602a5f5260205f5f5f61432161fffffa5060205ff3"
   let text := render p
-  check (text.contains "mstore(0, 0x2a)" && text.contains "output_size=0x20" && unambiguous text)
+  check (text.contains "be32(0x2a)" && text.contains "prefix(returndata" &&
+    usesGenerated text "return_bytes" && !text.contains "mstore(" &&
+    text.contains "output_size=0x20" && unambiguous text)
     "a call output capacity incorrectly killed the earlier byte producer"
   for (code,expected) in [("5f5ff3",be32 42),
       ("607f5f5360015ff3",(⟨#[127]⟩ : ByteArray) ++ ⟨Array.replicate 30 0⟩ ++ ⟨#[42]⟩)] do

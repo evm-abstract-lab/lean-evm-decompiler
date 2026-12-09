@@ -48,6 +48,7 @@ private def sameBytes (left right : FlowPlan) : Bool :=
     left.normalizationLimited == right.normalizationLimited &&
     sameMap left.consumers right.consumers && sameMap left.loads right.loads &&
     sameMap left.captures right.captures && sameMap left.scalarAliases right.scalarAliases &&
+    sameMap left.callResults right.callResults && sameMap left.returnDataSizes right.returnDataSizes &&
     sameMap left.scalarNames right.scalarNames &&
     CooperativeRange.same left.scalarBounds right.scalarBounds &&
     sameMap left.commonFacts right.commonFacts && sameMap left.availableReads right.availableReads &&
@@ -141,6 +142,7 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
       input := input
       context := context
       samples := content.availableSamples.getD pc []
+      returns := (content.availableSamples.getD pc []).filter content.callResults.contains
       captures := content.availableCaptures.getD pc []}
     let request := {request with profile}
     let cached := LayoutCache.resolve request previous.cache[pc]?
