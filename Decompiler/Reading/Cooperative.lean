@@ -3,6 +3,7 @@ import Decompiler.Memory.ByteFlow
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.LayoutRange
 import Decompiler.Reading.LayoutCache
+import Decompiler.Reading.ResourceContext
 
 namespace Decompiler.Reading.Cooperative
 
@@ -51,6 +52,7 @@ private def sameBytes (left right : FlowPlan) : Bool :=
     CooperativeRange.same left.scalarBounds right.scalarBounds &&
     sameMap left.commonFacts right.commonFacts && sameMap left.availableReads right.availableReads &&
     sameMap left.availableSamples right.availableSamples && sameMap left.availableCaptures right.availableCaptures &&
+    sameMap left.availableAccesses right.availableAccesses &&
     sameMap left.loops right.loops && left.writes.size == right.writes.size &&
     left.writes.toList.all right.writes.contains
 
@@ -120,6 +122,12 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
     let input := analysisValue content pc value
     let expressions := input.exprs
     let facts := content.commonFacts.getD pc [] ++ CooperativeRange.forExprs ranges expressions
+    -- These observations come only from completed dominating accesses. The
+    -- resource reducer retains word semantics and descends into an ADD only
+    -- when the incoming facts separately prove that it did not wrap.
+    -- Unrestricted reading receives no such conditional resource facts.
+    let facts := facts ++ ResourceContext.facts profile facts
+      (content.availableAccesses.getD pc [])
     let references := expressions.foldl substitutionRefs {}
     -- Only prior reads present on *every* incoming path may supply a sampled
     -- conditional identity. Numeric PC ordering is not a dominance test.

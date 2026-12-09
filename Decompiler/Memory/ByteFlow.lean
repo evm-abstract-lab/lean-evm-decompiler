@@ -3,6 +3,7 @@ import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteScalarNames
+import Decompiler.Memory.ByteAccess
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
 import Decompiler.Memory.CooperativeRange
@@ -37,6 +38,10 @@ structure FlowPlan where
   availableReads : Std.HashMap Nat (List Nat) := {}
   availableSamples : Std.HashMap Nat (List Nat) := {}
   availableCaptures : Std.HashMap Nat (List Nat) := {}
+  /-- Successful earlier MSTOREs common to every incoming path. Resource
+      refinement requires a declared gas context and a separate semantic
+      certificate; these observations alone impose no gas restriction. -/
+  availableAccesses : Std.HashMap Nat (List CompletedStore) := {}
   writes : Std.HashSet Nat := {}
   loops : Std.HashMap Nat MemoryByteLoops.Summary := {}
   complete : Bool := true
@@ -96,6 +101,7 @@ structure FlowState where
   saved : List (Nat × Value) := []
   reads : List Nat := []
   samples : List Nat := []
+  accesses : List CompletedStore := []
   guards : List PathGuard := []
   branch : Option BranchEdge := none
   jump : Option Nat := none
@@ -286,7 +292,11 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
   let a := get 0
   let b := get 1
   let c := get 2
-  let mut s := state
+  -- A physical PC may be sampled again. Retire observations depending on
+  -- its old result before exposing this checkpoint to later consumers.
+  let accesses := if line.output.isSome then CompletedStore.retire line.pc state.accesses
+    else state.accesses
+  let mut s := {state with accesses}
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
@@ -386,7 +396,13 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       commonFacts := p.commonFacts.insert line.pc facts
       availableReads := p.availableReads.insert line.pc state.reads
       availableSamples := p.availableSamples.insert line.pc state.samples
-      availableCaptures := p.availableCaptures.insert line.pc (state.saved.map Prod.fst)}
+      availableCaptures := p.availableCaptures.insert line.pc (state.saved.map Prod.fst)
+      availableAccesses := p.availableAccesses.insert line.pc accesses}
+  -- The current query cannot use its own successful access: an exceptional
+  -- instruction has no continuation. Only outgoing states receive this fact.
+  if op == 0x52 then
+    let observation : CompletedStore := ⟨line.pc,a⟩
+    s := {s with accesses := (observation :: s.accesses.filter (· != observation)).take 64}
   if line.output.isSome then
     let bound := boundsWith (facts ++ CooperativeRange.facts ranges result) result
     p := {p with scalarBounds := p.scalarBounds.insert line.pc bound}
@@ -468,6 +484,10 @@ private def summarize (ranges : CooperativeRange.Table)
     heap
     image := state.image.bind (fun image => ByteImage.writeWords image dst saved)
     stack := summary.exitStack.map subst ++ state.stack.drop 32
+    -- Repeated producers cannot keep observations of their previous dynamic
+    -- values. Addresses captured entirely before this loop remain valid.
+    accesses := CompletedStore.retireMany
+      (summary.bodyPCs ++ [summary.header,summary.readPC,summary.backPC]) state.accesses
     branch := none,jump := none}
   let index := Expr.ref (.entry summary.header summary.indexDepth)
   let byteIndex := if summary.kind == .post then normalize (.binary 3 index dst)
@@ -553,6 +573,7 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    saved := a.saved.filter b.saved.contains
    reads := a.reads.filter b.reads.contains
    samples := a.samples.filter b.samples.contains
+   accesses := a.accesses.filter b.accesses.contains
    guards}
 
 private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
@@ -644,12 +665,16 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let availableCaptures := Std.HashMap.ofList (firstCaptures.toList.map fun (pc,captures) =>
     (pc,captures.filter fun capture => plans.all fun (_,plan) =>
       (plan.availableCaptures.getD pc []).contains capture))
+  let firstAccesses := (plans.head?.map (·.2.availableAccesses)).getD {}
+  let availableAccesses := Std.HashMap.ofList (firstAccesses.toList.map fun (pc,accesses) =>
+    (pc,accesses.filter fun access => plans.all fun (_,plan) =>
+      (plan.availableAccesses.getD pc []).contains access))
   let writes : Std.HashSet Nat := plans.foldl
     (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
   let normalizationLimited := plans.any (·.2.normalizationLimited)
-  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,writes,loops,normalizationLimited}
+  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,writes,loops,normalizationLimited}
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (input : FlowState) :
@@ -696,6 +721,7 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
       saved := []
       reads := []
       samples := []
+      accesses := []
       branch := none
       jump := none
       unknownExit := true}
@@ -736,6 +762,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
       (fun result pc samples => result.insert pc samples) all.availableSamples
     availableCaptures := part.availableCaptures.fold
       (fun result pc captures => result.insert pc captures) all.availableCaptures
+    availableAccesses := part.availableAccesses.fold
+      (fun result pc accesses => result.insert pc accesses) all.availableAccesses
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 
