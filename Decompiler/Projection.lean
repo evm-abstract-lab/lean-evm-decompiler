@@ -35,6 +35,7 @@ import Decompiler.Reading.ByteCanonicalLocalNames
 import Decompiler.Reading.EmptyBranch
 import Decompiler.Reading.ValueAvailability
 import Decompiler.Reading.RegionBytes
+import Decompiler.Reading.RegionAvailability
 
 namespace Decompiler.Projection
 
@@ -84,6 +85,9 @@ structure View where
   /-- The exact source rows used by sampled-operation barrier checks. A
       changed row table requires a new certificate, never a stale PC index. -/
   sampleBarriers : Option (Reading.SampleBarriers.Cache (rowInstructions rows)) := none
+  /-- Region scopes depend on source metadata, not finalizer substitutions.
+      The certificate retains every original edge and interface gate. -/
+  regionAvailability : Option (Reading.RegionAvailability.Cache rows memoryDisplay.content) := none
   names : Std.HashMap Ref String := {}
   /-- A displayed final cursor can stand for an interior post-loop parameter.
       Keep that identity explicitly; a name string alone cannot tell final
@@ -670,7 +674,7 @@ private def buildInitial (tree : Region) (lines : Array Line) (placed : Graph.Hi
     for l in b.lines do v := {v with owners := v.owners.insert l.pc b.pc}
   for line in lines do v := {v with
     rows := v.rows.insert line.pc line
-    sampleBarriers := none,snapshotControl := none}
+    sampleBarriers := none,snapshotControl := none,regionAvailability := none}
   v := demand v lines discharged
   let interfaceWords := keepExportedWords img flow {}
   -- The rewritten operation-use graph may discard an address calculation
@@ -1607,23 +1611,18 @@ private def regionEdgeContext (v : View) (edge : MemoryBytes.RegionEdgeValue) : 
     Feasible paths must all provide an old binding. In particular a CALL at
     this very edge source is available only in this post-instruction scope. -/
 def View.regionEdgeAvailable (v : View) (edge : MemoryBytes.RegionEdgeValue) : Bool :=
-  let permits := fun facts property => MemoryBytes.AvailablePath.permits facts edge.paths property
-  let sample := fun facts producer => permits facts (fun path => path.samples.contains producer)
-  let rec scalar (facts : List MemoryBytes.Fact) : Expr → Bool
-    | .lit _ => true
-    | .ref (.word producer) | .sampledHash producer => sample facts producer
-    | .ref (.entry block _) => edge.entries.contains block
-    | .sampledUnary producer _ _ => sample facts producer
-    | .unary _ a => scalar facts a
-    | .binary _ a b => scalar facts a && scalar facts b
-    | .ternary _ a b c => scalar facts a && scalar facts b && scalar facts c
-  let capture := fun facts producer => permits facts (fun path => path.captures.contains producer)
-  let source := fun facts producer =>
-    if v.memoryDisplay.content.callResults.contains producer then sample facts producer
-    else producer == edge.source
-  Reading.ValueAvailability.check scalar capture source
-    (fun facts reference => edge.regions.contains reference ||
-      permits facts (fun path => path.regions.contains reference)) edge.facts edge.value
+  match v.regionAvailability with
+  | some cached => cached.lookup edge
+  | none => Reading.RegionAvailability.edge v.memoryDisplay.content.callResults edge
+
+/-- The production cached path is exactly the original checker, including
+    unavailable old regions and paths made infeasible by local facts. -/
+theorem View.regionEdgeAvailable_eq (v : View) (edge : MemoryBytes.RegionEdgeValue) :
+    v.regionEdgeAvailable edge =
+      Reading.RegionAvailability.edge v.memoryDisplay.content.callResults edge := by
+  cases found : v.regionAvailability with
+  | none => simp only [View.regionEdgeAvailable,found]
+  | some cached => simpa only [View.regionEdgeAvailable,found] using cached.lookup_eq edge
 
 theorem View.regionEdgeAvailable_region_absent (v : View) (edge : MemoryBytes.RegionEdgeValue)
     (reference : MemoryBytes.RegionRef) (size : Expr)
@@ -1631,29 +1630,37 @@ theorem View.regionEdgeAvailable_region_absent (v : View) (edge : MemoryBytes.Re
     (pathAbsent : MemoryBytes.AvailablePath.permits edge.facts edge.paths
       (fun path => path.regions.contains reference) = false) :
     v.regionEdgeAvailable {edge with value := .region reference size} = false := by
-  simp only [View.regionEdgeAvailable,Reading.ValueAvailability.check,absent,pathAbsent,
+  rw [View.regionEdgeAvailable_eq]
+  simp only [Reading.RegionAvailability.edge,Reading.ValueAvailability.check,absent,pathAbsent,
     Bool.or_false,Bool.and_false]
 
 /-- Check the whole published region interface before any reading omission.
     A malformed tuple or unavailable incoming binding cannot be repaired by
     silently dropping its declaration while retaining region consumers. -/
 def View.regionInterfacesAvailable (v : View) : Bool :=
-  let content := v.memoryDisplay.content
-  let phis := content.regionPhis
-  let defined := fun reference => phis.any (·.slot.reference == reference)
-  let use := fun pc (value : MemoryBytes.Value) =>
-    value.regionRefs.all defined &&
-      Reading.ValueAvailability.check (fun _ _ => true) (fun _ _ => true) (fun _ _ => true)
-        (fun facts reference => (content.availableRegions.getD pc []).contains reference ||
-          MemoryBytes.AvailablePath.permits facts (content.availablePaths.getD pc [])
-            (fun path => path.regions.contains reference)) (content.commonFacts.getD pc []) value
-  (phis.map (·.slot.reference.header)).eraseDups.all
-    (fun header => v.rows.contains header && (Reading.RegionBytes.group header phis).isSome) &&
-    phis.all (fun phi => phi.incoming.all fun edge =>
-      v.rows.contains edge.source && v.regionEdgeAvailable edge && edge.value.regionRefs.all defined) &&
-    content.captures.toList.all (fun (pc,value) => use pc value) &&
-    content.loads.toList.all (fun (pc,value) => use pc value) &&
-    content.consumers.toList.all (fun (pc,value) => use pc value)
+  match v.regionAvailability with
+  | some cached => cached.accepted
+  | none => Reading.RegionAvailability.interfaces v.rows v.memoryDisplay.content
+
+theorem View.regionInterfacesAvailable_eq (v : View) :
+    v.regionInterfacesAvailable =
+      Reading.RegionAvailability.interfaces v.rows v.memoryDisplay.content := by
+  cases found : v.regionAvailability with
+  | none => simp only [View.regionInterfacesAvailable,found]
+  | some cached => simpa only [View.regionInterfacesAvailable,found] using cached.correct
+
+/-- This retains the original full interface formula with the public edge
+    checker in every predecessor position, rather than replacing it with a
+    weaker membership or a successful-plan flag. -/
+theorem View.regionInterfacesAvailable_eq_with_edges (v : View) :
+    v.regionInterfacesAvailable = Reading.RegionAvailability.interfacesWith
+      v.rows v.memoryDisplay.content v.regionEdgeAvailable := by
+  rw [View.regionInterfacesAvailable_eq]
+  have same : v.regionEdgeAvailable =
+      Reading.RegionAvailability.edge v.memoryDisplay.content.callResults :=
+    funext fun edge => v.regionEdgeAvailable_eq edge
+  rw [same]
+  rfl
 
 /-- The public region declaration denotes one simultaneous tuple. Arguments
     stay in lazy predecessor scopes, even if formatting needs local byte or
@@ -2832,9 +2839,12 @@ def View.finalize (initial : View) (budget : Nat := 0) : View :=
     | some cached => cached
     | none => Reading.SnapshotControl.compute initial.rows initial.dischargedTargets
         (incomingSources initial.incoming) cached
+  let regions := match initial.regionAvailability with
+    | some cached => cached
+    | none => Reading.RegionAvailability.compute initial.rows initial.memoryDisplay.content
   let initial := {initial with
     snapshotTargets := some cached,sampleBarriers := some barriers
-    snapshotControl := some control}
+    snapshotControl := some control,regionAvailability := some regions}
   let result := finalizeCore {initial with sourceInputs := some inputs} budget
   {result with sourceInputs := some inputs,pinnedWords := initial.pinnedWords}
 

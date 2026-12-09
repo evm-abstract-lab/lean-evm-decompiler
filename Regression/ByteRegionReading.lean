@@ -102,9 +102,17 @@ private def tupleText : IO Unit := do
   let view : Projection.View := {
     rows := Std.HashMap.ofList (program.sourceSSA.toList.map fun row => (row.pc,row))
     memoryDisplay := {content := {regionPhis := phis}} }
+  let view := {view with
+    regionAvailability := some (RegionAvailability.compute view.rows view.memoryDisplay.content)}
   check (view.regionInterfacesAvailable && (Projection.regionParameters view 8).length == 1)
     "the projection did not publish one complete tuple declaration"
-  let incomplete := {view with memoryDisplay := {view.memoryDisplay with content :=
+  let argument := ((phi first second 11).incoming[1]!).value
+  let boundArgument : RegionEdgeValue := {
+    source := 20,value := argument,regions := [first,second],paths := [{}] }
+  check (view.regionEdgeAvailable boundArgument &&
+    !view.regionEdgeAvailable {boundArgument with regions := []})
+    "an edge-cache hit reused permission after the same source lost its region binding"
+  let incomplete := {view with regionAvailability := none, memoryDisplay := {view.memoryDisplay with content :=
     {view.memoryDisplay.content with regionPhis := missing}}}
   check (incomplete.finalize.readingFallback)
     "a malformed region interface escaped the whole-reading physical fallback"
