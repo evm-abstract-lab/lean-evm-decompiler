@@ -2,6 +2,7 @@ import Decompiler.Memory.ByteHeapContext
 import Decompiler.Memory.ByteNormalizeFacts
 import Decompiler.Memory.ByteTransfer
 import Decompiler.Memory.ByteModularSeparationFacts
+import Decompiler.Memory.ByteOrderFacts
 
 namespace Decompiler.MemoryBytes
 
@@ -18,7 +19,7 @@ theorem disjointWith_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     nv.toNat = 0 ∨ mv.toNat = 0 ∨ pv.toNat+nv.toNat ≤ qv.toNat ∨
       qv.toNat+mv.toNat ≤ pv.toNat := by
   simp only [disjointWith,Bool.or_eq_true] at checked
-  rcases checked with ((old | interval) | relative) | modular
+  rcases checked with (((old | interval) | relative) | modular) | order
   · exact disjoint_sound old hp hn hq hm
   · have a := boundsWith_sound env facts p valid hp
     have b := boundsWith_sound env facts q valid hq
@@ -30,6 +31,7 @@ theorem disjointWith_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     rcases apart with empty | empty | left | right <;> omega
   · exact Or.inr (Or.inr (ByteNormalize.disjointUnder_sound valid relative hp hn hq hm))
   · exact Or.inr (Or.inr (ByteModularSeparation.disjoint_sound valid modular hp hn hq hm))
+  · exact Or.inr (Or.inr (ByteOrder.disjoint_sound valid order hp hn hq hm))
 
 theorem slicedUnder_resolves {env : Environment} {facts : List Fact}
     (valid : FactsHold env.words facts) {memory : ByteArray} {offset off : Nat}

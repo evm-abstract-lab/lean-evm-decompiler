@@ -1,5 +1,6 @@
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteModularSeparation
+import Decompiler.Memory.ByteOrder
 
 namespace Decompiler.MemoryBytes
 
@@ -13,7 +14,8 @@ def disjointWith (facts : List Fact) (p n q m : Expr) : Bool :=
     (boundsWith facts p).disjoint (boundsWith facts n).hi
       (boundsWith facts q) (boundsWith facts m).hi ||
     ByteNormalize.disjointUnder facts p n q m ||
-    ByteModularSeparation.disjoint facts p n q m
+    ByteModularSeparation.disjoint facts p n q m ||
+    ByteOrder.disjoint facts p n q m
 
 def Segment.survivorUnder (s : Segment) (facts : List Fact)
     (p n : Expr) (off count : Nat) : Option Segment := do
