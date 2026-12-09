@@ -33,6 +33,7 @@ import Regression.ByteWorklist
 import Regression.ByteGuardBudget
 import Regression.ByteRegionPhi
 import Regression.ByteLoopFlow
+import Regression.ByteObservedWord
 import Regression.DetachedSource
 import Regression.CooperativeReading
 import Regression.ResourceReading
@@ -960,6 +961,7 @@ def main : IO Unit := do
   Regression.ByteGuardBudget.run (Regression.Stackless.invocation (initial .empty))
   Regression.ByteRegionPhi.run
   Regression.ByteLoopFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteObservedWord.run (Regression.Stackless.invocation (initial .empty))
   Regression.DetachedSource.run
   Regression.CooperativeReading.run
   Regression.ResourceReading.run
