@@ -22,11 +22,32 @@ structure Prepared (ranges : CooperativeRange.Table) (guards : List (Expr × Boo
   /-- Store the entire derived guard index once. Its semantic certificate is
       tied to the exact ordered prefix, including contradictory intervals. -/
   index : Index added
+  /-- Retain the raw guard-fact suffix before deduplication. An operand may
+      mention a guard's source atom first, so caching an already deduplicated
+      concatenation would need a different first-occurrence argument. -/
+  sourceTail : List Fact
+  sourceTailCorrect : sourceTail =
+    (guards.map Prod.fst).foldr (CooperativeRange.factsAcc ranges) []
 
 def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
     Prepared ranges guards :=
-  let added := ByteGuardPrefix.build (CooperativeRange.forExprs ranges (guards.map Prod.fst)) guards
-  ⟨added,rfl,Index.ofFacts added⟩
+  let sourceTail := (guards.map Prod.fst).foldr (CooperativeRange.factsAcc ranges) []
+  let added := ByteGuardPrefix.build (CooperativeRange.distinct sourceTail {}) guards
+  ⟨added,rfl,Index.ofFacts added,sourceTail,rfl⟩
+
+/-- Prepend this query's actual operand occurrences to the unchanged raw guard
+    suffix, then run the original ordered distinct filter. No map union or
+    set enumeration supplies the published fact order. -/
+def Prepared.select {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
+    (prepared : Prepared ranges guards) (expressions : List Expr) : List Fact :=
+  CooperativeRange.distinct
+    (expressions.foldr (CooperativeRange.factsAcc ranges) prepared.sourceTail) {}
+
+theorem Prepared.select_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
+    (prepared : Prepared ranges guards) (expressions : List Expr) :
+    prepared.select expressions =
+      CooperativeRange.forExprs ranges (expressions ++ guards.map Prod.fst) := by
+  simp only [Prepared.select,prepared.sourceTailCorrect,CooperativeRange.forExprs,List.foldr_append]
 
 /-- Keep exactly the original operand/guard-source selection and publication
     order. The already indexed branch prefix is extended by those selected
@@ -34,7 +55,7 @@ def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
     access evidence is still added afterward by the caller. -/
 def Prepared.query {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) : Context :=
-  let selected := CooperativeRange.forExprs ranges (expressions ++ guards.map Prod.fst)
+  let selected := prepared.select expressions
   ⟨prepared.added ++ selected,prepared.index.append selected⟩
 
 theorem Prepared.query_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
@@ -56,7 +77,7 @@ theorem Prepared.query_eq {ranges : CooperativeRange.Table} {guards : List (Expr
   -- is extensional and uses every initial interval; it is not definitional
   -- equality of two hash maps built in different insertion orders.
   apply Context.eq_of_facts
-  simpa only [Prepared.query,Context.prependAll,Context.ofFacts] using
+  simpa only [Prepared.query,Prepared.select_eq,Context.prependAll,Context.ofFacts] using
     congrArg Context.facts original
 
 end Decompiler.MemoryBytes.ByteGuardQuery
