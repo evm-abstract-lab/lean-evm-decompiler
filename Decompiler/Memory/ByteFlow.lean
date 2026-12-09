@@ -422,6 +422,13 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
         match named with
         | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
         | _ => pure ()
+      else
+        -- The bytes may already be exact while decoding their word needs a
+        -- real scalar result (for example a short CALL prefix or an overlay).
+        -- Keep this load's original byte expression, but let continuations
+        -- reuse its sampled word. Otherwise two unchanged reads acquire
+        -- unrelated scalars and a length guard cannot constrain the latter.
+        s := {s with heap := ByteObservedWord.remember s.heap a (sampled line)}
     else
       -- A successful raw read itself observes all 32 bytes, including EVM
       -- zero padding. Record its actual scalar sample only after querying
