@@ -141,9 +141,12 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     captures := Std.HashMap.ofList (buffers.captures.toList.filter fun (_,header) => usedBuffers.contains header)}
   let body := Body.compile (Code.compile source) fork
   let (oldRows,oldEdges) := fallback body lines mode
-  let (rows,edges) := match ranges with
-    | some p => if p.matchesBody body then (p.rows,p.edges) else (oldRows,oldEdges)
+  let certified := ranges.filter (·.matchesBody body)
+  let (rows,edges) := match certified with
+    | some p => (p.rows,p.edges)
     | none => (oldRows,oldEdges)
+  let admitted := Std.HashSet.ofList
+    ((certified.toList.flatMap (·.states.toList)).map (·.1.1))
   let n := body.statements.size
   let mut known : Std.HashMap Nat Row := {}
   let mut opcodes : Std.HashMap Nat UInt8 := {}
@@ -217,7 +220,12 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   for line in lines do outputs := outputs.setIfInBounds line.pc line.output
   let mut parents := Array.replicate n ([] : List Nat)
   for pc in [:n] do
-    let next := if (edges[pc]?.getD []).isEmpty then oldEdges[pc]?.getD [] else edges[pc]?.getD []
+    -- A closed source-matching certificate's empty successor set is already
+    -- meaningful: it may be a terminal or an unreachable source/data island.
+    -- Filling that hole with a fallback dynamic JUMP can connect an embedded
+    -- data byte to every real JUMPDEST and contaminate all residual readers.
+    -- Missing certificates select the complete fallback graph above instead.
+    let next := edges[pc]?.getD []
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
   let budget := residualBudget.getD (max 100000 (min 8000000 (512*lines.size+1024)))
@@ -225,7 +233,9 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   plan := {plan with complete := residual.complete,residual}
   for a in accesses do
     if a.opcode != 0x52 && !content.writes.contains a.pc then continue
-    let visible := residual.writers.contains a.pc
+    -- Preserve the physical listing of unadmitted source islands without
+    -- inventing edges from those islands into the certified reachable graph.
+    let visible := (certified.isSome && !admitted.contains a.pc) || residual.writers.contains a.pc
     if visible then plan := {plan with memory := plan.memory.insert a.pc}
     else
       plan := {plan with memory := plan.memory.erase a.pc}

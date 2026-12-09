@@ -275,6 +275,34 @@ private def contextualResidual : IO Unit := do
   check (withoutFacts.complete && visible f withoutFacts "old")
     "symbolic residual subtraction assumed a natural offset without its writer-local fact"
 
+/-- An unknown jump decoded in an unentered block or after a terminal must
+    not add edges to a complete source-bound range certificate. Keep those
+    source effects printable, while diagnosing only certified predecessors of
+    the reachable reader. Without a certificate the original broad graph is
+    still required; this check exercises both production graph choices. -/
+private def unreachableResidualEdges : IO Unit := do
+  let f := assemble ([.target "live",.op 0x56,
+    .label "dead",.push 9,.push 160,.site "deadStore" 0x52,
+    .push 0,.op 0x35,.op 0x56,
+    .label "live",.push 42,.push 128,.site "liveStore" 0x52] ++ rawReturn ++
+    [.push 7,.push 192,.site "dataStore" 0x52,.push 0,.op 0x35,.op 0x56])
+  let p := decompile fullTrace f.code
+  let (some ranges,_) := MemoryRangeFlow.analyze p.executable
+    | throw (IO.userError "missing the source-bound unreachable-edge certificate")
+  let plan := MemoryPresentation.build p.source p.sourceSSA .concrete (some ranges)
+  let report := plan.residual.readers.find? (·.pc == f.sites.getD "return" 0)
+  check (plan.complete && visible f plan "deadStore" && visible f plan "dataStore" &&
+    report.any fun report => report.writerPCs.contains (f.sites.getD "liveStore" 0) &&
+      !report.writerPCs.contains (f.sites.getD "deadStore" 0) &&
+      !report.writerPCs.contains (f.sites.getD "dataStore" 0))
+    "an unentered source/data island contaminated a certified residual reader"
+  let fallback := MemoryPresentation.build p.source p.sourceSSA .concrete
+  let report := fallback.residual.readers.find? (·.pc == f.sites.getD "return" 0)
+  check (fallback.complete && report.any fun report =>
+    report.writerPCs.contains (f.sites.getD "deadStore" 0) &&
+    report.writerPCs.contains (f.sites.getD "dataStore" 0))
+    "missing range evidence incorrectly inherited the certificate's empty edges"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -285,6 +313,7 @@ def run (entry : Invocation) : IO Unit := do
   symbolicResidual entry
   residualDiagnostics
   contextualResidual
+  unreachableResidualEdges
   wethInitialization
 
 end Regression.MemoryLiveness
