@@ -186,6 +186,13 @@ private def symbolicResidual (entry : Invocation) : IO Unit := do
   check (plan.complete && !visible overwritten plan "old" &&
     !visible overwritten plan "alias" && visible overwritten plan "last")
     "a same-snapshot symbolic overwrite retained older possibly-aliasing writes"
+  let report := plan.residual.readers.find? (·.pc == overwritten.sites.getD "read" 0)
+  check (plan.residual.analyzed && report.any fun report =>
+    report.complete && report.writerPCs == #[overwritten.sites.getD "last" 0] &&
+    report.symbolicWriterPCs == report.writerPCs && report.numericWriterPCs.isEmpty &&
+    report.fullCutPCs.contains (overwritten.sites.getD "last" 0) &&
+    report.identityLossEdges.isEmpty && report.processed > 0)
+    "the production reader diagnostic lost its actual writer or definite cut"
   for other in [128,129,160] do
     let input := {entry with environment := {entry.environment with
       calldata := be32 128 ++ be32 (UInt256.ofNat other)}}
@@ -216,6 +223,29 @@ private def symbolicResidual (entry : Invocation) : IO Unit := do
     result.world.hReturn[31]! == 42)
     "a symbolic partial overwrite changed its prefix or surviving suffix"
 
+/-- These assertions check the connection between source SSA, budget control
+    and the report returned by the production build. They do not reconstruct
+    a second solver or claim that a printed PC count proves byte semantics. -/
+private def residualDiagnostics : IO Unit := do
+  let f := assemble [.push 42,.push 128,.site "old" 0x52,
+    .push 0,.site "sample" 0x35,.push 32,.op 0x90,.site "read" 0xf3]
+  let p := decompile fullTrace f.code
+  let plan := MemoryPresentation.build p.source p.sourceSSA .concrete
+  let report := plan.residual.readers.find? (·.pc == f.sites.getD "read" 0)
+  check (report.any fun report =>
+    report.writerPCs == #[f.sites.getD "old" 0] &&
+    report.numericWriterPCs == report.writerPCs && report.symbolicWriterPCs.isEmpty &&
+    report.identityLossVisits > 0 && report.identityLossEdges.any fun edge =>
+      edge.predecessor == f.sites.getD "sample" 0 &&
+      edge.references.contains (.word (f.sites.getD "sample" 0)))
+    "the report did not name the actual source definition that retired the reader snapshot"
+  let limited := MemoryPresentation.build p.source p.sourceSSA .concrete none {} {} (some 0)
+  check (!limited.complete && limited.residual.analyzed && limited.residual.budgetFallback &&
+    limited.residual.writers.contains (f.sites.getD "old" 0) &&
+    limited.residual.readers.any fun report => report.budgetExhausted && !report.complete &&
+      !report.writerPCs.contains (f.sites.getD "old" 0))
+    "budget fallback invented an observed writer dependency on an unvisited path"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -224,6 +254,7 @@ def run (entry : Invocation) : IO Unit := do
   loopCoverage entry
   uncertainEffects
   symbolicResidual entry
+  residualDiagnostics
   wethInitialization
 
 end Regression.MemoryLiveness

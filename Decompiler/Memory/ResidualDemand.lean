@@ -136,11 +136,70 @@ structure Access where
   writeBase : Option Expr := none
   deriving Inhabited
 
+/-- A real predecessor transition on which a reader's address snapshot was
+    retired. References identify the actual source definition or block-entry
+    formal that can receive another dynamic value on this transition. -/
+structure IdentityLoss where
+  predecessor : Nat
+  successor : Nat
+  references : List SSA.Ref
+  deriving BEq, Inhabited
+
+/-- Diagnostics from one execution of the production worklist, indexed by
+    the original residual reader. PC/edge arrays are deduplicated source sites;
+    `processed` and `identityLossVisits` count actual propagation events.
+
+    A cut is an observed transfer event, not a claim that every incoming path
+    is covered. Reprocessing can arise at a join as well as at a loop, so it
+    is deliberately not reported as a loop or as a cycle cut. -/
+structure ReaderReport where
+  pc : Nat
+  opcode : UInt8
+  reads : List Window
+  readBase : Option Expr
+  writerPCs : Array Nat := #[]
+  numericWriterPCs : Array Nat := #[]
+  symbolicWriterPCs : Array Nat := #[]
+  extentWriterPCs : Array Nat := #[]
+  identityLossEdges : Array IdentityLoss := #[]
+  identityLossVisits : Nat := 0
+  cutPCs : Array Nat := #[]
+  fullCutPCs : Array Nat := #[]
+  reprocessedPCs : Array Nat := #[]
+  processed : Nat := 0
+  complete : Bool := true
+  budgetExhausted : Bool := false
+  deriving Inhabited
+
 structure Result where
   writers : Std.HashSet Nat := {}
+  readers : Array ReaderReport := #[]
+  /-- False only when no residual analysis was run, for example for a
+      standalone absolute-PC source slice without a whole-program graph. -/
+  analyzed : Bool := false
   complete : Bool := true
   processed : Nat := 0
+  /-- These writers are preserved because the global work budget was spent;
+      they are not attributed to unread or unvisited consumer paths. -/
+  budgetFallback : Bool := false
   deriving Inhabited
+
+private def pushOnce {α : Type} [BEq α] (values : Array α) (value : α) : Array α :=
+  if values.contains value then values else values.push value
+
+private def Demand.empty (demand : Demand) : Bool :=
+  demand.bytes.isEmpty && demand.symbolic.isNone && !demand.extent
+
+private def ReaderReport.observeWriter (report : ReaderReport) (demand : Demand)
+    (access : Access) : ReaderReport :=
+  {report with
+    writerPCs := pushOnce report.writerPCs access.pc
+    numericWriterPCs := if ByteSpans.observes demand.bytes access.writes then
+      pushOnce report.numericWriterPCs access.pc else report.numericWriterPCs
+    symbolicWriterPCs := if demand.symbolic.any (·.mayObserve access.writes access.writeBase) then
+      pushOnce report.symbolicWriterPCs access.pc else report.symbolicWriterPCs
+    extentWriterPCs := if demand.extent then
+      pushOnce report.extentWriterPCs access.pc else report.extentWriterPCs}
 
 /-- This is the production residual-memory liveness solver. Each query keeps
     its consumer identity while traversing the same source edges used by the
@@ -153,27 +212,50 @@ def analyze (accesses : Array Access) (outputs : Array (Option SSA.Ref))
   let count := parents.size
   let mut byPC : Array (Option Access) := Array.replicate count none
   for access in accesses do byPC := byPC.setIfInBounds access.pc (some access)
-  let mut result : Result := {}
+  let mut result : Result := {analyzed := true}
   for reader in accesses do
     if reader.valueRead then continue
+    let mut report : ReaderReport :=
+      {pc := reader.pc,opcode := reader.opcode,reads := reader.reads,readBase := reader.readBase}
     let seed := Demand.ofRead reader.reads reader.readBase (reader.opcode == 0x59)
     let mut needs := Array.replicate count ({} : Demand)
     needs := needs.setIfInBounds reader.pc seed
     let mut pending := [reader.pc]
+    let mut visited : Std.HashSet Nat := {}
     for _ in [:budget+count+1] do
       let pc :: rest := pending | break
       pending := rest
       if result.processed > budget then
+        report := {report with complete := false,budgetExhausted := true}
         pending := pc :: pending
         break
+      if visited.contains pc then
+        report := {report with reprocessedPCs := pushOnce report.reprocessedPCs pc}
+      visited := visited.insert pc
       for predecessor in parents[pc]?.getD [] do
         result := {result with processed := result.processed+1}
-        let outgoing := (needs[pc]?.getD {}).cross pc (outputs[predecessor]?.join)
+        report := {report with processed := report.processed+1}
+        let incoming := needs[pc]?.getD {}
+        let output := outputs[predecessor]?.join
+        let outgoing := incoming.cross pc output
+        -- Record the transition used above. This is not a second dataflow
+        -- execution and cannot invent a reason for an unvisited dependency.
+        if incoming.symbolic.isSome && outgoing.symbolic.isNone then
+          let references := (incoming.symbolic.toList.flatMap
+            (Reading.Finalize.refs ∘ Symbolic.base)).filter (rebound pc output)
+          report := {report with
+            identityLossEdges := pushOnce report.identityLossEdges ⟨predecessor,pc,references⟩
+            identityLossVisits := report.identityLossVisits+1}
         let mut before := outgoing
         if let some access := byPC[predecessor]?.join then
           if outgoing.observes access.writes access.writeBase then
             result := {result with writers := result.writers.insert access.pc}
+            report := report.observeWriter outgoing access
           before := outgoing.before access.opcode access.offset access.writeBase
+          if before != outgoing then
+            report := {report with cutPCs := pushOnce report.cutPCs access.pc}
+            if before.empty then
+              report := {report with fullCutPCs := pushOnce report.fullCutPCs access.pc}
         let old := needs[predecessor]?.getD {}
         let joined := old.join before
         if joined != old then
@@ -182,7 +264,9 @@ def analyze (accesses : Array Access) (outputs : Array (Option SSA.Ref))
     if !pending.isEmpty then
       return {result with
         writers := Std.HashSet.ofList ((accesses.toList.filter (!·.writes.isEmpty)).map (·.pc))
-        complete := false}
+        readers := result.readers.push {report with complete := false,budgetExhausted := true}
+        complete := false,budgetFallback := true}
+    result := {result with readers := result.readers.push report}
   return result
 
 end Decompiler.MemoryPresentation.ResidualDemand

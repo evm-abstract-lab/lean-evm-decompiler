@@ -33,6 +33,9 @@ structure Plan where
   layoutInputs : Std.HashMap Nat MemoryBytes.Value := {}
   layouts : Std.HashMap Nat Reading.LayoutFacts.Plan := {}
   cooperation : Option Analysis.Cooperation.Report := none
+  /-- Actual residual-reader/writer dependencies and precision-loss events
+      from this plan's production source-edge traversal. -/
+  residual : ResidualDemand.Result := {}
   aligned : Bool := true
   complete : Bool := true
   deriving Inhabited
@@ -111,7 +114,7 @@ private def memoryOpcode (op : UInt8) : Bool :=
     the old operands and the independently checked new captures. -/
 def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     (ranges : Option MemoryRangeFlow.Plan := none) (buffers : MemoryBuffer.Plan := {})
-    (content : MemoryBytes.FlowPlan := {}) : Plan := Id.run do
+    (content : MemoryBytes.FlowPlan := {}) (residualBudget : Option Nat := none) : Plan := Id.run do
   -- Standalone source slices keep absolute PCs. They have no whole-program
   -- certificate and must not index a zero-based byte array by those PCs.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then
@@ -216,9 +219,9 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     let next := if (edges[pc]?.getD []).isEmpty then oldEdges[pc]?.getD [] else edges[pc]?.getD []
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
-  let budget := max 100000 (min 8000000 (512*lines.size+1024))
+  let budget := residualBudget.getD (max 100000 (min 8000000 (512*lines.size+1024)))
   let residual := ResidualDemand.analyze accesses outputs parents budget
-  plan := {plan with complete := residual.complete}
+  plan := {plan with complete := residual.complete,residual}
   for a in accesses do
     if a.opcode != 0x52 && !content.writes.contains a.pc then continue
     let visible := residual.writers.contains a.pc
