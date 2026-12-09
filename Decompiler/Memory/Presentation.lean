@@ -7,6 +7,7 @@ import Decompiler.Memory.Text
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.SharedWindow
 import Decompiler.Analysis.Cooperation
+import Decompiler.Memory.ResidualDemandFacts
 
 namespace Decompiler.MemoryPresentation
 open EvmSemantics IR MemoryRange MemoryRangeFlow
@@ -34,16 +35,6 @@ structure Plan where
   cooperation : Option Analysis.Cooperation.Report := none
   aligned : Bool := true
   complete : Bool := true
-  deriving Inhabited
-
-private structure Access where
-  pc : Nat
-  opcode : UInt8
-  reads : List Window
-  writes : List Window
-  sources : List Nat
-  offset : Option Nat
-  valueRead : Bool
   deriving Inhabited
 
 private def single (r : Range) : Option Nat := if r.lo == r.hi then some r.lo else none
@@ -109,258 +100,6 @@ private def fallback (body : Body) (lines : Array SSA.Line) (mode : MemoryMode) 
 private def memoryOpcode (op : UInt8) : Bool :=
   [0x20,0x37,0x39,0x3c,0x3e,0x51,0x52,0x53,0x59,0x5e,
    0xa0,0xa1,0xa2,0xa3,0xa4,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains op
-
-/-- A half-open byte interval. Endpoints are natural numbers: an EVM word
-    computes the start address, but a memory window can extend past 2^256.
-    This is a presentation demand, not another executable memory model. -/
-structure ByteSpan where
-  lo : Nat
-  hi : Nat
-  deriving BEq, DecidableEq, Repr, Inhabited
-
-namespace ByteSpan
-
-def contains (s : ByteSpan) (byte : Nat) : Prop := s.lo ≤ byte ∧ byte < s.hi
-
-def hull (a b : ByteSpan) : ByteSpan := ⟨min a.lo b.lo,max a.hi b.hi⟩
-
-def overlaps (a b : ByteSpan) : Bool := a.lo < b.hi && b.lo < a.hi
-
-/-- All addresses touched by a represented read lie inside this envelope.
-    Empty windows contribute no bytes, even when their offset is unknown. -/
-def ofWindow (w : Window) : List ByteSpan :=
-  if w.size.hi == 0 then [] else [⟨w.start.lo,w.start.hi+w.size.hi⟩]
-
-/-- Subtract only bytes definitely overwritten. Keeping both remaining
-    fragments is essential: overwriting a fixed field must cut that field's
-    older definition even when the consumer has an unknown return window. -/
-def subtract (s cut : ByteSpan) : List ByteSpan :=
-  if cut.hi ≤ cut.lo then [s] else
-    (if s.lo < min s.hi cut.lo then [⟨s.lo,min s.hi cut.lo⟩] else []) ++
-    (if max s.lo cut.hi < s.hi then [⟨max s.lo cut.hi,s.hi⟩] else [])
-
-theorem hull_left {a b : ByteSpan} {byte : Nat} (h : a.contains byte) :
-    (a.hull b).contains byte := by
-  simp only [contains,hull] at *
-  omega
-
-theorem hull_right {a b : ByteSpan} {byte : Nat} (h : b.contains byte) :
-    (a.hull b).contains byte := by
-  simp only [contains,hull] at *
-  omega
-
-theorem subtract_keeps {s cut : ByteSpan} {byte : Nat}
-    (inside : s.contains byte) (outside : ¬ cut.contains byte) :
-    ∃ part ∈ s.subtract cut, part.contains byte := by
-  unfold subtract
-  split
-  · exact ⟨s,by simp,inside⟩
-  · simp only [List.mem_append]
-    by_cases before : byte < cut.lo
-    · have nonempty : s.lo < min s.hi cut.lo := by
-        simp only [contains] at inside
-        omega
-      refine ⟨⟨s.lo,min s.hi cut.lo⟩,Or.inl ?_,?_⟩
-      · simp [nonempty]
-      · simp only [contains] at *
-        omega
-    · have after : cut.hi ≤ byte := by
-        simp only [contains] at outside
-        omega
-      have nonempty : max s.lo cut.hi < s.hi := by
-        simp only [contains] at inside
-        omega
-      refine ⟨⟨max s.lo cut.hi,s.hi⟩,Or.inr ?_,?_⟩
-      · simp [nonempty]
-      · simp only [contains] at *
-        omega
-
-theorem subtract_excludes {s cut part : ByteSpan} {byte : Nat}
-    (nonempty : cut.lo < cut.hi) (member : part ∈ s.subtract cut)
-    (inside : part.contains byte) : ¬ cut.contains byte := by
-  simp only [subtract,show ¬ cut.hi ≤ cut.lo by omega,↓reduceIte,List.mem_append] at member
-  rcases member with member | member <;> split at member
-  · simp only [List.mem_singleton] at member
-    subst part
-    simp only [contains] at *
-    omega
-  · simp at member
-  · simp only [List.mem_singleton] at member
-    subst part
-    simp only [contains] at *
-    omega
-  · simp at member
-
-end ByteSpan
-
-namespace ByteSpans
-
-def covers (spans : List ByteSpan) (byte : Nat) : Prop :=
-  ∃ part ∈ spans, part.contains byte
-
-@[simp] theorem covers_cons (span : ByteSpan) (spans : List ByteSpan) (byte : Nat) :
-    covers (span :: spans) byte ↔ span.contains byte ∨ covers spans byte := by
-  simp only [covers,List.mem_cons,exists_eq_or_imp]
-
-@[simp] theorem covers_nil (byte : Nat) : ¬ covers [] byte := by simp [covers]
-
-theorem ofWindow_covers {w : Window} {start size byte : Nat}
-    (startBound : w.start.contains start) (sizeBound : w.size.contains size)
-    (lower : start ≤ byte) (upper : byte < start+size) :
-    covers (ByteSpan.ofWindow w) byte := by
-  have positive : w.size.hi ≠ 0 := by
-    simp only [Range.contains] at startBound sizeBound
-    omega
-  unfold ByteSpan.ofWindow
-  split
-  · rename_i empty
-    exact False.elim (positive (by simpa using empty))
-  · refine ⟨⟨w.start.lo,w.start.hi+w.size.hi⟩,by simp,?_⟩
-    simp only [ByteSpan.contains]
-    simp only [Range.contains] at startBound sizeBound
-    omega
-
-/-- Insert into a sorted disjoint list, merging overlap and adjacency.
-    Seeds and subtraction fragments are nonempty; accepting an empty input
-    conservatively would also be safe, but filtering it saves work. -/
-private def insertNonempty (next : ByteSpan) : List ByteSpan → List ByteSpan
-  | [] => [next]
-  | first :: rest =>
-    if next.hi < first.lo then next :: first :: rest
-    else if first.hi < next.lo then first :: insertNonempty next rest
-    else insertNonempty (next.hull first) rest
-
-private theorem insertNonempty_covers (spans : List ByteSpan) (next : ByteSpan) (byte : Nat)
-    (h : next.contains byte ∨ covers spans byte) :
-    covers (insertNonempty next spans) byte := by
-  induction spans generalizing next with
-  | nil => simpa [insertNonempty] using h
-  | cons first rest ih =>
-    simp only [covers_cons] at h
-    simp only [insertNonempty]
-    split
-    · simpa only [covers_cons] using h
-    · split
-      · simp only [covers_cons]
-        rcases h with hn | hf | hr
-        · exact Or.inr (ih next (Or.inl hn))
-        · exact Or.inl hf
-        · exact Or.inr (ih next (Or.inr hr))
-      · apply ih
-        rcases h with hn | hf | hr
-        · exact Or.inl (ByteSpan.hull_left hn)
-        · exact Or.inl (ByteSpan.hull_right hf)
-        · exact Or.inr hr
-
-def insert (next : ByteSpan) (spans : List ByteSpan) : List ByteSpan :=
-  if next.lo < next.hi then insertNonempty next spans else spans
-
-theorem insert_covers (spans : List ByteSpan) (next : ByteSpan) (byte : Nat)
-    (h : next.contains byte ∨ covers spans byte) : covers (insert next spans) byte := by
-  unfold insert
-  split
-  · exact insertNonempty_covers spans next byte h
-  · rcases h with h | h
-    · simp only [ByteSpan.contains] at h
-      omega
-    · exact h
-
-private theorem foldHull_covers (spans : List ByteSpan) (first : ByteSpan) (byte : Nat)
-    (h : first.contains byte ∨ covers spans byte) :
-    (spans.foldl ByteSpan.hull first).contains byte := by
-  induction spans generalizing first with
-  | nil => simpa using h
-  | cons next rest ih =>
-    simp only [List.foldl]
-    apply ih
-    simp only [covers_cons] at h
-    rcases h with hf | hn | hr
-    · exact Or.inl (ByteSpan.hull_left hf)
-    · exact Or.inl (ByteSpan.hull_right hn)
-    · exact Or.inr hr
-
-/-- Bounding the number of fragments limits display cost. Widening to the
-    hull only adds possible live bytes, including previously excluded holes.
-    Every update joins the old demand first, so widening cannot silently
-    remove an old requirement or cause an optimistic partial result. -/
-def limit (spans : List ByteSpan) : List ByteSpan :=
-  if spans.length ≤ 32 then spans else
-    match spans with
-    | [] => []
-    | first :: rest => [rest.foldl ByteSpan.hull first]
-
-theorem limit_covers (spans : List ByteSpan) (byte : Nat)
-    (h : covers spans byte) : covers (limit spans) byte := by
-  unfold limit
-  split
-  · exact h
-  · cases spans with
-    | nil => exact h
-    | cons first rest =>
-      simp only [covers_cons,covers_nil,or_false]
-      exact foldHull_covers rest first byte (by simpa using h)
-
-private theorem foldInsert_covers (a b : List ByteSpan) (byte : Nat)
-    (h : covers a byte ∨ covers b byte) :
-    covers (b.foldl (fun spans next => insert next spans) a) byte := by
-  induction b generalizing a with
-  | nil => simpa using h
-  | cons next rest ih =>
-    simp only [List.foldl]
-    apply ih
-    simp only [covers_cons] at h
-    rcases h with ha | hn | hr
-    · exact Or.inl (insert_covers a next byte (Or.inr ha))
-    · exact Or.inl (insert_covers a next byte (Or.inl hn))
-    · exact Or.inr hr
-
-def join (a b : List ByteSpan) : List ByteSpan :=
-  limit (b.foldl (fun spans next => insert next spans) a)
-
-theorem join_covers (a b : List ByteSpan) (byte : Nat)
-    (h : covers a byte ∨ covers b byte) : covers (join a b) byte :=
-  limit_covers _ byte (foldInsert_covers a b byte h)
-
-def subtract (spans : List ByteSpan) (cut : ByteSpan) : List ByteSpan :=
-  spans.flatMap (·.subtract cut)
-
-theorem subtract_keeps {spans : List ByteSpan} {cut : ByteSpan} {byte : Nat}
-    (inside : covers spans byte) (outside : ¬ cut.contains byte) :
-    covers (subtract spans cut) byte := by
-  obtain ⟨span,member,inside⟩ := inside
-  obtain ⟨part,partMember,inside⟩ := ByteSpan.subtract_keeps inside outside
-  exact ⟨part,List.mem_flatMap.mpr ⟨span,member,partMember⟩,inside⟩
-
-def observes (spans : List ByteSpan) (writes : List Window) : Bool :=
-  writes.any fun w => (ByteSpan.ofWindow w).any fun write =>
-    spans.any (·.overlaps write)
-
-end ByteSpans
-
-/-- Residual byte uses and MSIZE have different lifetimes. Definite writes
-    remove only their byte interval; they cannot undo memory extent. Unlike
-    a single hull, a union retains holes created by overwritten fields. -/
-private structure Demand where
-  bytes : List ByteSpan := []
-  extent : Bool := false
-  deriving BEq, Inhabited
-
-private def Demand.join (a b : Demand) : Demand :=
-  {bytes := ByteSpans.join a.bytes b.bytes
-   extent := a.extent || b.extent}
-
-private def Demand.before (a : Access) (d : Demand) : Demand :=
-  -- Fixed-address MSTORE and MSTORE8 definitely overwrite their bytes. A CALL's
-  -- output capacity is an upper bound, not a promise to write that many
-  -- bytes. COPY operations conservatively retain their predecessor demand;
-  -- their own source reads are seeded independently below.
-  if a.opcode != 0x52 && a.opcode != 0x53 then d else
-  match a.offset with
-  | none => d
-  | some p => {d with bytes := ByteSpans.subtract d.bytes ⟨p,p+(if a.opcode == 0x52 then 32 else 1)⟩}
-
-private def Demand.observes (d : Demand) (writes : List Window) : Bool :=
-  !writes.isEmpty && (d.extent || ByteSpans.observes d.bytes writes)
 
 /-- Preserve all old pointwise operands, then add captures for validated
     reaching definitions. Only unresolved byte consumers propagate a demand
@@ -436,7 +175,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
         if r.sources.all (fun pc => (plan.stores[pc]?).all (· == p)) then
           plan := {plan with loads := plan.loads.insert line.pc p}
           for pc in r.sources do plan := {plan with stores := plan.stores.insert pc p}
-  let mut accesses := #[]
+  let mut accesses : Array ResidualDemand.Access := #[]
   for line in lines do
     let r := known.getD line.pc {}
     let reads := nonempty r.reads
@@ -450,7 +189,19 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
       (op == 0x5e && content.captures.contains line.pc) ||
       ((op == 0x20 || op == 0xf3 || op == 0xfd || (0xa0 ≤ op && op ≤ 0xa4)) && rule.bytes.isSome)
     let valueRead := reads.isEmpty || knownValue
-    accesses := accesses.push ⟨line.pc,op,reads,writes,r.sources,r.offset,valueRead⟩
+    -- These operands come from the real closed ByteFlow transfer and are
+    -- common to every incoming alternative. Missing arguments keep the raw
+    -- SSA identity; presentation never reconstructs a second symbolic state.
+    let argument (index : Nat) :=
+      ((content.accessArgs[line.pc]?).bind (·[index]?)).join <|>
+        (line.inputs[index]?).map Expr.ref
+    let readIndex := if op == 0x51 then some 0 else if op == 0x5e then some 1
+      else MemoryBytes.consumerIndex op
+    let writeIndex := if [0x52,0x53,0x37,0x39,0x3e,0x5e].contains op then some 0
+      else if op == 0x3c then some 1 else Graph.callOutputIndex? op
+    let readBase := readIndex.bind argument
+    let writeBase := writeIndex.bind argument
+    accesses := accesses.push ⟨line.pc,op,reads,writes,r.offset,valueRead,readBase,writeBase⟩
     -- Non-word effects use explicit memory syntax. Known word/byte operands
     -- keep their value syntax, irrespective of which stores stay visible.
     if op != 0x52 && !knownValue then
@@ -458,46 +209,19 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     if op == 0x51 && !valueRead && !r.sources.isEmpty then
       plan := {plan with origins := plan.origins.insert line.pc r.sources}
       for writer in r.sources do plan := {plan with writers := plan.writers.insert writer}
-  let mut byPC : Array (Option Access) := Array.replicate n none
+  let mut outputs : Array (Option SSA.Ref) := Array.replicate n none
+  for line in lines do outputs := outputs.setIfInBounds line.pc line.output
   let mut parents := Array.replicate n ([] : List Nat)
-  let mut successors := Array.replicate n ([] : List Nat)
-  for a in accesses do byPC := byPC.setIfInBounds a.pc (some a)
   for pc in [:n] do
     let next := if (edges[pc]?.getD []).isEmpty then oldEdges[pc]?.getD [] else edges[pc]?.getD []
-    successors := successors.set! pc next
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
-  let mut needs := Array.replicate n ({} : Demand)
-  let mut pending := []
-  for a in accesses do
-    if a.valueRead then continue
-    let demand := if a.opcode == 0x59 then {extent := true : Demand} else
-      a.reads.foldl (fun d w => d.join {bytes := ByteSpan.ofWindow w}) ({} : Demand)
-    needs := needs.set! a.pc demand
-    pending := a.pc :: pending
-  let mut spent := 0
   let budget := max 100000 (min 8000000 (512*lines.size+1024))
-  -- A segmented demand can grow more often than the old three-state window
-  -- domain. Charge actual predecessor propagation, and on exhaustion keep
-  -- every store; never publish an unfinished liveness conclusion.
-  for _ in [:budget+n+1] do
-    let pc :: rest := pending | break
-    pending := rest
-    if spent > budget then
-      plan := {plan with complete := false}
-      break
-    for pred in parents[pc]! do
-      spent := spent+1
-      let before := (byPC[pred]!).map (fun a => Demand.before a needs[pc]!) |>.getD needs[pc]!
-      let joined := needs[pred]!.join before
-      if joined != needs[pred]! then
-        needs := needs.set! pred joined
-        pending := pred :: pending
-  if !pending.isEmpty then plan := {plan with complete := false}
+  let residual := ResidualDemand.analyze accesses outputs parents budget
+  plan := {plan with complete := residual.complete}
   for a in accesses do
     if a.opcode != 0x52 && !content.writes.contains a.pc then continue
-    let visible := !plan.complete || successors[a.pc]!.any fun pc =>
-      (needs[pc]?).any (·.observes a.writes)
+    let visible := residual.writers.contains a.pc
     if visible then plan := {plan with memory := plan.memory.insert a.pc}
     else
       plan := {plan with memory := plan.memory.erase a.pc}

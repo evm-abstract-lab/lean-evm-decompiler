@@ -171,6 +171,51 @@ private def wethInitialization : IO Unit := do
   check (plan.memory.contains 1288 && plan.memory.contains 2907)
     "WETH lost the later pointer definitions consumed by its raw return"
 
+/-- The residual adapter must work even when no byte-content plan is available.
+    These are real decoded SSA operands and real source edges, not fabricated
+    demand states. Universal subtraction/lifetime laws are proved separately;
+    these checks connect their inputs to execution of the source bytecode. -/
+private def symbolicResidual (entry : Invocation) : IO Unit := do
+  let returned := [.push 32,.op 0x90,.site "read" 0xf3]
+  let overwritten := assemble ([.push 0,.op 0x35,
+    .push 42,.op 0x81,.site "old" 0x52,
+    .push 9,.push 32,.op 0x35,.site "alias" 0x52,
+    .push 7,.op 0x81,.site "last" 0x52] ++ returned)
+  let p := decompile fullTrace overwritten.code
+  let plan := MemoryPresentation.build p.source p.sourceSSA .concrete
+  check (plan.complete && !visible overwritten plan "old" &&
+    !visible overwritten plan "alias" && visible overwritten plan "last")
+    "a same-snapshot symbolic overwrite retained older possibly-aliasing writes"
+  for other in [128,129,160] do
+    let input := {entry with environment := {entry.environment with
+      calldata := be32 128 ++ be32 (UInt256.ofNat other)}}
+    check ((← Regression.MemorySSA.execute p input).world.hReturn == be32 7)
+      "symbolic residual demand changed the latest dynamically addressed word"
+  let unknown := assemble ([.push 0,.op 0x35,
+    .push 42,.op 0x81,.site "old" 0x52,
+    .push 9,.push 32,.op 0x35,.site "alias" 0x52] ++ returned)
+  let p := decompile fullTrace unknown.code
+  let plan := MemoryPresentation.build p.source p.sourceSSA .concrete
+  check (plan.complete && visible unknown plan "old" && visible unknown plan "alias")
+    "two different unknown addresses were mistaken for disjoint objects"
+  for (other,expected) in [(128,9),(160,42)] do
+    let input := {entry with environment := {entry.environment with
+      calldata := be32 128 ++ be32 (UInt256.ofNat other)}}
+    check ((← Regression.MemorySSA.execute p input).world.hReturn == be32 expected)
+      "a residual may-alias write lost its actual overwrite behavior"
+  let partial_ := assemble ([.push 0,.op 0x35,
+    .push 42,.op 0x81,.site "old" 0x52,
+    .push 170,.op 0x81,.site "byte" 0x53] ++ returned)
+  let p := decompile fullTrace partial_.code
+  let plan := MemoryPresentation.build p.source p.sourceSSA .concrete
+  check (plan.complete && visible partial_ plan "old" && visible partial_ plan "byte")
+    "a symbolic byte write killed the unwritten part of its predecessor word"
+  let input := {entry with environment := {entry.environment with calldata := be32 128}}
+  let result ← Regression.MemorySSA.execute p input
+  check (result.world.hReturn.size == 32 && result.world.hReturn[0]! == 170 &&
+    result.world.hReturn[31]! == 42)
+    "a symbolic partial overwrite changed its prefix or surviving suffix"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -178,6 +223,7 @@ def run (entry : Invocation) : IO Unit := do
   branchCoverage
   loopCoverage entry
   uncertainEffects
+  symbolicResidual entry
   wethInitialization
 
 end Regression.MemoryLiveness
