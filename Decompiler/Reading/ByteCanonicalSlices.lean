@@ -2,6 +2,7 @@ import Decompiler.Reading.ByteCanonicalFacts
 import Decompiler.Reading.LayoutArithmetic
 import Decompiler.Reading.ByteCanonicalRanges
 import Decompiler.Reading.ByteCanonicalPrefix
+import Decompiler.Reading.ByteCanonicalWidths
 
 namespace Decompiler.Reading.ByteCanonical.Slices
 
@@ -58,9 +59,11 @@ private def nested (facts : List Fact) (bytes : Value) (offset size : Expr) :
     rewrites. Subsequent fixed-point passes see any newly exposed word source. -/
 def slice (facts : List Fact) (bytes : Value) (offset size : Expr) :
     Rewrite facts (.slice bytes offset size) :=
-  match Prefix.slice? facts bytes offset size with
+  match Widths.slice? facts bytes offset size with
   | some rewrite => rewrite
-  | none => nested facts bytes offset size
+  | none => match Prefix.slice? facts bytes offset size with
+    | some rewrite => rewrite
+    | none => nested facts bytes offset size
 
 private theorem add_nat (left right : UInt256) (small : left.toNat+right.toNat < UInt256.size) :
     (UInt256.add left right).toNat = left.toNat+right.toNat := Nat.mod_eq_of_lt small
