@@ -126,8 +126,10 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
     -- resource reducer retains word semantics and descends into an ADD only
     -- when the incoming facts separately prove that it did not wrap.
     -- Unrestricted reading receives no such conditional resource facts.
-    let facts := facts ++ ResourceContext.facts profile facts
-      (content.availableAccesses.getD pc [])
+    let previousReads := (content.availableReads.getD pc []).flatMap fun read =>
+      previous.aliases.getD read []
+    let facts := facts ++ ResourceContext.factsWithAliases profile facts previousReads
+      (content.scalarNames.getD pc []) (content.availableAccesses.getD pc [])
     let references := expressions.foldl substitutionRefs {}
     -- Only prior reads present on *every* incoming path may supply a sampled
     -- conditional identity. Numeric PC ordering is not a dominance test.

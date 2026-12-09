@@ -852,15 +852,20 @@ theorem knownTrueWith_sound (env : Environment) (facts : List Fact)
 def implied (facts : List Fact) (assumptions : List Test) (test : Test) : Bool :=
   let facts := hypothesisRanges facts assumptions
   let normal := normalizeUnder facts test
-  knownTrueWith facts normal || assumptions.any (fun old => entails (normalizeUnder facts old) normal)
+  -- A semantic rewrite can change the spelling of a precisely bounded atom.
+  -- Check that original atom before normalizing it, as well as the new form;
+  -- an equivalent expression must not throw away an available resource fact.
+  knownTrueWith facts test || knownTrueWith facts normal ||
+    assumptions.any (fun old => entails (normalizeUnder facts old) normal)
 
 theorem implied_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (assumptions : List Test)
     (hold : assumptions.all (Test.eval env) = true) (test : Test)
     (checked : implied facts assumptions test = true) : test.eval env = true := by
   have derived := hypothesisRanges_sound env facts valid assumptions hold
-  simp only [implied,Bool.or_eq_true] at checked
-  rcases checked with static | earlier
+  simp only [implied,Bool.or_eq_true,or_assoc] at checked
+  rcases checked with original | static | earlier
+  · exact knownTrueWith_sound env _ derived test original
   · rw [← normalizeUnder_eval env _ derived test]
     exact knownTrueWith_sound env _ derived _ static
   · obtain ⟨old,member,same⟩ := List.any_eq_true.mp earlier

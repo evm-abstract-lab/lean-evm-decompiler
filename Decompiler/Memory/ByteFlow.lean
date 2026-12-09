@@ -309,7 +309,19 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     if let some value := accept (resolution.map (·.1)) then
       p := {p with loads := p.loads.insert line.pc value}
-      if let some e := scalarValue s.saved 8 value then result := simplify facts e
+      if let some e := scalarValue s.saved 8 value then
+        result := simplify facts e
+        -- Publish the identity already used by byte propagation, so reading
+        -- consumers do not recreate a live MLOAD -> memN -> be32 alias chain.
+        -- Only an available captured result or literal is exported; an
+        -- expanded SLOAD/GAS expression must never become a fresh evaluation.
+        let named := ScalarNames.scalar (availableNames state line.pc ranges) result
+        match named with
+        | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
+        | .ref (.word producer) =>
+          if producer != line.pc && state.samples.contains producer then
+            p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
+        | _ => pure ()
   else if op == 0x52 || op == 0x53 then
     let size := numeral (if op == 0x52 then 32 else 1)
     let value := if op == 0x52 then Value.word b else .byte b
@@ -401,8 +413,13 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
   -- The current query cannot use its own successful access: an exceptional
   -- instruction has no continuation. Only outgoing states receive this fact.
   if op == 0x52 then
-    let observation : CompletedStore := ⟨line.pc,a⟩
-    s := {s with accesses := (observation :: s.accesses.filter (· != observation)).take 64}
+    -- Keep the actual SSA operand as well as its path-refined spelling. The
+    -- same dynamic store can have different refined addresses in incoming
+    -- length cases; its SSA operand still survives their common intersection.
+    let raw : CompletedStore := ⟨line.pc,actual 0⟩
+    let refined : CompletedStore := ⟨line.pc,a⟩
+    let fresh := if raw == refined then [raw] else [raw,refined]
+    s := {s with accesses := (fresh ++ s.accesses.filter (!fresh.contains ·)).take 64}
   if line.output.isSome then
     let bound := boundsWith (facts ++ CooperativeRange.facts ranges result) result
     p := {p with scalarBounds := p.scalarBounds.insert line.pc bound}
@@ -486,8 +503,7 @@ private def summarize (ranges : CooperativeRange.Table)
     stack := summary.exitStack.map subst ++ state.stack.drop 32
     -- Repeated producers cannot keep observations of their previous dynamic
     -- values. Addresses captured entirely before this loop remain valid.
-    accesses := CompletedStore.retireMany
-      (summary.bodyPCs ++ [summary.header,summary.readPC,summary.backPC]) state.accesses
+    accesses := CompletedStore.retireRange summary.header summary.exitPC state.accesses
     branch := none,jump := none}
   let index := Expr.ref (.entry summary.header summary.indexDepth)
   let byteIndex := if summary.kind == .post then normalize (.binary 3 index dst)

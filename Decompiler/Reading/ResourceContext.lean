@@ -1,5 +1,7 @@
 import Decompiler.Reading.ResourcesFacts
 import Decompiler.Memory.ByteAccess
+import Decompiler.Reading.LayoutFactsSound
+import Decompiler.Memory.ByteScalarNames
 
 namespace Decompiler.Reading.ResourceContext
 
@@ -100,5 +102,88 @@ theorem Holds.retire (entry : Invocation) (source : ByteArray)
   have original := (List.mem_filter.mp retained).1
   exact Witness.transport entry source before after observation (valid observation original)
     (CompletedStore.retire_eval producer observations observation retained before after unchanged)
+
+theorem Holds.retireRange (entry : Invocation) (source : ByteArray)
+    (before after : SSA.Ref → UInt256) (observations : List CompletedStore) (first stop : Nat)
+    (valid : Holds entry source before observations)
+    (unchanged : ∀ ref, CompletedStore.definedWithin first stop ref = false → before ref = after ref) :
+    Holds entry source after (CompletedStore.retireRange first stop observations) := by
+  intro observation retained
+  have original := (List.mem_filter.mp retained).1
+  exact Witness.transport entry source before after observation (valid observation original)
+    (CompletedStore.retireRange_eval first stop observations observation retained before after unchanged)
+
+/-- Only unconditional, already established same-sample identities may align
+    an observation common to several paths. A conditional identity cannot
+    silently turn one branch's address spelling into a global range bound. -/
+def unconditionalAliases (identities : List LayoutFacts.ConditionalAlias) : List (Expr × Expr) :=
+  identities.filterMap fun identity =>
+    if identity.when_.isEmpty then some (identity.read,identity.equals) else none
+
+theorem unconditionalAliases_sound (env : Environment) (identities : List LayoutFacts.ConditionalAlias)
+    (valid : ∀ identity ∈ identities, identity.Holds env) :
+    LayoutFacts.AliasesHold env (unconditionalAliases identities) := by
+  intro pair member
+  obtain ⟨identity,present,chosen⟩ := List.mem_filterMap.mp member
+  split at chosen
+  · rename_i empty
+    have equal : (identity.read,identity.equals) = pair := Option.some.inj chosen
+    have noConditions : identity.when_ = [] := List.isEmpty_iff.mp empty
+    exact equal ▸ valid identity present (by simp [noConditions])
+  · simp at chosen
+
+/-- Expand a stable SSA address using a previously sampled load identity and
+    common scalar names. Both substitutions preserve its exact word value;
+    they neither re-read memory nor evaluate a new effectful operation. -/
+def alignAddress (aliases : List (Expr × Expr)) (names : ScalarNames.Names)
+    (expression : Expr) : Expr :=
+  (LayoutFacts.aliasExpr aliases expression).substitute (ScalarNames.expandRef names)
+
+theorem alignAddress_eval (env : Environment) (aliases : List (Expr × Expr))
+    (names : ScalarNames.Names) (expression : Expr)
+    (validAliases : LayoutFacts.AliasesHold env aliases)
+    (validNames : ScalarNames.Agrees env.words names) :
+    (alignAddress aliases names expression).eval env.words = expression.eval env.words := by
+  unfold alignAddress
+  rw [Expr.substitute_sound env.words _ (ScalarNames.expandRef_eval env.words names validNames)]
+  exact LayoutFacts.aliasExpr_eval env aliases validAliases expression
+
+def align (aliases : List (Expr × Expr)) (names : ScalarNames.Names)
+    (observations : List CompletedStore) : List CompletedStore :=
+  observations.map fun observation =>
+    {observation with address := alignAddress aliases names observation.address}
+
+theorem Holds.align (entry : Invocation) (source : ByteArray) (env : Environment)
+    (observations : List CompletedStore) (aliases : List (Expr × Expr)) (names : ScalarNames.Names)
+    (valid : Holds entry source env.words observations)
+    (validAliases : LayoutFacts.AliasesHold env aliases)
+    (validNames : ScalarNames.Agrees env.words names) :
+    Holds entry source env.words (align aliases names observations) := by
+  intro observation member
+  obtain ⟨original,present,rfl⟩ := List.mem_map.mp member
+  cases valid original present with
+  | store reachable site running operation stack step success actual =>
+    exact .store reachable site running operation stack step success
+      ((alignAddress_eval env aliases names original.address validAliases validNames).trans actual)
+
+/-- The production composition keeps raw-operand observations available
+    across branch joins, then aligns them at the consumer before extracting
+    resource bounds. Bounds remain local to this consumer context. -/
+def factsWithAliases (profile : Profile) (prior : List Fact)
+    (identities : List LayoutFacts.ConditionalAlias) (names : ScalarNames.Names)
+    (observations : List CompletedStore) : List Fact :=
+  facts profile prior (align (unconditionalAliases identities) names observations)
+
+theorem factsWithAliases_sound (entry : Invocation) (source : ByteArray) (env : Environment)
+    (profile : Profile) (prior : List Fact) (identities : List LayoutFacts.ConditionalAlias)
+    (names : ScalarNames.Names) (observations : List CompletedStore)
+    (bounded : profile.Holds entry.gas) (valid : FactsHold env.words prior)
+    (witnesses : Holds entry source env.words observations)
+    (validAliases : ∀ identity ∈ identities, identity.Holds env)
+    (validNames : ScalarNames.Agrees env.words names) :
+    FactsHold env.words (factsWithAliases profile prior identities names observations) :=
+  facts_sound entry source env.words profile prior _ bounded valid
+    (Holds.align entry source env observations _ names witnesses
+      (unconditionalAliases_sound env identities validAliases) validNames)
 
 end Decompiler.Reading.ResourceContext
