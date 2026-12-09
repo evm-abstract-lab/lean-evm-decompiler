@@ -12,7 +12,7 @@ def extend (names : ScalarNames.Names) : ScalarNames.Names :=
   names ++ (names.filter (fun pair => ScalarNames.lookup names pair.1 == some pair.2)).map
     (fun pair => (Scalars.normalize pair.1,pair.2))
 
-private theorem lookup_append (left right : ScalarNames.Names) (expression : Expr) :
+theorem lookup_append (left right : ScalarNames.Names) (expression : Expr) :
     ScalarNames.lookup (left ++ right) expression =
       match ScalarNames.lookup left expression with
       | some pc => some pc
@@ -23,7 +23,7 @@ private theorem lookup_append (left right : ScalarNames.Names) (expression : Exp
       simp only [List.cons_append,ScalarNames.lookup]
       split <;> simp_all
 
-private theorem lookup_mem (names : ScalarNames.Names) (expression : Expr) (pc : Nat)
+theorem lookup_mem (names : ScalarNames.Names) (expression : Expr) (pc : Nat)
     (found : ScalarNames.lookup names expression = some pc) : (expression,pc) ∈ names := by
   induction names with
   | nil => simp [ScalarNames.lookup] at found
