@@ -127,12 +127,13 @@ private def family (entry : Invocation) : IO Unit := do
 
 private def readWindows : IO Unit := do
   -- Only the first four bytes are passed to STATICCALL. The shared byte
-  -- resolver supplies an exact slice of the first capture; the disjoint word
-  -- is unnecessary in the reading view. Both stores are still metered.
+  -- resolver supplies an exact slice of the first immutable word directly;
+  -- neither its unread capture alias nor the disjoint word is needed in the
+  -- reading view. Both original stores are still metered.
   let p := program "60015f5260026020525f5f60045f61432161fffffa00"
   let text := render p
-  check (text.contains "bytes3 = be32(1)" &&
-    (singleLine text).contains "input_data=pad_slice(bytes3, 0, 4),output_offset=0,output_size=0" &&
+  check (!text.contains "bytes3" &&
+    (singleLine text).contains "input_data=pad_slice(be32(1), 0, 4),output_offset=0,output_size=0" &&
     !text.contains "mstore(" && !text.contains "be32(2)" && !text.contains "memory[" &&
     (renderIR p).contains "@8 word@8 = ")
     "call input did not consume the captured four-byte prefix or retained a disjoint temporary"
