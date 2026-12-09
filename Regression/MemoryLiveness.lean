@@ -1,5 +1,6 @@
 import Regression.MemorySSA
 import Decompiler.Memory.Presentation
+import Decompiler.Memory.ByteControlFacts
 
 namespace Regression.MemoryLiveness
 open Decompiler EvmSemantics EVM IR MemoryPresentation MemoryRange MemoryRangeFlow
@@ -303,6 +304,33 @@ private def unreachableResidualEdges : IO Unit := do
     report.writerPCs.contains (f.sites.getD "dataStore" 0))
     "missing range evidence incorrectly inherited the certificate's empty edges"
 
+/-- Source-level adapter coverage for shared helpers: the same physical
+    helper executes twice in sequence, but its two return contexts form a
+    DAG. Projecting them to one source PC would invent a cycle. The closure
+    theorems cover arbitrary accepted routes; this checks actual source/SSA,
+    range-key construction, context ordering and the scheduling boundary. -/
+private def controlContexts : IO Unit := do
+  let f := assemble [
+    .target "afterFirst",.target "helper",.op 0x56,
+    .label "afterFirst",.target "afterSecond",.target "helper",.op 0x56,
+    .label "afterSecond",.op 0x00,
+    .label "helper",.push 42,.push 64,.op 0x52,.op 0x56]
+  let p := decompile fullTrace f.code
+  let (some ranges,_) := MemoryRangeFlow.analyze p.executable
+    | throw (IO.userError "missing shared-helper source range certificate")
+  let img := Graph.index p.source (p.sourceSSA.map (·.instruction)).toList
+  let some control := MemoryBytes.ByteControl.build ranges img
+    | throw (IO.userError "contextual block graph rejected the shared-helper source")
+  let helpers := control.nodes.filter (·.key.1 == f.sites.getD "helper" 0)
+  let some graph := MemoryBytes.Schedule.build control.successors
+    | throw (IO.userError "contextual successors did not index their actual nodes")
+  let some cyclic := MemoryBytes.Schedule.cyclic graph
+    | throw (IO.userError "contextual source SCC traversal did not close")
+  check (helpers.size == 2 && !(cyclic.any id) && control.processed > 0)
+    "sequential calls to one shared source helper acquired an artificial cycle"
+  check ((MemoryBytes.ByteControl.build ranges img 0).isNone)
+    "an exhausted context-graph budget published an unfinished source graph"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -314,6 +342,7 @@ def run (entry : Invocation) : IO Unit := do
   residualDiagnostics
   contextualResidual
   unreachableResidualEdges
+  controlContexts
   wethInitialization
 
 end Regression.MemoryLiveness
