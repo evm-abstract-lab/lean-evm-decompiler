@@ -1,4 +1,5 @@
 import Regression.ByteContent
+import Decompiler.Memory.ByteDefinitionsFacts
 import Decompiler.Memory.ByteSchedule
 
 namespace Regression.ByteWorklist
@@ -260,6 +261,15 @@ private def splitIterations (entry : Invocation) : IO Unit := do
       check ((← ByteContent.inspect program plan input) == 2*count)
         "cross-block loop consumers did not observe this iteration's actual memory"
 
+private def publicationClosed (program : Program) (plan : FlowPlan) : Bool :=
+  ByteDefinitions.definitionsClosed program.source program.sourceSSA {
+    consumers := plan.consumers.toList
+    loads := plan.loads.toList
+    captures := plan.captures.toList
+    calls := plan.callResults.toList.map (fun (pc,result) =>
+      (pc,result.outputOffset,result.outputCapacity))
+    returnDataSizes := plan.returnDataSizes.toList }
+
 /-- A source helper executes twice, with two different memory inputs. A
     context-local copy equation may be valid on each visit without admitting
     one public capture equation for that physical instruction. Publication
@@ -279,9 +289,7 @@ private def sharedCopyPublication (entry : Invocation) : IO Unit := do
   for contextual in [false,true] do
     let plan := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
       (useContexts := contextual)
-    let published := plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList
-    check (ranges.isSome && plan.complete && plan.closed && published.all fun (_,value) =>
-      value.savedSites.all plan.captures.contains)
+    check (ranges.isSome && plan.complete && plan.closed && publicationClosed program plan)
       "physical publication left a shared MCOPY consumer with an undefined capture"
     for (first,last) in [(7,9),(123,0)] do
       let input := {entry with environment := {entry.environment with
@@ -307,10 +315,9 @@ private def sharedReturnBufferPublication (entry : Invocation) : IO Unit := do
   for contextual in [false,true] do
     let plan := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
       (useContexts := contextual)
-    let published := plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList
     check (ranges.isSome && plan.complete && plan.closed &&
       !plan.returnDataSizes.contains (f.sites.getD "size" 0) &&
-      published.all (fun (_,value) => value.savedSites.all plan.captures.contains))
+      publicationClosed program plan)
       "a shared return-buffer helper published only one of its no-CALL/CALL contexts"
     for length in [0,32] do
       let child := assemble [.push 42,.push 0,.op 0x52,.push length,.push 0,.op 0xf3]
