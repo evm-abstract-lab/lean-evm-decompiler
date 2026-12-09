@@ -17,6 +17,8 @@ import Decompiler.Memory.ByteControlMacroFacts
 import Decompiler.Memory.ByteRegionPlan
 import Decompiler.Memory.ByteLoopRegionsFacts
 import Decompiler.Memory.ByteDefinitionsFacts
+import Decompiler.Memory.BytePreservedRegionsFacts
+import Decompiler.Reading.ValueAvailability
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -424,8 +426,10 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       (args ++ (s.heap.segments ++ (ByteLoopRegions.currentHeap s.carriedRegions).segments).flatMap
         (fun segment => [segment.start,segment.size]))
     s := {s with
-      heap := ByteIndexedRegion.write regionFacts s.heap
-        (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size)
+      heap := BytePreservedRegions.write s.heap
+        (ByteIndexedRegion.write regionFacts s.heap
+          (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size))
+        a (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write regionFacts s.carriedRegions a size (.saved line.pc size)
       returnedWindows := ByteCall.erase s.returnedWindows facts a size
       image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
@@ -445,7 +449,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
     s := {s with
-      heap := s.heap.writeUnder facts dst size (.saved line.pc size)
+      heap := BytePreservedRegions.write s.heap
+        (s.heap.writeUnder facts dst size (.saved line.pc size)) dst (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write facts s.carriedRegions dst size (.saved line.pc size)
       returnedWindows := ByteCall.erase s.returnedWindows facts dst size
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
@@ -456,6 +461,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
     let oldRegions := s.carriedRegions
+    let oldHeap := s.heap
     s := {s with
       heap := s.heap.eraseUnder facts a c
       image := none
@@ -465,7 +471,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
       s := s.capture line.pc value
       s := {s with
-        heap := s.heap.writeUnder facts a c (.saved line.pc c)
+        heap := BytePreservedRegions.write oldHeap
+          (s.heap.writeUnder facts a c (.saved line.pc c)) a (.saved line.pc c)
         carriedRegions := ByteLoopRegions.write facts oldRegions a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
@@ -496,7 +503,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     s := s.retireReturn line.pc
     let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
     s := {s with
-      heap := s.heap.eraseUnder facts (get idx) width
+      heap := BytePreservedRegions.returned s.heap
+        (s.heap.eraseUnder facts (get idx) width) line.pc (get idx) width
       carriedRegions := ByteLoopRegions.returned s.carriedRegions line.pc (get idx) width
       image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
       returnData := some line.pc
@@ -545,7 +553,8 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
         conditions := state.guards.map fun guard => (guard.condition,guard.taken)
         captures := state.saved.map Prod.fst
         reads := state.reads
-        samples := state.samples}]}
+        samples := state.samples
+        regions := state.boundRegions}]}
   -- The current query cannot use its own successful access: an exceptional
   -- instruction has no continuation. Only outgoing states receive this fact.
   if op == 0x52 then
@@ -661,7 +670,8 @@ private def summarize (ranges : CooperativeRange.Table)
       conditions := state.guards.map fun guard => (guard.condition,guard.taken)
       captures := state.saved.map Prod.fst
       reads := state.reads
-      samples := state.samples}]
+      samples := state.samples
+      regions := state.boundRegions}]
     loops := ({} : Std.HashMap Nat MemoryByteLoops.Summary).insert summary.header summary
     writes := ({} : Std.HashSet Nat).insert summary.writePC}
   return (after,plan)
@@ -1201,7 +1211,18 @@ private def availablePath (state : FlowState) : AvailablePath := {
   conditions := state.guards.map fun guard => (guard.condition,guard.taken)
   captures := state.saved.map (·.1)
   reads := state.reads
-  samples := state.samples }
+  samples := state.samples
+  regions := state.boundRegions }
+
+/-- This supplemental gate checks only the independent region namespace.
+    Scalar/source/capture obligations retain their existing checks. Lazy
+    choices refine each arm's facts before requiring its version, so a
+    branch-local region never becomes globally available at the parent. -/
+private def regionsAvailable (facts : List Fact) (common : List RegionRef)
+    (paths : List AvailablePath) (value : Value) : Bool :=
+  Reading.ValueAvailability.check (fun _ _ => true) (fun _ _ => true) (fun _ _ => true)
+    (fun facts reference => common.contains reference ||
+      AvailablePath.permits facts paths (fun path => path.regions.contains reference)) facts value
 
 /-- Merge physical edge arguments only after closure recomputed every RHS
     in its own final predecessor state. A single source edge may represent
@@ -1246,12 +1267,13 @@ private def publishRegionPhis (ranges : CooperativeRange.Table)
       -- Evaluation pads an absent region binding with zero bytes. Definition
       -- existence and a matching length therefore cannot prove initialization.
       -- Every selected old-edge version must actually be available.
-      if !value.regionRefs.all regions.contains then throw [slot.reference]
+      let paths := (states.map availablePath).eraseDups
+      if !regionsAvailable facts regions paths value then throw [slot.reference]
       let entries := ((states.head?).map (·.entryScopes) |>.getD []).filter fun site =>
         states.all (fun state => state.entryScopes.contains site)
       incoming := incoming ++ [{
         source,value,facts,regions,entries
-        paths := (states.map availablePath).eraseDups}]
+        paths}]
     if incoming.isEmpty then throw [slot.reference]
     result := result ++ [{slot := slot,incoming := incoming}]
   return result
@@ -1503,7 +1525,9 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       complete := false,processed,analysisCost := spent
       failure := some "published region definitions are not closed"}
   let unavailable := (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).flatMap
-    fun (pc,value) => value.regionRefs.filter (!(plan.availableRegions.getD pc []).contains ·)
+    fun (pc,value) => if regionsAvailable (plan.commonFacts.getD pc [])
+      (plan.availableRegions.getD pc []) (plan.availablePaths.getD pc []) value then []
+      else value.regionRefs
   if !unavailable.isEmpty then return {
     complete := false,processed,analysisCost := spent
     regionRejected := unavailable.eraseDups
