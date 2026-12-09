@@ -280,7 +280,8 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
             | _ => false
           if !used then continue
           if let .producer pc := o then result := result.pinWord pc
-        return RegionText.withCollapsedExits result.finalize
+        result := RegionText.withCollapsedExits result.finalize
+        return {result with capturePlacement := Reading.CaptureRegions.plan result 0 tree}
       let emit (result : Projection.View) := Id.run do
         let document := BlockArguments.fragments (Reading.listing src layout result evidence (prepared := true))
         return document

@@ -404,11 +404,13 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
       if ctx.textWidth inline_ ≤ 88 then
         emit (target ++ " = " ++ inline_)
         return
-    let condition ← word ctx condition
-    emit ("if " ++ condition ++ " != 0 {")
-    inScope (assignValue ctx target yes) (some (scalarUses ctx yes))
+    let conditionText ← word ctx condition
+    emit ("if " ++ conditionText ++ " != 0 {")
+    inScope (assignValue {ctx with facts := ctx.facts.branch condition true} target yes)
+      (some (scalarUses ctx yes))
     emit "} else {"
-    inScope (assignValue ctx target no) (some (scalarUses ctx no))
+    inScope (assignValue {ctx with facts := ctx.facts.branch condition false} target no)
+      (some (scalarUses ctx no))
     emit "}"
   | .imageSlice previous start size => generate ctx target previous start size
   | .concat left right =>
@@ -438,6 +440,10 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
   if let some name := cachedPlan (← get).values plan then
     emit (target ++ " = " ++ name)
     return
+  if let some bytes := plainValue plan then
+    if let some padded := ByteCanonical.rightPad? ctx.facts.ranges bytes then
+      emit (target ++ " = pad_right_32(" ++ (← value ctx padded.body) ++ ")")
+      return
   match plan with
   | .value bytes => assignValue ctx target bytes
   | .fallback window => finiteWindow ctx target window
@@ -502,6 +508,9 @@ private partial def assignPlan (ctx : Context) (target : String) (plan : LayoutF
 
 private partial def planValue (ctx : Context) (plan : LayoutFacts.Plan) : Build String := do
   if let some name := cachedPlan (← get).values plan then return name
+  if let some bytes := plainValue plan then
+    if let some padded := ByteCanonical.rightPad? ctx.facts.ranges bytes then
+      return ← bindValue ctx bytes ("pad_right_32(" ++ (← value ctx padded.body) ++ ")")
   match plan with
   | .value bytes => value ctx bytes
   | plan@(.concat left right) => do

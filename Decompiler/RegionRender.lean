@@ -4,6 +4,7 @@ import Decompiler.DSL
 import Decompiler.Reading.Executable
 import Decompiler.Reading.Auxdata
 import Decompiler.Reading.LoopDemand
+import Decompiler.Reading.CaptureRegions
 
 namespace Decompiler.RegionText
 
@@ -225,7 +226,7 @@ private def storageBuilder (v : View) (header depth : Nat) (out : Array String) 
     let key := s!"firstKey{header}"
     let words := s!"wordCount{header}"
     let index := s!"i{header}"
-    let bytes := s!"bytes{header}"
+    let bytes := v.captureName header
     let chunk := s!"chunk{header}"
     let out := emit out depth (key ++ " = " ++ byteScalarText v firstKey)
     let out := emit out depth (words ++ " = " ++ byteScalarText v count)
@@ -245,17 +246,18 @@ private def storageBuilder (v : View) (header depth : Nat) (out : Array String) 
     An unproved length retains the explicit append loop below. -/
 private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
     (depth : Nat) (out : Array String) : Array String :=
+  if v.capturePlacement.joins.contains summary.header then out else
   match v.memoryDisplay.content.captures[summary.header]? with
   | none => out
   | some value =>
     if summary.sourceKind == .storage then storageBuilder v summary.header depth out value
     else if MemoryBytes.ByteQuery.wordSized (byteAnalysisValue v summary.header value) then
-      emit out depth (byteAssignment v summary.header value s!"bytes{summary.header}")
+      emit out depth (byteAssignment v summary.header value (v.captureName summary.header))
     else
       let source := s!"sourceBytes{summary.header}"
       let words := s!"wordCount{summary.header}"
       let index := s!"i{summary.header}"
-      let bytes := s!"bytes{summary.header}"
+      let bytes := v.captureName summary.header
       let chunk := s!"chunk{summary.header}"
       let out := emit out depth (byteAssignment v summary.header value source)
       let out := emit out depth (words ++ " = length(" ++ source ++ ") / 32")
@@ -464,7 +466,11 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
   | .single k body => Id.run do
     let j := pc+k.bytes
     let join := j+1+body.size
-    let mut out := emit (argsAt v pc depth out) depth ("if " ++ condition v j false ++ " {")
+    let mut out := argsAt v pc depth out
+    for target in v.capturePlacement.initializers.getD j [] do
+      out := emit out depth (s!"bytes{target}" ++ " = empty")
+    if v.emptyBranches.contains j then return out
+    out := emit out depth ("if " ++ condition v j false ++ " {")
     let entered := edgeView v (j+1) (some j)
     out := renderAt entered (j+1) (depth+1) out body
     let provided := if v.edgeMoves then (v.afterMoves join (normalOrigins pc (.single k body))).bindings else {}
@@ -481,7 +487,9 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
   | .diamond k w no yes => Id.run do
     let j := pc+k.bytes
     let yesPC := j+1+no.size+w+2
-    let mut out := emit (argsAt v pc depth out) depth ("if " ++ condition v j true ++ " {")
+    let mut out := argsAt v pc depth out
+    if v.emptyBranches.contains j then return out
+    out := emit out depth ("if " ++ condition v j true ++ " {")
     out := otherTarget v j yesPC (depth+1) k out
     let taken := edgeView v yesPC (some j)
     out := bodyRows taken yesPC (depth+1) #[op 0x5b] out
