@@ -1,14 +1,15 @@
 import Decompiler.Memory.ByteHeapContext
 import Decompiler.Memory.ByteNormalizeFacts
 import Decompiler.Memory.ByteTransfer
+import Decompiler.Memory.ByteModularSeparationFacts
 
 namespace Decompiler.MemoryBytes
 
 open EvmSemantics
 
 /-- Refined intervals and relative addresses share the same concrete natural
-    separation contract. In particular a modularly wrapped pointer cannot
-    pass the relative-address branch merely by having the same base. -/
+    separation contract. The modular branch needs its separate gap/extent
+    proof; a shared base alone never licenses natural-window separation. -/
 theorem disjointWith_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (valid : FactsHold env facts) {p n q m : Expr} {pv nv qv mv : UInt256}
     (checked : disjointWith facts p n q m = true)
@@ -17,7 +18,7 @@ theorem disjointWith_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     nv.toNat = 0 ∨ mv.toNat = 0 ∨ pv.toNat+nv.toNat ≤ qv.toNat ∨
       qv.toNat+mv.toNat ≤ pv.toNat := by
   simp only [disjointWith,Bool.or_eq_true] at checked
-  rcases checked with (old | interval) | relative
+  rcases checked with ((old | interval) | relative) | modular
   · exact disjoint_sound old hp hn hq hm
   · have a := boundsWith_sound env facts p valid hp
     have b := boundsWith_sound env facts q valid hq
@@ -28,6 +29,7 @@ theorem disjointWith_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     change (boundsWith facts m).lo ≤ mv.toNat ∧ mv.toNat ≤ (boundsWith facts m).hi at bn
     rcases apart with empty | empty | left | right <;> omega
   · exact Or.inr (Or.inr (ByteNormalize.disjointUnder_sound valid relative hp hn hq hm))
+  · exact Or.inr (Or.inr (ByteModularSeparation.disjoint_sound valid modular hp hn hq hm))
 
 theorem slicedUnder_resolves {env : Environment} {facts : List Fact}
     (valid : FactsHold env.words facts) {memory : ByteArray} {offset off : Nat}

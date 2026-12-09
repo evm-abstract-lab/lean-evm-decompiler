@@ -1,6 +1,5 @@
 import Decompiler.Memory.ByteQuery
-import Decompiler.Reading.WordLayout
-import Decompiler.Simplify
+import Decompiler.Memory.ByteWordOffset
 
 namespace Decompiler.MemoryBytes.ByteIndexedRegion
 
@@ -30,12 +29,7 @@ def countOf : Expr → Option Expr
 
     A modular difference is not yet a natural byte offset. `checked` still
     requires a contained index and a nonwrapping whole region below. -/
-def relative (base point : Expr) : Expr :=
-  let candidate := Reading.WordLayout.normalize
-    (.binary 3 (Reading.WordLayout.normalize point) (Reading.WordLayout.normalize base))
-  match candidate with
-  | .binary op left right => (Expr.reduceBinary op left right).val
-  | other => other
+abbrev relative := ByteWordOffset.relative
 
 def indexOf (base point : Expr) : Option Expr :=
   if point == base then some (numeral 0) else

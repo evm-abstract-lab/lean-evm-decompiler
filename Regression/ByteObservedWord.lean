@@ -283,11 +283,111 @@ private def guardedArray (entry : Invocation) : IO Unit := do
       else final.halt == .Reverted)
       "the observed metadata bounds changed the actual reference execution"
 
+private inductive RelativeMutation where
+  | element | payload | overlapping | independent | freePointer | unboundedPayload
+  deriving DecidableEq, Repr
+
+/-- The prefix pointer comes from an unbounded input word. After the sparse
+    loop, the first MLOAD is an actual observation. A following element or
+    bounded payload starts at p+32 in word arithmetic, whereas the other
+    variants must invalidate that observation. In particular a store at 64
+    may really overwrite it: there is no assumed allocator lower bound. -/
+private def relativeFixture (mutation : RelativeMutation) : Fixture :=
+  let write : List Item := match mutation with
+    | .element | .overlapping => [
+      .push 7,.op 0x81,.push (if mutation == .element then 32 else 31),.op 0x01,.op 0x52]
+    | .independent => [.push 7,.push 32,.op 0x35,.op 0x52]
+    | .freePointer => [.push 7,.push 64,.op 0x52]
+    | .payload | .unboundedPayload =>
+      [.push 64,.op 0x35] ++ (if mutation == .payload then [.push 255,.op 0x16] else []) ++
+      [.push 96,.op 0x82,.push 32,.op 0x01,.op 0x37]
+  assemble <| [.push 77,.push 0,.op 0x35,.op 0x52] ++ sparseEntry ++ [
+    .push 0,.op 0x35,.op 0x80,.site "first" 0x51,.op 0x50] ++ write ++ [
+    .op 0x80,.site "second" 0x51,.op 0x50,
+    .op 0x80,.site "third" 0x51,.op 0x50,
+    .push 32,.op 0x90,.site "result" 0xf3]
+
+private def relativeWrites (entry : Invocation) : IO Unit := do
+  for mutation in [RelativeMutation.element,.payload,.overlapping,.independent,
+      .freePointer,.unboundedPayload] do
+    let f := relativeFixture mutation
+    let (program,plan) := planned f
+    let first := f.sites.getD "first" 0
+    let second := f.sites.getD "second" 0
+    let third := f.sites.getD "third" 0
+    let result := f.sites.getD "result" 0
+    let preserves := mutation == .element || mutation == .payload
+    let sample := if preserves then first else second
+    check (plan.complete && plan.closed && !plan.loads.contains first &&
+      (plan.loads[second]?).isSome == preserves &&
+      plan.loads[third]? == some (.word (.ref (.word sample))) &&
+      plan.consumers[result]? == some (.word (.ref (.word sample))) &&
+      (!preserves || plan.loads[second]? == some (.word (.ref (.word first)))))
+      s!"relative writer retained the wrong metadata sample ({repr mutation}): first={repr plan.loads[first]?}; second={repr plan.loads[second]?}; third={repr plan.loads[third]?}"
+    let copied : ByteArray := ⟨((List.range 47).map fun i => UInt8.ofNat (i*3+9)).toArray⟩
+    for pointer in [0,33,64,128,255] do
+      let other := if pointer == 64 then 64 else pointer+1
+      let calldata := IR.be32 (UInt256.ofNat pointer) ++ IR.be32 (UInt256.ofNat other) ++
+        IR.be32 47 ++ copied
+      let initial := MachineState.writeBytes .empty (IR.be32 77) pointer
+      let finalMemory := match mutation with
+        | .payload | .unboundedPayload => MachineState.writeBytes initial copied (pointer+32)
+        | .element => MachineState.writeBytes initial (IR.be32 7) (pointer+32)
+        | .overlapping => MachineState.writeBytes initial (IR.be32 7) (pointer+31)
+        | .independent => MachineState.writeBytes initial (IR.be32 7) other
+        | .freePointer => MachineState.writeBytes initial (IR.be32 7) 64
+      let expected := MachineState.readPadded finalMemory pointer 32
+      let input := {entry with
+        gas := 1000000
+        environment := {entry.environment with weiValue := 0,calldata := calldata}}
+      let observed ← IO.mkRef ([] : List Nat)
+      let _ ← ByteContent.inspect program plan input fun pc _ _ bytes => do
+        if pc == second || pc == third || pc == result then
+          check (bytes == expected) "metadata sample changed across a supposedly separated write"
+          observed.modify (pc :: ·)
+      check ((← observed.get).contains third && (← observed.get).contains result)
+        "the post-write metadata sample was never checked at a real consumer"
+      let final ← MemorySSA.execute program input
+      check (final.halt == .Returned && final.world.hReturn == expected)
+        "relative-window recovery changed the physical EVM return bytes"
+
+private def relativeBoundaries : IO Unit := do
+  let p := Expr.ref (.word 11)
+  let q := Expr.binary 1 p (numeral 32)
+  check (ByteModularSeparation.disjoint [] p (numeral 32) q (numeral 96))
+    "adjacent symbolic windows still require an unnecessary base upper bound"
+  let d := Expr.ref (.word 13)
+  let shifted := Expr.binary 1 p d
+  check (ByteModularSeparation.disjoint [(d,⟨32,96⟩)]
+    p (numeral 32) shifted (numeral 64))
+    "the modular displacement rule ignored a proved dynamic gap"
+  check (!ByteModularSeparation.disjoint [] p (numeral 32)
+      (.ref (.word 17)) (numeral 32) &&
+    !ByteModularSeparation.disjoint [] p (numeral 32) q (.ref (.word 19)) &&
+    !ByteModularSeparation.disjoint [] p (numeral 33) q (numeral 32) &&
+    !ByteModularSeparation.disjoint [] p (numeral 32) q (numeral (UInt256.size-16)) &&
+    !ByteModularSeparation.disjoint [] p (numeral (UInt256.size-1)) q (numeral 32))
+    "unknown, overlapping, or full-length windows passed modular separation"
+  let bad := Expr.binary 0xff p (numeral 1)
+  check (!ByteModularSeparation.disjoint [] bad (numeral 32)
+    (.binary 1 bad (numeral 32)) (numeral 32))
+    "cancellation erased failure of an unsupported address expression"
+  -- These natural endpoints exercise both sides of the wrap case without
+  -- trying to allocate an impossible 2^256-byte native regression buffer.
+  for base in [UInt256.size-33,UInt256.size-32,UInt256.size-16,UInt256.size-1] do
+    let after := (base+32)%UInt256.size
+    check (ByteModularSeparation.disjoint [] (numeral base) (numeral 32)
+        (numeral after) (numeral 96) &&
+      (base+32 ≤ after || after+96 ≤ base))
+      "near-wrap separation disagreed with actual natural byte intervals"
+
 def run (entry : Invocation) : IO Unit := do
   repeated entry
   revisited entry
   padded entry
   resolved entry
   guardedArray entry
+  relativeBoundaries
+  relativeWrites entry
 
 end Regression.ByteObservedWord

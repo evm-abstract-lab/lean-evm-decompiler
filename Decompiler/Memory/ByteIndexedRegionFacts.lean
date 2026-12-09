@@ -15,20 +15,8 @@ theorem wordBytes_eval (env : SSA.Ref → UInt256) {count : Expr} {n : UInt256}
   rfl
 
 theorem relative_eval (env : SSA.Ref → UInt256) (base point : Expr) :
-    (relative base point).eval env = (Expr.binary 3 point base).eval env := by
-  let candidate := Reading.WordLayout.normalize
-    (.binary 3 (Reading.WordLayout.normalize point) (Reading.WordLayout.normalize base))
-  have normalized : candidate.eval env = (Expr.binary 3 point base).eval env := by
-    dsimp only [candidate]
-    rw [Reading.WordLayout.normalize_eval]
-    simp only [Expr.eval,Reading.WordLayout.normalize_eval]
-  change (match candidate with
-    | .binary op left right => (Expr.reduceBinary op left right).val
-    | other => other).eval env = _
-  cases shape : candidate <;> rw [shape] at normalized
-  case binary op left right =>
-    exact ((Expr.reduceBinary op left right).property env).trans normalized
-  all_goals exact normalized
+    (relative base point).eval env = (Expr.binary 3 point base).eval env :=
+  ByteWordOffset.relative_eval env base point
 
 theorem inside_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (valid : FactsHold env facts) {index count : Expr} {i n : UInt256}
