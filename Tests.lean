@@ -30,6 +30,7 @@ import Regression.ScalarCancellation
 import Regression.ByteWorklist
 import Regression.DetachedSource
 import Regression.CooperativeReading
+import Regression.ResourceReading
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -920,6 +921,7 @@ def main : IO Unit := do
   Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))
   Regression.DetachedSource.run
   Regression.CooperativeReading.run
+  Regression.ResourceReading.run
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))
