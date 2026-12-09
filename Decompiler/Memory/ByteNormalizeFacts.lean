@@ -174,15 +174,27 @@ theorem slice_sound (env : Environment) (value : Value) (offset size : Expr) :
   split
   · rename_i checked
     simp only [Bool.and_eq_true,beq_iff_eq] at checked
-    rcases checked with ⟨⟨rfl,known⟩,total⟩
-    obtain ⟨n,hn⟩ := ByteQuery.scalarTotal_sound env.words size total
-    cases actual : value.eval env with
-    | none => simp [Value.eval,actual]; exact .failed
-    | some data =>
-      have width := ByteQuery.width_sound known actual hn
-      simpa [Value.eval,actual,numeral,Expr.eval,hn,show (UInt256.ofNat 0).toNat = 0 from rfl,← width] using
-        Same.values (equivalent_symm (Sequence.slice_whole data))
-  · exact Same.refl _
+    obtain ⟨⟨rfl,total⟩,offsetTotal⟩ := checked
+    obtain ⟨bytes,evaluated⟩ := ByteQuery.total_sound env value total
+    obtain ⟨point,position⟩ := ByteQuery.scalarTotal_sound env.words offset offsetTotal
+    simp only [Value.eval,evaluated,position,numeral,Expr.eval]
+    apply Same.values
+    constructor
+    · rfl
+    · intro i
+      simp [Sequence.zero,Sequence.slice,Sequence.at,show (UInt256.ofNat 0).toNat = 0 from rfl]
+  · split
+    · rename_i checked
+      simp only [Bool.and_eq_true,beq_iff_eq] at checked
+      rcases checked with ⟨⟨rfl,known⟩,total⟩
+      obtain ⟨n,hn⟩ := ByteQuery.scalarTotal_sound env.words size total
+      cases actual : value.eval env with
+      | none => simp [Value.eval,actual]; exact .failed
+      | some data =>
+        have width := ByteQuery.width_sound known actual hn
+        simpa [Value.eval,actual,numeral,Expr.eval,hn,show (UInt256.ofNat 0).toNat = 0 from rfl,← width] using
+          Same.values (equivalent_symm (Sequence.slice_whole data))
+    · exact Same.refl _
 
 private theorem empty_concat (value : Sequence) :
     value.Equivalent ((Sequence.zero 0).concat value) := by

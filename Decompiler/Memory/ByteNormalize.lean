@@ -14,11 +14,16 @@ def choose (condition : Expr) (yes no : Value) : Value :=
   | .lit n => if n.toNat == 0 then no else yes
   | _ => .select condition yes no
 
-/-- An entire padded slice is a value identity. The exact visible length is
+/-- A zero-length padded slice is empty only when evaluating its source and
+    offset cannot fail. In particular, a raw returndata source still owns its
+    bounds check even when the requested result contains no bytes.
+
+    An entire padded slice is a value identity. The exact visible length is
     checked; a merely equal upper bound is insufficient. The scalar check keeps
     the original length evaluation from silently disappearing. -/
 def slice (value : Value) (offset size : Expr) : Value :=
-  if offset == numeral 0 && ByteQuery.width value == some size &&
+  if size == numeral 0 && ByteQuery.total value && ByteQuery.scalarTotal offset then .empty
+  else if offset == numeral 0 && ByteQuery.width value == some size &&
       ByteQuery.scalarTotal size then value
   else .slice value offset size
 

@@ -2,6 +2,7 @@ import Regression.ByteContent
 import Decompiler.Reading.ByteLift
 import Decompiler.Reading.ScalarViews
 import Decompiler.Memory.ByteNormalize
+import Decompiler.Reading.CaptureJoins
 
 namespace Regression.ReadableReturns
 
@@ -155,6 +156,17 @@ def run (entry : Invocation) : IO Unit := do
   let some display := prepared.display | throw (IO.userError "WETH byte plan missing")
   let reading ← projection prepared
   let plan := display.1.content
+  -- The actual bounded getter copies choose one already-built payload or
+  -- empty. A zero-width read of an unrelated header word must not prevent
+  -- the production join matcher from sharing the original branch-local
+  -- builders. The normalization theorem covers the byte law; this checks
+  -- that the real source pipeline delivers that shape to the next stage.
+  for (header,summary) in plan.loops.toList do
+    if summary.sourceKind != .memory then continue
+    let some captured := plan.captures[header]? |
+      throw (IO.userError "bounded WETH copy lost its actual captured payload")
+    check ((Reading.CaptureJoins.candidate? header captured).isSome)
+      "an empty WETH copy arm retained a false dependency and blocked payload coalescing"
   for (selector,slot) in [("06fdde03",0),("95d89b41",1)] do
     for (size,shortTag) in [(0,false),(1,false),(7,false),(31,false),(32,false),
         (33,false),(63,false),(64,false),(65,false),(95,false),(64,true)] do
