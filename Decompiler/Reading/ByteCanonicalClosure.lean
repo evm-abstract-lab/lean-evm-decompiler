@@ -1,4 +1,5 @@
 import Decompiler.Reading.ByteCanonical
+import Decompiler.Reading.ByteCanonicalChoices
 import Decompiler.Memory.ByteNormalizeFacts
 
 namespace Decompiler.Reading.ByteCanonical
@@ -10,14 +11,15 @@ open MemoryBytes MemoryBytes.ByteNormalize
     consumers participate in the same checked iteration rather than assuming
     that one traversal has already propagated all newly available facts. -/
 def closureStep (facts : List Fact) (resolve : WordBytes) (value : Value) : Value :=
-  normalizeUnder facts (canonicalizeValue facts resolve value)
+  normalizeUnder facts (Choices.specialize facts (canonicalizeValue facts resolve value))
 
 theorem closureStep_same (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
     (value : Value) :
     Same ((closureStep facts resolve value).eval env) (value.eval env) :=
   (normalizeUnder_sound env facts valid _).trans
-    (canonicalizeValue_same env facts valid resolve resolved value)
+    ((Choices.specialize_same env facts valid _).trans
+      (canonicalizeValue_same env facts valid resolve resolved value))
 
 /-- Charge structural passes, never runtime byte lengths or storage-loop
     iterations. This is an explicit resource budget, not a claim that an
