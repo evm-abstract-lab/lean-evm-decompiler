@@ -23,6 +23,7 @@ import Decompiler.Reading.CaptureValues
 import Decompiler.Reading.LayoutCache
 import Decompiler.Reading.InvariantCopies
 import Decompiler.Reading.SnapshotScope
+import Decompiler.Reading.SnapshotTargets
 import Decompiler.Reading.CapturePaths
 import Decompiler.Reading.CaptureJoins
 import Decompiler.Reading.ByteCanonicalNames
@@ -53,6 +54,11 @@ private def environment (op : UInt8) : Option String :=
 structure Incoming where
   source : Nat
   stack : Stack
+
+private def incomingSources (incoming : Std.HashMap Nat (Array Incoming)) :
+    Reading.SnapshotTargets.Input :=
+  incoming.toList.map fun (destination,edges) =>
+    (destination,edges.toList.map (·.source))
 
 structure View where
   /-- Reading hypotheses belong to this prepared view. The executable HIR and
@@ -86,6 +92,9 @@ structure View where
       unbounded chain of synthetic cross-frame phi arguments. -/
   frameBoundaries : Std.HashMap Nat Nat := {}
   incoming : Std.HashMap Nat (Array Incoming) := {}
+  /-- Indexed inverse queries for snapshot lifetime checks. The dependent
+      cache belongs to these exact incoming edges, including their order. -/
+  snapshotTargets : Option (Reading.SnapshotTargets.Cache (incomingSources incoming)) := none
   jumpStacks : Std.HashMap Nat Stack := {}
   live : Std.HashSet Ref := {}
   depths : Std.HashMap Nat (List Nat) := {}
@@ -149,6 +158,28 @@ structure View where
   hashInputs : Std.HashMap Nat (List (IR.Flow.Operand ⊕ Expr)) := {}
   allLive : Bool := false
   payloadCases : Std.HashMap Nat (List (List UInt8)) := {}
+
+private def View.snapshotDestinations (v : View) (source : Nat) : List Nat :=
+  match v.snapshotTargets with
+  | some cached => cached.entries.getD source []
+  | none => Reading.SnapshotTargets.targets (incomingSources v.incoming) source
+
+theorem View.snapshotDestinations_eq (v : View) (source : Nat) :
+    v.snapshotDestinations source =
+      Reading.SnapshotTargets.targets (incomingSources v.incoming) source := by
+  cases found : v.snapshotTargets with
+  | none => simp only [snapshotDestinations,found]
+  | some cached => simpa only [snapshotDestinations,found] using cached.lookup_eq source
+
+/-- The cache preserves the exact pre-indexing successor order and complete
+    lists, not merely reachability or a hash of the incoming relation. -/
+theorem View.snapshotDestinations_eq_original (v : View) (source : Nat) :
+    v.snapshotDestinations source = v.incoming.toList.filterMap
+      (fun (destination,edges) => if edges.any (·.source == source) then some destination else none) := by
+  rw [v.snapshotDestinations_eq]
+  simp only [Reading.SnapshotTargets.targets,incomingSources,List.filterMap_map,
+    List.contains_eq_any_beq,List.any_map,Array.any_toList,Function.comp_def]
+  simp only [BEq.comm]
 
 /-- The authoritative operand snapshot. A final use graph is an output of
     rewriting this snapshot, never the next round's replacement for it. -/
@@ -998,8 +1029,7 @@ private def captureUnchanged (v : View) (producer consumer : Nat)
       | some (.lit word) => some [word.toNat]
       | _ =>
         if v.dischargedTargets.contains pc then
-          some (v.incoming.toList.filterMap fun (dest,edges) =>
-            if edges.any (·.source == pc) then some dest else none)
+          some (v.snapshotDestinations pc)
         else none
     return (if op == 0x57 && v.rows.contains fall then fall :: targets else targets).eraseDups
   return Reading.SnapshotScope.check next producer consumer dependencies (min 512 (v.rows.size+1))
@@ -2654,6 +2684,10 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
     budget refusal, so a later invocation cannot project its own output again. -/
 def View.finalize (initial : View) (budget : Nat := 0) : View :=
   let inputs := initial.sourceOperationInputs
+  let cached := match initial.snapshotTargets with
+    | some cached => cached
+    | none => Reading.SnapshotTargets.compute (incomingSources initial.incoming)
+  let initial := {initial with snapshotTargets := some cached}
   let result := finalizeCore {initial with sourceInputs := some inputs} budget
   {result with sourceInputs := some inputs,pinnedWords := initial.pinnedWords}
 
