@@ -238,6 +238,21 @@ theorem Value.returndata_in_bounds (env : Environment) (site : Nat)
       some ((Sequence.ofBytes (env.sources .returndata site)).slice p.toNat n.toNat) := by
   simp [Value.eval,offset_eval,size_eval,Nat.not_lt_of_ge inside]
 
+/-- The public RETURNDATACOPY capture samples the buffer at the copy's real
+    checkpoint; internal propagation may name the latest completed call.
+    The frontend must establish that these are the same dynamic buffer and
+    that the raw SSA operands equal their refined expressions. Equality here
+    includes failure, so even an empty copy beyond the buffer remains invalid.
+    Neither equal source PCs nor a shared helper name supplies these premises. -/
+theorem Value.returndata_copy_snapshot (env : Environment) (copy call : Nat)
+    (actualOffset actualSize offset size : Expr)
+    (snapshot : env.sources .returndata copy = env.sources .returndata call)
+    (position : actualOffset.eval env.words = offset.eval env.words)
+    (length : actualSize.eval env.words = size.eval env.words) :
+    (Value.source .returndata copy actualOffset actualSize).eval env =
+      (Value.source .returndata call offset size).eval env := by
+  simp only [Value.eval,snapshot,position,length]
+
 theorem eval_unary {env : SSA.Ref → UInt256} {op : UInt8} {e : Expr}
     {value : UInt256} {f : UInt256 → UInt256} (decode : Word.unary op = some f)
     (actual : (Expr.unary op e).eval env = some value) :

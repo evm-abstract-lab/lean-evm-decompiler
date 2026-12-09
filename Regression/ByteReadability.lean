@@ -337,14 +337,13 @@ private def sourceSnapshots (entry : Invocation) : IO Unit := do
     plan.consumers.contains (f.sites.getD "return" 0))
     "readability sharing lost an old returndata snapshot"
   let some (.source .returndata site _ _) := plan.captures[f.sites.getD "snapshot" 0]? |
-    throw (IO.userError "returndata capture lost its call-result identity")
+    throw (IO.userError "returndata capture lost its actual copy-checkpoint identity")
   for text in [render p,renderSourceOrder p] do
     lineWidths text
     let beforeSecond := (text.splitOn "target=0x4322").head?.getD ""
-    check (occurrences text "return_data_slice(" == 1 &&
-      text.contains s!"return_data_slice(returndata{site}, " &&
-      beforeSecond.contains s!", returndata{site}) = evm.call(" &&
-      (beforeSecond.contains "check_return_data_range(" || beforeSecond.contains " = return_data_slice("))
+    check (site == f.sites.getD "snapshot" 0 &&
+      occurrences text "return_data_slice(" == 1 &&
+      beforeSecond.contains " = return_data_slice(")
       "old returndata or its original range check was resampled after the next CALL"
   let first := {Account.empty with code := Hex.hexToBytes "602a5f52600760205260405ff3"}
   let second := {Account.empty with code := Hex.hexToBytes "60ff5f5260205ff3"}

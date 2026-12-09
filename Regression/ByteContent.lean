@@ -202,10 +202,43 @@ private def returndataVersion (entry : Invocation) : IO Unit := do
   let some (.source .returndata site _ _) := plan.captures[f.sites.getD "copy" 0]? |
     throw (IO.userError "returndata copy lost its source snapshot identity")
   let beforeSecond := (text.splitOn "target=0x4322").head?.getD ""
-  check (text.contains s!"return_data_slice(returndata{site}, " &&
-    beforeSecond.contains s!", returndata{site}) = evm.call(" &&
-    (beforeSecond.contains "check_return_data_range(" || beforeSecond.contains " = return_data_slice("))
+  check (site == f.sites.getD "copy" 0 &&
+    (text.splitOn "return_data_slice(").length == 2 &&
+    beforeSecond.contains " = return_data_slice(")
     "old returndata or its original bounds check was resampled after a later call"
+
+/-- Two different completed calls enter one copy helper with different
+    source offsets. The public definition must use this copy's own snapshot
+    and actual SSA arguments, while internal path facts may retain either
+    call source. Concrete runs check both selected buffers at the real read. -/
+private def sharedReturndataCopy (entry : Invocation) : IO Unit := do
+  let f := assemble <| [.op 0x34,.target "other",.op 0x57] ++ invoke 0x4321 ++
+    [.push 32,.push 0,.push 128,.target "helper",.op 0x56,.label "other"] ++
+    invoke 0x4322 ++ [.push 32,.push 32,.push 128,.label "helper",
+      .site "copy" 0x3e,.push 32,.push 128,.site "consumer" 0xf3]
+  let (p,plan) := planned f
+  let copy := f.sites.getD "copy" 0
+  let some row := p.sourceSSA.find? (·.pc == copy)
+    | throw (IO.userError "shared copy fixture lost its source SSA row")
+  let expected := Value.source .returndata copy
+    (.ref (row.inputs[1]?.getD (.entry copy 1))) (.ref (row.inputs[2]?.getD (.entry copy 2)))
+  check (plan.closed && plan.captures[copy]? == some expected &&
+    plan.consumers.contains (f.sites.getD "consumer" 0))
+    "a shared return-data helper published one caller's source or a path-dependent capture"
+  let first := {Account.empty with code := Hex.hexToBytes "6111115f5261222260205260405ff3"}
+  let second := {Account.empty with code := Hex.hexToBytes "6133335f5261444460205260405ff3"}
+  for (branch,word) in [(0,0x1111),(1,0x4444)] do
+    let input := {entry with
+      gas := 500000
+      accounts := (entry.accounts.set 0x4321 first).set 0x4322 second
+      environment := {entry.environment with weiValue := branch}}
+    check ((← inspect p plan input) > 0)
+      "shared copy bytes were not checked against their actual helper occurrence"
+    check ((← Regression.MemorySSA.execute p input).world.hReturn == IR.be32 word)
+      "shared RETURNDATACOPY mixed two callers' buffers or source offsets"
+  for text in [render p,renderSourceOrder p] do
+    check ((text.splitOn "return_data_slice(").length == 2)
+      "a shared copy's checkpoint snapshot was duplicated into its caller branches"
 
 private def returndataBounds (entry : Invocation) : IO Unit := do
   -- A dead copy still checks the source range, including zero length with
@@ -224,6 +257,18 @@ private def returndataBounds (entry : Invocation) : IO Unit := do
       saved := fun _ => .empty, storage := fun _ _ => 0}
     let value := MemoryBytes.Value.source .returndata 0 (numeral offset) (numeral size)
     check ((value.eval env).isNone == invalid) "returndata byte value invented out-of-bounds zero padding"
+  -- A completed call does not relax the same zero-size bound at the copy
+  -- checkpoint. Its internal frozen call source and public copy source must
+  -- both preserve this actual exceptional continuation.
+  let f := assemble <| invoke 0x4321 ++ [.push 0,.push 65,.push 128,.op 0x3e,.op 0x00]
+  let p := decompile fullTrace f.code
+  let child := {Account.empty with code := Hex.hexToBytes "60405ff3"}
+  check ((render p).contains "check_return_data_range(")
+    "a zero-size post-call copy lost its source bounds check"
+  let final ← Regression.MemorySSA.execute p {entry with
+    gas := 500000,accounts := entry.accounts.set 0x4321 child}
+  check (final.halt == .Exception .InvalidMemoryAccess)
+    "a zero-size copy after CALL accepted an offset beyond its return buffer"
 
 private def callInputs (entry : Invocation) : IO Unit := do
   for op in [0xf1,0xf2,0xf4,0xfa] do
@@ -528,6 +573,7 @@ def run (entry : Invocation) : IO Unit := do
   dynamicFamilies entry
   partialAndSnapshotCopies entry
   returndataVersion entry
+  sharedReturndataCopy entry
   returndataBounds entry
   callInputs entry
   callResults entry

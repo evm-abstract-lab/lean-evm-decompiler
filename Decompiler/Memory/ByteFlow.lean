@@ -422,6 +422,11 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let dst := if op == 0x3c then b else a
     let site := if kind == .returndata then s.returnData.getD line.pc else line.pc
     let value := Value.source kind site offset size
+    -- The public capture belongs to this actual copy checkpoint, including
+    -- when different call contexts reach one shared helper. Internally the
+    -- latest completed call remains a useful immutable source equation.
+    -- `Value.returndata_copy_snapshot` states the byte/operand agreement
+    -- needed to relate those two names without weakening the bounds check.
     let capture := Value.source kind line.pc (actual (if op == 0x3c then 2 else 1))
       (actual (if op == 0x3c then 3 else 2))
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
