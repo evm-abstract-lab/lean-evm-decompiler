@@ -12,6 +12,8 @@ import Decompiler.Memory.ByteSchedule
 import Decompiler.Memory.ByteFrameFacts
 import Decompiler.Memory.ByteIndexedRegionFacts
 import Decompiler.Memory.ByteScheduleCutFacts
+import Decompiler.Memory.ByteControlFacts
+import Decompiler.Memory.ByteControlMacroFacts
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -81,6 +83,16 @@ structure FlowPlan where
       expression. Report normalization exhaustion separately from closure. -/
   normalizationLimited : Bool := false
   processed : Nat := 0
+  /-- Actual scheduling graph diagnostics; context expansion comes only from
+      the checked range certificate and is independent of printed helpers. -/
+  contextualControl : Bool := false
+  controlNodes : Nat := 0
+  controlEdges : Nat := 0
+  controlFallback : Bool := false
+  analysisCost : Nat := 0
+  failure : Option String := none
+  contextAttemptCost : Nat := 0
+  contextFailure : Option String := none
   deriving Inhabited
 
 /-- One interface for every byte consumer. CALL inputs are inspected before
@@ -398,7 +410,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let dst := if op == 0x3c then b else a
     let site := if kind == .returndata then s.returnData.getD line.pc else line.pc
     let value := Value.source kind site offset size
-    let capture := Value.source kind site (actual (if op == 0x3c then 2 else 1))
+    let capture := Value.source kind line.pc (actual (if op == 0x3c then 2 else 1))
       (actual (if op == 0x3c then 3 else 2))
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
@@ -710,12 +722,12 @@ private def joinAlternatives (pc : Nat) (old incoming : List FlowState) : List F
     have become macro edges. A macro inside an outer component contributes
     every hidden producer and writer, not only its exposed header. Missing
     range rows make the footprint unknown instead of silently write-free. -/
-private def componentFrames (sourceSize : Nat) (img : Graph.Image) (lines : Array Line)
+private def componentFrames (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
     (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
     (ranges : Option MemoryRangeFlow.Plan) : Std.HashMap Nat ByteFrame.Frame := Id.run do
   let mut frames := {}
   let rows := ranges.map (·.rows)
-  for (block,id) in img.blocks.toList.zipIdx do
+  for (block,id) in blocks.toList.zipIdx do
     let some component := (components[id]?).join | continue
     let members := match summaries[block.pc]? with
       | some summary => lines.toList.filter fun line =>
@@ -948,11 +960,27 @@ private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
       outside observation.site && stable observation.address
     guards := state.guards.filter fun guard => outside guard.site && stable guard.condition }
 
+/-- Normalize binding lifetime at the actual destination, before input
+    equality and queue scheduling. Different retired histories must not keep
+    re-enqueuing the same semantic input to a shared block. -/
+private def incomingAtBlock (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (states : List FlowState) : List FlowState :=
+  (states.filterMap (arriving ranges · block.pc)).map
+    (retireBlockBindings sourceSize block) |>.eraseDups
+
+/-- Reverse finishing ranks process acyclic dependencies before their users.
+    Queue order is only a performance choice; every outgoing edge is still
+    rechecked by the independent final closure pass. -/
+private def enqueueByRank (cuts : Schedule.CutPlan) (node : Nat) : List Nat → List Nat
+  | [] => [node]
+  | first :: rest =>
+      if cuts.rank node ≤ cuts.rank first then node :: first :: rest
+      else first :: enqueueByRank cuts node rest
+
 private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (block : Graph.Block)
     (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
-    List FlowState × FlowPlan := Id.run do
-  if states.isEmpty then return ([],{})
-  let states := states.map (retireBlockBindings source.size block)
+    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) := Id.run do
+  if states.isEmpty then return ([],{},[])
   let unknownExit := states.map fun state =>
     {state with
       heap := {}
@@ -969,12 +997,12 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
   let mut results : List (FlowState × FlowPlan) := []
   for state in states do
     if let some summary := summary then
-      let some result := summarize ranges summary state | return (unknownExit,{})
+      let some result := summarize ranges summary state | return (unknownExit,{},states.map fun state => (state.guards,{}))
       results := results ++ [result]
     else results := results ++ [transferBlock source ranges block state]
   let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
-  let some plan := mergePlans guarded | return (unknownExit,{})
-  return (results.map (·.1),plan)
+  let some plan := mergePlans guarded | return (unknownExit,{},states.map fun state => (state.guards,{}))
+  return (results.map (·.1),plan,guarded)
 
 private def loopCount : Region → Nat
   | .payloadCases _ body | .single _ body => loopCount body
@@ -1030,47 +1058,47 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     an exhausted budget or an unclosed dependency returns no byte claims. This
     operational checker is distinct from a proof connecting the whole frontend
     and printed text to concrete EVM execution. -/
-def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
+private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
-    (refinements : CooperativeRange.Table := {}) : FlowPlan := Id.run do
-  if lines.size > budget then return {complete := false}
-  if lines[0]?.any (·.pc != 0) then return {complete := false}
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true) : FlowPlan := Id.run do
+  if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
+  if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
-  if encoded != source then return {complete := false}
-  let some layout := tree.encode 0 | return {complete := false}
-  if layout.ops != lines.map (·.instruction) then return {complete := false}
+  if encoded != source then return {complete := false,failure := some "source admission or summary budget"}
+  let some layout := tree.encode 0 | return {complete := false,failure := some "source admission or summary budget"}
+  if layout.ops != lines.map (·.instruction) then return {complete := false,failure := some "source admission or summary budget"}
   let img := Graph.index source (lines.map (·.instruction)).toList
-  if img.blocks.flatMap (·.lines) != lines then return {complete := false}
+  if img.blocks.flatMap (·.lines) != lines then return {complete := false,failure := some "source admission or summary budget"}
   if ranges.any (fun p => !(p.matchesBody (IR.Body.compile (IR.Code.compile source) p.fork))) then
-    return {complete := false}
+    return {complete := false,failure := some "source admission or summary budget"}
   -- Empty input has no transfer work, but still belongs to this exact source,
   -- SSA sequence and layout. An empty claim must not certify mismatched input.
   if lines.isEmpty then return {closed := true}
   let summaryCost := lines.size*(loopCount tree+1)
-  if summaryCost > budget then return {complete := false}
+  if summaryCost > budget then return {complete := false,failure := some "source admission or summary budget"}
   let mut spent := summaryCost
   if let some range := ranges then
     for destinations in range.edges do
       spent := spent+1
-      if spent > budget then return {complete := false}
+      if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
       for _ in destinations do
         spent := spent+1
-        if spent > budget then return {complete := false}
+        if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let mut successors := Array.replicate img.blocks.size ([] : List Nat)
   for (block,id) in img.blocks.toList.zipIdx do
     if ranges.isNone then
       let dynamicJump := block.lines.back?.any (fun line =>
         line.instruction.opcode == 0x56 || line.instruction.opcode == 0x57) && block.literal?.isNone
       let maximum := if dynamicJump then img.sortedLabels.size+1 else 2
-      if spent+maximum > budget then return {complete := false}
+      if spent+maximum > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
     let next := blockSuccessors img block ranges
     spent := spent+next.length+1
-    if spent > budget then return {complete := false}
+    if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
     successors := successors.set! id next
-  let some rawGraph := Schedule.build successors | return {complete := false}
+  let some rawGraph := Schedule.build successors | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let summaries := MemoryByteLoops.analyze tree source lines ranges
   spent := spent+summaries.size*(img.blocks.size+rawGraph.edges+1)
-  if spent > budget then return {complete := false}
+  if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let mut byHeader : Std.HashMap Nat MemoryByteLoops.Summary := {}
   let mut owner : Array (Option Nat) := Array.replicate img.blocks.size none
   for summary in summaries do
@@ -1093,24 +1121,41 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
         (img.blocks[id]?.bind (·.lines.back?)).any (·.pc == summary.entryPC))) then continue
     byHeader := byHeader.insert summary.header summary
     for id in members do owner := owner.set! id (some header)
-  for (block,id) in img.blocks.toList.zipIdx do
+  -- Keep the complete range-certificate keys through shared helpers. The
+  -- physical macro checks above still apply, but never manufacture routes
+  -- between two distinct helper invocations.
+  let contextual := if useContexts then ranges.bind fun range =>
+    (ByteControl.build range img (budget-spent)).map (·.toData) else none
+  let blockOptions := contextual.map (fun data => data.nodes.mapM fun node => img.blocks[node.block]?)
+    |>.getD (some img.blocks)
+  let some blocks := blockOptions | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let physical := contextual.map (fun data => data.nodes.map (·.block))
+    |>.getD (Array.range img.blocks.size)
+  let controlEntry := contextual.map (·.entry) <|> img.blockIndex[0]?
+  let routing := contextual.map (·.successors) |>.getD successors
+  spent := spent+(contextual.map (·.processed)).getD 0
+  successors := routing
+  for (block,id) in blocks.toList.zipIdx do
     if let some summary := byHeader[block.pc]? then
-      successors := successors.set! id ((img.blockIndex[summary.exitPC]?).toList)
-    else if (owner[id]?.join).isSome then successors := successors.set! id []
-  let some graph := Schedule.build successors | return {complete := false}
-  spent := spent+10*img.blocks.size+7*graph.edges+1
-  if spent > budget then return {complete := false}
-  let some components := Schedule.componentIds graph | return {complete := false}
+      let some macroPlan := ByteControlMacro.build blocks routing id
+        summary.header summary.exitPC (budget-spent) | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+      spent := spent+macroPlan.processed
+      successors := successors.set! id macroPlan.exits
+    else if (owner[physical[id]!]?).join.isSome then successors := successors.set! id []
+  let some graph := Schedule.build successors | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  spent := spent+10*blocks.size+7*graph.edges+1
+  if spent > budget then return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+  let some components := Schedule.componentIds graph | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   -- Failure of a traversal or its per-edge certificate publishes no claims.
   -- In particular, an unverified proposed header never suppresses retirement.
-  let some cuts := Schedule.feedbackCuts graph | return {complete := false}
+  let some cuts := Schedule.feedbackCuts graph | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let cyclic := components.map Option.isSome
-  let frames := componentFrames source.size img lines components byHeader ranges
-  let some entry := img.blockIndex[0]? | return {complete := false}
+  let frames := componentFrames source.size blocks lines components byHeader ranges
+  let some entry := controlEntry | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let initial := if cyclic[entry]?.getD true then unknown 0 else
     {unknown 0 with image := some ByteImage.empty}
-  let mut inputs : Array (Option (List FlowState)) := Array.replicate img.blocks.size none
-  let mut outputs : Array (Option (List FlowState)) := Array.replicate img.blocks.size none
+  let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
+  let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
   inputs := inputs.set! entry (some [initial])
   let mut pending := [entry]
   let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
@@ -1119,50 +1164,73 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     let id :: rest := pending | break
     pending := rest
     queued := queued.erase id
-    let some block := img.blocks[id]? | return {complete := false}
+    let some block := blocks[id]? | return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
     let states := (inputs[id]?.join).getD []
     let cost := block.lines.size*states.length+states.length+1
     spent := spent+cost
-    if spent > budget then return {complete := false}
+    if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
     processed := processed+block.lines.size*states.length
-    let (after,_) := transfer source refinements block byHeader[block.pc]? states
+    let (after,_,_) := transfer source refinements block byHeader[block.pc]? states
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
-      if spent > budget then return {complete := false}
-      let pc := (img.blocks[target]?.map (·.pc)).getD 0
-      let incoming := after.filterMap (arriving refinements · pc)
+      if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
+      let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
+      let pc := destination.pc
+      let incoming := incomingAtBlock source.size refinements destination after
       if incoming.isEmpty then continue
       let prior := (inputs[target]?.join).getD []
       let joined := joinInputs refinements cuts components frames target pc prior incoming
       if joined != prior then
         inputs := inputs.set! target (some joined)
         if !queued.contains target then
-          pending := target :: pending
+          pending := enqueueByRank cuts target pending
           queued := queued.insert target
-  if !pending.isEmpty then return {complete := false}
+  if !pending.isEmpty then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
   -- Rebuild claims from closed inputs rather than retaining optimistic facts
   -- emitted before another predecessor arrived. Verify scheduling separately
   -- from transfer logic; a missed re-enqueue cannot survive this check.
   if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] !=
-      (inputs[entry]?.join).getD [] then return {complete := false}
-  let mut plan : FlowPlan := {processed}
-  for (block,id) in img.blocks.toList.zipIdx do
+      (inputs[entry]?.join).getD [] then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+  let mut plan : FlowPlan := {
+    processed,contextualControl := contextual.isSome
+    controlNodes := blocks.size,controlEdges := graph.edges
+    controlFallback := useContexts && ranges.isSome && contextual.isNone }
+  let mut grouped : Std.HashMap Nat (List (List PathGuard × FlowPlan)) := {}
+  for (block,id) in blocks.toList.zipIdx do
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
-    if spent > budget then return {complete := false}
-    let (after,claims) := transfer source refinements block byHeader[block.pc]? states
-    if outputs[id]?.join != some after then return {complete := false}
+    if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+    let (after,claims,parts) := transfer source refinements block byHeader[block.pc]? states
+    if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
-      if spent > budget then return {complete := false}
-      let pc := (img.blocks[target]?.map (·.pc)).getD 0
-      let incoming := after.filterMap (arriving refinements · pc)
+      if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+      let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
+      let pc := destination.pc
+      let incoming := incomingAtBlock source.size refinements destination after
       if incoming.isEmpty then continue
       let reached := (inputs[target]?.join).getD []
       let expected := joinInputs refinements cuts components frames target pc reached incoming
-      if reached != expected then return {complete := false}
-    plan := appendPlan plan claims
+      if reached != expected then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+    if contextual.isSome then
+      grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
+    else plan := appendPlan plan claims
+  -- A source instruction still has one published reading contract. Merge
+  -- the actual guarded claims already recomputed by closure, without a third
+  -- transfer pass. Every mandatory definition must be publishable across all
+  -- contexts; otherwise a later context could refer to a missing saved/call
+  -- binding. Reject that whole contextual attempt instead of dropping only
+  -- the producer and falsely reporting a closed plan.
+  if contextual.isSome then
+    for block in img.blocks do
+      let some parts := grouped[block.pc]? | continue
+      spent := spent+block.lines.size*parts.length+1
+      if spent > budget then return {complete := false,processed,analysisCost := spent, failure := some "physical publication budget"}
+      let some claims := mergePlans parts | return {
+        complete := false,processed,analysisCost := spent
+        failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
+      plan := appendPlan plan claims
   -- Merging path alternatives can expose another identity choice or complete
   -- slice. The cleanup uses structured byte expressions and is followed by
   -- capture liveness, so removed dependencies cannot leave redundant names.
@@ -1180,7 +1248,20 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   let normalizationLimited := plan.normalizationLimited || captureLimited || consumerLimited || loadLimited
   return retainCaptures {plan with
     closed := true
+    analysisCost := spent
     normalizationLimited
     captures,consumers,loads}
+
+/-- Context expansion is an optional precision step. If its larger finite
+    system cannot close within its allowance, rerun the complete physical
+    graph solver instead of publishing either partial contextual claims or
+    an avoidably empty byte plan. Diagnostics keep the rejected attempt. -/
+def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true) : FlowPlan :=
+  let result := analyzeCore tree source lines ranges budget refinements useContexts
+  if result.complete || !useContexts || ranges.isNone then result else
+    let fallback := analyzeCore tree source lines ranges budget refinements false
+    {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
 
 end Decompiler.MemoryBytes
