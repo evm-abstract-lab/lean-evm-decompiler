@@ -1,0 +1,99 @@
+import Decompiler.Reading.ByteCanonical
+import Decompiler.Memory.ByteNormalizeFacts
+
+namespace Decompiler.Reading.ByteCanonical
+
+open MemoryBytes MemoryBytes.ByteNormalize
+
+/-- Canonicalization may expose a fresh slice after a word resolver succeeds;
+    ordinary byte normalization may in turn expose adjacent pieces. Both
+    consumers participate in the same checked iteration rather than assuming
+    that one traversal has already propagated all newly available facts. -/
+def closureStep (facts : List Fact) (resolve : WordBytes) (value : Value) : Value :=
+  normalizeUnder facts (canonicalizeValue facts resolve value)
+
+theorem closureStep_same (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
+    (value : Value) :
+    Same ((closureStep facts resolve value).eval env) (value.eval env) :=
+  (normalizeUnder_sound env facts valid _).trans
+    (canonicalizeValue_same env facts valid resolve resolved value)
+
+/-- Charge structural passes, never runtime byte lengths or storage-loop
+    iterations. This is an explicit resource budget, not a claim that an
+    arbitrary caller-supplied resolver must converge within the allowance. -/
+def closureFuel (value : Value) : Nat := min 127 (2 * value.nodes) + 1
+
+def canonicalizeWithFuel (facts : List Fact) (resolve : WordBytes)
+    (fuel : Nat) (value : Value) : Analysis.FixedPoint.Result Value :=
+  Analysis.FixedPoint.iterate (closureStep facts resolve) fuel value
+
+def canonicalizeReport (facts : List Fact) (resolve : WordBytes)
+    (value : Value) : Analysis.FixedPoint.Result Value :=
+  canonicalizeWithFuel facts resolve (closureFuel value) value
+
+/-- Only a value whose next actual combined pass is unchanged is admitted.
+    A limited attempt retains the exact input; its report remains available
+    so that a consumer cannot present resource exhaustion as convergence. -/
+def canonicalize (facts : List Fact) (resolve : WordBytes) (value : Value) : Value :=
+  (canonicalizeReport facts resolve value).accepted value
+
+theorem canonicalizeWithFuel_steps_le (facts : List Fact) (resolve : WordBytes)
+    (fuel : Nat) (value : Value) :
+    (canonicalizeWithFuel facts resolve fuel value).steps ≤ fuel :=
+  Analysis.FixedPoint.iterate_steps_le (closureStep facts resolve) fuel value
+
+theorem canonicalizeReport_fixed (facts : List Fact) (resolve : WordBytes)
+    (value : Value) (stable : (canonicalizeReport facts resolve value).stable = true) :
+    closureStep facts resolve (canonicalizeReport facts resolve value).candidate =
+      (canonicalizeReport facts resolve value).candidate :=
+  Analysis.FixedPoint.stable_fixed (closureStep facts resolve) (closureFuel value) value stable
+
+theorem canonicalize_fixed_or_original (facts : List Fact) (resolve : WordBytes)
+    (value : Value) :
+    closureStep facts resolve (canonicalize facts resolve value) =
+      canonicalize facts resolve value ∨ canonicalize facts resolve value = value :=
+  Analysis.FixedPoint.accepted_fixed_or_original (closureStep facts resolve) (closureFuel value) value
+
+/-- Idempotence covers both a checked fixed point and a deliberately unchanged
+    limited attempt. Only `canonicalizeReport_fixed` certifies convergence. -/
+theorem canonicalize_idempotent (facts : List Fact) (resolve : WordBytes) (value : Value) :
+    canonicalize facts resolve (canonicalize facts resolve value) =
+      canonicalize facts resolve value :=
+  Analysis.FixedPoint.accepted_idempotent (closureStep facts resolve) closureFuel
+    (fun _ => Nat.zero_lt_succ _) value
+
+/-- Even the diagnostic candidate preserves success/failure and every byte.
+    The relation is proved for the actual production iterator. -/
+theorem canonicalizeWithFuel_same (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
+    (fuel : Nat) (value : Value) :
+    Same ((canonicalizeWithFuel facts resolve fuel value).candidate.eval env) (value.eval env) :=
+  Analysis.FixedPoint.iterate_related (closureStep facts resolve)
+    (fun left right => Same (left.eval env) (right.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second)
+    (closureStep_same env facts valid resolve resolved) fuel value
+
+theorem canonicalizeReport_same (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
+    (value : Value) :
+    Same ((canonicalizeReport facts resolve value).candidate.eval env) (value.eval env) :=
+  canonicalizeWithFuel_same env facts valid resolve resolved (closureFuel value) value
+
+theorem canonicalize_same (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
+    (value : Value) :
+    Same ((canonicalize facts resolve value).eval env) (value.eval env) :=
+  Analysis.FixedPoint.accepted_related (closureStep facts resolve)
+    (fun left right => Same (left.eval env) (right.eval env))
+    (fun _ => Same.refl _) (fun first second => first.trans second)
+    (closureStep_same env facts valid resolve resolved) (closureFuel value) value
+
+theorem canonicalize_bytes (env : Environment) (facts : List Fact)
+    (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
+    (value : Value) :
+    ((canonicalize facts resolve value).eval env).map Sequence.toBytes =
+      (value.eval env).map Sequence.toBytes :=
+  (canonicalize_same env facts valid resolve resolved value).bytes
+
+end Decompiler.Reading.ByteCanonical
