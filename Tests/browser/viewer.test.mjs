@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -354,26 +354,73 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
       document.querySelector("#editor").getAttribute("aria-busy") === "false" && !document.querySelector("#listing").hidden, view);
     return (await page.locator(".line code").allTextContents()).join("\n");
   };
-  // Fixtures and the CLI binary are immutable during this test. Each input
-  // combination still runs the CLI once; every UI visit still reads and
-  // compares the complete current listing, including cache/history visits.
+  // Each immutable input/context/view gets its own real CLI process. Cache
+  // its promise immediately so prefetching and comparison cannot launch the
+  // same command twice. Only one expected CLI runs at a time, alongside the
+  // browser/server; all work remains inside this test's original deadline.
   const expectedListings = new Map();
+  const cliChildren = new Map();
+  let cliQueue = Promise.resolve();
+  let closingCLI = false;
+  t.after(async () => {
+    closingCLI = true;
+    const children = [...cliChildren];
+    for (const [child] of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+    await Promise.all(children.map(([, closed]) => closed));
+    await cliQueue;
+  });
+  const prefetchCLI = (input, args, context) => {
+    const key = JSON.stringify([input, args, context]);
+    if (expectedListings.has(key)) return expectedListings.get(key);
+    const cliArgs = [...args, "--reading-context", context, ...input];
+    const label = `${input[0] === "--file" ? input[1] : "inline bytecode"} ${context} ${args.join(" ") || "structured"}`;
+    const result = cliQueue.then(async () => {
+      if (closingCLI || t.signal.aborted) {
+        return {error: t.signal.reason || new Error("test finished before expected CLI started")};
+      }
+      stage(`${label} CLI starting`);
+      let child, closed;
+      // Resolve failures as data immediately: a prefetched process may fail
+      // before its UI comparison is reached. The original comparison below
+      // still throws that failure, without an early unhandled rejection.
+      const completed = new Promise(resolve => {
+        child = execFile(root + ".lake/build/bin/decompile", cliArgs,
+          {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024, signal: t.signal},
+          (error, stdout, stderr) => resolve({error, stdout, stderr}));
+        // AbortError can reach the callback before the OS process closes.
+        // Keep this independent of error events and release the next queue
+        // slot only after the actual child and its output streams close.
+        closed = new Promise(resolveClose => child.once("close", resolveClose));
+        cliChildren.set(child, closed);
+      });
+      const outcome = await completed;
+      await closed;
+      cliChildren.delete(child);
+      stage(`${label} CLI ${outcome.error ? "failed" : "finished"}`);
+      return outcome;
+    }).catch(error => ({error}));
+    cliQueue = result.then(() => {});
+    expectedListings.set(key, result);
+    return result;
+  };
+  const prefetchListing = (args, context, selectedFixture = fixture) =>
+    prefetchCLI(["--file", selectedFixture], args, context);
+  const expectedText = async result => {
+    const outcome = await result;
+    if (outcome.error) throw outcome.error;
+    return outcome.stdout;
+  };
   const expectListing = async (view, args, selectedFixture = fixture) => {
     const actual = await readListing(view);
     const context = await page.locator("#reading-context").inputValue();
-    const key = JSON.stringify([selectedFixture, args, context]);
     const label = `${selectedFixture} ${context} ${view}`;
-    const cached = expectedListings.has(key);
-    stage(`${label} ready; CLI ${cached ? "cached" : "starting"}`);
+    stage(`${label} ready; awaiting complete CLI output`);
     // The Router listing exceeds Node's default one-megabyte stdout cap.
     // Preserve the complete CLI text so this comparison cannot pass on a
     // truncated listing or lose later producing assignments.
-    if (!cached) {
-      expectedListings.set(key, execFileSync(root + ".lake/build/bin/decompile",
-        [...args, "--reading-context", context, "--file", selectedFixture],
-        {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024}));
-    }
-    const expected = expectedListings.get(key);
+    const expected = await expectedText(prefetchListing(args, context, selectedFixture));
     assert.equal(actual + "\n", expected);
     assert.doesNotMatch(actual, /[\u001b-\u001f]/, `${view} leaked typed reading metadata`);
     stage(`${label} full CLI comparison passed`);
@@ -387,6 +434,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   });
   // Unrestricted execution retains the exact overlays. Keep their original
   // folding and dependency assertions independent of the bounded projection.
+  prefetchListing([], "unrestricted");
   const firstResult = waitForDecompile(weth, "unrestricted");
   stage("WETH unrestricted request");
   await page.goto("http://127.0.0.1:" + port + "/decompiler?address=" + weth + "&context=unrestricted");
@@ -395,6 +443,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(metadata.listing.readingContext, "unrestricted");
   assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
   const fullText = await expectListing("structured", []);
+  prefetchListing(["--source-order"], "unrestricted");
   checkReadingWidth(fullText, "WETH structured");
   checkSampleBindings(fullText, "WETH structured");
   checkTransferCopies(fullText);
@@ -488,6 +537,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.locator("#tab-sourceOrder").click();
   stage("WETH unrestricted source selected");
   const sourceText = await expectListing("sourceOrder", ["--source-order"]);
+  prefetchListing(["--ssa"], "unrestricted");
   checkReadingWidth(sourceText, "WETH source order");
   checkSampleBindings(sourceText, "WETH source order");
   assert.doesNotMatch(sourceText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
@@ -527,12 +577,14 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   // reuse the other profile's cached listing, whereas changing only the tab
   // (including history navigation) can reuse the current response.
   const readsBeforeContext = codeReads;
+  prefetchListing([], "evm64");
   const boundedResult = waitForDecompile(weth, "evm64");
   stage("WETH bounded request");
   await page.locator("#reading-context").selectOption("evm64");
   const boundedMetadata = await (await boundedResult).json();
   stage("WETH bounded response");
   const boundedText = await expectListing("structured", []);
+  prefetchListing(["--source-order"], "evm64");
   assert.equal(boundedMetadata.listing.readingContext, "evm64");
   assert.equal(boundedMetadata.listing.codeHash, metadata.listing.codeHash);
   assert.equal(boundedMetadata.blockHash, metadata.blockHash);
@@ -587,6 +639,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(new URL(page.url()).searchParams.get("context"), "unrestricted");
   assert.equal(codeReads, readsBeforeContext + 4);
   stage("WETH unrestricted restoration matched");
+  prefetchListing([], "unrestricted", "Tests/Fixtures/router02.hex");
   stage("Router request");
   await page.getByRole("button", {name: "Uniswap V2 Router02"}).click();
   await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
@@ -596,6 +649,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
   assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，64 个可直接取值/);
   const routerOutput = await expectListing("structured", [], "Tests/Fixtures/router02.hex");
+  prefetchListing(["--source-order"], "unrestricted", "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerOutput, "Router structured");
   checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
@@ -661,17 +715,17 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const memJoin = page.locator(".line").filter({hasText: "v22 = mem64"});
   await memJoin.getByText("mem64", {exact: true}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /偏移 64.*当前路径/);
+  const dynamicExpected = prefetchCLI([dynamicCode], [], "unrestricted");
   stage("joined scalar interactions passed; dynamic bytes fixture requested");
   await page.locator("#address").fill(dynamicBytes);
   await page.locator("#address").press("Enter");
   await page.waitForFunction((address) => !document.querySelector("#listing").hidden &&
     document.querySelector("#meta-address").textContent === address &&
     document.querySelector("#editor").getAttribute("aria-busy") === "false", dynamicBytes);
-  stage("dynamic bytes fixture ready; CLI starting");
+  stage("dynamic bytes fixture ready; awaiting complete CLI output");
   const byteOutput = (await page.locator(".line code").allTextContents()).join("\n");
   checkReadingWidth(byteOutput, "Dynamic bytes structured");
-  assert.equal(byteOutput + "\n", execFileSync(root + ".lake/build/bin/decompile",
-    ["--reading-context", "unrestricted", dynamicCode], {cwd: root, encoding: "utf8"}));
+  assert.equal(byteOutput + "\n", await expectedText(dynamicExpected));
   stage("dynamic bytes full CLI comparison passed");
   assert.match(byteOutput, /bytes\d+ = calldata\[/);
   assert.match(byteOutput, /return_bytes\(bytes\d+\)/);
