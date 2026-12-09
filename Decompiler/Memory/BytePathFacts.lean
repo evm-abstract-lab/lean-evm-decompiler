@@ -1,5 +1,6 @@
 import Decompiler.Memory.ByteFactIndex
 import Decompiler.Memory.ByteScalar
+import Decompiler.Memory.BytePredicate
 
 namespace Decompiler.MemoryBytes.FactIndex
 
@@ -43,25 +44,46 @@ def derived (query : Expr → Range) (expression : Expr) (taken : Bool) : List F
     else if b == numeral 0 then return [(a,⟨1,UInt256.size-1⟩)]
   return []
 
-def assumeReference (facts : List Fact) (condition : Expr) (taken : Bool) : List Fact :=
+def assumeOneReference (facts : List Fact) (condition : Expr) (taken : Bool) : List Fact :=
   let (expression,taken) := condition.predicate taken
   let truth := if taken then (⟨1,UInt256.size-1⟩ : Range) else .exact 0
   let facts := (expression,truth) :: facts
   derived (boundsWith facts) expression taken ++ facts
 
-def Context.assume (context : Context) (condition : Expr) (taken : Bool) : Context :=
+def Context.assumeOne (context : Context) (condition : Expr) (taken : Bool) : Context :=
   let (expression,taken) := condition.predicate taken
   let truth := if taken then (⟨1,UInt256.size-1⟩ : Range) else .exact 0
   let context := context.prepend (expression,truth)
   context.prependAll (derived context.index.bounds expression taken)
 
-theorem Context.assume_facts (context : Context) (condition : Expr) (taken : Bool) :
-    (context.assume condition taken).facts = assumeReference context.facts condition taken := by
-  unfold Context.assume assumeReference
+theorem Context.assumeOne_facts (context : Context) (condition : Expr) (taken : Bool) :
+    (context.assumeOne condition taken).facts = assumeOneReference context.facts condition taken := by
+  unfold Context.assumeOne assumeOneReference
   simp only [Context.prependAll]
   congr 1
   exact congrArg (fun query => derived query (condition.predicate taken).1
     (condition.predicate taken).2) (funext (Index.bounds_eq _))
+
+/-- The original branch is installed first. Every additional atom is a
+    proved consequence of that same evaluated condition, and is processed by
+    the ordinary comparison refiner so its operand bounds become usable. -/
+def assumeReference (facts : List Fact) (condition : Expr) (taken : Bool) : List Fact :=
+  (BytePredicate.decompose condition taken).foldl
+    (fun current atom => assumeOneReference current atom.1 atom.2) facts
+
+def Context.assume (context : Context) (condition : Expr) (taken : Bool) : Context :=
+  (BytePredicate.decompose condition taken).foldl
+    (fun current atom => current.assumeOne atom.1 atom.2) context
+
+theorem Context.assume_facts (context : Context) (condition : Expr) (taken : Bool) :
+    (context.assume condition taken).facts = assumeReference context.facts condition taken := by
+  unfold Context.assume assumeReference
+  generalize BytePredicate.decompose condition taken = atoms
+  induction atoms generalizing context with
+  | nil => rfl
+  | cons atom atoms ih =>
+      simp only [List.foldl_cons]
+      rw [ih,Context.assumeOne_facts]
 
 def Context.path (context : Context) (guards : List (Expr × Bool)) : Context :=
   guards.foldl (fun current guard => current.assume guard.1 guard.2) context

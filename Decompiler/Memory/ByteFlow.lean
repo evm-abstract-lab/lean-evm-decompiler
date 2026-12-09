@@ -2,7 +2,7 @@ import Decompiler.Memory.ByteState
 import Decompiler.BoundedHistory
 import Decompiler.CertifiedCache
 import Decompiler.Memory.ByteScalar
-import Decompiler.Memory.BytePathFacts
+import Decompiler.Memory.BytePathFactsSound
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
@@ -198,30 +198,8 @@ private def unknown (pc : Nat) : FlowState :=
 
 /-- Facts are attached to the sampled expression tested by the branch. They
     never constrain a later execution merely because it has the same opcode. -/
-private def pathFacts (guards : List PathGuard) (initial : List Fact := []) : List Fact := Id.run do
-  let mut facts := initial
-  for guard in guards do
-    let (e,taken) := guard.condition.predicate guard.taken
-    let truth := if taken then (⟨1,UInt256.size-1⟩ : MemoryRange.Range) else .exact 0
-    facts := (e,truth) :: facts
-    let compared := match e with
-      | .binary 0x10 a b => some (a,b,taken)
-      | .binary 0x11 a b => some (b,a,taken)
-      | _ => none
-    if let some (a,b,less) := compared then
-      let ra := boundsWith facts a
-      let rb := boundsWith facts b
-      let (ra,rb) := if less then ra.refineLt rb else
-        let (rb,ra) := rb.refineLe ra
-        (ra,rb)
-      facts := (a,ra) :: (b,rb) :: facts
-    else if let .binary 0x14 a b := e then
-      if taken then
-        let common := (boundsWith facts a).meet (boundsWith facts b)
-        facts := (a,common) :: (b,common) :: facts
-      else if a == numeral 0 then facts := (b,⟨1,UInt256.size-1⟩) :: facts
-      else if b == numeral 0 then facts := (a,⟨1,UInt256.size-1⟩) :: facts
-  return facts
+private def pathFacts (guards : List PathGuard) (initial : List Fact := []) : List Fact :=
+  FactIndex.pathReference initial (guards.map fun guard => (guard.condition,guard.taken))
 
 private def contextualIndex (ranges : CooperativeRange.Table) (guards : List PathGuard)
     (expressions : List Expr) : FactIndex.Context :=
@@ -231,31 +209,7 @@ private def contextualIndex (ranges : CooperativeRange.Table) (guards : List Pat
 
 private theorem pathFacts_reference (guards : List PathGuard) (initial : List Fact) :
     pathFacts guards initial = FactIndex.pathReference initial
-      (guards.map fun guard => (guard.condition,guard.taken)) := by
-  simp only [pathFacts,FactIndex.pathReference,List.foldl_map]
-  refine Eq.trans ?_ (List.idRun_forIn_yield_eq_foldl guards
-    (fun guard facts => (FactIndex.assumeReference facts guard.condition guard.taken : Id _)) initial)
-  simp only [bind_pure]
-  apply congrArg (fun next : PathGuard → List Fact → Id (ForInStep (List Fact)) =>
-    (forIn guards initial next).run)
-  funext guard facts
-  simp only [FactIndex.assumeReference,FactIndex.derived]
-  generalize guard.condition.predicate guard.taken = choice
-  obtain ⟨expression,taken⟩ := choice
-  cases expression <;> try rfl
-  rename_i opcode a b
-  by_cases less : opcode = 0x10
-  · subst opcode; cases taken <;> rfl
-  by_cases greater : opcode = 0x11
-  · subst opcode; cases taken <;> rfl
-  by_cases equal : opcode = 0x14
-  · subst opcode
-    cases taken <;>
-      by_cases zeroA : a = numeral 0 <;>
-      by_cases zeroB : b = numeral 0 <;>
-      simp [zeroA,zeroB] <;> rfl
-  · simp [less,greater,equal]
-    rfl
+      (guards.map fun guard => (guard.condition,guard.taken)) := rfl
 
 /-- The cached lookup preserves the complete ordered publication, not just
     its semantic validity. No path predicate or operand fact is dropped. -/
