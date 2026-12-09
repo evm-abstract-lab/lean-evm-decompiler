@@ -13,6 +13,9 @@ structure RegionEdgeValue where
   facts : List Fact := []
   paths : List AvailablePath := []
   regions : List RegionRef := []
+  /-- Actual still-current block-entry bindings on this predecessor edge;
+      mere existence of a block in the program does not authorize its words. -/
+  entries : List Nat := []
   deriving Repr, DecidableEq, Inhabited
 
 /-- A reading-only phi definition. All arguments for a taken edge are

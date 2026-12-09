@@ -15,6 +15,8 @@ import Decompiler.Memory.ByteScheduleCutFacts
 import Decompiler.Memory.ByteControlFacts
 import Decompiler.Memory.ByteControlMacroFacts
 import Decompiler.Memory.ByteRegionPlan
+import Decompiler.Memory.ByteLoopRegionsFacts
+import Decompiler.Memory.ByteDefinitionsFacts
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -149,6 +151,12 @@ structure BranchEdge where
 
 structure FlowState where
   heap : Heap := {}
+  /-- Current contents of the few explicitly carried regions. Unlike a
+      growing whole-memory image, these are frozen again at every checked
+      header edge and have a fixed parameter identity within an iteration. -/
+  carriedRegions : List ByteLoopRegions.Current := []
+  boundRegions : List RegionRef := []
+  entryScopes : List Nat := []
   image : Option ByteImage.Image := none
   stack : List Expr := []
   storage : List (Expr × Expr) := []
@@ -175,7 +183,7 @@ structure FlowState where
   deriving Inhabited, DecidableEq, Repr
 
 private def unknown (pc : Nat) : FlowState :=
-  {stack := (List.range 96).map fun d => Expr.ref (.entry pc d)}
+  {stack := (List.range 96).map fun d => Expr.ref (.entry pc d),entryScopes := [pc]}
 
 /-- Facts are attached to the sampled expression tested by the branch. They
     never constrain a later execution merely because it has the same opcode. -/
@@ -305,14 +313,16 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
 
 private def FlowState.resolveReport (s : FlowState) (p n : Expr)
     (ranges : CooperativeRange.Table := {}) : Option (Value × Bool) :=
+  let carried := ByteLoopRegions.currentHeap s.carriedRegions
   let facts := contextualFacts ranges s.guards
-    ([p,n] ++ s.heap.segments.flatMap (fun segment =>
+    ([p,n] ++ (s.heap.segments ++ carried.segments).flatMap (fun segment =>
       segment.start :: segment.size :: segment.value.exprs) ++
       (s.image.map (·.value.exprs)).getD [] ++
       s.returnedWindows.flatMap (fun window => window.start :: window.capacity :: window.lengths))
   let result := ByteCall.resolve s.returnedWindows facts p n <|>
     s.image.bind (fun image => wordRunQuery facts image p n) <|>
     s.heap.resolveUnder facts p n <|> ByteIndexedRegion.query facts s.heap p n <|>
+    carried.resolveUnder facts p n <|> ByteIndexedRegion.query facts carried p n <|>
     s.image.bind (fun image => ByteImage.resolvePruned image p n)
   -- Normalize the recovered value before scalar recovery and def-use analysis.
   -- Merely cleaning printed strings would leave obsolete captures alive and
@@ -332,6 +342,7 @@ private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowS
 private def FlowState.retireReturn (s : FlowState) (pc : Nat) : FlowState :=
   {s with
     heap := ⟨s.heap.segments.filter fun segment => !segment.value.sourceSites.contains pc⟩
+    carriedRegions := s.carriedRegions.filter fun region => !region.value.sourceSites.contains pc
     image := s.image.filter fun image => !image.value.sourceSites.contains pc
     returnedWindows := s.returnedWindows.filter (·.site != pc)}
 
@@ -410,10 +421,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
     let regionFacts := contextualFacts ranges s.guards
-      (args ++ s.heap.segments.flatMap (fun segment => [segment.start,segment.size]))
+      (args ++ (s.heap.segments ++ (ByteLoopRegions.currentHeap s.carriedRegions).segments).flatMap
+        (fun segment => [segment.start,segment.size]))
     s := {s with
       heap := ByteIndexedRegion.write regionFacts s.heap
         (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size)
+      carriedRegions := ByteLoopRegions.write regionFacts s.carriedRegions a size (.saved line.pc size)
       returnedWindows := ByteCall.erase s.returnedWindows facts a size
       image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
   else if let some kind := sourceKind op then
@@ -433,6 +446,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     s := s.capture line.pc value
     s := {s with
       heap := s.heap.writeUnder facts dst size (.saved line.pc size)
+      carriedRegions := ByteLoopRegions.write facts s.carriedRegions dst size (.saved line.pc size)
       returnedWindows := ByteCall.erase s.returnedWindows facts dst size
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
@@ -441,15 +455,18 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
+    let oldRegions := s.carriedRegions
     s := {s with
       heap := s.heap.eraseUnder facts a c
       image := none
+      carriedRegions := []
       returnedWindows := ByteCall.erase s.returnedWindows facts a c}
     if let some value := copied then
       p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
       s := s.capture line.pc value
       s := {s with
         heap := s.heap.writeUnder facts a c (.saved line.pc c)
+        carriedRegions := ByteLoopRegions.write facts oldRegions a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
     if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then
@@ -480,6 +497,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
     let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
     s := {s with
       heap := s.heap.eraseUnder facts (get idx) width
+      carriedRegions := ByteLoopRegions.returned s.carriedRegions line.pc (get idx) width
       image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
       returnData := some line.pc
       returnedWindows := if width == numeral 0 then surviving else
@@ -521,6 +539,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       availableReads := p.availableReads.insert line.pc state.reads
       availableSamples := p.availableSamples.insert line.pc state.samples
       availableCaptures := p.availableCaptures.insert line.pc (state.saved.map Prod.fst)
+      availableRegions := p.availableRegions.insert line.pc state.boundRegions
       availableAccesses := p.availableAccesses.insert line.pc accesses
       availablePaths := p.availablePaths.insert line.pc [{
         conditions := state.guards.map fun guard => (guard.condition,guard.taken)
@@ -616,6 +635,8 @@ private def summarize (ranges : CooperativeRange.Table)
   let after := (state.capture summary.header value)
   let after := {after with
     heap
+    carriedRegions := if (boundsWith facts dst).hi+(boundsWith facts span).hi ≤ UInt256.size then
+      ByteLoopRegions.write facts state.carriedRegions dst span saved else []
     image := state.image.bind (fun image => ByteImage.writeWords image dst saved)
     returnedWindows := []
     stack := summary.exitStack.map subst ++ state.stack.drop 32
@@ -647,22 +668,31 @@ private def summarize (ranges : CooperativeRange.Table)
 
 def retainCaptures (plan : FlowPlan) : FlowPlan := Id.run do
   let mut needed : Std.HashSet Nat := {}
+  let mut regions : Std.HashSet RegionRef := {}
   let loopOwners := Std.HashMap.ofList (plan.loops.toList.map fun (pc,s) => (s.readPC,pc))
   let externalLoads := plan.loads.toList.filter fun (pc,_) => !loopOwners.contains pc
-  let mut todo := (plan.consumers.toList ++ externalLoads).flatMap fun (_,v) => v.savedSites
-  for _ in [:plan.captures.size+1] do
+  let mut todo := (plan.consumers.toList ++ externalLoads).map (·.2)
+  for _ in [:plan.captures.size+plan.regionPhis.length+1] do
     if todo.isEmpty then break
     let batch := todo
     todo := []
-    for pc in batch do
-      if needed.contains pc then continue
-      needed := needed.insert pc
-      if let some value := plan.captures[pc]? then todo := value.savedSites ++ todo
+    for value in batch do
+      for pc in value.savedSites do
+        if needed.contains pc then continue
+        needed := needed.insert pc
+        if let some value := plan.captures[pc]? then todo := value :: todo
+      for reference in value.regionRefs do
+        if regions.contains reference then continue
+        regions := regions.insert reference
+        if let some phi := plan.regionPhis.find? (·.slot.reference == reference) then
+          todo := phi.incoming.map (·.value) ++ todo
   let captures := Std.HashMap.ofList (plan.captures.toList.filter fun (pc,_) => needed.contains pc)
   let loops := Std.HashMap.ofList (plan.loops.toList.filter fun (pc,_) => needed.contains pc)
   let loads := Std.HashMap.ofList (plan.loads.toList.filter fun (pc,_) =>
     (loopOwners[pc]?).all needed.contains)
-  return {plan with captures,loops,loads}
+  return {plan with
+    captures,loops,loads
+    regionPhis := plan.regionPhis.filter (regions.contains ∘ (·.slot.reference))}
 
 /-- Only the selected physical edge may refine a sampled branch. An unknownExit
     macro result acquires fresh destination parameters; it never pretends that
@@ -709,6 +739,9 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
     let right := b.stack[depth]?.getD ref
     if left == right then left else ref
   {heap := ⟨a.heap.segments.filter b.heap.segments.contains⟩
+   carriedRegions := a.carriedRegions.filter b.carriedRegions.contains
+   boundRegions := a.boundRegions.filter b.boundRegions.contains
+   entryScopes := a.entryScopes.filter b.entryScopes.contains
    image := if a.image == b.image then a.image else none
    stack
    storage := a.storage.filter b.storage.contains
@@ -741,7 +774,8 @@ private def joinAlternatives (pc : Nat) (old incoming : List FlowState) : List F
     range rows make the footprint unknown instead of silently write-free. -/
 private def componentFrames (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
     (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
-    (ranges : Option MemoryRangeFlow.Plan) : Std.HashMap Nat ByteFrame.Frame := Id.run do
+    (ranges : Option MemoryRangeFlow.Plan) (regionSlots : List ByteRegionPhi.Slot := []) :
+    Std.HashMap Nat ByteFrame.Frame := Id.run do
   let mut frames := {}
   let rows := ranges.map (·.rows)
   for (block,id) in blocks.toList.zipIdx do
@@ -752,8 +786,10 @@ private def componentFrames (sourceSize : Nat) (blocks : Array Graph.Block) (lin
       | none => block.lines.toList
     let previous := frames.getD component {sourceSize,writes := some []}
     let rebound := members.foldl (fun sites line => sites.insert line.pc) previous.rebound
+    let regionRebound := regionSlots.foldl (fun refs slot =>
+      if slot.reference.header == block.pc then refs.insert slot.reference else refs) previous.regionRebound
     let writes := do return (← previous.writes) ++ (← ByteFrame.footprint rows members)
-    frames := frames.insert component {rebound,sourceSize,writes}
+    frames := frames.insert component {rebound,regionRebound,sourceSize,writes}
   return frames
 
 /-- Keep only facts that can survive any number of component iterations.
@@ -761,7 +797,8 @@ private def componentFrames (sourceSize : Nat) (blocks : Array Graph.Block) (lin
     Captured values from outside the component keep their original identity;
     component-local snapshots are retired in every binding space. -/
 private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
-    (frame : ByteFrame.Frame) (state : FlowState) : FlowState := Id.run do
+    (frame : ByteFrame.Frame) (state : FlowState)
+    (parameters : List ByteRegionPhi.Slot := []) : FlowState := Id.run do
   let stable := ByteFrame.stableExpr frame.rebinds
   let outside := fun site => !frame.rebinds site
   let guards := state.guards.filter fun guard => outside guard.site && stable guard.condition
@@ -769,8 +806,16 @@ private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
   let facts := contextualFacts ranges guards expressions
   let stack := state.stack.zipIdx.map fun (value,depth) =>
     if stable value then value else .ref (.entry pc depth)
+  let fresh := ByteLoopRegions.parameters parameters
+  let carried := state.carriedRegions.filter fun region =>
+    frame.keeps facts region.segment
   return {
-    heap := frame.projectHeap facts state.heap
+    heap := ⟨(ByteLoopRegions.currentHeap fresh).segments ++
+      (frame.projectHeap facts state.heap).segments⟩
+    carriedRegions := fresh ++ carried
+    boundRegions := ((parameters.map (·.reference)) ++
+      state.boundRegions.filter (!frame.rebindsRegion ·)).eraseDups
+    entryScopes := pc :: state.entryScopes.filter (fun site => site != pc && outside site)
     image := frame.projectImage state.image
     stack
     -- A stored SLOAD result can be an immutable outside value, but the map
@@ -778,7 +823,7 @@ private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
     storage := []
     scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
     saved := state.saved.filter fun (site,value) =>
-      outside site && ByteFrame.stableValue frame.rebinds value
+      outside site && ByteFrame.stableValueWith frame.rebinds frame.rebindsRegion value
     reads := state.reads.filter outside
     samples := state.samples.filter outside
     accesses := state.accesses.filter fun observation =>
@@ -795,7 +840,8 @@ private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
 private def joinInputs (ranges : CooperativeRange.Table)
     (cuts : Schedule.CutPlan) (components : Array (Option Nat))
     (frames : Std.HashMap Nat ByteFrame.Frame)
-    (target pc : Nat) (old incoming : List FlowState) : List FlowState :=
+    (target pc : Nat) (old incoming : List FlowState)
+    (regionSlots : List ByteRegionPhi.Slot := []) : List FlowState :=
   if !cuts.cutsAt target then joinAlternatives pc old incoming else
   match (components[target]?).join with
   | none => [unknown pc]
@@ -803,7 +849,8 @@ private def joinInputs (ranges : CooperativeRange.Table)
       match frames[component]? with
       | none => [unknown pc]
       | some frame =>
-          match old ++ incoming.map (projectComponent ranges pc frame) with
+          match old ++ incoming.map (fun state => projectComponent ranges pc frame state
+              (regionSlots.filter (·.reference.header == pc))) with
           | [] => []
           | first :: rest => [rest.foldl (commonState pc) first]
 
@@ -899,6 +946,10 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let availableCaptures := Std.HashMap.ofList (firstCaptures.toList.map fun (pc,captures) =>
     (pc,captures.filter fun capture => plans.all fun (_,plan) =>
       (plan.availableCaptures.getD pc []).contains capture))
+  let firstRegions := (plans.head?.map (·.2.availableRegions)).getD {}
+  let availableRegions := Std.HashMap.ofList (firstRegions.toList.map fun (pc,regions) =>
+    (pc,regions.filter fun reference => plans.all fun (_,plan) =>
+      (plan.availableRegions.getD pc []).contains reference))
   let firstAccesses := (plans.head?.map (·.2.availableAccesses)).getD {}
   let availableAccesses := Std.HashMap.ofList (firstAccesses.toList.map fun (pc,accesses) =>
     (pc,accesses.filter fun access => plans.all fun (_,plan) =>
@@ -911,7 +962,7 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
   let normalizationLimited := plans.any (·.2.normalizationLimited)
-  return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
+  return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableRegions,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (input : FlowState) :
@@ -960,6 +1011,8 @@ private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
   let outside := fun site => !frame.rebinds site
   return {state with
     heap := frame.projectHeap [] state.heap
+    carriedRegions := state.carriedRegions.filter (ByteLoopRegions.stable frame)
+    entryScopes := block.pc :: state.entryScopes.filter (· != block.pc)
     image := frame.projectImage state.image
     returnData := state.returnData.filter outside
     returnedWindows := (state.returnedWindows.filter fun window =>
@@ -985,6 +1038,55 @@ private def incomingAtBlock (sourceSize : Nat) (ranges : CooperativeRange.Table)
   (states.filterMap (arriving ranges · block.pc)).map
     (retireBlockBindings sourceSize block) |>.eraseDups
 
+private def regionHeap (state : FlowState) : Heap :=
+  ⟨state.heap.segments ++ (ByteLoopRegions.currentHeap state.carriedRegions).segments⟩
+
+private def regionFacts (ranges : CooperativeRange.Table) (state : FlowState)
+    (slots : List ByteRegionPhi.Slot) : List Fact :=
+  contextualFacts ranges state.guards
+    ((slots.flatMap fun slot => [slot.start,slot.size]) ++
+      (regionHeap state).segments.flatMap (fun segment =>
+        segment.start :: segment.size :: segment.value.exprs))
+
+/-- Freeze arguments before retiring either the destination's old scalar
+    samples or its old region versions. The returned state denotes the fresh
+    simultaneous parameters; `ByteRegionPhi.transfer` supplies the concrete
+    evaluator and its memory bridge. A missing complete argument rejects the
+    region attempt rather than replacing it with a physical-memory snapshot. -/
+private def regionArrival (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (slots : List ByteRegionPhi.Slot) (state : FlowState) :
+    Except (List RegionRef) FlowState := do
+  if slots.isEmpty then return state
+  let facts := regionFacts ranges state slots
+  let missing := slots.filter fun slot =>
+    (ByteLoopRegions.source slot facts (regionHeap state)).isNone
+  if !missing.isEmpty then throw (missing.map (·.reference))
+  let fresh := ByteLoopRegions.parameters slots
+  let frame : ByteFrame.Frame := {
+    sourceSize
+    regionRebound := Std.HashSet.ofList (slots.map (·.reference))
+    writes := some [] }
+  return {state with
+    heap := ⟨(ByteLoopRegions.currentHeap fresh).segments ++
+      (frame.projectHeap facts state.heap).segments⟩
+    image := frame.projectImage state.image
+    carriedRegions := fresh ++ state.carriedRegions.filter (ByteLoopRegions.stable frame)
+    boundRegions := ((slots.map (·.reference)) ++
+      state.boundRegions.filter (!frame.rebindsRegion ·)).eraseDups
+    saved := state.saved.filter fun (_,value) =>
+      ByteFrame.stableValueWith frame.rebinds frame.rebindsRegion value }
+
+private def incomingWithRegions (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (states : List FlowState) :
+    Except (List RegionRef) (List FlowState) := do
+  let selected := slots.filter (·.reference.header == block.pc)
+  if selected.isEmpty then return incomingAtBlock sourceSize ranges block states
+  let mut result := []
+  for state in states.filterMap (arriving ranges · block.pc) do
+    let frozen ← regionArrival sourceSize ranges selected state
+    result := retireBlockBindings sourceSize block frozen :: result
+  return result.reverse.eraseDups
+
 /-- Reverse finishing ranks process acyclic dependencies before their users.
     Queue order is only a performance choice; every outgoing edge is still
     rechecked by the independent final closure pass. -/
@@ -1001,6 +1103,9 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (blo
   let unknownExit := states.map fun state =>
     {state with
       heap := {}
+      carriedRegions := []
+      boundRegions := []
+      entryScopes := []
       image := none
       storage := []
       scalarNames := []
@@ -1051,12 +1156,105 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
       (fun result pc samples => result.insert pc samples) all.availableSamples
     availableCaptures := part.availableCaptures.fold
       (fun result pc captures => result.insert pc captures) all.availableCaptures
+    availableRegions := part.availableRegions.fold
+      (fun result pc regions => result.insert pc regions) all.availableRegions
     availableAccesses := part.availableAccesses.fold
       (fun result pc accesses => result.insert pc accesses) all.availableAccesses
     availablePaths := part.availablePaths.fold
       (fun result pc paths => result.insert pc paths) all.availablePaths
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
+
+/-- Discover only coordinates from the first closed solve. No byte RHS is
+    carried from this pass into the second solve. Every physical context of
+    the same header contributes its actual external predecessor states. -/
+private def discoverRegionSlots (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (blocks : Array Graph.Block) (graph : Schedule.Graph) (cuts : Schedule.CutPlan)
+    (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
+    (outputs : Array (Option (List FlowState))) : List ByteRegionPhi.Slot := Id.run do
+  let headers := ((blocks.toList.zipIdx).filterMap fun (block,id) =>
+    if block.pc != 0 && cuts.cutsAt id then some block.pc else none).eraseDups
+  let mut result := []
+  for header in headers do
+    let mut frame : ByteFrame.Frame := {sourceSize,writes := some []}
+    let mut alternatives : List ByteLoopRegions.Alternative := []
+    let mut covered := true
+    for (block,id) in blocks.toList.zipIdx do
+      if block.pc != header then continue
+      let component := (components[id]?).join
+      if let some component := component then
+        if let some current := frames[component]? then
+          frame := {frame with
+            rebound := current.rebound.fold (fun refs pc => refs.insert pc) frame.rebound
+            writes := do return (← frame.writes) ++ (← current.writes)}
+        else covered := false
+      for predecessor in graph.predecessors[id]?.getD [] do
+        if component.isSome && (components[predecessor]?).join == component then continue
+        for state in (outputs[predecessor]?.join).getD [] do
+          if let some incoming := arriving ranges state header then
+            alternatives := (regionFacts ranges incoming [],regionHeap incoming) :: alternatives
+    if covered then
+      result := result ++ ByteLoopRegions.candidates frame header alternatives.reverse
+  return result
+
+private def availablePath (state : FlowState) : AvailablePath := {
+  conditions := state.guards.map fun guard => (guard.condition,guard.taken)
+  captures := state.saved.map (·.1)
+  reads := state.reads
+  samples := state.samples }
+
+/-- Merge physical edge arguments only after closure recomputed every RHS
+    in its own final predecessor state. A single source edge may represent
+    several contexts, but an unexpressible choice rejects that slot rather
+    than selecting one context's array as the common incoming value. -/
+private def publishRegionPhis (ranges : CooperativeRange.Table)
+    (slots : List ByteRegionPhi.Slot) (blocks : Array Graph.Block) (graph : Schedule.Graph)
+    (outputs : Array (Option (List FlowState)))
+    (macros : Std.HashMap Nat MemoryByteLoops.Summary) :
+    Except (List RegionRef) (List RegionPhiPlan) := do
+  let mut result : List RegionPhiPlan := []
+  for slot in slots do
+    let mut grouped : Std.HashMap Nat (List FlowState) := {}
+    for (block,id) in blocks.toList.zipIdx do
+      if block.pc != slot.reference.header then continue
+      for predecessor in graph.predecessors[id]?.getD [] do
+        let some origin := blocks[predecessor]? | throw [slot.reference]
+        -- A collapsed copy macro's logical exit is not necessarily its
+        -- physical header terminator. Until that completion checkpoint has
+        -- an explicit edge interface, it cannot supply a normal source edge.
+        if macros.contains origin.pc then throw [slot.reference]
+        let some last := origin.lines.back? | throw [slot.reference]
+        let states := ((outputs[predecessor]?.join).getD []).filterMap
+          (arriving ranges · block.pc)
+        if states.isEmpty then continue
+        grouped := grouped.insert last.pc ((grouped.getD last.pc []) ++ states)
+    let mut incoming : List RegionEdgeValue := []
+    for (source,states) in grouped.toList.mergeSort (fun a b => a.1 < b.1) do
+      let mut choices := []
+      let mut factLists := []
+      for state in states do
+        let facts := regionFacts ranges state [slot]
+        let some argument := ByteLoopRegions.source slot facts (regionHeap state)
+          | throw [slot.reference]
+        choices := choices ++ [(state.guards,argument.source.value)]
+        factLists := factLists ++ [facts]
+      let some value := chooseValue 33 choices | throw [slot.reference]
+      let facts := (factLists.head?.getD []).filter fun fact =>
+        factLists.all (·.contains fact)
+      let regions := ((states.head?).map (·.boundRegions) |>.getD []).filter fun reference =>
+        states.all (fun state => state.boundRegions.contains reference)
+      -- Evaluation pads an absent region binding with zero bytes. Definition
+      -- existence and a matching length therefore cannot prove initialization.
+      -- Every selected old-edge version must actually be available.
+      if !value.regionRefs.all regions.contains then throw [slot.reference]
+      let entries := ((states.head?).map (·.entryScopes) |>.getD []).filter fun site =>
+        states.all (fun state => state.entryScopes.contains site)
+      incoming := incoming ++ [{
+        source,value,facts,regions,entries
+        paths := (states.map availablePath).eraseDups}]
+    if incoming.isEmpty then throw [slot.reference]
+    result := result ++ [{slot := slot,incoming := incoming}]
+  return result
 
 /-- Solve source-bound byte-content equations with a real dependency queue.
 
@@ -1077,7 +1275,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     and printed text to concrete EVM execution. -/
 private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
-    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true) : FlowPlan := Id.run do
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
+    (regionSlots : List ByteRegionPhi.Slot := []) : FlowPlan := Id.run do
   if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
   if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -1167,7 +1366,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
   -- In particular, an unverified proposed header never suppresses retirement.
   let some cuts := Schedule.feedbackCuts graph | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let cyclic := components.map Option.isSome
-  let frames := componentFrames source.size blocks lines components byHeader ranges
+  let frames := componentFrames source.size blocks lines components byHeader ranges regionSlots
   let some entry := controlEntry | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
   let initial := if cyclic[entry]?.getD true then unknown 0 else
     {unknown 0 with image := some ByteImage.empty}
@@ -1194,10 +1393,14 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let incoming := incomingAtBlock source.size refinements destination after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots after
+      if let .error rejected := arrival then return {
+        complete := false,processed,analysisCost := spent
+        regionRejected := rejected,failure := some s!"incomplete region argument entering {pc}"}
+      let incoming := arrival.toOption.getD []
       if incoming.isEmpty then continue
       let prior := (inputs[target]?.join).getD []
-      let joined := joinInputs refinements cuts components frames target pc prior incoming
+      let joined := joinInputs refinements cuts components frames target pc prior incoming regionSlots
       if joined != prior then
         inputs := inputs.set! target (some joined)
         if !queued.contains target then
@@ -1207,7 +1410,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
   -- Rebuild claims from closed inputs rather than retaining optimistic facts
   -- emitted before another predecessor arrived. Verify scheduling separately
   -- from transfer logic; a missed re-enqueue cannot survive this check.
-  if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] !=
+  if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] regionSlots !=
       (inputs[entry]?.join).getD [] then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
   let mut plan : FlowPlan := {
     processed,contextualControl := contextual.isSome
@@ -1225,10 +1428,14 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let incoming := incomingAtBlock source.size refinements destination after
+      let arrival := incomingWithRegions source.size refinements destination regionSlots after
+      if let .error rejected := arrival then return {
+        complete := false,processed,analysisCost := spent
+        regionRejected := rejected,failure := some s!"incomplete final region argument entering {pc}"}
+      let incoming := arrival.toOption.getD []
       if incoming.isEmpty then continue
       let reached := (inputs[target]?.join).getD []
-      let expected := joinInputs refinements cuts components frames target pc reached incoming
+      let expected := joinInputs refinements cuts components frames target pc reached incoming regionSlots
       if reached != expected then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     if contextual.isSome then
       grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
@@ -1248,6 +1455,15 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
         complete := false,processed,analysisCost := spent
         failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
       plan := appendPlan plan claims
+  if regionSlots.isEmpty then
+    plan := {plan with regionCandidates :=
+      discoverRegionSlots source.size refinements blocks graph cuts components frames outputs}
+  else
+    match publishRegionPhis refinements regionSlots blocks graph outputs byHeader with
+    | .ok phis => plan := {plan with regionPhis := phis}
+    | .error rejected => return {
+        complete := false,processed,analysisCost := spent
+        regionRejected := rejected,failure := some "unmergeable physical region edge arguments"}
   -- Merging path alternatives can expose another identity choice or complete
   -- slice. The cleanup uses structured byte expressions and is followed by
   -- capture liveness, so removed dependencies cannot leave redundant names.
@@ -1263,11 +1479,36 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
   let (consumers,consumerLimited) := simplifyValues plan.consumers
   let (loads,loadLimited) := simplifyValues plan.loads
   let normalizationLimited := plan.normalizationLimited || captureLimited || consumerLimited || loadLimited
-  return retainCaptures {plan with
+  plan := retainCaptures {plan with
     closed := true
     analysisCost := spent
     normalizationLimited
     captures,consumers,loads}
+  let edgeValues := plan.regionPhis.flatMap fun phi =>
+    phi.incoming.map fun edge => (edge.source,edge.value)
+  let published : ByteDefinitions.Published := {
+    consumers := plan.consumers.toList ++ edgeValues
+    loads := plan.loads.toList
+    captures := plan.captures.toList
+    calls := plan.callResults.toList.map fun (pc,result) =>
+      (pc,result.outputOffset,result.outputCapacity)
+    returnDataSizes := plan.returnDataSizes.toList }
+  if !ByteDefinitions.definitionsClosed source lines published then
+    return {
+      complete := false,processed,analysisCost := spent
+      failure := some "published byte definitions are not closed"}
+  let bound := plan.regionPhis.map (·.slot.reference)
+  if !(published.roots.all fun (_,value) => value.regionRefs.all bound.contains) then
+    return {
+      complete := false,processed,analysisCost := spent
+      failure := some "published region definitions are not closed"}
+  let unavailable := (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).flatMap
+    fun (pc,value) => value.regionRefs.filter (!(plan.availableRegions.getD pc []).contains ·)
+  if !unavailable.isEmpty then return {
+    complete := false,processed,analysisCost := spent
+    regionRejected := unavailable.eraseDups
+    failure := some "region binding unavailable at a published byte checkpoint"}
+  return plan
 
 /-- Context expansion is an optional precision step. If its larger finite
     system cannot close within its allowance, rerun the complete physical
@@ -1275,10 +1516,44 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     an avoidably empty byte plan. Diagnostics keep the rejected attempt. -/
 def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
-    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true) : FlowPlan :=
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
+    (useRegions : Bool := true) : FlowPlan := Id.run do
   let result := analyzeCore tree source lines ranges budget refinements useContexts
-  if result.complete || !useContexts || ranges.isNone then result else
+  let baseline := if result.complete || !useContexts || ranges.isNone then result else
     let fallback := analyzeCore tree source lines ranges budget refinements false
     {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
+  if !baseline.complete || !useRegions || baseline.regionCandidates.isEmpty then return baseline
+  let mut slots := baseline.regionCandidates
+  let mut attempts := 0
+  let mut cost := 0
+  let mut failure := none
+  let mut rejected := []
+  -- Every retry removes a rejected slot, never adds a speculative argument.
+  -- A bounded optional precision attempt may fall back to the already closed
+  -- first solve without weakening any ordinary memory-demand requirement.
+  for _ in [:min 8 (slots.length+1)] do
+    if slots.isEmpty then break
+    let refined := analyzeCore tree source lines ranges budget refinements baseline.contextualControl slots
+    attempts := attempts+1
+    cost := cost+refined.analysisCost
+    if refined.complete then return {refined with
+      controlFallback := baseline.controlFallback
+      contextAttemptCost := baseline.contextAttemptCost
+      contextFailure := baseline.contextFailure
+      regionCandidates := baseline.regionCandidates
+      regionAttempts := attempts
+      regionAttemptCost := cost
+      regionRejected := rejected
+      regionFailure := failure}
+    failure := refined.failure
+    rejected := (rejected ++ refined.regionRejected).eraseDups
+    let next := slots.filter fun slot => !refined.regionRejected.contains slot.reference
+    if next.length == slots.length then break
+    slots := next
+  return {baseline with
+    regionAttempts := attempts
+    regionAttemptCost := cost
+    regionRejected := rejected
+    regionFailure := failure}
 
 end Decompiler.MemoryBytes

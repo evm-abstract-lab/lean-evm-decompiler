@@ -50,6 +50,15 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
     ("analysisCost",toJson plan.content.analysisCost),("failure",toJson plan.content.failure),
     ("contextAttemptCost",toJson plan.content.contextAttemptCost),
     ("contextFailure",toJson plan.content.contextFailure),
+    ("regionAttempts",toJson plan.content.regionAttempts),
+    ("regionAttemptCost",toJson plan.content.regionAttemptCost),
+    ("regionFailure",toJson plan.content.regionFailure),
+    ("regionCandidates",.arr (plan.content.regionCandidates.toArray.map fun slot => Json.mkObj [
+      ("header",toJson slot.reference.header),("slot",toJson slot.reference.slot),
+      ("start",toJson (reprStr slot.start)),("size",toJson (reprStr slot.size))])),
+    ("regionPhis",.arr (plan.content.regionPhis.toArray.map fun phi => Json.mkObj [
+      ("header",toJson phi.slot.reference.header),("slot",toJson phi.slot.reference.slot),
+      ("sources",numbers (phi.incoming.map (·.source)).toArray)])),
     ("normalizationLimited",toJson plan.content.normalizationLimited),
     ("loads",toJson plan.content.loads.size),("consumers",toJson plan.content.consumers.size),
     ("captures",toJson plan.content.captures.size),("loops",toJson plan.content.loops.size)]),
