@@ -190,12 +190,10 @@ private def loopFinalValues (v : View) (summary : MemoryByteLoops.Summary)
   let changes := summary.changedDepths.filterMap fun d => do
     guard (needed.contains d)
     let value ← summary.exitStack[d]?
-    return (refName v (.entry summary.header d),formatExpr v value)
+    return (SSA.Ref.entry summary.header d,value)
   match changes with
   | [] => out
-  | [(name,value)] => emit out depth (name ++ " = " ++ value)
-  | _ => emit out depth ("(" ++ String.intercalate ", " (changes.map Prod.fst) ++ ") = (" ++
-      String.intercalate ", " (changes.map Prod.snd) ++ ")")
+  | _ => emit out depth (formatAssignment v changes)
 
 /-- Only source snapshots made at this loop's entry can become direct SLOADs
     in its displayed body. A conditional capture is kept as a conditional
@@ -272,7 +270,7 @@ private def byteBuilder (v : View) (summary : MemoryByteLoops.Summary)
     ADD producers. Bind those values to the final cursor instead of inlining
     another single-step ADD against the already updated header variable. -/
 private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View := Id.run do
-  let mut result := {v with collapsed := v.collapsed.insert summary.header summary}
+  let mut result := ({v with collapsed := v.collapsed.insert summary.header summary} : View).rebaseReadingAliases
   if summary.kind == .post then
     if let some edge := v.edge? summary.exitPC summary.backPC then
       let needed := v.loopResults.map (·.getD summary.header []) |>.getD summary.changedDepths
@@ -280,7 +278,7 @@ private def afterCollapsed (v : View) (summary : MemoryByteLoops.Summary) : View
         let final := SSA.Ref.entry summary.header depth
         match edge.stack.peek depth with
         | .word pc => result := {result with values := result.values.insert pc (.ref final,1)}
-        | ref@(.entry ..) => result := {result with names := result.names.insert ref (refName v final)}
+        | ref@(.entry ..) => result := result.withReadingAlias ref final
   -- Discovery checks a unique loop exit predecessor and unchanged stack
   -- height. Exit slots therefore name the final header slots. This also
   -- handles an enclosing diamond's implicit JUMP, whose block parameters

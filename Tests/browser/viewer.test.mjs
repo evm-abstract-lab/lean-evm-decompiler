@@ -47,14 +47,15 @@ function checkSampleBindings(text, view) {
   // proof. In particular it catches old block interfaces referring to words
   // whose definitions were removed after byte-valued memory replacement.
   const code = text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-  const names = value => value.match(/\b(?:v|bytes|storageHead|length|wordCount|paddedLength)\d+\b/g) || [];
+  const names = value => value.match(/\b(?:v|local|bytes|storageHead|length|wordCount|paddedLength)\d+\b/g) || [];
   const defined = new Set();
   for (const match of code.matchAll(/^\s*(\w+|\(\s*\w+(?:\s*,\s*\w+)*\s*\))\s*=(?!=)/gm)) {
     for (const name of names(match[1])) defined.add(name);
   }
-  // Source signatures can span lines and contain nested skip(...) fields.
-  // They declare parameters rather than assigning them in a statement.
-  for (const match of code.matchAll(/\b(?:block|instruction) @\d+\(/g)) {
+  // Source/receive signatures can span lines and contain nested skip(...)
+  // fields. A receive field can also have an initializer; only its left side
+  // defines a name, so an undeclared RHS cannot certify itself accidentally.
+  for (const match of code.matchAll(/\b(?:block|instruction|receive) @\d+\(/g)) {
     const start = match.index + match[0].length;
     let depth = 1, end = start;
     for (; end < code.length && depth; end++) {
@@ -62,10 +63,38 @@ function checkSampleBindings(text, view) {
       if (code[end] === ")") depth--;
     }
     assert.equal(depth, 0, `${view} has an unterminated source signature`);
-    for (const name of names(code.slice(start, end - 1))) defined.add(name);
+    const signature = code.slice(start, end - 1);
+    let fieldStart = 0, nesting = 0;
+    for (let i = 0; i <= signature.length; i++) {
+      if (i === signature.length || (signature[i] === "," && nesting === 0)) {
+        const target = signature.slice(fieldStart, i).split("=", 1)[0];
+        for (const name of names(target)) defined.add(name);
+        fieldStart = i + 1;
+      } else if (signature[i] === "(") nesting++;
+      else if (signature[i] === ")") nesting--;
+    }
   }
   assert.deepEqual([...new Set(names(code))].filter(name => !defined.has(name)), [],
-    `${view} references a word or byte sample with no producing definition`);
+    `${view} references a word, byte sample, or local with no producing definition`);
+}
+
+function checkTransferCopies(text) {
+  // The generic copy laws are proved in Lean. These assertions check that the
+  // two actual browser/CLI occurrences record their post-substitution reads
+  // and that removing tuple fields does not erase the used branch result.
+  const lines = text.split("\n");
+  for (const selector of ["23b872dd", "a9059cbb"]) {
+    const start = lines.findIndex(line => line.trim() === `0x${selector} => {`);
+    assert.ok(start >= 0, `missing transfer selector 0x${selector}`);
+    const padding = lines[start].match(/^\s*/)[0];
+    const end = lines.findIndex((line, index) => index > start && line === padding + "}");
+    assert.ok(end > start, `unterminated transfer selector 0x${selector}`);
+    const arm = lines.slice(start + 1, end).join("\n");
+    assert.doesNotMatch(arm, /\blocal(?:15|16|17|19|20|21)\b/,
+      `transfer selector 0x${selector} retained a dead copy component`);
+    assert.match(arm, /^\s*local18 = /m);
+    assert.match(arm, /if local18 != 0 \{/);
+  }
 }
 
 async function checkByteLocalHelp(page, text) {
@@ -278,6 +307,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     const expected = execFileSync(root + ".lake/build/bin/decompile", [...args, "--file", selectedFixture],
       {cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024});
     assert.equal(actual + "\n", expected);
+    assert.doesNotMatch(actual, /[\u001b-\u001f]/, `${view} leaked typed reading metadata`);
     return actual;
   };
 
@@ -287,6 +317,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const fullText = await expectListing("structured", []);
   checkReadingWidth(fullText, "WETH structured");
   checkSampleBindings(fullText, "WETH structured");
+  checkTransferCopies(fullText);
   assert.doesNotMatch(fullText, /\b(?:mload|mstore|mstore8|mcopy)\(|memory\[|cell\[|word_at\(/);
   assert.equal(await page.locator("#block-hash").textContent(), header);
   const colors = await page.evaluate(() => ["kw","prim","reg","num"].map(k => getComputedStyle(document.querySelector("." + k)).color));

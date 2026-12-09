@@ -16,6 +16,7 @@ import Decompiler.Reading.ByteText
 import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.Finalize
 import Decompiler.Reading.FrameDemand
+import Decompiler.Reading.NameAliases
 
 namespace Decompiler.Projection
 
@@ -52,6 +53,10 @@ structure View where
   memoryDisplay : MemoryPresentation.Plan := {}
   rows : Std.HashMap Nat Line := {}
   names : Std.HashMap Ref String := {}
+  /-- A displayed final cursor can stand for an interior post-loop parameter.
+      Keep that identity explicitly; a name string alone cannot tell final
+      copy demand which binding the consumer actually reads. -/
+  readingAliases : Reading.NameAliases.Table := {}
   regionSources : Std.HashMap Nat Reading.Operand.WordSources := {}
   escapingParams : Std.HashSet Ref := {}
   demanded : Std.HashSet Ref := {}
@@ -93,6 +98,10 @@ structure View where
   inlineSamples : Std.HashSet Nat := {}
   sourceLabels : Bool := true
   edgeMoves : Bool := false
+  /-- The actual document carries typed reads and parallel-copy fields until
+      post-substitution demand is closed. Stand-alone low-level formatters
+      keep their ordinary spelling unless this transport is requested. -/
+  trackCopies : Bool := false
   formalInputs : Bool := false
   nextValue : Nat := 1
   selected : Option (Nat × List Nat) := none
@@ -165,6 +174,53 @@ theorem View.entryRef_slot (v : View) (pc depth : Nat) :
 theorem View.entryRef_idempotent (v : View) (ref : Ref) :
     v.entryRef (v.entryRef ref) = v.entryRef ref := by
   cases ref <;> simp [View.entryRef,View.entryOrigin_idempotent]
+
+def View.readEntry (v : View) (pc depth : Nat) : Nat × Nat :=
+  let target := Reading.NameAliases.resolve v.readingAliases (v.entryOrigin pc,depth)
+  (v.entryOrigin target.1,target.2)
+
+/-- Display identity is separate from the source expression's environment.
+    Both the bare name and the typed read marker use this exact identity. -/
+def View.readRef (v : View) : Ref → Ref
+  | .entry pc depth =>
+    let target := v.readEntry pc depth
+    .entry target.1 target.2
+  | .word pc => .word pc
+
+theorem View.readRef_word (v : View) (pc : Nat) : v.readRef (.word pc) = .word pc := rfl
+
+/-- This premise describes the admitted post-loop reading environment. It
+    does not assert that an original pre-loop parameter already holds its
+    final cursor. Atomic copy classification below rejects such aliases. -/
+theorem View.readRef_eval (v : View) (env : Ref → UInt256) (ref : Ref)
+    (agree : ∀ key target : Reading.NameAliases.Entry, v.readingAliases[key]? = some target →
+      env (.entry (v.entryOrigin target.1) target.2) = env (.entry key.1 key.2)) :
+    env (v.readRef ref) = env (v.entryRef ref) := by
+  cases ref with
+  | word pc => rfl
+  | entry pc depth =>
+    cases found : v.readingAliases[(v.entryOrigin pc,depth)]? with
+    | none => simp [View.readRef,View.readEntry,Reading.NameAliases.resolve,
+        found,View.entryRef,View.entryOrigin_idempotent]
+    | some target =>
+      simpa [View.readRef,View.readEntry,Reading.NameAliases.resolve,found,View.entryRef] using
+        agree (v.entryOrigin pc,depth) target found
+
+/-- Rebase every alias when collapsed-exit canonicalization changes. The
+    flattened table keeps earlier interior aliases pointing at the newest
+    canonical cursor, including aliases established by an earlier loop. -/
+def View.rebaseReadingAliases (v : View) : View :=
+  {v with
+    readingAliases := Reading.NameAliases.rebase v.readingAliases
+      (fun key => (v.entryOrigin key.1,key.2))}
+
+def View.withReadingAlias (v : View) (source target : Ref) : View :=
+  match source,target with
+  | .entry fromPC fromDepth,.entry toPC toDepth =>
+    {v with
+      readingAliases := Reading.NameAliases.bind v.readingAliases
+        (v.entryOrigin fromPC,fromDepth) (v.entryOrigin toPC,toDepth)}
+  | _,_ => v
 
 def View.normalizeEntries (v : View) (expression : Expr) : Expr :=
   expression.substitute fun ref => some (.ref (v.entryRef ref))
@@ -626,15 +682,27 @@ def entryParam (v : View) (pc d : Nat) : String :=
 def opcodeParam (v : View) (pc d : Nat) : String :=
   if v.edgeMoves || v.formalInputs then (BlockArguments.Parameter.mk (.instruction pc) d).mark else s!"stack@{pc}[{d}]"
 
-def refName (v : View) : Ref → String
+def refNameBare (v : View) : Ref → String
   | .entry b d =>
-      let origin := v.entryOrigin b
-      (v.entryName? origin d).getD (entryParam v origin d)
+      let (origin,depth) := v.readEntry b d
+      (v.entryName? origin depth).getD (entryParam v origin depth)
   | .word pc => Id.run do
     if let some name := v.names[Ref.word pc]? then return name
     if let some w := (v.memoryRule pc).word then
       unless w matches .argument _ do return w.text
     return ((v.rows[pc]?).bind fun l => environment l.instruction.opcode).getD s!"v{pc}"
+
+/-- Only an actual named entry read contributes to copy demand. A definition
+    uses `refNameBare`; an unresolved source formal retains its existing typed
+    parameter identity instead of being mistaken for a removable local copy. -/
+def refName (v : View) (ref : Ref) : String :=
+  let name := refNameBare v ref
+  if v.trackCopies then
+    match v.readRef ref with
+    | normalized@(.entry pc depth) =>
+      if (v.entryName? pc depth).isSome then Reading.CopyText.readMark normalized name else name
+    | .word _ => name
+  else name
 
 private def numeral (v : UInt256) : String :=
   if v.toNat < 10 then toString v.toNat else "0x" ++ (String.ofList (Nat.toDigits 16 v.toNat)).toLower
@@ -722,6 +790,87 @@ private def printExpr (v : View) (e : Expr) : String :=
 
 def formatExpr (v : View) (e : Expr) : String := printExpr v (boundExpr v e)
 
+/-- A removable field reads a literal or an already available scalar. An
+    inline sample is an evaluation at this position, not a saved-value copy;
+    an unnamed source interface is retained conservatively as well. -/
+def View.copySource (v : View) : Expr → Option (Reading.CopyDemand.Source Ref UInt256)
+  | .lit value => some (.literal value)
+  | .ref (.word pc) =>
+    if v.inlineSamples.contains pc then none else some (.savedRef (.word pc))
+  | .ref (.entry pc depth) =>
+    let origin := v.entryOrigin pc
+    if v.readRef (.entry pc depth) == .entry origin depth && (v.entryName? origin depth).isSome then
+      some (.savedRef (.entry origin depth)) else none
+  | _ => none
+
+theorem View.copySource_alias (v : View) (pc depth : Nat)
+    (different : v.readRef (.entry pc depth) ≠ v.entryRef (.entry pc depth)) :
+    v.copySource (.ref (.entry pc depth)) = none := by
+  simp only [View.entryRef] at different
+  simp [View.copySource,beq_eq_false_iff_ne.mpr different]
+
+/-- The accepted production copy descriptor evaluates exactly the normalized
+    expression. This is independent of spelling and does not execute a sample.
+    Agreement with a pre-normalization environment is the separate existing
+    `normalizeEntries_eval` contract for admitted collapsed exits. -/
+theorem View.copySource_eval (v : View) (expression : Expr)
+    (source : Reading.CopyDemand.Source Ref UInt256)
+    (accepted : v.copySource expression = some source) (env : Ref → UInt256) :
+    (v.normalizeEntries expression).eval env = some (source.eval env) := by
+  cases expression with
+  | lit value =>
+    simp only [View.copySource,Option.some.injEq] at accepted
+    subst source
+    rfl
+  | ref ref =>
+    cases ref with
+    | word pc =>
+      simp only [View.copySource] at accepted
+      split at accepted
+      · cases accepted
+      · cases accepted
+        rfl
+    | entry pc depth =>
+      simp only [View.copySource] at accepted
+      split at accepted
+      · cases accepted
+        rfl
+      · cases accepted
+  | sampledHash | sampledUnary | unary | binary | ternary => cases accepted
+
+private def tuple : List String → String
+  | [x] => x
+  | xs => "(" ++ String.intercalate ", " xs ++ ")"
+
+/-- `value` is the exact expression selected for this occurrence, after the
+    caller's substitutions. Keeping its typed source beside its printed RHS
+    avoids rebuilding demand from generic SSA inputs or local-name text. -/
+def assignmentField (v : View) (target : Ref) (value : Expr) : Reading.CopyText.Field :=
+  let original := v.entryRef target
+  let displayed := v.readRef target
+  let named := original == displayed && match displayed with
+    | .entry pc depth => (v.entryName? pc depth).isSome
+    -- This pass tracks entry bindings only. A future caller that supplies a
+    -- word definition must retain it until word reads use the same protocol.
+    | .word _ => false
+  {target := displayed, name := refNameBare v original, value := printExpr v value
+   source := if named then v.copySource value else none}
+
+theorem assignmentField_alias_required (v : View) (target : Ref) (value : Expr)
+    (different : v.readRef target ≠ v.entryRef target) :
+    (assignmentField v target value).source = none := by
+  simp [assignmentField,beq_eq_false_iff_ne.mpr (Ne.symm different)]
+
+/-- Each tuple component keeps its own evaluation classification. A required
+    sampled/arithmetic RHS does not force unrelated pure fields to remain;
+    retained components preserve their original simultaneous assignment. -/
+def assignmentText (v : View) (fields : List Reading.CopyText.Field) : String :=
+  if v.trackCopies then Reading.CopyText.tupleMark fields
+  else tuple (fields.map (·.name)) ++ " = " ++ tuple (fields.map (·.value))
+
+def formatAssignment (v : View) (fields : List (Ref × Expr)) : String :=
+  assignmentText v (fields.map fun (target,value) => assignmentField v target (boundExpr v value))
+
 /-- Scalars embedded in captured byte values use the original producer
     substitutions as well as the surrounding edge/block bindings. Keep the
     convention shared by ordinary byte captures and explicit byte builders. -/
@@ -776,6 +925,7 @@ private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
     facts := {ranges := v.memoryDisplay.content.commonFacts.getD pc []}
     prepare := fun e => byteScalarExpr v (named e)
     scalarText := printExpr v
+    textWidth := Reading.CopyText.visibleLength
     sampledRef := fun
       | .word producer => v.inlineSamples.contains producer
       | .entry .. => false
@@ -975,18 +1125,13 @@ def View.atBlock (v : View) (pc : Nat) : View :=
 def View.afterMoves (v : View) (pc : Nat) (from_ : Origins) : View :=
   {(v.generic.atOrigins pc from_).atBlock pc with assigned := some pc}
 
-private def tuple : List String → String
-  | [x] => x
-  | xs => "(" ++ String.intercalate ", " xs ++ ")"
-
 /-- Parallel block arguments on an actual source edge. Missing provenance binds
     the physical incoming stack. Omitting an identity on a backedge preserves it. -/
 def moves (v : View) (dest : Nat) (pred : Option Nat) (initial := false)
     (provided : Std.HashMap Ref Expr := {}) (words : Reading.Operand.WordSources := #[]) : Option String := Id.run do
   let ds := (v.depths.getD dest []).mergeSort
   let edge : Option Incoming := pred.bind (v.edge? dest)
-  let mut lhs := #[]
-  let mut rhs := #[]
+  let mut fields : Array Reading.CopyText.Field := #[]
   let mut bindings := #[]
   let mut needsInput := false
   let stack : Stack := (edge.map Incoming.stack).getD ⟨dest,0,[]⟩
@@ -997,17 +1142,18 @@ def moves (v : View) (dest : Nat) (pred : Option Nat) (initial := false)
     let origin := (Reading.Operand.lookup words d).bind v.sourceExpr
     let value := origin.getD (sampled.getD (boundExpr v (expr v r)))
     if !initial && edge.isSome && value == .ref target then continue
-    let name := refName v target
+    let name := refNameBare v target
     let resolved := edge.isSome || origin.isSome || sampled.isSome
     let arg := if resolved then printExpr v value else s!"stack@{dest}[{d}]"
-    lhs := lhs.push name
-    rhs := rhs.push arg
+    let field := if resolved then assignmentField v target value else
+      {target := v.entryRef target, name, value := arg}
+    fields := fields.push field
     if v.edgeMoves && edge.isNone then
       bindings := bindings.push (d,if resolved then name ++ " = " ++ arg else name)
       needsInput := needsInput || !resolved
-  if lhs.isEmpty then return none
+  if fields.isEmpty then return none
   if needsInput then return some (s!"receive @{dest}" ++ BlockArguments.signature bindings.toList)
-  return some (tuple lhs.toList ++ " = " ++ tuple rhs.toList)
+  return some (assignmentText v fields.toList)
 
 def operand (v : View) (pc index : Nat) : Expr :=
   let r := (v.rows[pc]?.bind fun l => l.inputs[index]?).getD (.entry pc index)
@@ -1040,18 +1186,18 @@ def parameters (v : View) (pc : Nat) : List String := Id.run do
   if let some (from_,to) := v.arrival then
     if pc == to then
       if let some edge := v.edge? pc from_ then
-        let lhs := depths.map fun d => refName v (.entry pc d)
-        let rhs := depths.map fun d => printExpr v (v.arguments.getD d (expr v (edge.stack.peek d)))
-        return [tuple lhs ++ " = " ++ tuple rhs]
+        let fields := depths.map fun d =>
+          assignmentField v (.entry pc d) (v.arguments.getD d (expr v (edge.stack.peek d)))
+        return [assignmentText v fields]
   let (sampled,depths) := depths.partition (fun d => v.sources.contains (.entry pc d))
   let assignments := if sampled.isEmpty then [] else
-    [tuple (sampled.map fun d => refName v (.entry pc d)) ++ " = " ++
-     tuple (sampled.map fun d => printExpr v (v.sources[Ref.entry pc d]?.getD (.ref (.entry pc d))))]
+    [assignmentText v (sampled.map fun d =>
+      assignmentField v (.entry pc d) (v.sources[Ref.entry pc d]?.getD (.ref (.entry pc d))))]
   let chosen : Option (List Nat) := v.selected.bind fun (at_,pcs) => if pc == at_ then some pcs else none
   let edges := if let some pcs := chosen then pcs.filterMap (v.edge? pc) else (v.incoming.getD pc #[]).toList.take 16
   if edges.isEmpty then
     if v.edgeMoves || v.formalInputs then
-      let params := depths.map fun d => (d,refName v (.entry pc d))
+      let params := depths.map fun d => (d,refNameBare v (.entry pc d))
       return if params.isEmpty then assignments else assignments ++ [s!"receive @{pc}" ++ BlockArguments.signature params]
     return assignments ++ (depths.filterMap fun d => v.names[Ref.entry pc d]?.map fun name => s!"{name} = stack@{pc}[{d}]")
   let mut result := []
@@ -1061,7 +1207,7 @@ def parameters (v : View) (pc : Nat) : List String := Id.run do
       (String.intercalate " | " (pcs.map (fun x => s!"@{x}"))) ++ ": " ++ formatExpr v (expr v r)
     let other := if v.edgeMoves || v.formalInputs then entryParam v pc depth else s!"stack[{depth}]"
     let arms := if chosen.isSome then arms else arms ++ ["otherwise: " ++ other]
-    result := s!"{refName v (.entry pc depth)} = phi({String.intercalate ", " arms})" :: result
+    result := s!"{refNameBare v (.entry pc depth)} = phi({String.intercalate ", " arms})" :: result
   return assignments ++ result.reverse
 
 /-- Render the frame exit after its prefix, keeping the observed byte for an
@@ -1099,7 +1245,7 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
       !v.memoryDisplay.buffers.captures.contains l.pc &&
       !v.memoryDisplay.content.captures.contains l.pc then return none
   let name := (instrName l.instruction).toLower
-  let lhs := l.output.map (fun r => refName v r ++ " = ") |>.getD ""
+  let lhs := l.output.map (fun r => refNameBare v r ++ " = ") |>.getD ""
   if let some value := v.memoryDisplay.content.loads[l.pc]? then
     let code := byteCode v l.pc value
     return some (code.finish (lhs ++ "decode32(" ++ code.value ++ ")"))
@@ -1172,7 +1318,7 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     some (if op == 0x57 then "if " ++ args[1]?.getD "absent" ++ " != 0 { " ++ choose ++ " }" else choose)
   else if stackMove op || literal op || (environment op).isSome then none
   else if pureWord op then (v.locals[l.pc]?).map fun e =>
-    refName v (.word l.pc) ++ " = " ++ formatExpr v e
+    refNameBare v (.word l.pc) ++ " = " ++ formatExpr v e
   else
     some (lhs ++ "evm." ++ name ++ "(" ++ String.intercalate ", " args ++ ")")
 
@@ -1532,7 +1678,8 @@ private def sameMap {α β : Type} [BEq α] [Hashable α] [BEq β] (a b : Std.Ha
     hash-table iteration order are not semantic changes. -/
 def View.sameFinalRelations (a b : View) : Bool :=
   sameMap a.values b.values && sameMap a.locals b.locals && sameMap a.depths b.depths &&
-    sameMap a.names b.names && sameSet a.readingDead b.readingDead &&
+    sameMap a.names b.names && sameMap a.readingAliases b.readingAliases &&
+    sameSet a.readingDead b.readingDead &&
     sameSet a.readingDeadCaptures b.readingDeadCaptures && sameSet a.inlineSamples b.inlineSamples &&
     sameSet a.pinnedWords b.pinnedWords &&
     sameMap a.frameBoundaries b.frameBoundaries &&
@@ -1796,10 +1943,27 @@ structure ArgumentResult (prepare : View → View) (emit : View → Array BlockA
       changing the actual view consumed by the returned document. -/
   prepared : report.status = .closed → (prepare view).sameFinalRelations view = true
 
+/-- Reject the entire annotated reading document when its copy certificate
+    cannot be checked. The existing executable renderer sees this flag and
+    keeps the original source operations, rather than publishing a partially
+    cleaned listing or silently discarding the failure fragment. -/
+private def copyRefusal (prepare : View → View) (emit : View → Array BlockArguments.Fragment)
+    (v : View) (round : Nat) : ArgumentResult prepare emit :=
+  let report : Reading.Finalize.Report :=
+    {limited := true,rounds := round,unresolved := max 1 v.finalizeReport.unresolved}
+  let fallback := {v with readingFallback := true, trackCopies := false,finalizeReport := report}
+  { view := fallback
+    document := emit fallback
+    report
+    emitted := rfl
+    checked := by intro impossible; cases impossible
+    prepared := by intro impossible; cases impossible }
+
 private def closeArgumentsLoop (prepare : View → View) (emit : View → Array BlockArguments.Fragment) :
     Nat → Nat → (v : View) → (document : Array BlockArguments.Fragment) →
       document = emit v → ArgumentResult prepare emit
-  | 0,round,v,document,emitted => {
+  | 0,round,v,document,emitted =>
+    if BlockArguments.copyFailed document then copyRefusal prepare emit v round else {
       view := v
       document
       report := {
@@ -1810,6 +1974,7 @@ private def closeArgumentsLoop (prepare : View → View) (emit : View → Array 
       checked := by intro impossible; cases impossible
       prepared := by intro impossible; cases impossible }
   | fuel+1,round,v,document,emitted => Id.run do
+    if BlockArguments.copyFailed document then return copyRefusal prepare emit v round
     let missing := BlockArguments.parameters document
     let advance (view : View) := Id.run do
       let nextDocument := emit view
@@ -1847,6 +2012,7 @@ def View.closeArguments (initial : View) (emit : View → Array BlockArguments.F
 
 def View.emitArguments (v : View) (emit : View → Array BlockArguments.Fragment)
     (prepare : View → View := fun current => current.finalize) : String :=
-  BlockArguments.finish (v.closeArguments emit (prepare := prepare)).document
+  let annotated := {v with trackCopies := true}
+  BlockArguments.finish (annotated.closeArguments emit (prepare := prepare)).document
 
 end Decompiler.Projection

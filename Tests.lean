@@ -527,11 +527,42 @@ private def testGraphExecution : IO Unit := do
   let _ ← expectRun "36-byte panic payload" m (initial large 1) .Reverted expected
   pure ()
 
+private def noReadingTransport (text : String) : Bool :=
+  !([27,28,29,30,31].any fun n => text.contains (Char.ofNat n))
+
+private def selectorArm (listing selector : String) : IO String := do
+  let marker := "0x" ++ selector ++ " => {"
+  let remaining := (listing.splitOn "\n").dropWhile (fun line => line.trimAscii.toString != marker)
+  let header :: rest := remaining | throw (IO.userError ("missing selector arm " ++ selector))
+  let closing := (header.toSlice.takeWhile (fun c => c == ' ')).toString ++ "}"
+  let body := rest.takeWhile (· != closing)
+  assertThat ("unterminated selector arm " ++ selector) ((rest.drop body.length).head? == some closing)
+  return String.intercalate "\n" body
+
 private def testWETH : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
   let code := bytes text.trimAscii.toString
   let (p,m) ← machineFor code
   let (source,layout) ← Regression.Reading.prepareLayout p
+  -- CopyDemand proves the generic selector and parallel-update laws. These
+  -- checks cover the native public renderer: both occurrences of the shared
+  -- transfer body must supply its actual post-substitution reads, and the
+  -- transport must not turn a required SLOAD expression into a removable copy.
+  let prepared := prepareReading p
+  let listing := prepared.render
+  assertThat "reading metadata leaked into WETH output"
+    (noReadingTransport listing && noReadingTransport prepared.renderSourceOrder)
+  for selector in ["23b872dd","a9059cbb"] do
+    let arm ← selectorArm listing selector
+    for dead in [15,16,17,19,20,21] do
+      assertThat ("WETH " ++ selector ++ s!" retained dead copy local{dead}")
+        (!(arm.contains s!"local{dead}"))
+    assertThat ("WETH " ++ selector ++ " lost its used branch result")
+      (arm.contains "local18 = " && arm.contains "if local18 != 0 {")
+    assertThat ("WETH " ++ selector ++ " changed effect/read multiplicity during copy cleanup")
+      ((arm.splitOn "evm.sload(").length == 7 && (arm.splitOn "evm.sstore(").length == 4 &&
+       (arm.splitOn "log3(").length == 2 && (arm.splitOn "return_bytes(").length == 2 &&
+       arm.contains "return_bytes(be32(1))")
   let call (data : ByteArray) (value : Nat) :=
     let s := initial code value
     {s with executionEnv := {s.executionEnv with calldata := data}}
@@ -617,6 +648,63 @@ private def testSSAFormals : IO Unit := do
   assertThat "reusing a source PC revived an old loop value"
     (Reading.Operand.lookup rebound 0 == some (.producer 7) && (Reading.Operand.lookup rebound 1).isNone &&
      Reading.Operand.lookup rebound 2 == some (.literal 42))
+
+private def testCopyTextTransport : IO Unit := do
+  -- These are integration checks for the JSON/control-delimiter bridge, not
+  -- example substitutes for the proved demand and projection algorithms.
+  -- In particular, formal demand must run after the actual tuple is projected.
+  let used : BlockArguments.Parameter := ⟨.block 8,2⟩
+  let unused : BlockArguments.Parameter := ⟨.block 19,3⟩
+  let fields : List Reading.CopyText.Field := [
+    {target := .entry 8 0, name := "local7"
+     value := Reading.CopyText.readMark (.word 9) "v9"
+     source := some (.savedRef (.word 9))},
+    {target := .entry 8 1, name := unused.mark
+     value := Reading.CopyText.readMark (.word 10) "v10"
+     source := some (.savedRef (.word 10))},
+    {target := .entry 8 2, name := "local8"
+     value := "evm.sload(" ++ used.mark ++ " + " ++ Reading.CopyText.readMark (.word 12) "v12" ++ ")"}]
+  let text := Reading.CopyText.tupleMark fields ++ "\nuse(" ++
+    Reading.CopyText.readMark (.entry 8 0) "local7" ++ ")"
+  let document := BlockArguments.fragments text
+  let output := BlockArguments.finish document
+  assertThat "copy transport lost a live operand, required evaluation, or source formal"
+    (!BlockArguments.copyFailed document &&
+     output == "(local7, local8) = (v9, evm.sload(arg1 + v12))\nuse(local7)\n\nsource parameters {\n    block @8(skip(2), arg1)\n}")
+  assertThat "a removed copy's left side became its own formal demand"
+    ((BlockArguments.parameters document).contains used &&
+     !(BlockArguments.parameters document).contains unused)
+  assertThat "typed copy/source metadata reached the final text" (noReadingTransport output)
+  -- A scalar slot cannot hide another assignment. The actual fragment entry
+  -- must report failure so its caller can select the physical source fallback.
+  let nested : Reading.CopyText.Field :=
+    {target := .entry 20 0, name := "local9", value := Reading.CopyText.tupleMark fields}
+  assertThat "nested assignment transport bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments (Reading.CopyText.tupleMark [nested])))
+  -- A broken typed read cannot become ordinary untracked text: otherwise
+  -- its real target could be removed as if the read did not exist.
+  let broken := String.singleton (Char.ofNat 28) ++ "broken-read"
+  assertThat "malformed typed read bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments broken))
+  let brokenField : Reading.CopyText.Field :=
+    {target := .entry 20 0, name := "local9", value := broken}
+  assertThat "malformed typed operand bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments (Reading.CopyText.tupleMark [brokenField])))
+  -- Loop spelling aliases must describe the same identity at the real RHS
+  -- formatter and the tuple target. This checks that metadata connection,
+  -- rather than re-testing the separately proved alias-table laws.
+  let header : SSA.Ref := .entry 30 0
+  let interior : SSA.Ref := .entry 40 0
+  let view : Projection.View :=
+    {trackCopies := true, names := Std.HashMap.ofList [(header,"cursor")]
+     depths := Std.HashMap.ofList [(30,[0])]}
+  let view := view.withReadingAlias interior header
+  let text := Projection.formatAssignment view [(header,.lit 32)] ++ "\nuse(" ++
+    Projection.formatExpr view (.ref interior) ++ ")"
+  let document := BlockArguments.fragments text
+  assertThat "a loop spelling alias disconnected the actual read from its assignment"
+    (!BlockArguments.copyFailed document &&
+     BlockArguments.finish document == "cursor = 0x20\nuse(cursor)")
 
 private def testRouterReading : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/router02.hex"
@@ -853,6 +941,7 @@ def main : IO Unit := do
   testNonlocalOrder
   testWETH
   testSSAFormals
+  testCopyTextTransport
   testRouterReading
   Regression.corpus
   IO.println "Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests."

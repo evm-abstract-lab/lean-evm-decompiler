@@ -23,6 +23,9 @@ structure Context where
   facts : LayoutFacts.Context := {}
   prepare : Expr → Expr
   scalarText : Expr → String
+  /-- Typed annotations have no displayed width. The projection supplies its
+      transport-aware measurement; stand-alone printers use ordinary text. -/
+  textWidth : String → Nat := String.length
   /-- A reference may print an inline source sample rather than a bound name.
       Callers that know their printer supply this exact policy; absent that
       information, treating a reference as movable would be unjustified. -/
@@ -157,7 +160,7 @@ private def scalar (ctx : Context) (e : Expr) : Build String := do
         String.intercalate ", " [a,b,c] ++ ")")
   let atom := match e with | .ref _ | .lit _ => true | _ => false
   let repeated := (← get).uses.any fun (key,n) => key == e && n > 1
-  if atom || (text.length ≤ 88 && !repeated && ByteQuery.scalarTotal e) then return text
+  if atom || (ctx.textWidth text ≤ 88 && !repeated && ByteQuery.scalarTotal e) then return text
   let name ← fresh "byteScalar"
   emit (name ++ " = " ++ text)
   modify fun s => {s with scalars := (e,name) :: s.scalars}
@@ -224,11 +227,11 @@ private def inlineScalar (ctx : Context) (cached : List (Expr × String)) (e : E
         String.intercalate ", " [inlineScalar ctx cached a,inlineScalar ctx cached b,
           inlineScalar ctx cached c] ++ ")"
 
-private def bindValue (v : Value) (text : String) : Build String := do
+private def bindValue (ctx : Context) (v : Value) (text : String) : Build String := do
   -- Partial leaves must be evaluated at their recursive position. A later
   -- sibling can emit a selection before the enclosing concat is printed;
   -- retaining a short failing source as text would reverse that order.
-  if text.length ≤ 88 && ByteQuery.total v then return text
+  if ctx.textWidth text ≤ 88 && ByteQuery.total v then return text
   let name ← fresh "bytePart"
   emit (name ++ " = " ++ text)
   modify fun s => {s with values := (v,name) :: s.values}
@@ -311,7 +314,7 @@ private def smallPlanText (ctx : Context) (plan : LayoutFacts.Plan) : Option Str
   let bytes ← plainValue plan
   guard (bytes.nodes ≤ 6)
   let text := ctx.legacyText bytes
-  guard (text.length ≤ 88)
+  guard (ctx.textWidth text ≤ 88)
   return text
 
 mutual
@@ -329,29 +332,29 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
   | .source kind site offset size =>
     let offset ← word ctx offset
     let size ← word ctx size
-    bindValue v (ctx.sourceText kind site offset size)
+    bindValue ctx v (ctx.sourceText kind site offset size)
   | .storageWords site first count =>
     let first ← word ctx first
     let count ← word ctx count
-    bindValue v (s!"storage_words_at({site}, first_key=" ++ first ++ ", count=" ++ count ++ ")")
+    bindValue ctx v (s!"storage_words_at({site}, first_key=" ++ first ++ ", count=" ++ count ++ ")")
   | .concat a b =>
     if let some (offset,length,payload) := dynamicFrame ctx v then
-      bindValue v (← frameText ctx offset length payload)
+      bindValue ctx v (← frameText ctx offset length payload)
     else
       let a ← value ctx a
       let b ← value ctx b
-      bindValue v ("(" ++ a ++ " ++ " ++ b ++ ")")
+      bindValue ctx v ("(" ++ a ++ " ++ " ++ b ++ ")")
   | .slice source offset size =>
     let source ← value ctx source
     let offset ← word ctx offset
     let size ← word ctx size
-    bindValue v ("pad_slice(" ++ source ++ ", " ++ offset ++ ", " ++ size ++ ")")
+    bindValue ctx v ("pad_slice(" ++ source ++ ", " ++ offset ++ ", " ++ size ++ ")")
   | .select condition yes no =>
     -- Keeping a genuinely small conditional inline also keeps both arms
     -- lazy. Never emit either arm's prerequisites before the condition.
     if v.nodes ≤ 6 then
       let inline_ := ctx.legacyText v
-      if inline_.length ≤ 88 then return inline_
+      if ctx.textWidth inline_ ≤ 88 then return inline_
     let result ← fresh "bytePart"
     assignValue ctx result (.select condition yes no)
     modify fun s => {s with values := (v,result) :: s.values}
@@ -365,7 +368,7 @@ private partial def value (ctx : Context) (v : Value) : Build String := do
     -- This form denotes a whole image, not the usual bounded window. Keep
     -- its original extent/evaluation convention; production queries use
     -- imageSlice above, so no new allocation assumption is introduced.
-    bindValue v (ctx.legacyText v)
+    bindValue ctx v (ctx.legacyText v)
 
 private partial def frameText (ctx : Context) (offset length payload : Value) : Build String := do
   let offset ← value ctx offset
@@ -392,7 +395,7 @@ private partial def assignValue (ctx : Context) (target : String) (v : Value) : 
   | .select condition yes no =>
     if v.nodes ≤ 6 then
       let inline_ := ctx.legacyText v
-      if inline_.length ≤ 88 then
+      if ctx.textWidth inline_ ≤ 88 then
         emit (target ++ " = " ++ inline_)
         return
     let condition ← word ctx condition
@@ -501,7 +504,7 @@ private partial def planValue (ctx : Context) (plan : LayoutFacts.Plan) : Build 
       let left ← planValue ctx left
       let right ← planValue ctx right
       let text := "(" ++ left ++ " ++ " ++ right ++ ")"
-      if text.length ≤ 88 then return text
+      if ctx.textWidth text ≤ 88 then return text
       let name ← fresh "bytePart"
       emit (name ++ " = " ++ text)
       return name
