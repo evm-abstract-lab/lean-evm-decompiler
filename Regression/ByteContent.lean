@@ -45,20 +45,18 @@ private def planned (fixture : Fixture) : Program × FlowPlan :=
   (p,MemoryBytes.analyze p.layout p.source p.sourceSSA ranges)
 
 private def defined (env : MemoryBytes.Environment) (saved : Std.HashMap Nat ByteArray)
-    (returns : List Nat) :
+    (returns : List Nat) (regions : Std.HashMap RegionRef ByteArray) :
     MemoryBytes.Value → Bool
   | .saved pc _ => saved.contains pc
-  -- Region tuples need their own checkpoint adapter; the source-capture
-  -- inspector must never treat the default empty environment as a binding.
-  | .region _ _ => false
+  | .region reference _ => regions.contains reference
   | .returnedPrefix pc _ => returns.contains pc
-  | .concat a b => defined env saved returns a && defined env saved returns b
-  | .slice a _ _ => defined env saved returns a
-  | .imageWrite previous _ _ value => defined env saved returns previous && defined env saved returns value
-  | .imageSlice previous _ _ => defined env saved returns previous
+  | .concat a b => defined env saved returns regions a && defined env saved returns regions b
+  | .slice a _ _ => defined env saved returns regions a
+  | .imageWrite previous _ _ value => defined env saved returns regions previous && defined env saved returns regions value
+  | .imageSlice previous _ _ => defined env saved returns regions previous
   | .select c a b => match c.eval env.words with
     | none => false
-    | some w => if w.toNat == 0 then defined env saved returns b else defined env saved returns a
+    | some w => if w.toNat == 0 then defined env saved returns regions b else defined env saved returns regions a
   | _ => true
 
 /-- Compare every claimed value with the real memory at the consuming EVM
@@ -73,6 +71,8 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
   let previous ← IO.mkRef (none : Option SSA.Ref)
   let pendingCall ← IO.mkRef (none : Option Nat)
   let returns ← IO.mkRef ([] : List Nat)
+  let regions ← IO.mkRef ({} : Std.HashMap RegionRef ByteArray)
+  let previousPC ← IO.mkRef (none : Option Nat)
   let count ← IO.mkRef 0
   let rows := Std.HashMap.ofList (p.sourceSSA.toList.map fun row => (row.pc,row))
   let image := Graph.index p.source (p.sourceSSA.map (·.instruction)).toList
@@ -90,21 +90,61 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
       if let some value := state.stack.head? then words.modify (·.insert ref value)
     previous.set none
     let pc := state.pc.toNat
-    if image.blockIndex.contains pc then
-      for (value,depth) in state.stack.zipIdx do words.modify (·.insert (.entry pc depth) value)
-    let some row := rows[pc]? | return
-    previous.set row.output
-    if plan.callResults.contains pc then pendingCall.set (some pc)
+    let predecessor ← previousPC.get
+    previousPC.set (some pc)
+    -- Finish the predecessor first, including a CALL's actual resumption or
+    -- immediate failure. Freeze its environment before rebinding any header
+    -- scalar parameter; a last-in-block CALL/producer cannot be sampled early.
     let table ← words.get
     let captures ← saved.get
     let snapshots ← sources.get
     let storageSnapshots ← storages.get
     let returnedSites ← returns.get
-    let env : MemoryBytes.Environment := {
+    let regionTable ← regions.get
+    let before : MemoryBytes.Environment := {
       words := fun ref => table.getD ref 0
       sources := fun kind site => (snapshots.lookup (kind,site)).getD .empty
       saved := fun site => captures.getD site .empty
-      storage := fun site key => ((storageSnapshots.lookup site).getD (fun _ => 0)) key }
+      storage := fun site key => ((storageSnapshots.lookup site).getD (fun _ => 0)) key
+      regionVersions := fun reference => regionTable.getD reference .empty }
+    if image.blockIndex.contains pc then
+      for (value,depth) in state.stack.zipIdx do words.modify (·.insert (.entry pc depth) value)
+    let afterWords ← words.get
+    let mut env := {before with words := fun ref => afterWords.getD ref 0}
+    let phis := plan.regionPhis.filter (·.slot.reference.header == pc)
+    if !phis.isEmpty then
+      let some source := predecessor | throw (IO.userError s!"region header {pc} has no actual predecessor")
+      let mut incoming : List ByteRegionPhi.Incoming := []
+      for phi in phis do
+        let selected := phi.incoming.filter (·.source == source)
+        let [edge] := selected | throw (IO.userError s!"region header {pc} has no unique edge from {source}")
+        check (defined before captures returnedSites regionTable edge.value)
+          s!"region header {pc} reads an undefined predecessor version"
+        let some address := phi.slot.start.eval env.words |
+          throw (IO.userError s!"region header {pc} has an unevaluated address")
+        let some width := phi.slot.size.eval env.words |
+          throw (IO.userError s!"region header {pc} has an unevaluated width")
+        check (width.toNat ≤ 1024) "regression unexpectedly materialized an unbounded region"
+        -- Coordinates come from the actual successor stack. The incoming
+        -- byte expression still reads only `before`; comparing the installed
+        -- bytes with physical memory independently checks the claimed window.
+        incoming := incoming ++ [{
+          target := phi.slot
+          source := ⟨.lit address,.lit width,edge.value⟩}]
+      let some transferred := ByteRegionPhi.transfer before env incoming |
+        throw (IO.userError s!"simultaneous region binding failed at {pc}")
+      for phi in phis do
+        let some address := phi.slot.start.eval transferred.words | throw (IO.userError "missing region address")
+        let some width := phi.slot.size.eval transferred.words | throw (IO.userError "missing region width")
+        let bytes := transferred.regionVersions phi.slot.reference
+        check (bytes.size == width.toNat && bytes == MachineState.readPadded state.memory address.toNat width.toNat)
+          s!"region tuple disagrees with actual EVM memory at {pc}"
+        regions.modify (·.insert phi.slot.reference bytes)
+      env := transferred
+    let regionTable ← regions.get
+    let some row := rows[pc]? | return
+    previous.set row.output
+    if plan.callResults.contains pc then pendingCall.set (some pc)
     if let some value := plan.captures[pc]? then
       let source := fun kind => match kind with
         | Source.calldata => state.executionEnv.calldata
@@ -112,10 +152,11 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
         | .returndata => state.returnData
         | .externalCode => (state.accountMap (AccountAddress.ofUInt256 (state.stack.head?.getD 0))).code
       let snapshot := (state.accountMap state.executionEnv.address).storage
-      let env := {env with sources := fun kind site => if site == pc then source kind else env.sources kind site
-                           storage := fun site key => if site == pc then snapshot key else env.storage site key}
-      check (defined env captures returnedSites value) s!"undefined byte snapshot at capture {pc}"
-      let some seq := value.eval env | throw (IO.userError s!"byte capture did not evaluate at {pc}")
+      let capturedEnv := {env with
+        sources := fun kind site => if site == pc then source kind else env.sources kind site
+        storage := fun site key => if site == pc then snapshot key else env.storage site key}
+      check (defined capturedEnv captures returnedSites regionTable value) s!"undefined byte snapshot at capture {pc}"
+      let some seq := value.eval capturedEnv | throw (IO.userError s!"byte capture did not evaluate at {pc}")
       check (seq.size ≤ 1024) "regression unexpectedly materialized an unbounded value"
       saved.modify (·.insert pc seq.toBytes)
       for kind in [Source.calldata,.code,.returndata,.externalCode] do
@@ -125,7 +166,7 @@ def inspect (p : Program) (plan : FlowPlan) (input : Invocation)
         let index := (consumerIndex row.instruction.opcode).getD 0
         (value,index,(state.stack[index+1]?.getD 0).toNat)) ++
         ((plan.loads[pc]?).toList.map fun value => (value,0,32)) do
-      check (defined env captures returnedSites value) s!"consumer used an undefined byte snapshot at {pc}"
+      check (defined env captures returnedSites regionTable value) s!"consumer used an undefined byte snapshot at {pc}"
       let some seq := value.eval env | throw (IO.userError s!"byte operand did not evaluate at {pc}")
       let address := (state.stack[index]?.getD 0).toNat
       check (seq.size == size && seq.size ≤ 1024) s!"byte operand has wrong length at {pc}"
