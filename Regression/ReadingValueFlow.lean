@@ -457,8 +457,12 @@ private def routerConsumers : IO Unit := do
   -- become one caller's v3374/WETH pair: source-order rendering must keep those
   -- inputs symbolic, including any byte-local binding that freezes a block
   -- input before the bytes are used in a later block.
-  check (sourceOrder.contains "(0xffffffffffffffffffffffffffffffffffffffff & in@20210[5])" &&
-    sourceOrder.contains "(0xffffffffffffffffffffffffffffffffffffffff & in@20210[4])" &&
+  -- Scalar normalization may commute AND. Both spellings must still use the
+  -- same shared helper input, rather than a caller-specific replacement.
+  let masked (input : String) :=
+    sourceOrder.contains ("(0xffffffffffffffffffffffffffffffffffffffff & " ++ input ++ ")") ||
+    sourceOrder.contains ("(" ++ input ++ " & 0xffffffffffffffffffffffffffffffffffffffff)")
+  check (masked "in@20210[5]" && masked "in@20210[4]" &&
     !sourceOrder.contains "bytes20278 = be32(v3374)" &&
     !sourceOrder.contains "bytes20286 = be32(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2)")
     "Router shared helper lost its symbolic masked inputs or acquired one caller's constants"
