@@ -4,6 +4,7 @@ import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteAccess
+import Decompiler.Memory.ByteAvailability
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
 import Decompiler.Memory.CooperativeRange
@@ -42,6 +43,10 @@ structure FlowPlan where
       refinement requires a declared gas context and a separate semantic
       certificate; these observations alone impose no gas restriction. -/
   availableAccesses : Std.HashMap Nat (List CompletedStore) := {}
+  /-- Preserve the alternatives behind the common availability intersection.
+      A nested byte choice may use them only after excluding contradictory
+      paths; it may never union mutually exclusive bindings. -/
+  availablePaths : Std.HashMap Nat (List AvailablePath) := {}
   writes : Std.HashSet Nat := {}
   loops : Std.HashMap Nat MemoryByteLoops.Summary := {}
   complete : Bool := true
@@ -313,14 +318,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
         result := simplify facts e
         -- Publish the identity already used by byte propagation, so reading
         -- consumers do not recreate a live MLOAD -> memN -> be32 alias chain.
-        -- Only an available captured result or literal is exported; an
-        -- expanded SLOAD/GAS expression must never become a fresh evaluation.
+        -- Only a literal is exported globally here. Reference aliases need
+        -- the reading projector's consumer/lifetime check; source-PC sample
+        -- availability alone does not identify every later dynamic visit.
         let named := ScalarNames.scalar (availableNames state line.pc ranges) result
         match named with
         | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
-        | .ref (.word producer) =>
-          if producer != line.pc && state.samples.contains producer then
-            p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
         | _ => pure ()
   else if op == 0x52 || op == 0x53 then
     let size := numeral (if op == 0x52 then 32 else 1)
@@ -409,7 +412,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
       availableReads := p.availableReads.insert line.pc state.reads
       availableSamples := p.availableSamples.insert line.pc state.samples
       availableCaptures := p.availableCaptures.insert line.pc (state.saved.map Prod.fst)
-      availableAccesses := p.availableAccesses.insert line.pc accesses}
+      availableAccesses := p.availableAccesses.insert line.pc accesses
+      availablePaths := p.availablePaths.insert line.pc [{
+        conditions := state.guards.map fun guard => (guard.condition,guard.taken)
+        captures := state.saved.map Prod.fst
+        reads := state.reads
+        samples := state.samples}]}
   -- The current query cannot use its own successful access: an exceptional
   -- instruction has no continuation. Only outgoing states receive this fact.
   if op == 0x52 then
@@ -518,6 +526,11 @@ private def summarize (ranges : CooperativeRange.Table)
     scalarNames := ({} : Std.HashMap Nat ScalarNames.Names)
       |>.insert summary.header (availableNames state summary.header)
       |>.insert summary.readPC (availableNames state summary.header)
+    availablePaths := ({} : Std.HashMap Nat (List AvailablePath)).insert summary.header [{
+      conditions := state.guards.map fun guard => (guard.condition,guard.taken)
+      captures := state.saved.map Prod.fst
+      reads := state.reads
+      samples := state.samples}]
     loops := ({} : Std.HashMap Nat MemoryByteLoops.Summary).insert summary.header summary
     writes := ({} : Std.HashSet Nat).insert summary.writePC}
   return (after,plan)
@@ -685,12 +698,15 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let availableAccesses := Std.HashMap.ofList (firstAccesses.toList.map fun (pc,accesses) =>
     (pc,accesses.filter fun access => plans.all fun (_,plan) =>
       (plan.availableAccesses.getD pc []).contains access))
+  let firstPaths := (plans.head?.map (·.2.availablePaths)).getD {}
+  let availablePaths := Std.HashMap.ofList (firstPaths.toList.map fun (pc,_) =>
+    (pc,(plans.flatMap fun (_,plan) => plan.availablePaths.getD pc [{}]).eraseDups))
   let writes : Std.HashSet Nat := plans.foldl
     (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
   let loops := (plans.head?.map (·.2.loops)).getD {}
   guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
   let normalizationLimited := plans.any (·.2.normalizationLimited)
-  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,writes,loops,normalizationLimited}
+  return {consumers,loads,captures,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
 private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (input : FlowState) :
@@ -780,6 +796,8 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
       (fun result pc captures => result.insert pc captures) all.availableCaptures
     availableAccesses := part.availableAccesses.fold
       (fun result pc accesses => result.insert pc accesses) all.availableAccesses
+    availablePaths := part.availablePaths.fold
+      (fun result pc paths => result.insert pc paths) all.availablePaths
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 

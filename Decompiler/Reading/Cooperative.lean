@@ -53,6 +53,7 @@ private def sameBytes (left right : FlowPlan) : Bool :=
     sameMap left.commonFacts right.commonFacts && sameMap left.availableReads right.availableReads &&
     sameMap left.availableSamples right.availableSamples && sameMap left.availableCaptures right.availableCaptures &&
     sameMap left.availableAccesses right.availableAccesses &&
+    sameMap left.availablePaths right.availablePaths &&
     sameMap left.loops right.loops && left.writes.size == right.writes.size &&
     left.writes.toList.all right.writes.contains
 
