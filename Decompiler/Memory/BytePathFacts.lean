@@ -1,0 +1,153 @@
+import Decompiler.Memory.ByteFactIndex
+import Decompiler.Memory.ByteScalar
+
+namespace Decompiler.MemoryBytes.FactIndex
+
+open EvmSemantics MemoryRange
+
+/-- Keep the original ordered evidence for publication, and its certified
+    lookup index for repeated local queries. This cache is not flow-state
+    information and never participates in the solver's state equality. -/
+structure Context where
+  facts : List Fact
+  index : Index facts
+
+def Context.ofFacts (facts : List Fact) : Context := ⟨facts,.ofFacts facts⟩
+
+def Context.prepend (context : Context) (fact : Fact) : Context :=
+  ⟨fact :: context.facts,context.index.prepend fact⟩
+
+def Context.prependAll (context : Context) (extra : List Fact) : Context :=
+  ⟨extra ++ context.facts,context.index.prependAll extra⟩
+
+/-- The branch refinement is shared by the original list implementation and
+    the indexed implementation. In particular, comparison direction, strict
+    bounds, contradictory intervals and equality predicates are unchanged. -/
+def derived (query : Expr → Range) (expression : Expr) (taken : Bool) : List Fact := Id.run do
+  let compared := match expression with
+    | .binary 0x10 a b => some (a,b,taken)
+    | .binary 0x11 a b => some (b,a,taken)
+    | _ => none
+  if let some (a,b,less) := compared then
+    let ra := query a
+    let rb := query b
+    let (ra,rb) := if less then ra.refineLt rb else
+      let (rb,ra) := rb.refineLe ra
+      (ra,rb)
+    return [(a,ra),(b,rb)]
+  else if let .binary 0x14 a b := expression then
+    if taken then
+      let common := (query a).meet (query b)
+      return [(a,common),(b,common)]
+    else if a == numeral 0 then return [(b,⟨1,UInt256.size-1⟩)]
+    else if b == numeral 0 then return [(a,⟨1,UInt256.size-1⟩)]
+  return []
+
+def assumeReference (facts : List Fact) (condition : Expr) (taken : Bool) : List Fact :=
+  let (expression,taken) := condition.predicate taken
+  let truth := if taken then (⟨1,UInt256.size-1⟩ : Range) else .exact 0
+  let facts := (expression,truth) :: facts
+  derived (boundsWith facts) expression taken ++ facts
+
+def Context.assume (context : Context) (condition : Expr) (taken : Bool) : Context :=
+  let (expression,taken) := condition.predicate taken
+  let truth := if taken then (⟨1,UInt256.size-1⟩ : Range) else .exact 0
+  let context := context.prepend (expression,truth)
+  context.prependAll (derived context.index.bounds expression taken)
+
+theorem Context.assume_facts (context : Context) (condition : Expr) (taken : Bool) :
+    (context.assume condition taken).facts = assumeReference context.facts condition taken := by
+  unfold Context.assume assumeReference
+  simp only [Context.prependAll]
+  congr 1
+  exact congrArg (fun query => derived query (condition.predicate taken).1
+    (condition.predicate taken).2) (funext (Index.bounds_eq _))
+
+def Context.path (context : Context) (guards : List (Expr × Bool)) : Context :=
+  guards.foldl (fun current guard => current.assume guard.1 guard.2) context
+
+def pathReference (initial : List Fact) (guards : List (Expr × Bool)) : List Fact :=
+  guards.foldl (fun facts guard => assumeReference facts guard.1 guard.2) initial
+
+theorem Context.path_facts (context : Context) (guards : List (Expr × Bool)) :
+    (context.path guards).facts = pathReference context.facts guards := by
+  induction guards generalizing context with
+  | nil => rfl
+  | cons guard guards ih =>
+    simp only [Context.path,pathReference,List.foldl_cons]
+    rw [← Context.path,ih,Context.assume_facts]
+    rfl
+
+def Index.exact {facts : List Fact} (index : Index facts) (expression : Expr) : Expr :=
+  let range := index.bounds expression
+  if range.lo == range.hi then numeral range.lo else expression
+
+def Index.boundedMask {facts : List Fact} (index : Index facts) (value mask : Expr) : Bool :=
+  match mask with
+  | .lit m => Range.lowMask m.toNat && (index.bounds value).hi ≤ m.toNat
+  | _ => false
+
+def Index.mask {facts : List Fact} (index : Index facts) (left right : Expr) : Expr :=
+  if index.boundedMask left right then left
+  else if index.boundedMask right left then right
+  else Expr.foldBinary 0x16 left right
+
+theorem Index.boundedMask_eq {facts : List Fact} (index : Index facts) (value mask : Expr) :
+    index.boundedMask value mask = MemoryBytes.boundedMask facts value mask := by
+  cases mask <;> simp [Index.boundedMask,MemoryBytes.boundedMask,Index.bounds_eq]
+
+theorem Index.mask_eq {facts : List Fact} (index : Index facts) (left right : Expr) :
+    index.mask left right = maskUnder facts left right := by
+  simp only [Index.mask,maskUnder,Index.boundedMask_eq]
+
+def exactReference (facts : List Fact) (expression : Expr) : Expr :=
+  let range := boundsWith facts expression
+  if range.lo == range.hi then numeral range.lo else expression
+
+def simplifyReference (facts : List Fact) : Expr → Expr
+  | e@(.ref _) | e@(.lit _) | e@(.sampledHash _) | e@(.sampledUnary _ _ _) => exactReference facts e
+  | .unary op a =>
+      let a := simplifyReference facts a
+      exactReference facts ((scalar op [a]).getD (.unary op a))
+  | .binary op a b =>
+      let a := simplifyReference facts a
+      let b := simplifyReference facts b
+      let reduced := if op == 0x16 then maskUnder facts a b
+        else (scalar op [a,b]).getD (.binary op a b)
+      exactReference facts reduced
+  | .ternary op a b c =>
+      let a := simplifyReference facts a
+      let b := simplifyReference facts b
+      let c := simplifyReference facts c
+      exactReference facts ((scalar op [a,b,c]).getD (.ternary op a b c))
+
+/-- This is the original recursive byte-flow scalar reduction, with exactly
+    the same EVM word folds and mask rules. The byte-flow client proves its
+    equality to its former list-based function before using this entry. -/
+def Index.simplify {facts : List Fact} (index : Index facts) : Expr → Expr
+  | e@(.ref _) | e@(.lit _) | e@(.sampledHash _) | e@(.sampledUnary _ _ _) => index.exact e
+  | .unary op a =>
+      let a := index.simplify a
+      index.exact ((scalar op [a]).getD (.unary op a))
+  | .binary op a b =>
+      let a := index.simplify a
+      let b := index.simplify b
+      let reduced := if op == 0x16 then index.mask a b
+        else (scalar op [a,b]).getD (.binary op a b)
+      index.exact reduced
+  | .ternary op a b c =>
+      let a := index.simplify a
+      let b := index.simplify b
+      let c := index.simplify c
+      index.exact ((scalar op [a,b,c]).getD (.ternary op a b c))
+
+theorem Index.exact_eq {facts : List Fact} (index : Index facts) (expression : Expr) :
+    index.exact expression = exactReference facts expression := by
+  simp only [Index.exact,exactReference,Index.bounds_eq]
+
+theorem Index.simplify_eq {facts : List Fact} (index : Index facts) (expression : Expr) :
+    index.simplify expression = simplifyReference facts expression := by
+  induction expression <;>
+    simp_all only [Index.simplify,simplifyReference,Index.exact_eq,Index.mask_eq]
+
+end Decompiler.MemoryBytes.FactIndex
