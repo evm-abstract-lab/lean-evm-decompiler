@@ -1298,8 +1298,13 @@ private def byteValueAvailable (v : View) (pc : Nat) (facts : List MemoryBytes.F
     | .ternary _ a b c => scalar facts a && scalar facts b && scalar facts c
     | .sampledHash _ | .sampledUnary .. => false
   let capture := fun facts producer =>
-    (v.memoryDisplay.content.availableCaptures.getD pc []).contains producer ||
-      permits facts (fun path => path.captures.contains producer)
+    -- Completed-source availability survives presentation's dead-capture
+    -- pruning. It therefore establishes dynamic lifetime, but not that a
+    -- byte variable still has a declaration. A later word-to-bytes rewrite
+    -- must satisfy both before introducing that saved name again.
+    v.memoryDisplay.content.captures.contains producer &&
+      ((v.memoryDisplay.content.availableCaptures.getD pc []).contains producer ||
+        permits facts (fun path => path.captures.contains producer))
   let source := fun facts producer =>
     if v.memoryDisplay.content.callResults.contains producer then
       producer != pc && sample facts producer
@@ -1308,6 +1313,14 @@ private def byteValueAvailable (v : View) (pc : Nat) (facts : List MemoryBytes.F
     (v.memoryDisplay.content.availableRegions.getD pc []).contains reference ||
       permits facts (fun path => path.regions.contains reference)
   Reading.ValueAvailability.check scalar capture source region facts value
+
+/-- The production admission check cannot resurrect an omitted byte binding
+    merely because its source instruction was executed on every path. -/
+theorem byteValueAvailable_saved_definition (v : View) (pc producer : Nat)
+    (facts : List MemoryBytes.Fact) (size : Expr)
+    (accepted : byteValueAvailable v pc facts (.saved producer size) = true) :
+    v.memoryDisplay.content.captures.contains producer = true := by
+  exact (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp accepted).2).1
 
 private def canonicalBytePlan (v : View) (pc : Nat) (plan : Reading.LayoutFacts.Plan) :
     Reading.LayoutFacts.Plan × Bool :=
