@@ -835,10 +835,39 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
   return ({state with stack := words ++ inherited ++ missing},plan)
 
+/-- A shared source block can execute again in a different control context
+    even when the expanded context graph is acyclic. Retire its old dynamic
+    bindings before publishing any new ones. Memory itself has not changed:
+    only facts that still name stable outside samples are retained. The frame
+    evaluator laws cover all word, entry, byte-source and saved-value spaces. -/
+private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
+    (state : FlowState) : FlowState := Id.run do
+  let frame : ByteFrame.Frame := {
+    sourceSize
+    rebound := Std.HashSet.ofList (block.lines.toList.map (·.pc))
+    writes := some [] }
+  let stable := ByteFrame.stableExpr frame.rebinds
+  let outside := fun site => !frame.rebinds site
+  return {state with
+    heap := frame.projectHeap [] state.heap
+    image := frame.projectImage state.image
+    stack := state.stack.zipIdx.map fun (expression,depth) =>
+      if stable expression then expression else .ref (.entry block.pc depth)
+    storage := state.storage.filter fun (key,value) => stable key && stable value
+    scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
+    saved := state.saved.filter fun (site,value) =>
+      outside site && ByteFrame.stableValue frame.rebinds value
+    reads := state.reads.filter outside
+    samples := state.samples.filter outside
+    accesses := state.accesses.filter fun observation =>
+      outside observation.site && stable observation.address
+    guards := state.guards.filter fun guard => outside guard.site && stable guard.condition }
+
 private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (block : Graph.Block)
     (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
     List FlowState × FlowPlan := Id.run do
   if states.isEmpty then return ([],{})
+  let states := states.map (retireBlockBindings source.size block)
   let unknownExit := states.map fun state =>
     {state with
       heap := {}
