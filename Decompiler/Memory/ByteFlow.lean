@@ -7,6 +7,7 @@ import Decompiler.Memory.ByteAccess
 import Decompiler.Memory.ByteAvailability
 import Decompiler.Memory.ByteLoops
 import Decompiler.Memory.ByteSchedule
+import Decompiler.Memory.ByteFrameFacts
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
 
@@ -635,6 +636,72 @@ private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState →
 private def joinAlternatives (pc : Nat) (old incoming : List FlowState) : List FlowState :=
   incoming.foldl (fun states next => addAlternative pc 17 states next) old
 
+/-- Build the real remaining-component footprint after checked copy loops
+    have become macro edges. A macro inside an outer component contributes
+    every hidden producer and writer, not only its exposed header. Missing
+    range rows make the footprint unknown instead of silently write-free. -/
+private def componentFrames (sourceSize : Nat) (img : Graph.Image) (lines : Array Line)
+    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
+    (ranges : Option MemoryRangeFlow.Plan) : Std.HashMap Nat ByteFrame.Frame := Id.run do
+  let mut frames := {}
+  let rows := ranges.map (·.rows)
+  for (block,id) in img.blocks.toList.zipIdx do
+    let some component := (components[id]?).join | continue
+    let members := match summaries[block.pc]? with
+      | some summary => lines.toList.filter fun line =>
+          summary.header ≤ line.pc && line.pc < summary.exitPC
+      | none => block.lines.toList
+    let previous := frames.getD component {sourceSize,writes := some []}
+    let rebound := members.foldl (fun sites line => sites.insert line.pc) previous.rebound
+    let writes := do return (← previous.writes) ++ (← ByteFrame.footprint rows members)
+    frames := frames.insert component {rebound,sourceSize,writes}
+  return frames
+
+/-- Keep only facts that can survive any number of component iterations.
+    Mutable stack positions acquire this destination's real entry symbols.
+    Captured values from outside the component keep their original identity;
+    component-local snapshots are retired in every binding space. -/
+private def projectComponent (ranges : CooperativeRange.Table) (pc : Nat)
+    (frame : ByteFrame.Frame) (state : FlowState) : FlowState := Id.run do
+  let stable := ByteFrame.stableExpr frame.rebinds
+  let outside := fun site => !frame.rebinds site
+  let guards := state.guards.filter fun guard => outside guard.site && stable guard.condition
+  let expressions := state.heap.segments.flatMap fun segment => [segment.start,segment.size]
+  let facts := contextualFacts ranges guards expressions
+  let stack := state.stack.zipIdx.map fun (value,depth) =>
+    if stable value then value else .ref (.entry pc depth)
+  return {
+    heap := frame.projectHeap facts state.heap
+    image := frame.projectImage state.image
+    stack
+    -- A stored SLOAD result can be an immutable outside value, but the map
+    -- asserting that the current storage slot still equals it is not one.
+    storage := []
+    scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
+    saved := state.saved.filter fun (site,value) =>
+      outside site && ByteFrame.stableValue frame.rebinds value
+    reads := state.reads.filter outside
+    samples := state.samples.filter outside
+    accesses := state.accesses.filter fun observation =>
+      outside observation.site && stable observation.address
+    guards}
+
+/-- Cyclic joins are intersections of projected invariant candidates, never
+    growing path partitions. The final closure replay uses this same entry
+    point, so a newly arriving predecessor can retire an optimistic fact. -/
+private def joinInputs (ranges : CooperativeRange.Table)
+    (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
+    (target pc : Nat) (old incoming : List FlowState) : List FlowState :=
+  match (components[target]?).join with
+  | none => joinAlternatives pc old incoming
+  | some component =>
+      match frames[component]? with
+      | none => [unknown pc]
+      | some frame =>
+          match old ++ incoming.map (projectComponent ranges pc frame) with
+          | [] => []
+          | first :: rest => [rest.foldl (commonState pc) first]
+
 /-- Build a lazy decision tree, testing only guards present on every path in
     the current subtree. A condition sampled only in one arm is never evaluated
     while selecting a different arm. Pairwise-disjoint path partitions and the
@@ -832,8 +899,10 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     block with `heap=[]` and `image=none` is instead unknown content. Ordinary
     edges propagate regardless of PC order. Checked loop shapes become macro
     edges; their value checks either produce an exact summary or an unknown
-    exit. Other cyclic components are conservatively cut at every entry, so a
-    physical producer PC never identifies successive dynamic snapshots.
+    exit. Other cyclic components preserve only write-disjoint regions and
+    captured inputs that cannot be rebound inside that component. Local
+    dynamic samples are retired in every binding space; a physical PC never
+    identifies values from two iterations.
 
     Every local claim is rebuilt from the final inputs. A separate closure
     pass replays transfers and checks every propagated edge before publication;
@@ -910,7 +979,9 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   let some graph := Schedule.build successors | return {complete := false}
   spent := spent+4*img.blocks.size+3*graph.edges
   if spent > budget then return {complete := false}
-  let some cyclic := Schedule.cyclic graph | return {complete := false}
+  let some components := Schedule.componentIds graph | return {complete := false}
+  let cyclic := components.map Option.isSome
+  let frames := componentFrames source.size img lines components byHeader ranges
   let some entry := img.blockIndex[0]? | return {complete := false}
   let initial := if cyclic[entry]?.getD true then unknown 0 else
     {unknown 0 with image := some ByteImage.empty}
@@ -939,8 +1010,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let prior := (inputs[target]?.join).getD []
-      let joined := if cyclic[target]?.getD true then [unknown pc]
-        else joinAlternatives pc prior incoming
+      let joined := joinInputs refinements components frames target pc prior incoming
       if joined != prior then
         inputs := inputs.set! target (some joined)
         if !queued.contains target then
@@ -950,7 +1020,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   -- Rebuild claims from closed inputs rather than retaining optimistic facts
   -- emitted before another predecessor arrived. Verify scheduling separately
   -- from transfer logic; a missed re-enqueue cannot survive this check.
-  if joinAlternatives 0 ((inputs[entry]?.join).getD []) [initial] !=
+  if joinInputs refinements components frames entry 0 ((inputs[entry]?.join).getD []) [initial] !=
       (inputs[entry]?.join).getD [] then return {complete := false}
   let mut plan : FlowPlan := {processed}
   for (block,id) in img.blocks.toList.zipIdx do
@@ -966,8 +1036,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
       let incoming := after.filterMap (arriving refinements · pc)
       if incoming.isEmpty then continue
       let reached := (inputs[target]?.join).getD []
-      let expected := if cyclic[target]?.getD true then [unknown pc]
-        else joinAlternatives pc reached incoming
+      let expected := joinInputs refinements components frames target pc reached incoming
       if reached != expected then return {complete := false}
     plan := appendPlan plan claims
   -- Merging path alternatives can expose another identity choice or complete

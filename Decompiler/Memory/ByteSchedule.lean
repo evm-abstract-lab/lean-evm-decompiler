@@ -20,11 +20,15 @@ def build (successors : Array (List Nat)) : Option Graph := Id.run do
       edges := edges+1
   return some ⟨successors,predecessors,edges⟩
 
-/-- Mark precisely the nodes in nontrivial SCCs or with a self edge. Ordinary
+/-- Identify the nodes in each nontrivial SCC or singleton with a self edge.
+    The component identifier is one of its nodes; it is not a source PC.
+    Keeping the partition lets clients retire only the producers that may be
+    revisited inside the component instead of forgetting every memory fact.
+    Ordinary
     backwards edges in an acyclic graph remain eligible for propagation.
     Both traversals have explicit bounds derived from vertices and edges;
     an unfinished traversal is rejected, never used to cut a dependency. -/
-def cyclic (graph : Graph) : Option (Array Bool) := Id.run do
+def componentIds (graph : Graph) : Option (Array (Option Nat)) := Id.run do
   let n := graph.successors.size
   let mut seen := Array.replicate n false
   let mut finished : Array Nat := #[]
@@ -40,7 +44,7 @@ def cyclic (graph : Graph) : Option (Array Bool) := Id.run do
         todo := (target,false) :: todo
   if !todo.isEmpty || finished.size != n then return none
   let mut assigned := Array.replicate n false
-  let mut result := Array.replicate n false
+  let mut result : Array (Option Nat) := Array.replicate n none
   let mut remaining := n+graph.edges+1
   for root in finished.reverse do
     if assigned[root]?.getD true then continue
@@ -57,7 +61,12 @@ def cyclic (graph : Graph) : Option (Array Bool) := Id.run do
         pending := parent :: pending
     if !pending.isEmpty then return none
     if group.length > 1 || (graph.successors[root]?.getD []).contains root then
-      for node in group do result := result.set! node true
+      for node in group do result := result.set! node (some root)
   return some result
+
+/-- The Boolean interface is the exact projection of the component table
+    used by the byte solver. No independent graph classification is used. -/
+def cyclic (graph : Graph) : Option (Array Bool) :=
+  (componentIds graph).map (·.map Option.isSome)
 
 end Decompiler.MemoryBytes.Schedule

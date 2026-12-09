@@ -85,6 +85,46 @@ private def unsupportedCycle : Fixture := assemble [
   .push 1,.op 0x90,.op 0x03,.target "loop",.op 0x56,
   .label "exit",.push 32,.push 0,.site "return" 0xf3]
 
+/-- This is a computation loop, not a byte-copy loop: each iteration stores
+    its current counter. The input word is an actual immutable CALLVALUE
+    sample. A disjoint loop region must not destroy its returned contents. -/
+private def invariantRegion (destination : Option Nat) (byteWrite : Bool := false) : Fixture := assemble <|
+  [.op 0x34,.push 128,.site "initial" 0x52,.op 0x36,
+   .label "loop",.op 0x80,.op 0x15,.target "exit",.op 0x57,.op 0x80] ++
+  (match destination with | some offset => [.push offset] | none => [.push 0,.op 0x35]) ++
+  [.site "mutation" (if byteWrite then 0x53 else 0x52),
+   .push 1,.op 0x90,.op 0x03,.target "loop",.op 0x56,
+   .label "exit",.op 0x50,.push 32,.push 128,.site "return" 0xf3]
+
+/-- The universal frame laws cover byte updates and binding changes. These
+    checks cover the remaining production adapter: actual source components,
+    cached range footprints, zero iterations and freshly sampled loop bodies. -/
+private def invariantRegions (entry : Invocation) : IO Unit := do
+  let f := invariantRegion (some 256)
+  let (program,ranges,plan) := planned f
+  check (ranges.isSome && plan.complete && plan.closed && plan.loops.isEmpty &&
+    plan.consumers.contains (f.sites.getD "return" 0))
+    "a non-copy loop discarded its write-disjoint input region"
+  for count in [0,1,2,5] do
+    for value in [0,73,UInt256.size-1] do
+      let input := {entry with environment := {entry.environment with
+        calldata := ⟨Array.replicate count 0⟩,weiValue := UInt256.ofNat value}}
+      check ((← ByteContent.inspect program plan input) ≥ 1)
+        "the loop invariant was not checked at the actual returned-byte consumer"
+  let unbounded := MemoryBytes.analyze program.layout program.source program.sourceSSA none
+  check (!unbounded.consumers.contains (f.sites.getD "return" 0))
+    "a missing writer footprint was mistaken for a write-free component"
+  for (destination,byteWrite) in [(some 128,false),(some 159,true),(none,false)] do
+    let changed := invariantRegion destination byteWrite
+    let (p,_,claims) := planned changed
+    check (claims.complete && claims.closed &&
+      !claims.consumers.contains (changed.sites.getD "return" 0))
+      "an overlapping or unknown component write preserved an old whole word"
+    for count in [0,1,3] do
+      let input := {entry with environment := {entry.environment with
+        calldata := ⟨Array.replicate count 0⟩,weiValue := 73}}
+      let _ ← ByteContent.inspect p claims input
+
 private def schedules : IO Unit := do
   let some dag := Schedule.build #[[2],[],[1]] | throw (IO.userError "DAG construction failed")
   check (Schedule.cyclic dag == some #[false,false,false])
@@ -95,6 +135,7 @@ private def schedules : IO Unit := do
 
 def run (entry : Invocation) : IO Unit := do
   schedules
+  invariantRegions entry
   for (base,padding) in [(0,0),(96,3),(352,9)] do
     let f := backwards base padding
     let (p,ranges,plan) := planned f
