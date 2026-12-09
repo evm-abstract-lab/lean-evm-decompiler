@@ -1,6 +1,7 @@
 import Decompiler.Reading.ByteCanonical
 import Decompiler.Reading.ByteCanonicalChoices
 import Decompiler.Reading.ByteCanonicalRanges
+import Decompiler.Reading.ByteCanonicalConditionalPadding
 import Decompiler.Memory.ByteNormalizeFacts
 
 namespace Decompiler.Reading.ByteCanonical
@@ -14,7 +15,8 @@ open MemoryBytes MemoryBytes.ByteNormalize
 def closureStep (facts : List Fact) (resolve : WordBytes) (value : Value) : Value :=
   let refined := Ranges.facts facts
   normalizeUnder refined
-    (Choices.specialize refined (canonicalizeValue refined resolve (Ranges.value facts value)))
+    (ConditionalPadding.pass refined
+      (Choices.specialize refined (canonicalizeValue refined resolve (Ranges.value facts value))))
 
 theorem closureStep_same (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (resolve : WordBytes) (resolved : resolve.Holds env)
@@ -22,8 +24,9 @@ theorem closureStep_same (env : Environment) (facts : List Fact)
     Same ((closureStep facts resolve value).eval env) (value.eval env) := by
   have known := Ranges.facts_sound env.words facts valid
   have same := (normalizeUnder_sound env (Ranges.facts facts) known _).trans
-    ((Choices.specialize_same env (Ranges.facts facts) known _).trans
-      (canonicalizeValue_same env (Ranges.facts facts) known resolve resolved (Ranges.value facts value)))
+    ((ConditionalPadding.pass_same env (Ranges.facts facts) known _).trans
+      ((Choices.specialize_same env (Ranges.facts facts) known _).trans
+        (canonicalizeValue_same env (Ranges.facts facts) known resolve resolved (Ranges.value facts value))))
   rw [Ranges.value_eval env facts valid] at same
   exact same
 
