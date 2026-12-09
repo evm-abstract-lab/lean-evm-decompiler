@@ -21,6 +21,11 @@ inductive Value where
   | zero (size : Expr)
   | source (kind : Source) (site : Nat) (offset size : Expr)
   | saved (site : Nat) (size : Expr)
+  /-- The bytes actually copied into caller memory at resumption. `site`
+      names the completed call's immutable, full returndata snapshot. A
+      short result has a short prefix: it never zero-fills the output window.
+      Scope must bind this source after the call, not at its input checkpoint. -/
+  | returnedPrefix (site : Nat) (capacity : Expr)
   | storageWords (snapshot : Nat) (firstKey count : Expr)
   | concat (left right : Value)
   | slice (value : Value) (offset size : Expr)
@@ -116,6 +121,10 @@ def Value.eval (env : Environment) : Value → Option Sequence
       else return (Sequence.ofBytes data).slice p.toNat n.toNat
   | .saved site size => do
       return (Sequence.ofBytes (env.saved site)).slice 0 (← size.eval env.words).toNat
+  | .returnedPrefix site capacity => do
+      let n ← capacity.eval env.words
+      let data := env.sources .returndata site
+      return (Sequence.ofBytes data).slice 0 (min data.size n.toNat)
   | .storageWords site root count => do
       let key ← root.eval env.words
       let n ← count.eval env.words
@@ -140,7 +149,7 @@ def Value.eval (env : Environment) : Value → Option Sequence
     projection so an eliminated memory producer cannot erase their definitions. -/
 def Value.exprs : Value → List Expr
   | .empty => []
-  | .word e | .byte e | .zero e | .saved _ e => [e]
+  | .word e | .byte e | .zero e | .saved _ e | .returnedPrefix _ e => [e]
   | .source _ _ p n | .storageWords _ p n => [p,n]
   | .concat a b => a.exprs ++ b.exprs
   | .slice a p n => a.exprs ++ [p,n]
@@ -157,7 +166,7 @@ def Value.savedSites : Value → List Nat
   | _ => []
 
 def Value.sourceSites : Value → List Nat
-  | .source _ pc _ _ | .storageWords pc _ _ => [pc]
+  | .source _ pc _ _ | .storageWords pc _ _ | .returnedPrefix pc _ => [pc]
   | .concat a b | .select _ a b => a.sourceSites ++ b.sourceSites
   | .slice a _ _ => a.sourceSites
   | .imageWrite previous _ _ value => previous.sourceSites ++ value.sourceSites
@@ -178,6 +187,7 @@ def Value.substitute (bind : SSA.Ref → Option Expr) : Value → Value
   | .zero e => .zero (e.substitute bind)
   | .source k pc p n => .source k pc (p.substitute bind) (n.substitute bind)
   | .saved pc n => .saved pc (n.substitute bind)
+  | .returnedPrefix pc n => .returnedPrefix pc (n.substitute bind)
   | .storageWords pc p n => .storageWords pc (p.substitute bind) (n.substitute bind)
   | .concat a b => .concat (a.substitute bind) (b.substitute bind)
   | .slice a p n => .slice (a.substitute bind) (p.substitute bind) (n.substitute bind)
@@ -203,6 +213,7 @@ partial def Value.text (showExpr : Expr → String) : Value → String
   | .source k pc p n => k.text ++ "_at(" ++ toString pc ++ ")[" ++
       showExpr p ++ ", length=" ++ showExpr n ++ "]"
   | .saved pc _ => "bytes" ++ toString pc
+  | .returnedPrefix pc n => "prefix(returndata" ++ toString pc ++ ", " ++ showExpr n ++ ")"
   | .storageWords pc p n => "storage_words_at(" ++ toString pc ++
       ", first_key=" ++ showExpr p ++ ", count=" ++ showExpr n ++ ")"
   | .concat a b => "(" ++ a.text showExpr ++ " ++ " ++ b.text showExpr ++ ")"

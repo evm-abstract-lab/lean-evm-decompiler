@@ -32,7 +32,7 @@ def wordSized : Value → Bool
     the real producing checkpoint and any source check remain frontend duties. -/
 def total : Value → Bool
   | .empty => true
-  | .word e | .byte e | .zero e | .saved _ e => scalarTotal e
+  | .word e | .byte e | .zero e | .saved _ e | .returnedPrefix _ e => scalarTotal e
   | .source kind _ p n => kind != .returndata && scalarTotal p && scalarTotal n
   | .storageWords _ p n => scalarTotal p && scalarTotal n
   | .concat a b => total a && total b

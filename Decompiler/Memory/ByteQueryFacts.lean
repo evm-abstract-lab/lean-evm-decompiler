@@ -147,7 +147,7 @@ theorem width_sound {env : Environment} {value : Value} {size : Expr}
           simpa [Value.eval,old,hp,← sizeEq,actual] using computed.symm
         rw [sequenceEq]
         rfl
-  | storageWords | concat | select | imageWrite => simp [width] at known
+  | returnedPrefix | storageWords | concat | select | imageWrite => simp [width] at known
 
 theorem wordSized_sound {env : Environment} (value : Value) {sequence : Sequence}
     (checked : wordSized value = true) (evaluated : value.eval env = some sequence) :
@@ -163,7 +163,7 @@ theorem wordSized_sound {env : Environment} (value : Value) {sequence : Sequence
     | some w =>
       have same : sequence = Sequence.ofBytes (IR.be32 w) := by simpa [Value.eval,he] using evaluated.symm
       simp [same,Sequence.ofBytes]
-  | byte | imageWrite => simp [wordSized] at checked
+  | byte | returnedPrefix | imageWrite => simp [wordSized] at checked
   | zero n | saved _ n | source _ _ _ n | slice _ _ n | imageSlice _ _ n =>
     cases hn : n.eval env.words with
     | none => simp [Value.eval,hn] at evaluated
@@ -203,7 +203,7 @@ theorem total_sound (env : Environment) (value : Value) (checked : total value =
     ∃ sequence, value.eval env = some sequence := by
   induction value with
   | empty => exact ⟨Sequence.zero 0,rfl⟩
-  | word e | byte e | zero e | saved _ e =>
+  | word e | byte e | zero e | saved _ e | returnedPrefix _ e =>
     obtain ⟨w,hw⟩ := scalarTotal_sound env.words e checked
     simp [Value.eval,hw]
   | source kind site p n =>
@@ -522,7 +522,7 @@ theorem prune_sound (env : Environment) (image : Value) (start size : Expr)
       by_cases zero : c.toNat = 0
       · simpa [prune,Value.eval,hc,zero] using jh
       · simpa [prune,Value.eval,hc,zero] using ih
-  | empty | word | byte | zero | source | saved | storageWords | concat | slice | imageSlice =>
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | imageSlice =>
     exact Agreement.refl _ _ _
 
 /-- Concrete byte equality of the query includes `none = none`: pruning never

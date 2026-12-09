@@ -79,7 +79,7 @@ theorem leaves_path_member {path : Path} {input : Value} {branches : List Leaf}
       rcases List.mem_append.mp member with inside | inside
       · exact ih leftFound inside (List.mem_append_left _ ancestor)
       · exact jh rightFound inside (List.mem_append_left _ ancestor)
-  | word | byte | zero | source | storageWords | concat | slice | imageWrite | imageSlice =>
+  | word | byte | zero | source | returnedPrefix | storageWords | concat | slice | imageWrite | imageSlice =>
       simp [leaves] at found
 
 /-- The selected production leaf is exactly the original value's projection
@@ -108,7 +108,7 @@ theorem leaves_project (env : Environment) {path : Path} {input : Value} {branch
         obtain ⟨word,evaluated,taken⟩ := selected _ included
         have zero : word.toNat = 0 := by simpa using taken
         simpa [Value.eval,evaluated,zero] using jh rightFound inside
-  | word | byte | zero | source | storageWords | concat | slice | imageWrite | imageSlice =>
+  | word | byte | zero | source | returnedPrefix | storageWords | concat | slice | imageWrite | imageSlice =>
       simp [leaves] at found
 
 /-- Successful evaluation follows some generated leaf. In particular the
@@ -149,7 +149,7 @@ theorem leaves_complete (env : Environment) {path : Path} {input : Value} {branc
             have result : yes.eval env = some bytes := by simpa [Value.eval,evaluated,zero] using success
             obtain ⟨leaf,member,selected,actual⟩ := ih leftFound (holds_append initial chosen) result
             exact ⟨leaf,List.mem_append_left _ member,selected,actual⟩
-  | word | byte | zero | source | storageWords | concat | slice | imageWrite | imageSlice =>
+  | word | byte | zero | source | returnedPrefix | storageWords | concat | slice | imageWrite | imageSlice =>
       simp [leaves] at found
 
 /-- The concrete source-placement matcher used by CaptureRegions. Empty arms

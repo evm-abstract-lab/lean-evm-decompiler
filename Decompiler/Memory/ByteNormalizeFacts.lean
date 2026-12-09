@@ -271,7 +271,7 @@ theorem write_sound (env : Environment) (previous : Value) (start : Expr)
               simpa [Value.eval,first,position,actual,oldEval,guard,allowed,allowed'] using
                 Same.values (overwrite original old bytes p.toNat oldWords equalSize)
       · exact Same.refl _
-  | empty | word | byte | zero | source | saved | storageWords | concat | slice | select | imageSlice =>
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
     cases ByteQuery.width data <;> exact Same.refl _
 
 private theorem direct_query (previous data : Sequence) (start : Nat) :
@@ -423,7 +423,7 @@ theorem partition_sound {env : Environment} {image : Value} {start size : Expr}
       placement (by simpa only [bytesSize] using overlap)
     simpa [Value.eval,qEval,nEval,pEval,originalEval,bytesEval,guard,allowed,allowedSize,
       qNat,nNat,pNat,bytesSize,first,last] using Same.values result
-  | empty | word | byte | zero | source | saved | storageWords | concat | slice | select | imageSlice =>
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
     simp [partition] at accepted
 
 theorem queryShape_sound (env : Environment) (image : Value) (start size : Expr) :
@@ -457,7 +457,7 @@ theorem queryShape_sound (env : Environment) (image : Value) (start size : Expr)
           simpa [Value.eval,oldEval,hp,hn,actual,guard,← width] using
             Same.values (direct_query old bytes p.toNat)
       · exact Same.refl _
-  | empty | word | byte | zero | source | saved | storageWords | concat | slice | imageSlice =>
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | imageSlice =>
     exact Same.refl _
 
 theorem query_sound (env : Environment) (image : Value) (start size : Expr) :
@@ -483,7 +483,7 @@ theorem pass_sound (env : Environment) (value : Value) :
     exact (write_sound env (pass previous) start words (pass data)).trans (ih.write jh _ _)
   | imageSlice image start size ih =>
     exact (query_sound env (pass image) start size).trans (ih.query _ _)
-  | empty | word | byte | zero | source | saved | storageWords => exact Same.refl _
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords => exact Same.refl _
 
 theorem normalizeWithFuel_sound (env : Environment) (fuel : Nat) (value : Value) :
     Same ((normalizeWithFuel fuel value).candidate.eval env) (value.eval env) :=
@@ -963,7 +963,7 @@ theorem windowUnder_sound {env : Environment} {facts : List Fact}
     · exact coveredUnder_sound valid known dataEval hp hm hq hn linear whole
     · exact suffixUnder_sound valid known dataEval oldEval hp hm hq hn linear tail
     · exact prefixUnder_sound valid known dataEval oldEval hp hm hq hn linear head
-  | empty | word | byte | zero | source | saved | storageWords | concat | slice | select | imageSlice =>
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
     simp [windowUnder] at accepted
 
 theorem queryUnder_sound (env : Environment) (facts : List Fact)
@@ -1000,7 +1000,7 @@ theorem passUnder_sound (env : Environment) (facts : List Fact)
     exact (write_sound env (passUnder facts previous) start words (passUnder facts data)).trans (ih.write jh _ _)
   | imageSlice image start size ih =>
     exact (queryUnder_sound env facts valid (passUnder facts image) start size).trans (ih.query _ _)
-  | empty | word | byte | zero | source | saved | storageWords => exact Same.refl _
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords => exact Same.refl _
 
 theorem normalizeUnderWithFuel_sound (env : Environment) (facts : List Fact)
     (valid : FactsHold env.words facts) (fuel : Nat) (value : Value) :

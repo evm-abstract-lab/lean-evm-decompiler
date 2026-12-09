@@ -89,7 +89,7 @@ private theorem sizeShape_sound {env : Environment} {value : Value} {size : Expr
           simpa [Value.eval,old,hp,← sizeEq,actual] using computed.symm
         rw [sequenceEq]
         rfl
-  | storageWords | concat | select | imageWrite => simp [sizeShape] at known
+  | returnedPrefix | storageWords | concat | select | imageWrite => simp [sizeShape] at known
 
 private theorem directHit_sound {env : Environment} {memory : ByteArray}
     {previous value : Value} {start size : Expr} {p n : UInt256}
@@ -170,7 +170,7 @@ theorem ByteImage.resolve_sound {image : Image} {env : Environment} {memory : By
           · apply fallback_sound
             simpa [shape,direct] using hit
       | empty => exact False.elim (blank shape)
-      | word | byte | zero | source | saved | storageWords | concat | slice | select | imageSlice =>
+      | word | byte | zero | source | saved | returnedPrefix | storageWords | concat | slice | select | imageSlice =>
         exact fallback_sound (by simpa only [shape] using hit)
 
 end Decompiler.MemoryBytes

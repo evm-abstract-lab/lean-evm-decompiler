@@ -68,7 +68,7 @@ theorem expand_sound (env : Environment) (lookup : Lookup)
   | select condition yes no ih jh => exact ih.choose jh _
   | imageWrite previous offset words bytes ih jh => exact ih.write jh _ _
   | imageSlice previous offset size ih => exact ih.query _ _
-  | empty | word | byte | zero | source | storageWords => exact ByteNormalize.Same.refl _
+  | empty | word | byte | zero | source | returnedPrefix | storageWords => exact ByteNormalize.Same.refl _
 
 def normalize (facts : List Fact) (lookup : Lookup) (value : Value) : Value :=
   ByteNormalize.normalizeUnder facts (expand lookup value)

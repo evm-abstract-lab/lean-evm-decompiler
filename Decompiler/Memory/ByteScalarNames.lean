@@ -36,6 +36,7 @@ def value (names : Names) : Value → Value
   | .zero n => .zero (scalar names n)
   | .source kind pc off size => .source kind pc (scalar names off) (scalar names size)
   | .saved pc size => .saved pc (scalar names size)
+  | .returnedPrefix pc capacity => .returnedPrefix pc (scalar names capacity)
   | .storageWords pc key count => .storageWords pc (scalar names key) (scalar names count)
   | .concat a b => .concat (value names a) (value names b)
   | .slice a off size => .slice (value names a) (scalar names off) (scalar names size)

@@ -13,6 +13,7 @@ def check (scalar : List Fact → Expr → Bool) (capture read : List Fact → N
   | .empty => true
   | .word expression | .byte expression | .zero expression => scalar facts expression
   | .saved site size => scalar facts size && capture facts site
+  | .returnedPrefix site capacity => scalar facts capacity && read facts site
   | .source _ site offset size | .storageWords site offset size =>
       scalar facts offset && scalar facts size && read facts site
   | .concat left right => check scalar capture read facts left && check scalar capture read facts right
@@ -40,6 +41,8 @@ def Scoped (env : Environment) (scalar : List Fact → Expr → Bool)
       FactsHold env.words facts ∧ scalar facts expression = true
   | .saved site size =>
       FactsHold env.words facts ∧ scalar facts size = true ∧ capture facts site = true
+  | .returnedPrefix site capacity =>
+      FactsHold env.words facts ∧ scalar facts capacity = true ∧ read facts site = true
   | .source _ site offset size | .storageWords site offset size =>
       FactsHold env.words facts ∧ scalar facts offset = true ∧
         scalar facts size = true ∧ read facts site = true
@@ -74,6 +77,9 @@ theorem check_sound (env : Environment) (scalar : List Fact → Expr → Bool)
   | empty => exact valid
   | word expression | byte expression | zero expression => exact ⟨valid,checked⟩
   | saved site size =>
+      have allowed := Bool.and_eq_true_iff.mp checked
+      exact ⟨valid,allowed.1,allowed.2⟩
+  | returnedPrefix site capacity =>
       have allowed := Bool.and_eq_true_iff.mp checked
       exact ⟨valid,allowed.1,allowed.2⟩
   | source kind site offset size | storageWords site offset size =>

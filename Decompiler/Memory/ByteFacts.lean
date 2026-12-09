@@ -200,7 +200,7 @@ theorem Value.substitute_sound (env : Environment) (bind : SSA.Ref → Option Ex
     (value.substitute bind).eval env = value.eval env := by
   induction value with
   | empty => rfl
-  | word e | byte e | zero e | saved pc e =>
+  | word e | byte e | zero e | saved pc e | returnedPrefix pc e =>
     simp only [Value.substitute,Value.eval,Expr.substitute_sound _ _ agree]
   | source kind site p n | storageWords site p n =>
     simp only [Value.substitute,Value.eval,Expr.substitute_sound _ _ agree]

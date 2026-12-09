@@ -49,6 +49,35 @@ theorem immediate (i : Instruction) (op : Operation.SystemOps) (before : World) 
   unfold systemReading at sys
   split at sys <;> first | (have eq := bind_call sys; exact eq) | contradiction | (subst_vars; contradiction)
 
+private theorem bind_call_returnData {kind : CallKind} {before paid : World}
+    {gas to value a n b m : UInt256} {read : Nat → Nat → ByteArray} {w v}
+    (run : invokeCall kind before paid gas to value a n b m read = .ok (.bind w v)) :
+    w.returnData = ByteArray.empty := by
+  unfold invokeCall at run
+  simp only [Bind.bind,Except.bind,Pure.pure,Except.pure] at run
+  repeat' split at run <;> try contradiction
+  all_goals cases run <;> rfl
+
+/-- Depth/balance failure still completes a call and binds an empty full
+    returndata snapshot. It never reuses the previous call's buffer. A caller
+    exception is excluded by the actual successful `.advance` premise. -/
+theorem immediate_returnData (i : Instruction) (op : Operation.SystemOps)
+    (before : World) (arity : Nat) (args : List UInt256)
+    (read : Nat → Nat → ByteArray) {w result}
+    (call : (callInputIndex op).isSome)
+    (run : i.message op before arity args read = .ok (.advance w result)) :
+    w.returnData = ByteArray.empty := by
+  unfold Instruction.message at run
+  split at run <;> try contradiction
+  split at run <;> try contradiction
+  unfold Update.systemResult at run
+  simp only [Bind.bind,Except.bind] at run
+  split at run <;> try contradiction
+  rename_i res sys
+  cases res <;> cases run
+  unfold systemReading at sys
+  split at sys <;> first | exact bind_call_returnData sys | contradiction | (subst_vars; contradiction)
+
 /-- Offset and capacity installed by a message request in the suspended caller. -/
 def outputWindow : CallRequest → Option (Nat × Nat)
   | .call _ _ _ _ _ _ p n | .borrowed _ _ _ _ _ _ p n => some (p,n)

@@ -138,6 +138,7 @@ def value (facts : List Fact) : Value → Value
   | .zero n => .zero (normalize facts n)
   | .source kind pc offset size => .source kind pc (normalize facts offset) (normalize facts size)
   | .saved pc size => .saved pc (normalize facts size)
+  | .returnedPrefix pc capacity => .returnedPrefix pc (normalize facts capacity)
   | .storageWords pc key count => .storageWords pc (normalize facts key) (normalize facts count)
   | .concat left right => .concat (value facts left) (value facts right)
   | .slice bytes offset size => .slice (value facts bytes) (normalize facts offset) (normalize facts size)
@@ -164,7 +165,7 @@ theorem value_eval (env : Environment) (facts : List Fact)
           · simpa [zero] using
               ih _ (BranchFacts.assume_sound env.words facts valid condition true computed zero)
   | empty => rfl
-  | word | byte | zero | source | saved | storageWords =>
+  | word | byte | zero | source | saved | returnedPrefix | storageWords =>
       simp only [value,Value.eval,normalize_eval env.words facts valid]
   | concat left right ih jh => simp only [value,Value.eval,ih facts valid,jh facts valid]
   | slice bytes offset size ih =>

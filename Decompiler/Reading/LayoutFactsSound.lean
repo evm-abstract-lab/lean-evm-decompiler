@@ -33,7 +33,7 @@ theorem Plan.raw_eval (env : Environment) (value : Value) :
     | some window =>
       simp only [Plan.raw,lowered,Plan.eval,Window.fallback]
       rw [lower_source lowered]
-  | empty | word | byte | zero | source | saved | storageWords | imageWrite => rfl
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | imageWrite => rfl
 
 private theorem binding_sound (env : Environment) (aliases : List (Expr × Expr))
     (valid : AliasesHold env aliases) (ref : SSA.Ref) (replacement : Expr)
@@ -416,7 +416,7 @@ theorem recoverFuel_sound (env : Environment) (fuel : Nat) (context : Context)
         aliasExpr_eval env context.aliases valid.aliases size]
       exact (ih context valid bytes).slice (offset.eval env.words) (size.eval env.words)
     | imageSlice previous start size => exact recoverWindow_sound env context valid _
-    | empty | word | byte | zero | source | saved | storageWords | imageWrite =>
+    | empty | word | byte | zero | source | saved | returnedPrefix | storageWords | imageWrite =>
       simpa only [recoverFuel,Plan.eval,aliasValue_eval env context.aliases valid.aliases]
         using ByteNormalize.Same.refl _
 

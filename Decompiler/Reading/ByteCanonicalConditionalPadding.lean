@@ -168,6 +168,6 @@ theorem pass_same (env : Environment) (facts : List Fact)
   | imageWrite previous start words bytes ih jh =>
     exact (ih facts valid).write (jh facts valid) (start.eval env.words) words
   | imageSlice previous start size ih => exact (ih facts valid).query (start.eval env.words) (size.eval env.words)
-  | empty | word | byte | zero | source | saved | storageWords => exact .refl _
+  | empty | word | byte | zero | source | saved | returnedPrefix | storageWords => exact .refl _
 
 end Decompiler.Reading.ByteCanonical.ConditionalPadding

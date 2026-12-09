@@ -32,6 +32,14 @@ def write (image : Image) (start size : Expr) (value : Value) : Option Image :=
   let data := if knownSize value == some size then value else .slice value (numeral 0) size
   bounded (.imageWrite image.value start false data)
 
+/-- A completed call overwrites only the available returndata prefix. Using
+    `write` here would pad a short result to the output capacity and silently
+    destroy the caller's old tail. The full return buffer is bound separately
+    at caller resumption, including when the capacity is zero. -/
+def returned (image : Image) (site : Nat) (start capacity : Expr) : Option Image :=
+  if capacity == numeral 0 then some image else
+    bounded (.imageWrite image.value start false (.returnedPrefix site capacity))
+
 /-- Exact placement of consecutive 32-byte words. Loop start addresses wrap
     in UInt256, but each individual word writes a natural 32-byte window.
     The loop detector separately establishes count, source snapshot safety,

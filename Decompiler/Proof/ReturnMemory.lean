@@ -1,5 +1,6 @@
 import Decompiler.Proof.Registers
 import Decompiler.IR.Activation
+import Decompiler.Memory.ByteImageFacts
 
 namespace Decompiler.Proof.Memory
 open EvmSemantics EVM Decompiler.IR
@@ -26,6 +27,38 @@ private theorem restored (a : Activation) (p : Optimized.ReturnPoint) (outer : L
   simp only [Activation.restore,Activation.erase,Optimized.Runtime.restore,Optimized.Runtime.restoreBytes,Optimized.Runtime.withBytes,
     Optimized.Runtime.follow]
   rw [slice]
+
+/-- The analysis call-image transfer describes the actual caller activation
+    after resumption. The frozen source is the complete `out` buffer supplied
+    by `resumeWith`; the physical write is clipped to the suspended capacity.
+    The snapshot premise names this dynamic visit and is not discharged by
+    equality of source PCs or by the analysis worklist reaching closure. -/
+theorem returned_image (a : Activation) (p : Optimized.ReturnPoint) (outer : List Optimized.ReturnPoint)
+    (parent : SuspendedMemory) (older : List SuspendedMemory) (same : parent.image = p.memory)
+    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate)
+    {image next : MemoryBytes.ByteImage.Image} {env : MemoryBytes.Environment} {site : Nat}
+    {start capacity : Expr} {offset width : UInt256}
+    (holds : image.Holds env p.memory)
+    (hp : start.eval env.words = some offset) (hn : capacity.eval env.words = some width)
+    (offsetEq : offset.toNat = p.offset) (widthEq : width.toNat = p.size)
+    (snapshot : env.sources .returndata site = out)
+    (selected : MemoryBytes.ByteImage.returned image site start capacity = some next) :
+    next.Holds env (a.restore p outer parent older flag out refund accounts sub).memory.bytes := by
+  have exactMemory := congrArg (fun r : Optimized.Runtime => r.world.memory)
+    (restored a p outer parent older same flag out refund accounts sub)
+  change (a.restore p outer parent older flag out refund accounts sub).memory.bytes =
+    State.writeReturn p.memory out p.offset p.size at exactMemory
+  rw [exactMemory]
+  simpa only [offsetEq,widthEq] using
+    MemoryBytes.ByteImage.returned_holds holds hp hn snapshot selected
+
+/-- A result binding is created after the call completes, even when no byte
+    is copied into caller memory. This is the same full buffer exposed by
+    RETURNDATASIZE/RETURNDATACOPY in the resumed activation. -/
+theorem returned_snapshot (a : Activation) (p : Optimized.ReturnPoint)
+    (outer : List Optimized.ReturnPoint) (parent : SuspendedMemory) (older : List SuspendedMemory)
+    (flag : UInt256) (out : ByteArray) (refund : Nat) (accounts : AccountMap) (sub : Substate) :
+    (a.restore p outer parent older flag out refund accounts sub).world.returnData = out := rfl
 
 private theorem map_resume {α β : Type} (r : Optimized.Runtime) (p : Optimized.ReturnPoint) (idle : α)
     (k : UInt256 → ByteArray → Nat → AccountMap → Substate → α) (f : α → β) :
