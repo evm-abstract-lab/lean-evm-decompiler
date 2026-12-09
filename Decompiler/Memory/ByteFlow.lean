@@ -19,6 +19,7 @@ import Decompiler.Memory.ByteRegionPlan
 import Decompiler.Memory.ByteLoopRegionsFacts
 import Decompiler.Memory.ByteDefinitionsFacts
 import Decompiler.Memory.BytePreservedRegionsFacts
+import Decompiler.Memory.ByteObservedWordFacts
 import Decompiler.Reading.ValueAvailability
 import Decompiler.Memory.CooperativeRange
 import Decompiler.Graph.Flow
@@ -421,6 +422,14 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table)
         match named with
         | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
         | _ => pure ()
+    else
+      -- A successful raw read itself observes all 32 bytes, including EVM
+      -- zero padding. Record its actual scalar sample only after querying
+      -- the old heap: the producer must remain a physical MLOAD, while later
+      -- reads can reuse this immutable observation until a write or sample
+      -- rebinding invalidates it. This is a read, so overlapping known
+      -- regions remain valid and must not be erased as if it were a store.
+      s := {s with heap := ByteObservedWord.remember s.heap a (sampled line)}
   else if op == 0x52 || op == 0x53 then
     let size := numeral (if op == 0x52 then 32 else 1)
     let value := if op == 0x52 then Value.word b else .byte b
