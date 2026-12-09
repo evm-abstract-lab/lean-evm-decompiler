@@ -282,9 +282,12 @@ private def testFrameHalts : IO Unit := do
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
+        -- Check the terminator's exact syntax in the unrestricted profile.
+        -- Bounded reading adds its explicit assumptions header, whose public
+        -- rendering and cache behavior are checked by Regression.Viewer.
         assertThat "invalid instruction was not a standalone terminator"
-          (render stmt == expected && renderSourceOrder stmt == expected &&
-           render (decompile fullTrace image) == expected)
+          (render stmt .unrestricted == expected && renderSourceOrder stmt .unrestricted == expected &&
+           render (decompile fullTrace image) .unrestricted == expected)
   let code := bytes "3460095760095f55fe5b00"
   let (p,m) ← machineFor code
   assertThat "discarded or reordered work on the invalid arm"
