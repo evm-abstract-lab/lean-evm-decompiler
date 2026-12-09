@@ -170,7 +170,7 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
     reduced range table. A byte-derived interval can refine a later branch,
     address, copy extent, and the next byte result. The original range CFG
     certificate remains an independently checked conservative starting graph. -/
-private def rule (input : Input) (domain : Domain) :
+private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → FlowPlan) (domain : Domain) :
     Query Domain Fact (List (Domain × Fact) × LocalStatus) := do
   match domain with
   | .ranges =>
@@ -183,8 +183,7 @@ private def rule (input : Input) (domain : Domain) :
   | .bytes =>
     let ranges := rangeValue (← Query.require .ranges)
     let old ← Query.discover .bytes
-    let next := MemoryBytes.analyze input.tree input.source input.lines input.ranges input.byteBudget ranges
-      (profile := input.profile)
+    let next := analyzeBytes ranges
     let writes := if old.isSome && sameBytes (byteValue old) next then [] else [(.bytes,.bytes next)]
     return (writes,if next.closed && next.complete && !next.normalizationLimited then .stable else .limited)
   | .layouts =>
@@ -206,22 +205,48 @@ structure Result where
 /-- Domain fuel is distinct from the byte solver's transfer budget. Exhaustion
     remains observable and does not publish a falsely closed coupled result.
     The fallback reuses only the independent conservative source analyses. -/
-def analyze (input : Input) (budget : Nat := 48) : Result :=
-  let certified := input.ranges.filter fun plan =>
-    plan.matchesBody (IR.Body.compile (IR.Code.compile input.source) plan.fork)
-  let input := {input with ranges := certified}
+private def solve (input : Input) (budget : Nat)
+    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
   let seed := input.ranges.map (·.resultRanges) |>.getD {}
   let initial : State Domain Fact Domain := .initial [.ranges,.bytes,.layouts]
     (fun key => if key == .ranges then some (.ranges seed) else none)
-  let solved := initial.solve (rule input) budget
+  let solved := initial.solve (rule input analyzeBytes) budget
   let report := solved.state.report
   let closed := report.closure == .closed
   let content := if closed then byteValue ((solved.state.snapshot.lookup .bytes).value)
-    else MemoryBytes.analyze input.tree input.source input.lines input.ranges input.byteBudget
-      (profile := input.profile)
+    else analyzeBytes {}
   let layouts := if closed then layoutValue ((solved.state.snapshot.lookup .layouts).value) else {}
   {ranges := if closed then rangeValue ((solved.state.snapshot.lookup .ranges).value) else seed,
     content,layouts,report,
     steps := solved.steps, exhausted := solved.exhausted}
+
+/-- Source certification is performed before constructing the shared handle.
+    The original range certificate is fixed for this invocation; the range
+    domain's later tables remain separate arguments to byte analysis. -/
+private def checkedInput (input : Input) : Input :=
+  {input with ranges := input.ranges.filter fun plan =>
+    plan.matchesBody (IR.Body.compile (IR.Code.compile input.source) plan.fork)}
+
+/-- All byte-domain rounds, including the original closure fallback, reuse
+    one exact control preparation. Their scalar tables, byte states, candidate
+    retries and logical budgets are still computed independently. -/
+def analyze (input : Input) (budget : Nat := 48) : Result :=
+  let input := checkedInput input
+  let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
+  solve input budget (fun ranges => control.analyze ranges (profile := input.profile))
+
+/-- The production cooperative run equals the shared driver with fresh byte
+    analysis on every call, for every source and domain fuel. Equality covers
+    the entire result/report, including exhausted and fallback executions. -/
+theorem analyze_eq_fresh (input : Input) (budget : Nat) :
+    analyze input budget =
+      let input := checkedInput input
+      solve input budget (fun ranges => MemoryBytes.analyze input.tree input.source input.lines
+        input.ranges input.byteBudget ranges (profile := input.profile)) := by
+  exact congrArg (solve (checkedInput input) budget) (funext fun ranges =>
+    MemoryBytes.ControlCache.analyze_eq
+      (MemoryBytes.ControlCache.prepare (checkedInput input).tree (checkedInput input).source
+        (checkedInput input).lines (checkedInput input).ranges (checkedInput input).byteBudget true)
+      ranges true (checkedInput input).profile)
 
 end Decompiler.Reading.Cooperative

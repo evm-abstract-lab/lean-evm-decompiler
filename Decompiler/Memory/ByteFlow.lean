@@ -2098,16 +2098,50 @@ private theorem analyzeCoreResolved_eq (tree : Region) (source : ByteArray) (lin
         regionSlots entryDepths profile cellSeeds := by
   rw [analyzeCorePrepared_eq,CertifiedCache.resolve_input]
 
+/-- Immutable preparation for exactly these source inputs and this context
+    mode. Scalar refinement tables and reading profiles are supplied later:
+    neither is read by source admission or control construction. The hidden
+    payload can therefore be shared by successive cooperative domain rounds
+    without equating their different scalar premises or byte results. -/
+structure ControlCache (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat) (useContexts : Bool) where
+  private prepared : ControlPreparation
+  correct : prepared = prepareControl tree source lines ranges budget useContexts
+
+def ControlCache.prepare (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan) (budget : Nat) (useContexts : Bool) :
+    ControlCache tree source lines ranges budget useContexts :=
+  ⟨prepareControl tree source lines ranges budget useContexts,rfl⟩
+
+private def ControlCache.entry {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts) :
+    CertifiedCache.Entry (prepareControl tree source lines ranges budget) :=
+  ⟨useContexts,control.prepared,control.correct⟩
+
+/-- Equality includes the exact early-result payload and graph, not only
+    reachability or a hash of its source. Proof irrelevance removes the stored
+    evidence; the entire computational payload is fixed by `correct`. -/
+theorem ControlCache.eq_prepare {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts) :
+    control = ControlCache.prepare tree source lines ranges budget useContexts := by
+  cases control with
+  | mk prepared correct =>
+    cases correct
+    rfl
+
 /-- Context expansion is an optional precision step. If its larger finite
     system cannot close within its allowance, rerun the complete physical
     graph solver instead of publishing either partial contextual claims or
     an avoidably empty byte plan. Diagnostics keep the rejected attempt. -/
-def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
-    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
-    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
+def ControlCache.analyze {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (refinements : CooperativeRange.Table := {})
     (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := (do
   let prepare := prepareControl tree source lines ranges budget
-  let firstControl := CertifiedCache.capture prepare useContexts
+  let firstControl := control.entry
   let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl (profile := profile)
   let (baseline,baselineControl) ← if result.complete || !useContexts || ranges.isNone then
     pure (result,firstControl)
@@ -2189,5 +2223,26 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     regionRejected := rejected
     regionFailure := failure}
   : StateM (TransferMemo source refinements profile) FlowPlan).run' {}
+
+/-- Preserve the original public entry for callers that do not retain a
+    source-bound preparation. Both entries use exactly the same retry and
+    closure driver; only the lifetime of the immutable control payload differs. -/
+def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
+    (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
+    (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan :=
+  (ControlCache.prepare tree source lines ranges budget useContexts).analyze refinements useRegions profile
+
+/-- Reuse under any subsequent scalar table/profile yields the complete same
+    FlowPlan as fresh preparation, including diagnostics and retry accounting.
+    It reuses no previous byte facts, transfer memo or candidate outcomes. -/
+theorem ControlCache.analyze_eq {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (refinements : CooperativeRange.Table) (useRegions : Bool) (profile : Reading.Profile) :
+    control.analyze refinements useRegions profile =
+      MemoryBytes.analyze tree source lines ranges budget refinements useContexts useRegions profile := by
+  rw [control.eq_prepare]
+  rfl
 
 end Decompiler.MemoryBytes
