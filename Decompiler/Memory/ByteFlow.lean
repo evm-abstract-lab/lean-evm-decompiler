@@ -3,6 +3,7 @@ import Decompiler.BoundedHistory
 import Decompiler.CertifiedCache
 import Decompiler.Memory.ByteScalar
 import Decompiler.Memory.BytePathFactsSound
+import Decompiler.Memory.ByteGuardQuery
 import Decompiler.Memory.ByteCoordinatesFacts
 import Decompiler.Memory.ByteMembership
 import Decompiler.Memory.ByteImage
@@ -213,6 +214,30 @@ private def contextualIndex (ranges : CooperativeRange.Table) (guards : List Pat
     (expressions ++ guards.map (·.condition)))).path
       (guards.map fun guard => (guard.condition,guard.taken))
 
+private abbrev ContextQuery := List PathGuard → List Expr → FactIndex.Context
+
+/-- Prepare one guard prefix for a complete incoming block state. Requests
+    with different guards keep the independent reference query; every hit
+    still selects all of that instruction's operand facts in original order. -/
+private def preparedQuery (ranges : CooperativeRange.Table) (expected : List PathGuard)
+    (prepared : ByteGuardQuery.Prepared ranges
+      (expected.map fun guard => (guard.condition,guard.taken))) : ContextQuery :=
+  fun guards expressions =>
+    if withPtrEq guards expected (fun _ => guards == expected)
+        (by intro same; simp only [same,BEq.rfl]) then prepared.query expressions
+    else contextualIndex ranges guards expressions
+
+private theorem preparedQuery_eq (ranges : CooperativeRange.Table) (expected : List PathGuard)
+    (prepared : ByteGuardQuery.Prepared ranges
+      (expected.map fun guard => (guard.condition,guard.taken))) :
+    preparedQuery ranges expected prepared = contextualIndex ranges := by
+  funext guards expressions
+  by_cases same : guards = expected
+  · subst guards
+    simp only [preparedQuery,withPtrEq,BEq.rfl,↓reduceIte,ByteGuardQuery.Prepared.query_eq]
+    simp only [ByteGuardQuery.reference,contextualIndex,List.map_map,Function.comp_def]
+  · simp only [preparedQuery,withPtrEq,beq_iff_eq,same,↓reduceIte]
+
 private theorem pathFacts_reference (guards : List PathGuard) (initial : List Fact) :
     pathFacts guards initial = FactIndex.pathReference initial
       (guards.map fun guard => (guard.condition,guard.taken)) := rfl
@@ -273,9 +298,8 @@ private def namingShape : Expr → Bool
   | .ternary .. => true
   | _ => false
 
-private def availableNames (state : FlowState) (site : Nat)
-    (ranges : CooperativeRange.Table := {}) : ScalarNames.Names :=
-  let context := contextualIndex ranges state.guards (state.scalarNames.map (·.1))
+private def availableNamesWith (query : ContextQuery) (state : FlowState) (site : Nat) : ScalarNames.Names :=
+  let context := query state.guards (state.scalarNames.map (·.1))
   -- Availability follows the executed CFG, not numeric PC order. A helper
   -- at an earlier byte address can consume a value computed by its caller
   -- at a larger PC. Cyclic/unknown inputs already clear the relation; only
@@ -285,6 +309,10 @@ private def availableNames (state : FlowState) (site : Nat)
     let refined := context.index.simplify e
     if refined != e && namingShape refined then some (refined,pc) else none
   original ++ refined
+
+private def availableNames (state : FlowState) (site : Nat)
+    (ranges : CooperativeRange.Table := {}) : ScalarNames.Names :=
+  availableNamesWith (contextualIndex ranges) state site
 
 /-- Query one complete word from the newest captured word run. Starts use
     UInt256 arithmetic, but each word occupies its ordinary 32-byte natural
@@ -331,11 +359,11 @@ def wordRunQuery (facts : List Fact) (image : ByteImage.Image) (start size : Exp
   guard (width == rounded)
   return .slice data (index.simplify (.binary 3 width (numeral 32))) (numeral 32)
 
-private def FlowState.resolveReport (s : FlowState) (p n : Expr)
-    (ranges : CooperativeRange.Table := {}) (profile : Reading.Profile := .unrestricted) :
+private def resolveReportWith (query : ContextQuery) (s : FlowState) (p n : Expr)
+    (profile : Reading.Profile) :
     Option (Value × Bool) :=
   let carried := ByteLoopRegions.currentHeap s.carriedRegions
-  let context := contextualIndex ranges s.guards
+  let context := query s.guards
     ([p,n] ++ (s.heap.segments ++ carried.segments).flatMap (fun segment =>
       segment.start :: segment.size :: segment.value.exprs) ++
       (s.image.map (·.value.exprs)).getD [] ++
@@ -353,6 +381,11 @@ private def FlowState.resolveReport (s : FlowState) (p n : Expr)
     let value := ByteIndexedRegion.consumer value n
     let report := ByteNormalize.normalizeUnderReport facts value
     (report.accepted value,report.stable)
+
+private def FlowState.resolveReport (s : FlowState) (p n : Expr)
+    (ranges : CooperativeRange.Table := {}) (profile : Reading.Profile := .unrestricted) :
+    Option (Value × Bool) :=
+  resolveReportWith (contextualIndex ranges) s p n profile
 
 private def FlowState.capture (s : FlowState) (pc : Nat) (value : Value) : FlowState :=
   {s with saved := ((pc,value) :: s.saved.filter (fun item => item.1 != pc)).take 128}
@@ -392,11 +425,11 @@ private def sourceKind : UInt8 → Option Source
 private def accept (value : Option Value) : Option Value :=
   value.filter fun v => v.nodes ≤ 128
 
-private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+private def stepWith (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
-  let context := contextualIndex ranges state.guards
+  let context := query state.guards
     (args ++ state.heap.segments.flatMap fun segment => [segment.start,segment.size])
   -- Resource bounds belong to this reached memory checkpoint. Pure scalar
   -- operations keep their independent range context, and the current store
@@ -422,12 +455,12 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
   let mut p := plan
   let mut result := sampled line
   if let some idx := consumerIndex op then
-    let resolution := s.resolveReport (get idx) (get (idx+1)) ranges profile
+    let resolution := resolveReportWith query s (get idx) (get (idx+1)) profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     if let some value := accept (resolution.map (·.1)) then
       p := {p with consumers := p.consumers.insert line.pc value}
   if op == 0x51 then
-    let resolution := s.resolveReport a (numeral 32) ranges profile
+    let resolution := resolveReportWith query s a (numeral 32) profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     if let some value := accept (resolution.map (·.1)) then
       p := {p with loads := p.loads.insert line.pc value}
@@ -440,7 +473,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
         -- Only a literal is exported globally here. Reference aliases need
         -- the reading projector's consumer/lifetime check; source-PC sample
         -- availability alone does not identify every later dynamic visit.
-        let named := ScalarNames.scalar (availableNames state line.pc ranges) result
+        let named := ScalarNames.scalar (availableNamesWith query state line.pc) result
         match named with
         | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
         | _ => pure ()
@@ -465,7 +498,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
     let capture := if op == 0x52 then Value.word (actual 1) else .byte (actual 1)
     p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
     s := s.capture line.pc value
-    let regionContext := contextualIndex ranges s.guards
+    let regionContext := query s.guards
       (args ++ (s.heap.segments ++ (ByteLoopRegions.currentHeap s.carriedRegions).segments).flatMap
         (fun segment => [segment.start,segment.size]))
     let regionFacts := (ResourceFacts.extend profile regionContext s.accesses).facts
@@ -500,7 +533,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
       image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
   else if op == 0x5e then
     -- Read the entire MCOPY input before replacing any destination bytes.
-    let resolution := s.resolveReport b c ranges profile
+    let resolution := resolveReportWith query s b c profile
     p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
     let copied := accept (resolution.map (·.1))
     let oldImage := s.image
@@ -572,7 +605,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
       -- unlike byte consumers. Keep its alias rule limited to earlier PCs;
       -- the byte-name relation below supports backward helper calls too.
       if let some producer := ScalarNames.lookup
-          ((availableNames state line.pc ranges).filter fun (_,pc) => pc < line.pc) result then
+          ((availableNamesWith query state line.pc).filter fun (_,pc) => pc < line.pc) result then
         -- Keep the expanded abstract result. Replacing it in state.stack or
         -- the heap would hide arithmetic bounds from later byte queries.
         p := {p with scalarAliases := p.scalarAliases.insert line.pc (.ref (.word producer))}
@@ -586,7 +619,7 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
       p.consumers.contains line.pc || p.loads.contains line.pc ||
       p.callResults.contains line.pc || p.returnDataSizes.contains line.pc then
     p := {p with
-      scalarNames := p.scalarNames.insert line.pc (availableNames state line.pc ranges)
+      scalarNames := p.scalarNames.insert line.pc (availableNamesWith query state line.pc)
       commonFacts := p.commonFacts.insert line.pc facts
       availableReads := p.availableReads.insert line.pc state.reads
       availableSamples := p.availableSamples.insert line.pc state.samples
@@ -616,6 +649,11 @@ private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile
   if op == 0x51 then
     s := {s with reads := (line.pc :: s.reads.filter (· != line.pc)).take 128}
   return (s,p,result)
+
+private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    FlowState × FlowPlan × Expr :=
+  stepWith (contextualIndex ranges) source ranges profile line args state plan
 
 private def blockSuccessors (img : Graph.Image) (block : Graph.Block)
     (ranges : Option MemoryRangeFlow.Plan) : List Nat := Id.run do
@@ -1005,7 +1043,7 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let normalizationLimited := plans.any (·.2.normalizationLimited)
   return {consumers,loads,captures,callResults,returnDataSizes,accessArgs,scalarAliases,scalarNames,scalarBounds,commonFacts,availableReads,availableSamples,availableCaptures,availableRegions,availableAccesses,availablePaths,writes,loops,normalizationLimited}
 
-private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+private def transferBlockWith (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) :
     FlowState × FlowPlan := Id.run do
   let mut state := input
@@ -1018,16 +1056,16 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
     | _ => defs.getD ref (.ref ref)
   for line in block.lines do
     let args := line.inputs.map (lookup defs)
-    let (next,claims,value) := step source ranges profile line args state plan
+    let (next,claims,value) := stepWith query source ranges profile line args state plan
     state := next
     plan := claims
     if let some output := line.output then defs := defs.insert output value
     if line.instruction.opcode == 0x56 then
-      let jump := args[0]?.bind (constant ∘ (contextualIndex ranges state.guards args).index.simplify)
+      let jump := args[0]?.bind (constant ∘ (query state.guards args).index.simplify)
       state := {state with jump}
     else if line.instruction.opcode == 0x57 then
       if let some target := args[0]?.bind
-          (constant ∘ (contextualIndex ranges state.guards args).index.simplify) then
+          (constant ∘ (query state.guards args).index.simplify) then
         state := {state with branch := some ⟨line.pc,args[1]?.getD (numeral 0),target,line.pc+line.instruction.size⟩}
   let exit := block.exitStack
   let words := (exit.words.take 96).map (lookup defs)
@@ -1036,6 +1074,28 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
   let missing := (List.range (remaining-inherited.length)).map fun depth =>
     Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
   return ({state with stack := words ++ inherited ++ missing},plan)
+
+/-- The reference transfer fixes the original pure interval query. The
+    instruction body itself is shared with the prepared implementation. -/
+private def transferBlockReference (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan :=
+  transferBlockWith (contextualIndex ranges) source ranges profile block input
+
+private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan :=
+  let prepared := ByteGuardQuery.prepare ranges
+    (input.guards.map fun guard => (guard.condition,guard.taken))
+  transferBlockWith (preparedQuery ranges input.guards prepared) source ranges profile block input
+
+private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
+    transferBlock source ranges profile block input =
+      transferBlockReference source ranges profile block input := by
+  dsimp only [transferBlock]
+  rw [preparedQuery_eq]
+  rfl
 
 /-- A shared source block can execute again in a different control context
     even when the expanded context graph is acyclic. Retire its old dynamic
@@ -1198,7 +1258,8 @@ private def enqueueByRank (cuts : Schedule.CutPlan) (node : Nat) : List Nat → 
       if cuts.rank node ≤ cuts.rank first then node :: first :: rest
       else first :: enqueueByRank cuts node rest
 
-private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+private def transferWith (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block)
     (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
     List FlowState × FlowPlan × List (List PathGuard × FlowPlan) := Id.run do
@@ -1225,10 +1286,37 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (pro
     if let some summary := summary then
       let some result := summarize ranges profile summary state | return (unknownExit,{},states.map fun state => (state.guards,{}))
       results := results ++ [result]
-    else results := results ++ [transferBlock source ranges profile block state]
+    else results := results ++ [localTransfer block state]
   let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
   let some plan := mergePlans guarded | return (unknownExit,{},states.map fun state => (state.guards,{}))
   return (results.map (·.1),plan,guarded)
+
+private def transferReference (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block)
+    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
+    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
+  transferWith (transferBlockReference source ranges profile) ranges profile block summary states
+
+private def transfer (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block)
+    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
+    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
+  transferWith (transferBlock source ranges profile) ranges profile block summary states
+
+/-- The production transfer is exactly the pre-prefix transfer, including
+    all refusal paths, plan fields, state effects and physical publications.
+    Memo entries and final closure checks continue to use this same result. -/
+private theorem transfer_prefix_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block)
+    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
+    transfer source ranges profile block summary states =
+      transferReference source ranges profile block summary states := by
+  have localSame : transferBlock source ranges profile =
+      transferBlockReference source ranges profile := by
+    funext block input
+    exact transferBlock_eq source ranges profile block input
+  unfold transfer transferReference
+  rw [localSame]
 
 /-- A complete source block key. These analysis-only comparison functions
     leave the public SSA/Graph data declarations unchanged. -/
