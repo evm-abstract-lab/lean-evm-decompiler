@@ -204,7 +204,8 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
       else if op == 0x3c then some 1 else Graph.callOutputIndex? op
     let readBase := readIndex.bind argument
     let writeBase := writeIndex.bind argument
-    accesses := accesses.push ⟨line.pc,op,reads,writes,r.offset,valueRead,readBase,writeBase⟩
+    accesses := accesses.push
+      ⟨line.pc,op,reads,writes,r.offset,valueRead,readBase,writeBase,content.commonFacts.getD line.pc []⟩
     -- Non-word effects use explicit memory syntax. Known word/byte operands
     -- keep their value syntax, irrespective of which stores stay visible.
     if op != 0x52 && !knownValue then

@@ -246,6 +246,35 @@ private def residualDiagnostics : IO Unit := do
       !report.writerPCs.contains (f.sites.getD "old" 0))
     "budget fallback invented an observed writer dependency on an unvisited path"
 
+/-- The branch supplies a real, common bound for a dynamic pointer. An
+    unrelated CALL output leaves the variable-length RETURN unresolved, so
+    this exercises the residual consumer in the complete reading pipeline.
+    No fixture-supplied address facts or replacement SSA states are used. -/
+private def contextualResidual : IO Unit := do
+  let f := assemble [
+    .push 0,.op 0x35,.op 0x80,.push 1024,.op 0x90,.op 0x10,
+    .target "inside",.op 0x57,.op 0x00,.label "inside",
+    .push 32,.push 64,.op 0x35,.push 0,.push 0,.push 0x4321,.push 0xffff,
+    .op 0xfa,.op 0x50,
+    .push 42,.op 0x81,.push 32,.op 0x01,.site "old" 0x52,
+    .push 7,.op 0x81,.site "left" 0x52,
+    .push 9,.op 0x81,.push 32,.op 0x01,.site "right" 0x52,
+    .push 32,.op 0x35,.op 0x90,.site "read" 0xf3]
+  let p := decompile fullTrace f.code
+  let prepared := prepareReading p (profile := .unrestricted)
+  let some (plan,_) := prepared.display
+    | throw (IO.userError "missing the actual contextual residual presentation")
+  check (plan.complete && plan.content.closed && !visible f plan "old" &&
+    plan.residual.readers.any (·.pc == f.sites.getD "read" 0))
+    "a writer-local non-wrapping pointer fact failed to cut an older residual dependency"
+  -- Remove only the optional common refinements from the same closed byte
+  -- plan. The production adapter must then keep the wrapping alternative.
+  let withoutFacts := MemoryPresentation.build prepared.program.source prepared.program.sourceSSA
+    (prepared.program.memoryMode.forBody prepared.program.executable) prepared.program.memoryRanges
+    plan.buffers {plan.content with commonFacts := {}}
+  check (withoutFacts.complete && visible f withoutFacts "old")
+    "symbolic residual subtraction assumed a natural offset without its writer-local fact"
+
 def run (entry : Invocation) : IO Unit := do
   domains
   overwrittenUnknownReturn entry
@@ -255,6 +284,7 @@ def run (entry : Invocation) : IO Unit := do
   uncertainEffects
   symbolicResidual entry
   residualDiagnostics
+  contextualResidual
   wethInitialization
 
 end Regression.MemoryLiveness

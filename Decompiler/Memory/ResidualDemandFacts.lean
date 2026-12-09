@@ -1,4 +1,5 @@
 import Decompiler.Memory.ResidualDemand
+import Decompiler.Memory.ByteNormalizeFacts
 
 namespace Decompiler.MemoryPresentation.ResidualDemand
 
@@ -19,25 +20,26 @@ def Demand.Contains (demand : Demand) (env : SSA.Ref → UInt256) (byte : Nat) :
     at or above the symbolic base. This includes a write before the base and
     an interval that extends beyond the UInt256 modulus in natural memory. -/
 theorem relativeCut_exact {env : SSA.Ref → UInt256} {base write : Expr}
-    {width : Nat} {cut : ByteSpan} {p w : UInt256}
-    (checked : relativeCut base write width = some cut)
+    {width : Nat} {cut : ByteSpan} {p w : UInt256} {facts : List MemoryBytes.Fact}
+    (valid : MemoryBytes.FactsHold env facts)
+    (checked : relativeCut base write width facts = some cut)
     (hb : base.eval env = some p) (hw : write.eval env = some w) (index : Nat) :
     cut.contains index ↔ w.toNat ≤ p.toNat+index ∧ p.toNat+index < w.toNat+width := by
-  cases forward : MemoryBytes.distance base write with
+  cases forward : MemoryBytes.ByteNormalize.distanceUnder facts base write with
   | some offset =>
     have same : cut = ⟨offset,offset+width⟩ := by
       simpa [relativeCut,forward] using checked.symm
-    have located := MemoryBytes.distance_sound forward hb hw
+    have located := MemoryBytes.ByteNormalize.distanceUnder_sound valid forward hb hw
     rw [same]
     simp only [ByteSpan.contains]
     omega
   | none =>
-    cases backward : MemoryBytes.distance write base with
+    cases backward : MemoryBytes.ByteNormalize.distanceUnder facts write base with
     | none => simp [relativeCut,forward,backward] at checked
     | some offset =>
       have same : cut = ⟨0,width-offset⟩ := by
         simpa [relativeCut,forward,backward] using checked.symm
-      have located := MemoryBytes.distance_sound backward hw hb
+      have located := MemoryBytes.ByteNormalize.distanceUnder_sound valid backward hw hb
       rw [same]
       simp only [ByteSpan.contains]
       omega
@@ -45,17 +47,18 @@ theorem relativeCut_exact {env : SSA.Ref → UInt256} {base write : Expr}
 /-- No byte outside the real write is removed by symbolic subtraction. The
     theorem is about the production `Symbolic.subtract`, not a shadow model. -/
 theorem Symbolic.subtract_keeps {env : SSA.Ref → UInt256} {query : Symbolic}
-    {write : Expr} {width byte : Nat} {w : UInt256}
+    {write : Expr} {width byte : Nat} {w : UInt256} {facts : List MemoryBytes.Fact}
+    (valid : MemoryBytes.FactsHold env facts)
     (inside : query.Contains env byte) (hw : write.eval env = some w)
     (outside : ¬ (w.toNat ≤ byte ∧ byte < w.toNat+width)) :
-    (query.subtract write width).Contains env byte := by
-  cases found : relativeCut query.base write width with
+    (query.subtract write width facts).Contains env byte := by
+  cases found : relativeCut query.base write width facts with
   | none => simpa [Symbolic.subtract,found] using inside
   | some cut =>
     obtain ⟨envelope,base,index,hb,relative,atByte⟩ := inside
     have absent : ¬ cut.contains index := by
       intro hit
-      exact outside (atByte ▸ ((relativeCut_exact found hb hw index).mp hit))
+      exact outside (atByte ▸ ((relativeCut_exact valid found hb hw index).mp hit))
     simp only [Symbolic.subtract,found]
     refine ⟨envelope,base,index,hb,?_,atByte⟩
     exact ByteSpans.subtract_keeps relative absent
@@ -89,14 +92,15 @@ theorem Demand.subtractAbsolute_keeps {env : SSA.Ref → UInt256} {demand : Dema
       Symbolic.subtractAbsolute_keeps symbolic outside⟩
 
 theorem Demand.subtractSymbolic_keeps {env : SSA.Ref → UInt256} {demand : Demand}
-    {write : Expr} {width byte : Nat} {w : UInt256}
+    {write : Expr} {width byte : Nat} {w : UInt256} {facts : List MemoryBytes.Fact}
+    (valid : MemoryBytes.FactsHold env facts)
     (inside : demand.Contains env byte) (hw : write.eval env = some w)
     (outside : ¬ (w.toNat ≤ byte ∧ byte < w.toNat+width)) :
-    (demand.subtractSymbolic write width).Contains env byte := by
+    (demand.subtractSymbolic write width facts).Contains env byte := by
   rcases inside with numeric | ⟨query,found,symbolic⟩
   · exact Or.inl numeric
-  · exact Or.inr ⟨query.subtract write width,by simp [Demand.subtractSymbolic,found],
-      Symbolic.subtract_keeps symbolic hw outside⟩
+  · exact Or.inr ⟨query.subtract write width facts,by simp [Demand.subtractSymbolic,found],
+      Symbolic.subtract_keeps valid symbolic hw outside⟩
 
 theorem Demand.pruneEmpty_keeps {env : SSA.Ref → UInt256} {demand : Demand}
     {byte : Nat} (inside : demand.Contains env byte) :
@@ -110,11 +114,12 @@ theorem Demand.pruneEmpty_keeps {env : SSA.Ref → UInt256} {demand : Demand}
     of the source adapter; CALL capacity never supplies these premises. -/
 theorem Demand.before_keeps {env : SSA.Ref → UInt256} {demand : Demand}
     {opcode : UInt8} {offset : Option Nat} {write : Option Expr} {w : UInt256} {byte : Nat}
+    {facts : List MemoryBytes.Fact} (valid : MemoryBytes.FactsHold env facts)
     (inside : demand.Contains env byte)
     (absolute : ∀ start, offset = some start → w.toNat = start)
     (symbolic : ∀ expression, write = some expression → expression.eval env = some w)
     (outside : ¬ (w.toNat ≤ byte ∧ byte < w.toNat+(if opcode == 0x52 then 32 else 1))) :
-    (demand.before opcode offset write).Contains env byte := by
+    (demand.before opcode offset write facts).Contains env byte := by
   unfold Demand.before
   split
   · exact inside
@@ -130,7 +135,7 @@ theorem Demand.before_keeps {env : SSA.Ref → UInt256} {demand : Demand}
     cases h : write with
     | none => simpa using afterAbsolute
     | some expression =>
-      exact Demand.subtractSymbolic_keeps afterAbsolute (symbolic expression h) outside
+      exact Demand.subtractSymbolic_keeps valid afterAbsolute (symbolic expression h) outside
 
 /-- Rebinding a sample cannot erase a demand: the old numeric envelope remains.
     If no dependency is rebound, the existing scalar agreement law transports
@@ -180,12 +185,14 @@ theorem Demand.cross_keeps {before after : SSA.Ref → UInt256} {demand : Demand
 /-- Calls, copies and all other non-definite writes keep predecessor demand.
     A short CALL output can therefore never be mistaken for a full overwrite. -/
 theorem Demand.before_other (demand : Demand) (opcode : UInt8) (offset : Option Nat)
-    (write : Option Expr) (notStore : opcode ≠ 0x52) (notByte : opcode ≠ 0x53) :
-    demand.before opcode offset write = demand := by
+    (write : Option Expr) (notStore : opcode ≠ 0x52) (notByte : opcode ≠ 0x53)
+    (facts : List MemoryBytes.Fact) :
+    demand.before opcode offset write facts = demand := by
   simp [Demand.before,notStore,notByte]
 
 theorem Demand.before_extent (demand : Demand) (opcode : UInt8) (offset : Option Nat)
-    (write : Option Expr) : (demand.before opcode offset write).extent = demand.extent := by
+    (write : Option Expr) (facts : List MemoryBytes.Fact) :
+    (demand.before opcode offset write facts).extent = demand.extent := by
   unfold Demand.before
   split
   · rfl
@@ -215,11 +222,12 @@ private theorem observes_shared {spans : List ByteSpan} {window : MemoryRangeFlo
 theorem Symbolic.mayObserve_of_shared {env : SSA.Ref → UInt256} {query : Symbolic}
     {writes : List MemoryRangeFlow.Window} {window : MemoryRangeFlow.Window}
     {write : Option Expr} {w : UInt256} {size byte : Nat}
+    {facts : List MemoryBytes.Fact} (valid : MemoryBytes.FactsHold env facts)
     (inside : query.Contains env byte) (member : window ∈ writes)
     (hs : window.start.contains w.toNat) (hn : window.size.contains size)
     (lo : w.toNat ≤ byte) (hi : byte < w.toNat+size)
     (named : ∀ expression, write = some expression → expression.eval env = some w) :
-    query.mayObserve writes write = true := by
+    query.mayObserve writes write facts = true := by
   apply List.any_eq_true.mpr
   refine ⟨window,member,?_⟩
   apply Bool.and_eq_true_iff.mpr
@@ -227,7 +235,7 @@ theorem Symbolic.mayObserve_of_shared {env : SSA.Ref → UInt256} {query : Symbo
   cases hw : write with
   | none => rfl
   | some expression =>
-    cases hc : relativeCut query.base expression window.size.hi with
+    cases hc : relativeCut query.base expression window.size.hi facts with
     | none => simp [hc]
     | some cut =>
       obtain ⟨_,base,index,hb,relative,atByte⟩ := inside
@@ -235,7 +243,7 @@ theorem Symbolic.mayObserve_of_shared {env : SSA.Ref → UInt256} {query : Symbo
         change window.size.lo ≤ size ∧ size ≤ window.size.hi at hn
         omega
       have inCut : cut.contains index :=
-        (relativeCut_exact hc hb (named expression hw) index).mpr (atByte ▸ ⟨lo,upper⟩)
+        (relativeCut_exact valid hc hb (named expression hw) index).mpr (atByte ▸ ⟨lo,upper⟩)
       obtain ⟨span,spanMember,spanContains⟩ := relative
       simpa [hw,hc] using
         (List.any_eq_true.mpr ⟨span,spanMember,overlaps_shared spanContains inCut⟩ :
@@ -244,11 +252,12 @@ theorem Symbolic.mayObserve_of_shared {env : SSA.Ref → UInt256} {query : Symbo
 theorem Demand.observes_of_shared {env : SSA.Ref → UInt256} {demand : Demand}
     {writes : List MemoryRangeFlow.Window} {window : MemoryRangeFlow.Window}
     {write : Option Expr} {w : UInt256} {size byte : Nat}
+    {facts : List MemoryBytes.Fact} (valid : MemoryBytes.FactsHold env facts)
     (inside : demand.Contains env byte) (member : window ∈ writes)
     (hs : window.start.contains w.toNat) (hn : window.size.contains size)
     (lo : w.toNat ≤ byte) (hi : byte < w.toNat+size)
     (named : ∀ expression, write = some expression → expression.eval env = some w) :
-    demand.observes writes write = true := by
+    demand.observes writes write facts = true := by
   have nonempty : writes.isEmpty = false := by
     cases h : writes with
     | nil => simp [h] at member
@@ -262,6 +271,6 @@ theorem Demand.observes_of_shared {env : SSA.Ref → UInt256} {demand : Demand}
     simpa only [ByteSpans.observes,List.any_cons,List.any_nil,Bool.or_false] using hit
   · apply Or.inr
     simp only [found,Option.any_some]
-    exact Symbolic.mayObserve_of_shared symbolic member hs hn lo hi named
+    exact Symbolic.mayObserve_of_shared valid symbolic member hs hn lo hi named
 
 end Decompiler.MemoryPresentation.ResidualDemand

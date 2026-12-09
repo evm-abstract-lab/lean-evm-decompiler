@@ -1,5 +1,5 @@
 import Decompiler.Memory.DemandSpan
-import Decompiler.Memory.ByteFacts
+import Decompiler.Memory.ByteNormalize
 import Decompiler.Reading.Finalize
 
 namespace Decompiler.MemoryPresentation.ResidualDemand
@@ -20,15 +20,17 @@ structure Symbolic where
 /-- A write's natural interval in coordinates relative to `base`. A reversed
     distance can cover only a prefix at or above the base; subtraction below
     the base is deliberately not represented by unsigned word arithmetic. -/
-def relativeCut (base write : Expr) (width : Nat) : Option ByteSpan :=
-  match MemoryBytes.distance base write with
+def relativeCut (base write : Expr) (width : Nat) (facts : List MemoryBytes.Fact := []) :
+    Option ByteSpan :=
+  match MemoryBytes.ByteNormalize.distanceUnder facts base write with
   | some offset => some ⟨offset,offset+width⟩
-  | none => match MemoryBytes.distance write base with
+  | none => match MemoryBytes.ByteNormalize.distanceUnder facts write base with
     | some offset => some ⟨0,width-offset⟩
     | none => none
 
-def Symbolic.subtract (query : Symbolic) (write : Expr) (width : Nat) : Symbolic :=
-  match relativeCut query.base write width with
+def Symbolic.subtract (query : Symbolic) (write : Expr) (width : Nat)
+    (facts : List MemoryBytes.Fact := []) : Symbolic :=
+  match relativeCut query.base write width facts with
   | some cut => {query with relative := ByteSpans.subtract query.relative cut}
   | none => query
 
@@ -39,10 +41,10 @@ def Symbolic.nonempty (query : Symbolic) : Bool :=
   !query.relative.isEmpty && !query.envelope.isEmpty
 
 def Symbolic.mayObserve (query : Symbolic) (writes : List Window)
-    (write : Option Expr) : Bool :=
+    (write : Option Expr) (facts : List MemoryBytes.Fact := []) : Bool :=
   writes.any fun window =>
     ByteSpans.observes query.envelope [window] &&
-      match write.bind (relativeCut query.base · window.size.hi) with
+      match write.bind (relativeCut query.base · window.size.hi facts) with
       | none => true
       | some cut => query.relative.any (·.overlaps cut)
 
@@ -102,8 +104,9 @@ def Demand.subtractAbsolute (demand : Demand) (cut : ByteSpan) : Demand :=
     bytes := ByteSpans.subtract demand.bytes cut
     symbolic := demand.symbolic.map (·.subtractAbsolute cut)}
 
-def Demand.subtractSymbolic (demand : Demand) (write : Expr) (width : Nat) : Demand :=
-  {demand with symbolic := demand.symbolic.map (·.subtract write width)}
+def Demand.subtractSymbolic (demand : Demand) (write : Expr) (width : Nat)
+    (facts : List MemoryBytes.Fact := []) : Demand :=
+  {demand with symbolic := demand.symbolic.map (·.subtract write width facts)}
 
 def Demand.pruneEmpty (demand : Demand) : Demand :=
   {demand with symbolic := demand.symbolic.filter Symbolic.nonempty}
@@ -113,17 +116,18 @@ def Demand.pruneEmpty (demand : Demand) : Demand :=
     operations also retain predecessor demand until a separate source-window
     transposition has been justified. Memory extent is never killed here. -/
 def Demand.before (demand : Demand) (opcode : UInt8) (offset : Option Nat)
-    (write : Option Expr) : Demand :=
+    (write : Option Expr) (facts : List MemoryBytes.Fact := []) : Demand :=
   if opcode != 0x52 && opcode != 0x53 then demand else
   let width := if opcode == 0x52 then 32 else 1
   let absolute := offset.map fun start => (⟨start,start+width⟩ : ByteSpan)
   let demand := (absolute.map demand.subtractAbsolute).getD demand
-  let demand := (write.map (demand.subtractSymbolic · width)).getD demand
+  let demand := (write.map (demand.subtractSymbolic · width facts)).getD demand
   demand.pruneEmpty
 
-def Demand.observes (demand : Demand) (writes : List Window) (write : Option Expr) : Bool :=
+def Demand.observes (demand : Demand) (writes : List Window) (write : Option Expr)
+    (facts : List MemoryBytes.Fact := []) : Bool :=
   !writes.isEmpty && (demand.extent || ByteSpans.observes demand.bytes writes ||
-    demand.symbolic.any (·.mayObserve writes write))
+    demand.symbolic.any (·.mayObserve writes write facts))
 
 structure Access where
   pc : Nat
@@ -134,6 +138,10 @@ structure Access where
   valueRead : Bool
   readBase : Option Expr := none
   writeBase : Option Expr := none
+  /-- Common facts at this exact source checkpoint. The solver uses them only
+      while comparing a still-live reader snapshot with this writer; facts
+      are never transported backwards across another source transition. -/
+  facts : List MemoryBytes.Fact := []
   deriving Inhabited
 
 /-- A real predecessor transition on which a reader's address snapshot was
@@ -196,7 +204,8 @@ private def ReaderReport.observeWriter (report : ReaderReport) (demand : Demand)
     writerPCs := pushOnce report.writerPCs access.pc
     numericWriterPCs := if ByteSpans.observes demand.bytes access.writes then
       pushOnce report.numericWriterPCs access.pc else report.numericWriterPCs
-    symbolicWriterPCs := if demand.symbolic.any (·.mayObserve access.writes access.writeBase) then
+    symbolicWriterPCs := if demand.symbolic.any
+        (·.mayObserve access.writes access.writeBase access.facts) then
       pushOnce report.symbolicWriterPCs access.pc else report.symbolicWriterPCs
     extentWriterPCs := if demand.extent then
       pushOnce report.extentWriterPCs access.pc else report.extentWriterPCs}
@@ -248,10 +257,10 @@ def analyze (accesses : Array Access) (outputs : Array (Option SSA.Ref))
             identityLossVisits := report.identityLossVisits+1}
         let mut before := outgoing
         if let some access := byPC[predecessor]?.join then
-          if outgoing.observes access.writes access.writeBase then
+          if outgoing.observes access.writes access.writeBase access.facts then
             result := {result with writers := result.writers.insert access.pc}
             report := report.observeWriter outgoing access
-          before := outgoing.before access.opcode access.offset access.writeBase
+          before := outgoing.before access.opcode access.offset access.writeBase access.facts
           if before != outgoing then
             report := {report with cutPCs := pushOnce report.cutPCs access.pc}
             if before.empty then
