@@ -111,15 +111,19 @@ def analysis : IO Unit := do
 /-- Every printed reference to a source word must have a visible definition,
     including references forwarded through several unnamed stack entries. -/
 private def definedWords (listing : String) : Bool := Id.run do
+  let words (text : String) :=
+    ((text.map fun c => if c.isAlphanum || c == '_' then c else ' ').splitOn " ").filterMap
+      fun token => if token.startsWith "v" then (token.drop 1).toString.toNat? else none
   let mut reads : Std.HashSet Nat := {}
   let mut definitions : Std.HashSet Nat := {}
   for line in listing.splitOn "\n" do
     let code := (((line.splitOn "/*").head!).splitOn "//").head!
-    for tail in (code.splitOn "v").drop 1 do
-      let (digits,rest) := tail.toList.span Char.isDigit
-      if let some pc := (String.ofList digits).toNat? then
-        reads := reads.insert pc
-        if [' ','=',' '].isPrefixOf rest then definitions := definitions.insert pc
+    for pc in words code do reads := reads.insert pc
+    -- The CALL result and a parallel block interface bind their source words
+    -- on the left of one simultaneous assignment. A word mentioned only in
+    -- that assignment's RHS is still a use and must have another definition.
+    if let lhs::_::_ := code.splitOn " = " then
+      for pc in words lhs do definitions := definitions.insert pc
   return reads.toList.all definitions.contains
 
 /-- Block-local display names must refer to a materialized argument. Some
@@ -165,6 +169,11 @@ private def capturedMemoryReads (listing : String) : Std.HashSet Nat := Id.run d
   return sites
 
 def corpus : IO Unit := do
+  check "source-word audit rejected a simultaneous call or block binding"
+    (definedWords "(v1, returndata1) = evm.call()\n(v2, v3) = pair(v1)\nuse(v1, v2, v3)")
+  check "source-word audit accepted an undefined tuple member or RHS input"
+    (!definedWords "(v1, returndata1) = evm.call()\nuse(v2)" &&
+     !definedWords "(v1, v2) = pair(v3)\nuse(v1, v2)")
   for (name,minimumGuards,digest) in [
       ("weth9",14,"d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"),
       ("router02",126,"a324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2")] do
