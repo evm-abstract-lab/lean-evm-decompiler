@@ -22,10 +22,12 @@ recovery, optimization, runtime representations, metadata, and their proofs.
   genuine specification upgrade separately and explain it.
 - Keep the public runtime entry aligned with the proved functions. Unverified
   native/runtime substitutions need separate review of that boundary.
-- Run `lake build` and `lake test` for substantive implementation changes and the
-  existing browser regression when rendering/runtime behavior could be affected.
-  Use the base-owned verifier with an independently approved base revision for
-  acceptance; candidate-controlled CI remains a development check.
+- Run `lake build` and `lake test` locally for substantive implementation changes
+  and the existing browser regression when rendering/runtime behavior could be
+  affected. Do not add or restore automatic GitHub Actions CI unless explicitly
+  requested. Use the base-owned verifier with an independently approved base
+  revision for acceptance; local development checks do not replace independent
+  acceptance.
 - Evaluate precision and performance separately from soundness. A verified
   fallback can preserve the theorem without improving recovery quality.
 
