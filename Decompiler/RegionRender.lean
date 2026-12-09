@@ -625,8 +625,9 @@ def sourceRegionText (tree : Region) (lines : Array SSA.Line) (view : Projection
 
 def renderSourceRegion (tree : Region) (lines : Array SSA.Line) (edgeMoves := false) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
-    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : String := Id.run do
-  let view := Projection.build tree lines (mode := mode) (flow := flow) (ranges := ranges) (display := display)
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
+    (profile : Reading.Profile := .unrestricted) : String := Id.run do
+  let view := Projection.build tree lines (mode := mode) (flow := flow) (ranges := ranges) (display := display) (profile := profile)
   if !edgeMoves then return sourceRegionText tree lines view
   let view := {view.withReadingNames lines with edgeMoves := true}
   return view.emitArguments

@@ -234,13 +234,14 @@ namespace Decompiler
 
 def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
-    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : String := Id.run do
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
+    (profile : Reading.Profile := .unrestricted) : String := Id.run do
   if let some src := Reading.source? tree lines then
     if let some layout := Reading.layout? src then
       let evidence := layout.val.operandEvidence src
       let known := evidence.targets
       let folded := layout.val.dischargedSites src known
-      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges display
+      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges display profile
       let prepare (view : Projection.View) := Id.run do
         if view.readingFallback then return view
         -- Recompute layout pins from the surviving interfaces. Old pins are
@@ -285,6 +286,6 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
         return document
       let view := view.withReadingNames lines
       return view.emitArguments emit (prepare := prepare)
-  return renderSourceRegion tree lines true mode flow ranges display
+  return renderSourceRegion tree lines true mode flow ranges display profile
 
 end Decompiler

@@ -16,19 +16,24 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--stats] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
   stats : Bool := false
   memoryContexts : Option Nat := none
   strategy : Structure.Strategy := .dispatcher
+  readingProfile : Reading.Profile := .evm64
 
 private def options (o : Options) : List String → Except String (Options × List String)
   | "--ir" :: rest => options {o with view := "ir"} rest
   | "--ssa" :: rest => options {o with view := "ssa"} rest
   | "--source-order" :: rest => options {o with view := "source"} rest
   | "--stats" :: rest => options {o with stats := true} rest
+  | "--reading-context" :: value :: rest => do
+    let some profile := Reading.Profile.parse value | throw usage
+    options {o with readingProfile := profile} rest
+  | "--reading-context" :: [] => .error usage
   | "--memory-contexts" :: value :: rest => do
     let some limit := value.toNat? | throw usage
     options {o with memoryContexts := some limit} rest
@@ -55,7 +60,7 @@ def main (args : List String) : IO UInt32 := do
       | "ir" => (program,renderIR program,none)
       | "ssa" => (program,renderSSA program,none)
       | _ =>
-        let reading := prepareReading program
+        let reading := prepareReading program (profile := o.readingProfile)
         (reading.program,(if o.view == "source" then reading.renderSourceOrder else reading.render),
           reading.display.map Prod.fst)
     if o.stats then

@@ -9,14 +9,14 @@ open EvmSemantics
 /-- Actual executable SSA templates, including the complete destination table. -/
 def renderIR (program : Program) := Reading.executableText program.executable (program.memoryMode.forBody program.executable)
 
-private def readingDisplay (program : Program) : Option (MemoryPresentation.Plan × IR.DefUse) :=
+private def readingDisplay (program : Program) (profile : Reading.Profile) : Option (MemoryPresentation.Plan × IR.DefUse) :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then none
   else
     let source : ByteArray := ⟨(program.sourceSSA.toList.flatMap (·.instruction.encode)).toArray⟩
     let mode := program.memoryMode.forBody program.executable
     let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
     let buffers := MemoryBuffer.analyze program.layout source program.sourceSSA ranges
-    let analysis := Reading.Cooperative.analyze {tree := program.layout,source,lines := program.sourceSSA,ranges}
+    let analysis := Reading.Cooperative.analyze {tree := program.layout,source,lines := program.sourceSSA,ranges,profile}
     let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers analysis.content
     let display := {display with
       layoutInputs := analysis.layouts.inputs
@@ -30,15 +30,17 @@ private def readingDisplay (program : Program) : Option (MemoryPresentation.Plan
     cache; it has no runtime cost. This is not another executable IR. -/
 structure Reading.Prepared where
   program : Program
+  profile : Reading.Profile
   display : Option (MemoryPresentation.Plan × IR.DefUse)
-  checked : display = readingDisplay program
+  checked : display = readingDisplay program profile
 
 /-- Run reading-only range discovery when a reading view is requested.
     `decompile`, physical SSA/IR views and execution do not pay for this pass.
     A successful source-bound plan may be reused; a failed report alone is
     not a cache key for another body. Keep this value to emit several views
     without repeating either analysis or display preparation. -/
-def prepareReading (program : Program) (rangeBudget : Nat := 200000) : Reading.Prepared :=
+def prepareReading (program : Program) (rangeBudget : Nat := 200000)
+    (profile : Reading.Profile := .evm64) : Reading.Prepared :=
   let applicable := program.layoutRecovered && Reading.sourceLayoutApplies program
   let existing := program.memoryRanges.filter (·.matchesBody program.executable)
   let (ranges,report) :=
@@ -50,32 +52,42 @@ def prepareReading (program : Program) (rangeBudget : Nat := 200000) : Reading.P
         (plan,some report)
     else (none,none)
   let program := {program with memoryRanges := ranges,memoryRangeReport := report}
-  ⟨program,readingDisplay program,rfl⟩
+  ⟨program,profile,readingDisplay program profile,rfl⟩
 
-@[simp] theorem prepareReading_hir (program : Program) (rangeBudget : Nat) :
-    (prepareReading program rangeBudget).program.toHIR = program.toHIR := rfl
+@[simp] theorem prepareReading_hir (program : Program) (rangeBudget : Nat)
+    (profile : Reading.Profile := .evm64) :
+    (prepareReading program rangeBudget profile).program.toHIR = program.toHIR := rfl
+
+/-- The declared assumption is view metadata, not an executable guard. It is
+    attached after dependency collection and is never interpreted as a read. -/
+private def Reading.Prepared.annotate (prepared : Reading.Prepared) (text : String) : String :=
+  match prepared.profile.assumptionsText with
+  | none => text
+  | some assumptions => "// " ++ assumptions ++ "\n" ++ text
 
 def Reading.Prepared.renderSourceOrder (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  Reading.TextLayout.render <|
+  prepared.annotate <| Reading.TextLayout.render <|
     if prepared.display.isNone then renderIR program
     else Reading.withDestinations (renderSourceRegion program.layout program.sourceSSA false
       (program.memoryMode.forBody program.executable) program.valueFlow
-      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display) program.code.targets
+      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile) program.code.targets
 
 def Reading.Prepared.render (prepared : Reading.Prepared) : String :=
   let program := prepared.program
-  Reading.TextLayout.render <|
+  prepared.annotate <| Reading.TextLayout.render <|
     if prepared.display.isNone then renderIR program
     else
       let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
-        (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display
+        (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile
       if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then renderIR program
       else Reading.withDestinations text program.code.targets
 
-def renderSourceOrder (program : Program) : String := (prepareReading program).renderSourceOrder
+def renderSourceOrder (program : Program) (profile : Reading.Profile := .evm64) : String :=
+  (prepareReading program (profile := profile)).renderSourceOrder
 
-def render (program : Program) : String := (prepareReading program).render
+def render (program : Program) (profile : Reading.Profile := .evm64) : String :=
+  (prepareReading program (profile := profile)).render
 
 structure ListingCounts where
   lines : Nat := 0

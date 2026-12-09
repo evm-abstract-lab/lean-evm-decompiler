@@ -8,6 +8,7 @@ const words = new Set("if else for let yield require on_fail switch match case g
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
+let readingContext = "evm64";
 let address = firstAddress;
 let data = null;
 let controller;
@@ -23,6 +24,8 @@ function setUrl(mode) {
   url.searchParams.set("address", address);
   if (view === "structured") url.searchParams.delete("view");
   else url.searchParams.set("view", view);
+  if (readingContext === "evm64") url.searchParams.delete("context");
+  else url.searchParams.set("context", readingContext);
   if (url.href !== location.href) history[mode](null, "", url);
 }
 
@@ -483,7 +486,8 @@ async function lookup(raw, targetView, nav) {
   setUrl(nav);
   $("editor").setAttribute("aria-busy", "true");
   try {
-    const response = await fetch("/api/decompile?address=" + encodeURIComponent(address), {signal: request.signal});
+    const response = await fetch("/api/decompile?address=" + encodeURIComponent(address) +
+      "&context=" + encodeURIComponent(readingContext), {signal: request.signal});
     const result = await response.json();
     if (controller !== request) return;
     if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
@@ -513,6 +517,10 @@ function selectView(tab) {
 
 $("lookup").addEventListener("submit", (e) => {
   e.preventDefault();
+  lookup(input.value, view, "pushState");
+});
+$("reading-context").addEventListener("change", () => {
+  readingContext = $("reading-context").value;
   lookup(input.value, view, "pushState");
 });
 for (const example of examples) {
@@ -570,7 +578,9 @@ function fromLocation() {
   const params = new URLSearchParams(location.search);
   const requested = params.get("address") ?? firstAddress;
   const targetView = params.get("view");
-  if (data && requested.toLowerCase() === data.address) {
+  readingContext = params.get("context") === "unrestricted" ? "unrestricted" : "evm64";
+  $("reading-context").value = readingContext;
+  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext) {
     input.value = requested;
     view = views.has(targetView) ? targetView : "structured";
     showListing();

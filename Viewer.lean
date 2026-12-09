@@ -80,16 +80,18 @@ structure Listing where
   ssa : String
   codeHash : String
   memoryAnalysis : Json
+  readingContext : String
   deriving ToJson
 
-private def listing (runtime : ByteArray) : Listing :=
+private def listing (runtime : ByteArray) (profile : Reading.Profile) : Listing :=
   let program := decompile fullTrace runtime
-  let reading := prepareReading program
+  let reading := prepareReading program (profile := profile)
   ⟨reading.render,reading.renderSourceOrder,renderSSA program,
-    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program⟩
+    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program,profile.name⟩
 
 private structure Entry where
   code : ByteArray
+  profile : Reading.Profile
   output : Listing
   bytes : Nat
 
@@ -101,19 +103,21 @@ structure Service where
 def Service.new (rpc : Rpc) : IO Service := do
   return ⟨rpc,← Std.Mutex.new [],← Std.Semaphore.new 2⟩
 
-private def Service.readListing (service : Service) (code : ByteArray) : IO Listing := do
-  let hit ← service.cache.atomically do return (← get).find? (·.code == code)
+private def Service.readListing (service : Service) (code : ByteArray)
+    (profile : Reading.Profile) : IO Listing := do
+  let hit ← service.cache.atomically do
+    return (← get).find? (fun entry => entry.code == code && entry.profile == profile)
   if let some e := hit then return e.output
-  let output := listing code
+  let output := listing code profile
   let size := code.size + output.structured.utf8ByteSize + output.sourceOrder.utf8ByteSize +
     output.ssa.utf8ByteSize + output.memoryAnalysis.compress.utf8ByteSize
   let budget := 32*1024*1024
   if size ≤ budget then
     service.cache.atomically do
-      let mut kept := [Entry.mk code output size]
+      let mut kept := [Entry.mk code profile output size]
       let mut used := size
       for e in (← get).take 15 do
-        if e.code == code then continue
+        if e.code == code && e.profile == profile then continue
         if used+e.bytes > budget then break
         used := used+e.bytes
         kept := e :: kept
@@ -121,10 +125,11 @@ private def Service.readListing (service : Service) (code : ByteArray) : IO List
   return output
 
 /-- All three views in a response share one physical image and one DSL program. -/
-def Service.lookup (service : Service) (address : String) : IO (Option Json) := do
+def Service.lookup (service : Service) (address : String)
+    (profile : Reading.Profile := .evm64) : IO (Option Json) := do
   let s ← snapshot service.rpc address
   if s.runtime.isEmpty then return none
-  let result ← service.readListing s.runtime
+  let result ← service.readListing s.runtime profile
   return some (Json.mkObj [("address",toJson address),("blockNumber",toJson (toString s.blockNumber)),
     ("blockHash",toJson s.blockHash),("runtimeBytes",toJson s.runtime.size),("model","Osaka"),
     ("listing",toJson result)])

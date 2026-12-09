@@ -37,6 +37,7 @@ structure Input where
   lines : Array SSA.Line
   ranges : Option MemoryRangeFlow.Plan
   byteBudget : Nat := 1000000
+  profile : Profile := .unrestricted
 
 private def sameMap {α : Type} [BEq α] (left right : Std.HashMap Nat α) : Bool :=
   left.size == right.size && left.toList.all fun (pc,value) => right[pc]? == some value
@@ -109,7 +110,7 @@ private def substitutionRefs (found : Std.HashSet SSA.Ref) : Expr → Std.HashSe
   | .binary _ left right => substitutionRefs (substitutionRefs found left) right
   | .ternary _ a b c => substitutionRefs (substitutionRefs (substitutionRefs found a) b) c
 
-private def buildLayouts (ranges : CooperativeRange.Table) (content : FlowPlan)
+private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (content : FlowPlan)
     (previous : Layouts) : Layouts := Id.run do
   if !content.closed then return {}
   let claims := content.captures.fold (fun all pc value => all.insert pc value) content.consumers
@@ -130,6 +131,7 @@ private def buildLayouts (ranges : CooperativeRange.Table) (content : FlowPlan)
       context := context
       samples := content.availableSamples.getD pc []
       captures := content.availableCaptures.getD pc []}
+    let request := {request with profile}
     let cached := LayoutCache.resolve request previous.cache[pc]?
     let plan := cached.result.plan
     result := {result with
@@ -172,7 +174,7 @@ private def rule (input : Input) (domain : Domain) :
     let ranges := rangeValue (← Query.require .ranges)
     let bytes := byteValue (← Query.require .bytes)
     let old ← Query.discover .layouts
-    let next := buildLayouts ranges bytes (layoutValue old)
+    let next := buildLayouts input.profile ranges bytes (layoutValue old)
     let writes := if old.isSome && sameLayouts (layoutValue old) next then [] else [(.layouts,.layouts next)]
     return (writes,if bytes.closed && !next.limited then .stable else .limited)
 

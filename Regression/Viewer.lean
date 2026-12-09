@@ -30,7 +30,19 @@ def viewer : IO Unit := do
   let some first ← service.lookup addr | throw (IO.userError "missing STOP listing")
   checkWeb (first.getObjValD "blockNumber" == "16" && first.getObjValD "blockHash" == toJson hash)
     "response lost the block"
-  checkWeb ((first.getObjValD "listing").getObjValD "structured" == "stop") "incorrect STOP listing"
+  let boundedStop := "// " ++ (Reading.Profile.evm64.assumptionsText.getD "") ++ "\nstop"
+  checkWeb ((first.getObjValD "listing").getObjValD "structured" == toJson boundedStop) "incorrect STOP listing"
+  -- This checks the actual service cache and transport boundary: identical
+  -- bytecode under distinct assumptions must not reuse the other view.
+  let some unrestricted ← service.lookup addr .unrestricted |
+    throw (IO.userError "missing unrestricted STOP listing")
+  checkWeb ((unrestricted.getObjValD "listing").getObjValD "structured" == "stop" &&
+    (unrestricted.getObjValD "listing").getObjValD "readingContext" == "unrestricted")
+    "reading profile leaked through the viewer cache"
+  let some boundedAgain ← service.lookup addr .evm64 |
+    throw (IO.userError "missing bounded STOP listing")
+  checkWeb ((boundedAgain.getObjValD "listing").getObjValD "structured" == toJson boundedStop)
+    "unrestricted lookup replaced the bounded cache entry"
   -- Same address can have different bytes at a later query.
   let weth ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
   runtime.set ("0x" ++ weth.trimAscii.toString)

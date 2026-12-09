@@ -1,5 +1,6 @@
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.LayoutSharing
+import Decompiler.Reading.Profile
 
 namespace Decompiler.Reading.LayoutCache
 
@@ -13,6 +14,9 @@ structure Request where
   context : LayoutFacts.Context
   samples : List Nat
   captures : List Nat
+  /-- Assumption contexts are part of query identity even when the currently
+      recovered plan happens not to use their additional facts. -/
+  profile : Profile := .unrestricted
   deriving Repr, DecidableEq, Inhabited
 
 /-- A sampled operation still carries its original checkpoint and printed

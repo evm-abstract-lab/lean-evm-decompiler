@@ -17,6 +17,7 @@ import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.Finalize
 import Decompiler.Reading.FrameDemand
 import Decompiler.Reading.NameAliases
+import Decompiler.Reading.Profile
 
 namespace Decompiler.Projection
 
@@ -42,6 +43,9 @@ structure Incoming where
   stack : Stack
 
 structure View where
+  /-- Reading hypotheses belong to this prepared view. The executable HIR and
+      the unrestricted source semantics are never changed by this field. -/
+  profile : Reading.Profile := .unrestricted
   flow : IR.DefUse := {}
   /-- The initial projected operands are the stable input to every cleanup
       round. `flow.operationInputs` publishes the final graph and must never
@@ -1924,8 +1928,9 @@ theorem View.finalize_republish_sourceOperationInputs (initial : View) (budget :
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
-    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none) : View :=
-  (buildInitial tree lines placed discharged mode flow ranges display).finalize
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
+    (profile : Reading.Profile := .unrestricted) : View :=
+  ({buildInitial tree lines placed discharged mode flow ranges display with profile} : View).finalize
 
 structure ArgumentResult (prepare : View → View) (emit : View → Array BlockArguments.Fragment) where
   view : View
