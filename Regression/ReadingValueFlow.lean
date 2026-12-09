@@ -27,25 +27,28 @@ private def viewWithConservativeExport (p : Program) (pc : Nat) : Projection.Vie
   Projection.build p.layout p.sourceSSA (mode := p.memoryMode.forBody p.executable)
     (flow := p.valueFlow) (ranges := prepared.program.memoryRanges) (display := display)
 
-/-- Recovered byte dependencies refer to the same source evaluation as the
-    store operands. The pure AND should reach the byte capture directly;
-    adding a byte use must not force an otherwise redundant scalar alias. -/
+/-- After capture forwarding, the RETURN owns the actual read. Neither the
+    old MSTORE nor its now-dead capture may keep a pure alias or duplicate the
+    source sample. Repeated operands still contribute separate real uses. -/
 private def pureCapture (entry : Invocation) : IO Unit := do
   let p := program "5f3560ff165f526001601ff3"
   let v := view p
-  check (v.flow.localUses.getD 4 0 == 1 && v.flow.single[4]? == some 6)
+  check (v.flow.localUses.getD 4 0 == 0 && v.flow.localUses.getD 1 0 == 1 &&
+    v.flow.localConsumer[1]? == some 11 && v.readingDeadCaptures.contains 6)
     "a byte capture counted the original store RHS twice or pinned a pure producer"
-  -- Finalization now gives the byte capture its own dependency node. The
-  -- hidden physical MSTORE has no remaining scalar operands; its capture
-  -- still owns exactly the original RHS evaluation at the same source PC.
+  -- Original source inputs remain available as provenance. Final demand is
+  -- instead computed from the forwarded RETURN, including its one sample.
   check (v.finalizeReport.status == .closed &&
     v.sourceOperationInputs.getD 6 [] == [.word 4] &&
-    v.captureInputs 6 == some [.word 4] && v.flow.operationInputs.getD 6 [] == [] &&
-    v.flow.localConsumer[4]? == some 6 && v.uses.getD (.word 4) 0 == 1)
+    v.captureInputs 6 == some [.word 1] && v.flow.operationInputs.getD 6 [] == [] &&
+    v.flow.operationInputs.getD 11 [] == [.word 1] &&
+    v.uses.getD (.word 4) 0 == 0 && v.uses.getD (.word 1) 0 == 1)
     "reading demand or sampling reconstructed physical uses after byte projection"
   for text in both p do
-    check (!text.contains "v4 = " && text.contains "bytes6 = be32((0xff & evm.calldataload(0)))")
-      "a single-use pure byte producer was not substituted into its capture"
+    check (!text.contains "v4 = " && !text.contains "bytes6" &&
+      text.contains "return_bytes(pad_slice(be32((evm.calldataload(0) & 0xff)), 0x1f, 1))" &&
+      (text.splitOn "evm.calldataload(0)").length == 2)
+      "a single-use pure byte producer was not forwarded to its actual consumer"
   for word in ([0,1,255,256,0x1234] : List UInt256) do
     let input := {entry with environment := {entry.environment with calldata := be32 word}}
     Regression.Stackless.compare p.executable input
@@ -72,12 +75,14 @@ private def pureCapture (entry : Invocation) : IO Unit := do
   -- merging the ordinary store dependency with its recovered capture.
   let alias := program "5f3560ff1660ff165f526001601ff3"
   let v := view alias
-  check (v.flow.copies[7]? == some (.word 4) && v.flow.localUses.getD 4 0 == 1 &&
-    v.flow.localUses.getD 7 0 == 0)
+  check (v.flow.copies[7]? == some (.word 4) && v.flow.localUses.getD 4 0 == 0 &&
+    v.flow.localUses.getD 7 0 == 0 && v.flow.localUses.getD 1 0 == 1 &&
+    v.flow.localConsumer[1]? == some 14 && v.readingDeadCaptures.contains 9)
     "a captured copy alias was counted as a separate producer"
   for text in both alias do
-    check (!text.contains "v7 = " && !text.contains "v4 = " &&
-      text.contains "bytes9 = be32((0xff & evm.calldataload(0)))")
+    check (!text.contains "v7 = " && !text.contains "v4 = " && !text.contains "bytes9" &&
+      text.contains "return_bytes(pad_slice(be32((evm.calldataload(0) & 0xff)), 0x1f, 1))" &&
+      (text.splitOn "evm.calldataload(0)").length == 2)
       "a canonical copy in a byte capture retained a redundant scalar binding"
 
 /-- Dataflow is recomputed for the emitted byte operations. Removed memory
@@ -217,8 +222,10 @@ private def interfaceProducers (entry : Invocation) : IO Unit := do
 private def effectfulCapture (entry : Invocation) : IO Unit := do
   let p := program "5f545f5260095f556001601ff3"
   for text in both p do
-    check (text.contains "v1 = evm.sload(0)" && text.contains "bytes3 = be32(v1)" &&
-      text.contains "evm.sstore(0, 9)" && (text.splitOn "evm.sload(0)").length == 2)
+    check (((text.splitOn "evm.sstore(0, 9)").head?.getD "").contains "v1 = evm.sload(0)" &&
+      text.contains "evm.sstore(0, 9)" &&
+      text.contains "return_bytes(pad_slice(be32(v1), 0x1f, 1))" &&
+      (text.splitOn "evm.sload(0)").length == 2)
       "byte capture moved an SLOAD sample past an SSTORE"
   let account := {Account.empty with code := p.source,storage := Account.empty.storage.set 0 42}
   let input := {entry with accounts := entry.accounts.set entry.environment.address account}
@@ -237,26 +244,28 @@ private def effectfulCapture (entry : Invocation) : IO Unit := do
   Regression.Stackless.compare copied.executable input
   check ((← Regression.MemorySSA.execute copied input).world.hReturn == ⟨#[42]⟩)
     "an MLOAD copy alias read the post-SSTORE value"
-  -- A partial CALL input needs a byte capture, while its possibly short
-  -- output leaves the original memory write observable. For an atomic RHS,
-  -- showing decode32(bytesN) would add an unnecessary encode/decode roundtrip.
+  -- The partial CALL input can use the immutable value directly, while its
+  -- possibly short output keeps the physical MSTORE observable. That store
+  -- is not a reason to retain an unread byte alias or an encode/decode pair.
   let atomic := program "602a5f5260205f60015f61432161fffffa5060205ff3"
   for text in both atomic do
-    check (text.contains "bytes3 = be32(0x2a)" && text.contains "mstore(0, 0x2a)" &&
-      !text.contains "decode32(bytes3)")
-      "an atomic store RHS still uses a redundant byte/word roundtrip"
+    check (text.contains "mstore(0, 0x2a)" && !text.contains "bytes3" &&
+      text.contains "input_data=pad_slice(be32(0x2a), 0, 1)" &&
+      text.contains "return_bytes(memory[0, length=0x20])")
+      "an atomic physical store retained an unread byte capture or lost its memory effect"
   let emptyChild := {Account.empty with code := Hex.hexToBytes "5f5ff3"}
   let atomicInput := {entry with accounts := entry.accounts.set 0x4321 emptyChild}
   Regression.Stackless.compare atomic.executable atomicInput
   check ((← Regression.MemorySSA.execute atomic atomicInput).world.hReturn == be32 42)
     "a short child output discarded the original atomic store"
-  -- ADD(0, RETURNDATASIZE) is a pure alias. Its capture may inline the
-  -- original sample, but the associated explicit store must use that capture
-  -- rather than spelling a second evm.returndatasize() evaluation.
+  -- The physical store and CALL input share the original RETURNDATASIZE
+  -- sample after ADD(0, x) disappears. Neither may sample it a second time;
+  -- an unread byte encoding is not another consumer of that word.
   let sampled := program "3d5f015f5260205f60015f61432161fffffa5060205ff3"
   for text in both sampled do
-    check (text.contains "bytes4 = be32(evm.returndatasize())" &&
-      text.contains "mstore(0, decode32(bytes4))" &&
+    check (((text.splitOn "mstore(0, v0)").head?.getD "").contains "v0 = evm.returndatasize()" &&
+      text.contains "mstore(0, v0)" && !text.contains "bytes4" &&
+      text.contains "input_data=pad_slice(be32(v0), 0, 1)" &&
       (text.splitOn "evm.returndatasize()").length == 2)
       "an atomic raw store printed a second evaluation of its inlined byte sample"
   Regression.Stackless.compare sampled.executable atomicInput

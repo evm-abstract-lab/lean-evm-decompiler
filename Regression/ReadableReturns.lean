@@ -92,21 +92,68 @@ private def storageFor (slot size : Nat) (contents : ByteArray) (shortTag : Bool
     storage := storage.set (first+UInt256.ofNat i) (UInt256.ofNat word)
   return storage
 
+private def projection (prepared : Reading.Prepared) : IO Projection.View := do
+  let p := prepared.program
+  let some sourceView := Reading.source? p.layout p.sourceSSA |
+    return Projection.build p.layout p.sourceSSA
+      (mode := p.memoryMode.forBody p.executable) (flow := p.valueFlow)
+      (ranges := p.memoryRanges) (display := prepared.display) (profile := prepared.profile)
+  let some layout := Reading.layout? sourceView |
+    return Projection.build p.layout p.sourceSSA
+      (mode := p.memoryMode.forBody p.executable) (flow := p.valueFlow)
+      (ranges := p.memoryRanges) (display := prepared.display) (profile := prepared.profile)
+  let evidence := layout.val.operandEvidence sourceView
+  return Projection.build p.layout p.sourceSSA (layout.val.argumentEdges sourceView)
+    (layout.val.dischargedSites sourceView evidence.targets)
+    (p.memoryMode.forBody p.executable) p.valueFlow prepared.program.memoryRanges
+    prepared.display (profile := prepared.profile)
+
+private def hasSample : Expr → Bool
+  | .sampledUnary .. | .sampledHash .. => true
+  | .unary _ a => hasSample a
+  | .binary _ a b => hasSample a || hasSample b
+  | .ternary _ a b c => hasSample a || hasSample b || hasSample c
+  | _ => false
+
+/-- Snapshot algebra assumes that the frontend supplied the original sampled
+    word. Exercise that remaining integration boundary through the production
+    projection and actual EVM consumers: pure arithmetic must not hide a
+    storage, returndata, gas, or hash sample which is later evaluated again. -/
+private def sampleEpochs (entry : Invocation) : IO Unit := do
+  for (name,hex) in [
+      ("storage arithmetic", "5f546001015f5260095f556001601ff3"),
+      ("masked storage arithmetic", "5f5460010160ff165f5260095f556001601ff3"),
+      ("returndata before call", "3d6001015f525f5f5f5f61432161fffffa506001601ff3"),
+      ("gas arithmetic", "5a6001015f526001601ff3"),
+      ("hash before memory overwrite", "602a5f5260205f2060010160405260095f526001605ff3")] do
+    let p := decompile fullTrace (Hex.hexToBytes hex)
+    let prepared := prepareReading p
+    let some (display,_) := prepared.display |
+      throw (IO.userError s!"missing byte display for {name}")
+    let reading ← projection prepared
+    let own := {Account.empty with code := p.source,storage := Account.empty.storage.set 0 42}
+    let child := {Account.empty with code := Hex.hexToBytes "60ab5f5260205ff3"}
+    let input := {entry with accounts :=
+      (entry.accounts.set entry.environment.address own).set 0x4321 child}
+    let successes ← IO.mkRef 0
+    let _ ← Regression.ByteContent.inspect p display.content input fun pc _ env expected => do
+      if let some canonical := reading.readingBytePlans[pc]? then
+        let some actual := canonical.eval env |
+          throw (IO.userError s!"{name}: canonical layout failed at {pc}")
+        check (actual.toBytes == expected) s!"{name}: changed sampled bytes at {pc}"
+        successes.modify (·+1)
+    check ((← successes.get) > 0) s!"{name}: never inspected a canonical consumer"
+    check (!(reading.readingBytePlans.toList.any fun (_,plan) => plan.exprs.any hasSample))
+      s!"{name}: canonical bytes retained an operation to sample again"
+
 def run (entry : Invocation) : IO Unit := do
   scalarForms
+  sampleEpochs entry
   let source := Hex.hexToBytes (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let p := decompile fullTrace source
   let prepared := prepareReading p
   let some display := prepared.display | throw (IO.userError "WETH byte plan missing")
-  let some sourceView := Reading.source? p.layout p.sourceSSA |
-    throw (IO.userError "WETH reading source missing")
-  let some layout := Reading.layout? sourceView |
-    throw (IO.userError "WETH reading layout missing")
-  let evidence := layout.val.operandEvidence sourceView
-  let reading := Projection.build p.layout p.sourceSSA (layout.val.argumentEdges sourceView)
-    (layout.val.dischargedSites sourceView evidence.targets)
-    (p.memoryMode.forBody p.executable) p.valueFlow prepared.program.memoryRanges
-    prepared.display (profile := prepared.profile)
+  let reading ← projection prepared
   let plan := display.1.content
   for (selector,slot) in [("06fdde03",0),("95d89b41",1)] do
     for (size,shortTag) in [(0,false),(1,false),(7,false),(31,false),(32,false),

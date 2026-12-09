@@ -555,11 +555,24 @@ private def testWETH : IO Unit := do
     (noReadingTransport listing && noReadingTransport prepared.renderSourceOrder)
   for selector in ["23b872dd","a9059cbb"] do
     let arm ← selectorArm listing selector
-    for dead in [15,16,17,19,20,21] do
-      assertThat ("WETH " ++ selector ++ s!" retained dead copy local{dead}")
-        (!(arm.contains s!"local{dead}"))
+    -- Allocation may renumber locals when earlier getter bindings disappear.
+    -- Check the actual copies and their reader, not the allocator's old ID:
+    -- each predecessor supplies exactly one common target, and the next
+    -- condition reads it. No other local or tuple component may remain.
+    let localLines := (arm.splitOn "\n").filter (·.contains "local")
+    let assignments := localLines.filterMap fun line =>
+      match line.trimAscii.toString.splitOn " = " with
+      | [name,rhs] =>
+          if name.startsWith "local" && !(name.drop 5).isEmpty &&
+              (name.drop 5).toString.toList.all Char.isDigit then some (name,rhs)
+          else none
+      | _ => none
+    let [(target,first),(other,second)] := assignments
+      | throw (IO.userError ("WETH " ++ selector ++ " did not retain exactly one copy per predecessor"))
     assertThat ("WETH " ++ selector ++ " lost its used branch result")
-      (arm.contains "local18 = " && arm.contains "if local18 != 0 {")
+      (target == other && localLines.length == 3 &&
+        arm.contains ("if " ++ target ++ " != 0 {") &&
+        !first.contains "local" && !second.contains "local")
     assertThat ("WETH " ++ selector ++ " changed effect/read multiplicity during copy cleanup")
       ((arm.splitOn "evm.sload(").length == 7 && (arm.splitOn "evm.sstore(").length == 4 &&
        (arm.splitOn "log3(").length == 2 && (arm.splitOn "return_bytes(").length == 2 &&
