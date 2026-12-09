@@ -2282,21 +2282,28 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
               if value == .ref (.word pc) then
                 return finalizerRefusal initial (round+1)
               v := {v with locals := v.locals.insert pc value}
-    let mut pin : Std.HashSet Nat := {}
-    for pc in v.inlineSamples.toList do
-      if uses.count.getD (.scalar (.word pc)) 0 != 0 && !finalSampleOK v uses pc then pin := pin.insert pc
+    -- Publish this round's actual pure bindings before checking the sample
+    -- frontier. A multiply-read pure result is evaluated once at its own
+    -- assignment; its singly-read input sample must stop there. Checking
+    -- samples while that result still looks inline would follow its uses,
+    -- reject their multiplicity, and permanently pin an unnecessary alias.
     let mut purePins : Std.HashMap Nat Expr := {}
     for (pc,(value,_)) in v.values.toList do
-      if value matches .sampledUnary _ _ _ | .sampledHash _ then
-        if uses.count.getD (.scalar (.word pc)) 0 != 0 && !finalSampleOK v uses pc then
-          pin := pin.insert pc
-      else if !(value matches .lit _ | .ref _) && uses.count.getD (.scalar (.word pc)) 0 > 1 &&
+      if !(value matches .sampledUnary _ _ _ | .sampledHash _ | .lit _ | .ref _) &&
+          uses.count.getD (.scalar (.word pc)) 0 > 1 &&
           (v.rows[pc]?).any (fun row => pureWord row.instruction.opcode) then
         purePins := purePins.insert pc value
     if !purePins.isEmpty then
       v := {v with
         values := v.values.filter (fun pc _ => !purePins.contains pc)
         locals := purePins.fold (fun locals pc e => locals.insert pc e) v.locals}
+    let mut pin : Std.HashSet Nat := {}
+    for pc in v.inlineSamples.toList do
+      if uses.count.getD (.scalar (.word pc)) 0 != 0 && !finalSampleOK v uses pc then pin := pin.insert pc
+    for (pc,(value,_)) in v.values.toList do
+      if value matches .sampledUnary _ _ _ | .sampledHash _ then
+        if uses.count.getD (.scalar (.word pc)) 0 != 0 && !finalSampleOK v uses pc then
+          pin := pin.insert pc
     if !pin.isEmpty then
       pinnedTotal := pinnedTotal+pin.size
       v := {v with
