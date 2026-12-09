@@ -78,7 +78,8 @@ private def relaysAndExternalAddresses : IO Unit := do
   let view := baseView [.entry 35 0]
   let relay := {view with
     depths := view.depths.insert 35 [0]
-    incoming := view.incoming.insert 35 #[⟨34,⟨30,0,[.entry 30 0]⟩⟩]}
+    incoming := view.incoming.insert 35 #[⟨34,⟨30,0,[.entry 30 0]⟩⟩]
+    snapshotTargets := none}
   let result ← demand relay
   check (finalDepths result == [0] && (result.entries.getD 35 []).contains 0)
     "an independently placed relay lost its final cursor argument"
@@ -112,7 +113,7 @@ private def conservativeFallbacks : IO Unit := do
   check (fallback.loopResults.isNone && (fallback.depths.getD 20 []).contains 0 &&
     (fallback.depths.getD 20 []).contains 1)
     "incomplete demand did not retain the original final cursor interface"
-  let unwired := {baseView [] with incoming := {}}
+  let unwired := {baseView [] with incoming := {}, snapshotTargets := none}
   check ((Reading.LoopDemand.analyze unwired [summary]).isNone)
     "missing loop-entry wiring authorized interface deletion"
   let invalid := baseView [.entry 30 1024]
