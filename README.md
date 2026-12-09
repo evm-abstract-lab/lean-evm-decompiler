@@ -44,6 +44,8 @@ IR 的语法、结构化区域和参考执行语义由
 
 要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)
 
+构建、测试和浏览器回归在本地执行；本仓库不配置自动运行的 GitHub Actions CI。
+
 需要安装 elan，Lake 会根据仓库中的 `lean-toolchain` 和 `lake-manifest.json` 使用固定版本。
 
 ```sh
