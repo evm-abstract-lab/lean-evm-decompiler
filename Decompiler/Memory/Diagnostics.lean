@@ -1,0 +1,54 @@
+import Decompiler.Memory.Presentation
+import Lean.Data.Json
+
+namespace Decompiler.MemoryPresentation.Diagnostics
+
+open Lean ResidualDemand
+
+private def numbers (values : Array Nat) : Json := .arr (values.map toJson)
+
+private def reference : SSA.Ref → Json
+  | .word pc => Json.mkObj [("kind",toJson "word"),("pc",toJson pc)]
+  | .entry pc depth => Json.mkObj [("kind",toJson "entry"),("pc",toJson pc),("depth",toJson depth)]
+
+private def window (value : MemoryRangeFlow.Window) : Json := Json.mkObj [
+  ("start",Json.mkObj [("lo",toJson value.start.lo),("hi",toJson value.start.hi)]),
+  ("size",Json.mkObj [("lo",toJson value.size.lo),("hi",toJson value.size.hi)])]
+
+private def reader (visible : Std.HashSet Nat) (report : ReaderReport) : Json := Json.mkObj [
+  ("pc",toJson report.pc),("opcode",toJson report.opcode.toNat),
+  ("readWindows",.arr (report.reads.toArray.map window)),
+  ("readBase",report.readBase.map (fun e => toJson (reprStr e)) |>.getD .null),
+  ("writerPCs",numbers report.writerPCs),
+  ("visibleWriterPCs",numbers (report.writerPCs.filter visible.contains)),
+  ("numericWriterPCs",numbers report.numericWriterPCs),
+  ("symbolicWriterPCs",numbers report.symbolicWriterPCs),
+  ("extentWriterPCs",numbers report.extentWriterPCs),
+  ("identityLossEdges",.arr (report.identityLossEdges.map fun edge => Json.mkObj [
+    ("predecessor",toJson edge.predecessor),("successor",toJson edge.successor),
+    ("references",.arr (edge.references.toArray.map reference))])),
+  ("identityLossVisits",toJson report.identityLossVisits),
+  ("cutPCs",numbers report.cutPCs),("fullCutPCs",numbers report.fullCutPCs),
+  ("reprocessedPCs",numbers report.reprocessedPCs),
+  ("processed",toJson report.processed),("complete",toJson report.complete),
+  ("budgetExhausted",toJson report.budgetExhausted)]
+
+/-- The exported report is the production solver's trace, not a second
+    estimate of liveness. A full cut describes an observed traversal event;
+    another predecessor can still carry demand through the same writer. -/
+def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.mkObj [
+  ("schema",toJson "residual-memory-v1"),("sourceBytes",toJson sourceBytes),
+  ("readingContext",toJson profile),("aligned",toJson plan.aligned),
+  ("analyzed",toJson plan.residual.analyzed),("complete",toJson plan.residual.complete),
+  ("processedEdges",toJson plan.residual.processed),
+  ("budgetFallback",toJson plan.residual.budgetFallback),
+  ("content",Json.mkObj [("complete",toJson plan.content.complete),
+    ("closed",toJson plan.content.closed),("processed",toJson plan.content.processed),
+    ("normalizationLimited",toJson plan.content.normalizationLimited),
+    ("loads",toJson plan.content.loads.size),("consumers",toJson plan.content.consumers.size),
+    ("captures",toJson plan.content.captures.size),("loops",toJson plan.content.loops.size)]),
+  ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
+  ("retainedWriterPCs",numbers (plan.residual.writers.toArray.qsort (· < ·))),
+  ("readers",.arr (plan.residual.readers.map (reader plan.memory)))]
+
+end Decompiler.MemoryPresentation.Diagnostics

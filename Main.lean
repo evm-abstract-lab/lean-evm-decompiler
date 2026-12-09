@@ -1,5 +1,6 @@
 import Decompiler
 import BatchWorker
+import Decompiler.Memory.Diagnostics
 
 open Decompiler
 
@@ -16,12 +17,13 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
   stats : Bool := false
   memoryContexts : Option Nat := none
+  memoryDiagnostics : Option String := none
   strategy : Structure.Strategy := .dispatcher
   readingProfile : Reading.Profile := .evm64
 
@@ -34,6 +36,8 @@ private def options (o : Options) : List String → Except String (Options × Li
     let some profile := Reading.Profile.parse value | throw usage
     options {o with readingProfile := profile} rest
   | "--reading-context" :: [] => .error usage
+  | "--memory-diagnostics" :: path :: rest => options {o with memoryDiagnostics := some path} rest
+  | "--memory-diagnostics" :: [] => .error usage
   | "--memory-contexts" :: value :: rest => do
     let some limit := value.toNat? | throw usage
     options {o with memoryContexts := some limit} rest
@@ -63,6 +67,10 @@ def main (args : List String) : IO UInt32 := do
         let reading := prepareReading program (profile := o.readingProfile)
         (reading.program,(if o.view == "source" then reading.renderSourceOrder else reading.render),
           reading.display.map Prod.fst)
+    if let some path := o.memoryDiagnostics then
+      let some plan := display | IO.eprintln "--memory-diagnostics requires a reading view"; return 2
+      IO.FS.writeFile path ((MemoryPresentation.Diagnostics.report plan runtime.size
+        (if o.readingProfile == .evm64 then "evm64" else "unrestricted")).pretty ++ "\n")
     if o.stats then
       IO.println (reprStr (counts p))
       IO.println (reprStr (listingCounts text))
