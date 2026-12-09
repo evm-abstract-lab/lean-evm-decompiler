@@ -1188,36 +1188,51 @@ private def transfer (source : ByteArray) (ranges : CooperativeRange.Table) (pro
   let some plan := mergePlans guarded | return (unknownExit,{},states.map fun state => (state.guards,{}))
   return (results.map (·.1),plan,guarded)
 
-/-- The immutable solve configuration is part of the cache's computation
-    type. Its dynamic key keeps both the exact context node and the complete
-    incoming states, including every byte/scalar/source/region namespace. -/
-private def transferAt (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile)
-    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
-    (request : Nat × List FlowState) :
-    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
-  match blocks[request.1]? with
-  | none => ([],{},[])
-  | some block => transfer source ranges profile block summaries[block.pc]? request.2
+/-- A complete source block key. These analysis-only comparison functions
+    leave the public SSA/Graph data declarations unchanged. -/
+private def blockKey (block : Graph.Block) :
+    Nat × Nat × Array Line × Nat × Nat × List Ref :=
+  (block.pc,block.nextPC,block.lines,block.exitStack.block,
+    block.exitStack.skipped,block.exitStack.words)
 
-private theorem transferAt_found (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile)
-    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
-    (id : Nat) (states : List FlowState) (block : Graph.Block)
-    (found : blocks[id]? = some block) :
-    transferAt source ranges profile blocks summaries (id,states) =
-      transfer source ranges profile block summaries[block.pc]? states := by
-  simp only [transferAt,found]
+private def blockFromKey (key : Nat × Nat × Array Line × Nat × Nat × List Ref) : Graph.Block :=
+  ⟨key.1,key.2.1,key.2.2.1,⟨key.2.2.2.1,key.2.2.2.2.1,key.2.2.2.2.2⟩⟩
+
+private instance : DecidableEq Graph.Block := fun left right =>
+  if same : blockKey left = blockKey right then
+    isTrue (congrArg blockFromKey same)
+  else isFalse (fun sameBlock => same (congrArg blockKey sameBlock))
+
+/-- Transfer consumes exactly this immutable block, optional summary and full
+    incoming state list. The node ID also separates distinct control contexts.
+    Region-slot selection belongs to incoming/join; every effect it has on a
+    local transfer is already present in these actual incoming states. -/
+private structure TransferRequest where
+  node : Nat
+  block : Graph.Block
+  summary : Option MemoryByteLoops.Summary
+  states : List FlowState
+  deriving DecidableEq
+
+private def TransferRequest.run (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest) :
+    List FlowState × FlowPlan × List (List PathGuard × FlowPlan) :=
+  transfer source ranges profile request.block request.summary request.states
+
+/-- The compute type fixes the source, complete scalar range table and reading
+    profile for one analyze invocation. A later domain round or profile starts
+    from an empty memo; it cannot reuse a result under different premises. -/
+private abbrev TransferMemo (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) :=
+  Std.HashMap Nat (CertifiedCache.Entry (TransferRequest.run source ranges profile))
 
 private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile)
-    (blocks : Array Graph.Block) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
-    (id : Nat) (states : List FlowState) (block : Graph.Block)
-    (previous : Option (CertifiedCache.Entry (transferAt source ranges profile blocks summaries)))
-    (found : blocks[id]? = some block) :
-    (CertifiedCache.resolve (transferAt source ranges profile blocks summaries) (id,states) previous).result =
-      transfer source ranges profile block summaries[block.pc]? states := by
-  rw [CertifiedCache.resolve_result,transferAt_found source ranges profile blocks summaries id states block found]
+    (profile : Reading.Profile) (request : TransferRequest)
+    (previous : Option (CertifiedCache.Entry (TransferRequest.run source ranges profile))) :
+    (CertifiedCache.resolve (TransferRequest.run source ranges profile) request previous).result =
+      transfer source ranges profile request.block request.summary request.states := by
+  rw [CertifiedCache.resolve_result]
+  rfl
 
 private def loopCount : Region → Nat
   | .payloadCases _ body | .single _ body => loopCount body
@@ -1385,7 +1400,8 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
     (regionSlots : List ByteRegionPhi.Slot := [])
     (entryDepths : Std.HashMap Nat (List Nat) := {})
-    (profile : Reading.Profile := .unrestricted) : FlowPlan := Id.run do
+    (profile : Reading.Profile := .unrestricted) :
+    StateM (TransferMemo source refinements profile) FlowPlan := do
   if lines.size > budget then return {complete := false,failure := some "source admission or summary budget"}
   if lines[0]?.any (·.pc != 0) then return {complete := false,failure := some "source admission or summary budget"}
   let encoded : ByteArray := ⟨(lines.toList.flatMap (·.instruction.encode)).toArray⟩
@@ -1481,9 +1497,7 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     {unknown 0 with image := some ByteImage.empty}
   let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
   let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
-  let execute := transferAt source refinements profile blocks byHeader
-  let mut transfers : Array (Option (CertifiedCache.Entry execute)) :=
-    Array.replicate blocks.size none
+  let execute := TransferRequest.run source refinements profile
   inputs := inputs.set! entry (some [initial])
   let mut pending := [entry]
   let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
@@ -1498,8 +1512,12 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     spent := spent+cost
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
     processed := processed+block.lines.size*states.length
-    let executed := CertifiedCache.capture execute (id,states)
-    transfers := transfers.set! id (some executed)
+    -- Retry reuse never contributes an input state or a solved claim by
+    -- itself. Only the current complete request can select a local result;
+    -- all queue updates and final edge checks below still run unchanged.
+    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
+    let executed := CertifiedCache.resolve execute request ((← get)[id]?)
+    modify (·.insert id executed)
     let (after,_,_) := executed.result
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
@@ -1536,7 +1554,9 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
-    let executed := CertifiedCache.resolve execute (id,states) (transfers[id]?.join)
+    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
+    let executed := CertifiedCache.resolve execute request ((← get)[id]?)
+    modify (·.insert id executed)
     let (after,claims,parts) := executed.result
     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
@@ -1644,11 +1664,11 @@ private def analyzeCore (tree : Region) (source : ByteArray) (lines : Array Line
 def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     (ranges : Option MemoryRangeFlow.Plan := none) (budget : Nat := 1000000)
     (refinements : CooperativeRange.Table := {}) (useContexts : Bool := true)
-    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := Id.run do
-  let result := analyzeCore tree source lines ranges budget refinements useContexts (profile := profile)
-  let baseline := if result.complete || !useContexts || ranges.isNone then result else
-    let fallback := analyzeCore tree source lines ranges budget refinements false (profile := profile)
-    {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := (do
+  let result ← analyzeCore tree source lines ranges budget refinements useContexts (profile := profile)
+  let baseline ← if result.complete || !useContexts || ranges.isNone then pure result else do
+    let fallback ← analyzeCore tree source lines ranges budget refinements false (profile := profile)
+    pure {fallback with controlFallback := true,contextAttemptCost := result.analysisCost, contextFailure := result.failure}
   if !baseline.complete || !useRegions || baseline.regionCandidates.isEmpty then return baseline
   let mut slots := baseline.regionCandidates
   let mut attempts := 0
@@ -1660,7 +1680,7 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
   -- first solve without weakening any ordinary memory-demand requirement.
   for _ in [:min 8 (slots.length+1)] do
     if slots.isEmpty then break
-    let refined := analyzeCore tree source lines ranges budget refinements baseline.contextualControl
+    let refined ← analyzeCore tree source lines ranges budget refinements baseline.contextualControl
       slots baseline.regionEntryDepths profile
     attempts := attempts+1
     cost := cost+refined.analysisCost
@@ -1684,5 +1704,6 @@ def analyze (tree : Region) (source : ByteArray) (lines : Array Line)
     regionAttemptCost := cost
     regionRejected := rejected
     regionFailure := failure}
+  : StateM (TransferMemo source refinements profile) FlowPlan).run' {}
 
 end Decompiler.MemoryBytes
