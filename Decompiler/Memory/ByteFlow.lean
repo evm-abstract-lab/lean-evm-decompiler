@@ -1554,10 +1554,20 @@ private def blockKey (block : Graph.Block) :
 private def blockFromKey (key : Nat × Nat × Array Line × Nat × Nat × List Ref) : Graph.Block :=
   ⟨key.1,key.2.1,key.2.2.1,⟨key.2.2.2.1,key.2.2.2.2.1,key.2.2.2.2.2⟩⟩
 
-private instance : DecidableEq Graph.Block := fun left right =>
+private def blockDecEq (left right : Graph.Block) : Decidable (left = right) :=
   if same : blockKey left = blockKey right then
     isTrue (congrArg blockFromKey same)
   else isFalse (fun sameBlock => same (congrArg blockKey sameBlock))
+
+/-- A node repeatedly passes the same immutable source block to its transfer
+    memo. Avoid rebuilding and walking its complete key when that object is
+    shared; a distinct block retains the original six-field comparison. -/
+private instance : DecidableEq Graph.Block := fun left right =>
+  withPtrEqDecEq left right fun _ => blockDecEq left right
+
+private theorem sharedBlockDecEq_eq (left right : Graph.Block) :
+    (inferInstance : DecidableEq Graph.Block) left right = blockDecEq left right :=
+  Subsingleton.elim _ _
 
 /-- Transfer consumes exactly this immutable block, optional summary and full
     incoming state list. The node ID also separates distinct control contexts.
