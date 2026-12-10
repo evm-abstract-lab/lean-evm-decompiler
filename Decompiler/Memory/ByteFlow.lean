@@ -4591,11 +4591,12 @@ private def coldCandidates {σ : Type} (baseline : FlowPlan) (run : CandidateTri
     system cannot close within its allowance, rerun the complete physical
     graph solver instead of publishing either partial contextual claims or
     an avoidably empty byte plan. Diagnostics keep the rejected attempt. -/
-def ControlCache.analyzeWithProposal {tree : Region} {source : ByteArray} {lines : Array Line}
+private def ControlCache.runWithProposal {tree : Region} {source : ByteArray} {lines : Array Line}
     {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
     (control : ControlCache tree source lines ranges budget useContexts)
     (hint : Option CandidateHint) (refinements : CooperativeRange.Table := {})
-    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := (do
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) :
+    StateM (TransferMemo source refinements profile) FlowPlan := do
   let prepare := prepareControl tree source lines ranges budget
   let firstControl := control.entry
   let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl
@@ -4617,7 +4618,124 @@ def ControlCache.analyzeWithProposal {tree : Region} {source : ByteArray} {lines
   let cold := coldCandidates baseline trial (fun _ =>
     analyzeCorePrepared tree source lines ranges budget refinements baselineControl (profile := profile))
   tryProposal baseline trial cold (hint.bind (·.select? baseline))
-  : StateM (TransferMemo source refinements profile) FlowPlan).run' {}
+
+/-- The pre-proposal driver from ea9e2832, with its state computation exposed
+    before the original final run from an empty memo. This reference keeps
+    both original loops inline, independent of the extracted cold suffix. -/
+private def ControlCache.historicalCold {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (refinements : CooperativeRange.Table := {})
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) :
+    StateM (TransferMemo source refinements profile) FlowPlan := do
+  let prepare := prepareControl tree source lines ranges budget
+  let firstControl := control.entry
+  let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl
+    (profile := profile) (validateBaseline := useRegions)
+  let (baseline,baselineControl) ← if result.complete || !useContexts || ranges.isNone then
+    pure (result,firstControl)
+  else do
+    let physicalControl := CertifiedCache.capture prepare false
+    let fallback ← analyzeCorePrepared tree source lines ranges budget refinements physicalControl (profile := profile)
+    let recorded := {fallback with controlFallback := true,contextAttemptCost := result.analysisCost,contextFailure := result.failure}
+    pure (recorded,physicalControl)
+  if !baseline.complete || !useRegions ||
+      (baseline.regionCandidates.isEmpty && baseline.cellCandidates.isEmpty) then return baseline
+  -- A context attempt may itself have used its checked physical fallback.
+  -- Resolve that exact mode once before retries; do not eagerly build a mode
+  -- that this invocation never uses. Every retry retains its original charge.
+  let retryControl := CertifiedCache.resolve prepare baseline.contextualControl (some baselineControl)
+  let mut attempts := 0
+  let mut cost := 0
+  let mut failure := none
+  let mut rejected := []
+  let mut rejectedCells := []
+  let mut cellAttempts := 0
+  let mut cellCost := 0
+  let mut cellFailure := none
+  let mut cellRegions := []
+  -- A failing optional cell proposal must not spend the existing region
+  -- solver's allowance. The two bounded phases have separate diagnostics;
+  -- the fallback imports no RHS, guard or candidate fact from the failed
+  -- phase. Exact transfer memoization may still reuse identical requests.
+  for withCells in [true,false] do
+    if withCells && baseline.cellCandidates.isEmpty then continue
+    if !withCells && baseline.regionCandidates.isEmpty then continue
+    let mut slots := baseline.regionCandidates
+    let mut cells := if withCells then baseline.cellCandidates else []
+    for _ in [:min 8 (slots.length+cells.length+1)] do
+      if slots.isEmpty && cells.isEmpty then break
+      let refined ← analyzeCorePrepared tree source lines ranges budget refinements retryControl
+        slots baseline.regionEntryDepths profile cells
+      if withCells then
+        cellAttempts := cellAttempts+1
+        cellCost := cellCost+refined.analysisCost
+      else
+        attempts := attempts+1
+        cost := cost+refined.analysisCost
+      if refined.complete then return {refined with
+        controlFallback := baseline.controlFallback
+        contextAttemptCost := baseline.contextAttemptCost
+        contextFailure := baseline.contextFailure
+        regionCandidates := baseline.regionCandidates
+        cellCandidates := baseline.cellCandidates
+        cellRejected := rejectedCells
+        cellAttempts
+        cellAttemptCost := cellCost
+        cellRegionRejected := cellRegions
+        cellFailure
+        regionEntryDepths := baseline.regionEntryDepths
+        regionAttempts := attempts
+        regionAttemptCost := cost
+        regionRejected := rejected
+        regionFailure := failure}
+      if withCells then
+        cellFailure := refined.failure
+        cellRegions := (cellRegions ++ refined.regionRejected).eraseDups
+      else
+        failure := refined.failure
+        rejected := (rejected ++ refined.regionRejected).eraseDups
+      rejectedCells := (rejectedCells ++ refined.cellRejected).eraseDups
+      let next := slots.filter fun slot => !refined.regionRejected.contains slot.reference
+      let nextCells := cells.filter (!refined.cellRejected.contains ·)
+      if next.length == slots.length && nextCells.length == cells.length then break
+      slots := next
+      cells := nextCells
+  -- The checked contextual baseline was only a candidate probe. Reproduce
+  -- every optional table under exactly its original control mode if all such
+  -- candidates fail; a partial plan is never returned as the fallback.
+  let published ← if baseline.contextualControl then
+    analyzeCorePrepared tree source lines ranges budget refinements baselineControl (profile := profile)
+    else pure baseline
+  return {published with
+    cellRejected := rejectedCells
+    cellAttempts
+    cellAttemptCost := cellCost
+    cellRegionRejected := cellRegions
+    cellFailure
+    regionAttempts := attempts
+    regionAttemptCost := cost
+    regionRejected := rejected
+    regionFailure := failure}
+
+/-- The cold extraction equals the historical state computation itself.
+    Applying this equality to any starting memo preserves every plan field,
+    both candidate allowances, early failures and the entire resulting memo. -/
+private theorem ControlCache.runWithProposal_none_eq_historical {tree : Region} {source : ByteArray}
+    {lines : Array Line} {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (refinements : CooperativeRange.Table) (useRegions : Bool) (profile : Reading.Profile) :
+    control.runWithProposal none refinements useRegions profile =
+      control.historicalCold refinements useRegions profile := by
+  rfl
+
+/-- All analysis runs start from a new transfer memo for this exact table. -/
+def ControlCache.analyzeWithProposal {tree : Region} {source : ByteArray} {lines : Array Line}
+    {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (hint : Option CandidateHint) (refinements : CooperativeRange.Table := {})
+    (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan :=
+  (control.runWithProposal hint refinements useRegions profile).run' {}
 
 /-- The cold API does not perform an extra trial. -/
 def ControlCache.analyze {tree : Region} {source : ByteArray} {lines : Array Line}
@@ -4632,6 +4750,17 @@ theorem ControlCache.analyzeWithProposal_none {tree : Region} {source : ByteArra
     (control : ControlCache tree source lines ranges budget useContexts)
     (refinements : CooperativeRange.Table) (useRegions : Bool) (profile : Reading.Profile) :
     control.analyzeWithProposal none refinements useRegions profile = control.analyze refinements useRegions profile := rfl
+
+/-- The callable cold API publishes precisely the plan of the retained
+    historical driver, including the original cost and rejection diagnostics. -/
+private theorem ControlCache.analyze_eq_historical {tree : Region} {source : ByteArray}
+    {lines : Array Line} {ranges : Option MemoryRangeFlow.Plan} {budget : Nat} {useContexts : Bool}
+    (control : ControlCache tree source lines ranges budget useContexts)
+    (refinements : CooperativeRange.Table) (useRegions : Bool) (profile : Reading.Profile) :
+    control.analyze refinements useRegions profile =
+      (control.historicalCold refinements useRegions profile).run' {} := by
+  unfold ControlCache.analyze ControlCache.analyzeWithProposal
+  rw [control.runWithProposal_none_eq_historical]
 
 /-- Preserve the original public entry for callers that do not retain a
     source-bound preparation. Both entries use exactly the same retry and
