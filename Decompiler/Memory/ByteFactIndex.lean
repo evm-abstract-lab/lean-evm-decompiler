@@ -130,13 +130,48 @@ def Index.appendOne {facts : List Fact} (index : Index facts) (fact : Fact) : In
       rfl
     · exact index.correct expression initial⟩
 
-/-- Extend an already built index. The list parameter appears only in the
-    type: repeated scalar queries do not reconstruct or rescan the old list. -/
-def Index.append {facts : List Fact} (index : Index facts) :
+/-- Original dependent recursion, retained as the exact reference for the
+    table-only implementation below. Passing the growing `facts ++ [fact]`
+    argument to the recursive call survives native compilation even though
+    the accumulated list is needed only to state the index's certificate. -/
+def Index.appendReference {facts : List Fact} (index : Index facts) :
     (extra : List Fact) → Index (facts ++ extra)
   | [] => by simpa using index
   | fact :: extra => by
-    simpa only [List.append_assoc,List.singleton_append] using (index.appendOne fact).append extra
+    simpa only [List.append_assoc,List.singleton_append] using
+      (index.appendOne fact).appendReference extra
+
+private theorem refine_foldl_prepend (table : Table) (extra : List Fact)
+    (expression : Expr) (initial : Range) :
+    refine (extra.foldl FactIndex.prepend table) expression initial =
+      refineBounds extra expression (refine table expression initial) := by
+  induction extra generalizing table with
+  | nil => rfl
+  | cons fact extra ih =>
+      rw [List.foldl_cons,ih,refine_prepend]
+      simp only [refineBounds,List.foldl_cons]
+      split
+      · rw [refine_meet]
+      · rfl
+
+/-- Extend the runtime table in one linear fold. The original fact prefix
+    occurs only in erased certificate arguments: no growing list is copied
+    between insertions. The order of inserts, repeated-key meets, absent-key
+    behavior and every initial interval remain exactly those of the reference.
+    In particular, empty or out-of-word intervals receive no special shortcut. -/
+def Index.append {facts : List Fact} (index : Index facts)
+    (extra : List Fact) : Index (facts ++ extra) :=
+  ⟨extra.foldl FactIndex.prepend index.table,by
+    intro expression initial
+    rw [refine_foldl_prepend,index.correct]
+    simp only [refineBounds,List.foldl_append]⟩
+
+/-- Extensional equality of the complete certified index, for arbitrary fact
+    lists and initial indexes. This connects the production implementation to
+    the original recursion; it is stronger than agreement on ordinary bounds. -/
+theorem Index.append_eq_reference {facts : List Fact} (index : Index facts)
+    (extra : List Fact) : index.append extra = index.appendReference extra :=
+  Index.eq_of_same_facts _ _
 
 def Index.refine {facts : List Fact} (index : Index facts) (expression : Expr) (initial : Range) : Range :=
   FactIndex.refine index.table expression initial
