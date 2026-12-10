@@ -21,14 +21,14 @@ local instance : LawfulBEq MemoryRange.Range where
     simp
 
 
-local instance : Hashable CompletedStore := ⟨fun observation =>
+local instance completedStoreHash : Hashable CompletedStore := ⟨fun observation =>
   hash (observation.site,observation.address)⟩
 
-/-- Range facts use their existing lawful field comparison. The optimized
-    merge only removes the source table's redundant self-membership checks. -/
+/-- Index incoming range facts once per source site. Membership retains the
+    existing lawful comparison of both the expression and its interval. -/
 def commonFactTables {α : Type} (inputs : List α)
     (field : α → Std.HashMap Nat (List Fact)) : Std.HashMap Nat (List Fact) :=
-  ByteMergeLists.common inputs field
+  ByteMergeLists.commonIndexed inputs field
 
 theorem commonFactTables_eq {α : Type} (inputs : List α)
     (field : α → Std.HashMap Nat (List Fact)) :
@@ -37,7 +37,7 @@ theorem commonFactTables_eq {α : Type} (inputs : List α)
       Std.HashMap.ofList (first.toList.map fun (site,candidates) =>
         (site,candidates.filter fun candidate =>
           inputs.all fun input => ((field input).getD site []).contains candidate)) :=
-  ByteMergeLists.common_eq inputs field
+  (ByteMergeLists.commonIndexed_eq inputs field).trans (ByteMergeLists.common_eq inputs field)
 
 def commonFacts (candidates : List Fact) (sources : List (List Fact)) : List Fact :=
   IndexedMembership.keepCommon candidates sources

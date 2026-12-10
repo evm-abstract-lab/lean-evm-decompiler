@@ -1284,17 +1284,19 @@ private def mergePlans (plans : List (List PathGuard × FlowPlan)) : Option Flow
   let aliases := (plans.head?.map (·.2.scalarAliases)).getD {}
   let scalarAliases := Std.HashMap.ofList (aliases.toList.filter fun (pc,value) =>
     plans.all fun (_,plan) => plan.scalarAliases[pc]? == some value)
-  let scalarNames := ByteMergeLists.common plans (fun (_,plan) => plan.scalarNames)
+  let scalarNames := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.scalarNames)
   let firstBounds := (plans.head?.map (·.2.scalarBounds)).getD {}
   let scalarBounds := firstBounds.fold (fun all pc bound =>
     let bounds := plans.map fun (_,plan) => plan.scalarBounds.getD pc MemoryRange.Range.top
     all.insert pc (bounds.foldl MemoryRange.Range.join bound)) ({} : CooperativeRange.Table)
   let commonFacts := ByteMembership.commonFactTables plans (fun (_,plan) => plan.commonFacts)
-  let availableReads := ByteMergeLists.common plans (fun (_,plan) => plan.availableReads)
-  let availableSamples := ByteMergeLists.common plans (fun (_,plan) => plan.availableSamples)
-  let availableCaptures := ByteMergeLists.common plans (fun (_,plan) => plan.availableCaptures)
-  let availableRegions := ByteMergeLists.common plans (fun (_,plan) => plan.availableRegions)
-  let availableAccesses := ByteMergeLists.common plans (fun (_,plan) => plan.availableAccesses)
+  let availableReads := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.availableReads)
+  let availableSamples := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.availableSamples)
+  let availableCaptures := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.availableCaptures)
+  let availableRegions := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.availableRegions)
+  let availableAccesses :=
+    letI : Hashable CompletedStore := ByteMembership.completedStoreHash
+    ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.availableAccesses)
   let firstPaths := (plans.head?.map (·.2.availablePaths)).getD {}
   let availablePaths := Std.HashMap.ofList (firstPaths.toList.map fun (pc,_) =>
     (pc,(plans.flatMap fun (_,plan) => plan.availablePaths.getD pc [{}]).eraseDups))
