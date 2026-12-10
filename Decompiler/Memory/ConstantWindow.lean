@@ -152,10 +152,33 @@ private def consensus (get : Nat → Option ByteArray) : (ids : List Nat) →
           · exact of_decide_eq_true (List.all_eq_true.mp agree _ later)⟩
       else none
 
+/-- Display a Solidity Error(string) only if re-encoding its UTF-8 payload,
+    offset, length and padding reproduces all the original bytes. -/
+def errorString? (data : ByteArray) : Option String := do
+  guard (data.size ≥ 68)
+  let selector : ByteArray := ⟨#[8,195,121,160]⟩
+  guard (data.extract 0 4 == selector)
+  let n := EvmSemantics.Data.Bytes.bytesToBigEndianNat (data.extract 36 68)
+  guard (n ≤ data.size-68)
+  let body := data.extract 68 (68+n)
+  let text ← String.fromUTF8? body
+  let canonical := selector ++ IR.be32 32 ++ IR.be32 (UInt256.ofNat n) ++ text.toUTF8 ++
+    (⟨Array.replicate ((32-n%32)%32) 0⟩ : ByteArray)
+  guard (canonical == data)
+  return text
+
+
+structure Results where
+  absolute : Std.HashMap Nat ByteArray := {}
+  /-- Individual successful instances of a REVERT whose bytes are not
+      universal. Missing context indices deliberately have no interpretation. -/
+  partialErrors : Std.HashMap Nat (Std.HashMap Nat String) := {}
+  deriving Inhabited
+
 /-- A reader can be published only when *every* certified context gives
     the same fully known bytes. Different concrete buffer bases are allowed. -/
-def analyze (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan plan)
-    (wanted : Option (Std.HashSet Nat) := none) : Std.HashMap Nat ByteArray := Id.run do
+def analyzeContexts (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan plan)
+    (wanted : Option (Std.HashSet Nat) := none) : Results := Id.run do
   if wanted.any (·.isEmpty) then return {}
   let body := plan.body
   let mut events := #[]
@@ -171,7 +194,7 @@ def analyze (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan plan)
       | none => [0x20,0x51,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains op || (0xa0 ≤ op && op ≤ 0xa4)
     if demanded then readers := readers.insert pc (id :: readers.getD pc [])
   let bounds := (ceilings graph.parents (events.map upper)).map (·.val)
-  let mut known := {}
+  let mut result : Results := {}
   for (pc,ids) in readers.toList do
     let get := fun id => do
       let key ← graph.keys[id]?
@@ -180,8 +203,22 @@ def analyze (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan plan)
       let start ← exact window.start
       let width ← exact window.size
       sample plan.source graph.toData events bounds id start width
-    if let some agreed := consensus get ids then known := known.insert pc agreed.val
-  return known
+    if plan.source[pc]? == some 0xfd then
+      let samples := Std.HashMap.ofList (ids.filterMap fun id => (get id).map (id,·))
+      if let some agreed := consensus (samples[·]?) ids then
+        result := {result with absolute := result.absolute.insert pc agreed.val}
+      else
+        let messages := Std.HashMap.ofList (samples.toList.filterMap fun (id,data) =>
+          (errorString? data).map (id,·))
+        if !messages.isEmpty then
+          result := {result with partialErrors := result.partialErrors.insert pc messages}
+    else if let some agreed := consensus get ids then
+      result := {result with absolute := result.absolute.insert pc agreed.val}
+  return result
+
+def analyze (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan plan)
+    (wanted : Option (Std.HashSet Nat) := none) : Std.HashMap Nat ByteArray :=
+  (analyzeContexts plan graph wanted).absolute
 
 private inductive Image where
   | empty
@@ -220,19 +257,5 @@ def literal? (data : ByteArray) :
     return some ⟨image.value, fun env => (congrArg (Option.map Sequence.toBytes) (image.independent env emptyEnv)).trans valid⟩
   else return none
 
-/-- Display a Solidity Error(string) only if re-encoding its UTF-8 payload,
-    offset, length and padding reproduces all the original bytes. -/
-def errorString? (data : ByteArray) : Option String := do
-  guard (data.size ≥ 68)
-  let selector : ByteArray := ⟨#[8,195,121,160]⟩
-  guard (data.extract 0 4 == selector)
-  let n := EvmSemantics.Data.Bytes.bytesToBigEndianNat (data.extract 36 68)
-  guard (n ≤ data.size-68)
-  let body := data.extract 68 (68+n)
-  let text ← String.fromUTF8? body
-  let canonical := selector ++ IR.be32 32 ++ IR.be32 (UInt256.ofNat n) ++ text.toUTF8 ++
-    (⟨Array.replicate ((32-n%32)%32) 0⟩ : ByteArray)
-  guard (canonical == data)
-  return text
 
 end Decompiler.MemoryPresentation.ConstantWindow

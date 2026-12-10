@@ -11,6 +11,8 @@ import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ResidualDemandFacts
 import Decompiler.Memory.ResidualControlFacts
 import Decompiler.Memory.ConstantWindow
+import Decompiler.Memory.ContextWindow
+import Decompiler.Memory.ErrorFrame
 import Decompiler.Reading.CallData
 import Decompiler.Reading.SampledWords
 
@@ -39,6 +41,9 @@ structure Plan where
       forwarded scalar load makes that capture unnecessary at its old site. -/
   captureDefinitions : Std.HashMap Nat MemoryBytes.Value := {}
   constantWindows : Std.HashMap Nat ByteArray := {}
+  contextWindows : Option ContextWindow.Table := none
+  errorFrames : Std.HashMap Nat ErrorFrame.Frame := {}
+  terminalBytes : Std.HashMap Nat ByteArray := {}
   localWords : Std.HashMap Nat Reading.SampledWords.Read := {}
   callShapes : Std.HashMap Nat Reading.CallData.Shape := {}
   /-- Layout decisions belong to the same analyzed source generation as the
@@ -123,12 +128,12 @@ structure CheckedControl where
   ranges : MemoryRangeFlow.Plan
   graph : ResidualControl.Plan ranges
   bounds : Std.HashMap Nat Range
-  windows : Option (Std.HashMap Nat ByteArray)
+  windows : Option ConstantWindow.Results
 
 private def demandGraph (ranges : Option MemoryRangeFlow.Plan) (windows : Bool) : Option CheckedControl := do
   let range ← ranges
   let graph ← ResidualControl.build range
-  let results := if windows then some (ConstantWindow.analyze range graph) else none
+  let results := if windows then some (ConstantWindow.analyzeContexts range graph) else none
   return ⟨range,graph,range.resultRanges,results⟩
 
 /-- The shared task contains exactly the checked reverse graph for this
@@ -204,9 +209,9 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     | none => (certified.map (·.resultRanges)).getD {}
   let shapes := if aligned then Reading.CallData.analyze img certified bounds else {}
   let content := if adaptive then staticFrames (rangeLoads content lines bounds) shapes else content
-  let (content,constantWindows) := Id.run do
-    let some c := control | return (content,{})
-    if !adaptive then return (content,{})
+  let (content,constantWindows,contextWindows) := Id.run do
+    let some c := control | return (content,{},none)
+    if !adaptive then return (content,{},none)
     let mut wanted : Std.HashSet Nat := {}
     for line in lines do
       let op := line.instruction.opcode
@@ -217,8 +222,8 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     let mut result := content
     let candidates := match c.windows with
       | some values => values
-      | none => ConstantWindow.analyze c.ranges c.graph (some wanted)
-    for (pc,bytes) in candidates.toList do
+      | none => ConstantWindow.analyzeContexts c.ranges c.graph (some wanted)
+    for (pc,bytes) in candidates.absolute.toList do
       if !wanted.contains pc then continue
       let some literal := ConstantWindow.literal? bytes | continue
       if source[pc]? == some 0x51 then
@@ -228,7 +233,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
           scalarAliases := result.scalarAliases.insert pc word}
       else result := {result with consumers := result.consumers.insert pc literal.val}
       accepted := accepted.insert pc bytes
-    return (result,accepted)
+    return (result,accepted,(ContextWindow.ofGraph source c.graph.toData candidates.partialErrors).map (·.val))
   let localWords : Std.HashMap Nat Reading.SampledWords.Read := if content.closed && content.complete && aligned then
       (Reading.SampledWords.analyze img).filter fun pc _ =>
         !content.loads.contains pc && (mode.ruleAt pc).word.isNone && !buffers.loads.contains pc
@@ -276,7 +281,17 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
       opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
         w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
-  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,callShapes := shapes}
+  let frames := if aligned then ErrorFrame.analyze img else {}
+  let extra := if !adaptive && !frames.isEmpty then control.map fun c =>
+    let wanted := Std.HashSet.ofList (frames.toList.map (fun (_, f) => f.halt))
+    ConstantWindow.analyzeContexts c.ranges c.graph (some wanted)
+    else none
+  let terminalBytes := extra.map (·.absolute) |>.getD constantWindows
+  let contextWindows := contextWindows <|> do
+    let r ← extra
+    let c ← control
+    (ContextWindow.ofGraph source c.graph.toData r.partialErrors).map (·.val)
+  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,errorFrames := frames,callShapes := shapes}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.

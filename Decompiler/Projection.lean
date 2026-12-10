@@ -81,6 +81,7 @@ structure View where
   memoryMode : IR.MemoryMode := .concrete
   memoryWriters : Std.HashSet Nat := {}
   memoryDisplay : MemoryPresentation.Plan := {}
+  memoryPath : Option MemoryPresentation.ContextWindow.Cursor := none
   rows : Std.HashMap Nat Line := {}
   /-- The exact source rows used by sampled-operation barrier checks. A
       changed row table requires a new certificate, never a stale PC index. -/

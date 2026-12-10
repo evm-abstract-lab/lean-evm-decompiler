@@ -33,6 +33,19 @@ private structure Listing where
   joins : Std.HashMap Nat Arguments
   namedJoins : Std.HashMap Nat Arguments
 
+/-- The last instruction actually taken on a straight piece. Complex local
+    control starts its successor with all certified contexts. Switch arms
+    supply their own last comparison, including the final fallthrough. -/
+private def lastEdge (s : Piece) : Option Nat :=
+  match s.exit with
+  | .branch pc .. | .guard_ pc .. | .openJump pc .. => some pc
+  | .fixed _ => some (s.endPC-1)
+  | .fall _ => match s.body with
+    | .ops ops => ops.back?.map fun last => s.endPC-last.size
+    | .require_ k _ => some (s.pc+k.bytes)
+    | _ => none
+  | _ => none
+
 /-- A placed arm prints the real body at its source PC. A label is used only
     for an actual unfollowed edge and always has an independent checked entry. -/
 private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String)
@@ -56,7 +69,8 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         else if l.labels.contains id then l.view
         else if incomingView.assigned == some p.pc then incomingView
         else incomingView.atOrigins p.pc from_
-      let v := {v with regionSources := l.evidence.interior.getD id {}}
+      let path := if p.binder.isSome || l.labels.contains id then none else incomingView.memoryPath
+      let v := {v with regionSources := l.evidence.interior.getD id {},memoryPath := path}
       let v := v.withSources p.pc (l.evidence.entries.getD id #[])
       let outgoing := match s.body with
         | .single .. | .diamond .. => v.afterMoves s.endPC (normalOrigins s.pc s.body)
@@ -67,8 +81,15 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
       let silent (r : Route) := r == .joined && localJoin.isNone
       let rs := p.arms.toArray
       let arm (i : Nat) := rs[i]?.getD .joined
-      let nested (i d : Nat) (o : Array String) := draw l (arm i) d o (normalOrigins s.pc s.body) outgoing localJoin
-        (l.evidence.arms.getD (id,i) #[]) fuel
+      let entered (i : Nat) (edge : Option Nat) (base : View) : View := Id.run do
+        let .placed child := arm i | return {base with memoryPath := none}
+        let some placed := l.layout.nodes[child]? | return {base with memoryPath := none}
+        let next := do
+          let t ← v.memoryDisplay.contextWindows
+          t.follow path s.pc (← edge) placed.pc (switchArm := s.exit matches .table ..)
+        return {base with memoryPath := next}
+      let nested (i d : Nat) (o : Array String) := draw l (arm i) d o (normalOrigins s.pc s.body)
+        (entered i (lastEdge s) outgoing) localJoin (l.evidence.arms.getD (id,i) #[]) fuel
       let mut out := out
       if let some pc := l.labels[id]? then out := emit out depth s!"L{pc}:"
       let outerDepth := depth
@@ -117,10 +138,10 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         for (c,i) in cs.toList.zipIdx do
           testPC := testPC+c.size
           out := emit out (depth+1) (displayKey c ++ " => {")
-          out := emit (draw l (arm i) (depth+2) out (.known [testPC-1]) caseView localJoin (l.evidence.arms.getD (id,i) #[]) fuel) (depth+1) "}"
+          out := emit (draw l (arm i) (depth+2) out (.known [testPC-1]) (entered i (some (testPC-1)) caseView) localJoin (l.evidence.arms.getD (id,i) #[]) fuel) (depth+1) "}"
           if i+1 < cs.size then caseView := caseView.atEdge testPC (some (testPC-1))
         out := emit out (depth+1) "_ => {"
-        out := emit (draw l (arm cs.size) (depth+2) out (.known [testPC-1]) caseView localJoin (l.evidence.arms.getD (id,cs.size) #[]) fuel) (depth+1) "}"
+        out := emit (draw l (arm cs.size) (depth+2) out (.known [testPC-1]) (entered cs.size (some (testPC-1)) caseView) localJoin (l.evidence.arms.getD (id,cs.size) #[]) fuel) (depth+1) "}"
         out := emit out depth "}"
       | .openJump site cond _ _ =>
         out := argsAt v p.pc depth out
