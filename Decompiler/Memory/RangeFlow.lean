@@ -424,11 +424,40 @@ structure Context where
 
 abbrev Key := Nat × Context
 
-def key (b : Body) (q : Point) : Key :=
-  (q.1,⟨q.2.stack.length,q.2.stack.zipIdx.filterMap fun (v,k) => do
-    let p ← exact? v.range
-    guard (b.image.targets.accepts p)
-    return (k,p)⟩)
+@[inline] private def continuationAt (b : Body) (v : Value) (depth : Nat) : Option (Nat × Nat) := do
+  let pc ← exact? v.range
+  guard (b.image.targets.accepts pc)
+  return (depth,pc)
+
+/-- The depth carried to the end is the full height. Only continuation
+    occurrences enter the accumulator, including repeated target values. -/
+private def scanContext (b : Body) : List Value → Nat → List (Nat × Nat) → Context
+  | [],depth,found => ⟨depth,found.reverse⟩
+  | v::rest,depth,found =>
+    let next := match continuationAt b v depth with
+      | some target => target :: found
+      | none => found
+    scanContext b rest (depth+1) next
+
+private theorem scanContext_eq (b : Body) (stack : List Value) (depth : Nat) (found : List (Nat × Nat)) :
+    scanContext b stack depth found =
+      ⟨depth+stack.length,found.reverse ++ (stack.zipIdx depth).filterMap fun (v,k) => continuationAt b v k⟩ := by
+  induction stack generalizing depth found with
+  | nil => simp [scanContext]
+  | cons v rest ih =>
+    cases h : continuationAt b v depth <;>
+      simp [scanContext,h,ih,List.append_assoc,Nat.add_left_comm,Nat.add_comm]
+
+def key (b : Body) (q : Point) : Key := (q.1,scanContext b q.2.stack 0 [])
+
+/-- Both the complete height and the ordered (depth, target) pairs match the
+    historical key for arbitrary stacks, including unnormalized states. -/
+theorem key_eq_reference (b : Body) (q : Point) :
+    key b q = (q.1,⟨q.2.stack.length,q.2.stack.zipIdx.filterMap fun (v,k) => do
+      let p ← exact? v.range
+      guard (b.image.targets.accepts p)
+      return (k,p)⟩) := by
+  simp [key,scanContext_eq,continuationAt]
 
 abbrev Certificate := Std.HashMap Key State
 
