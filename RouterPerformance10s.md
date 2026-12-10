@@ -5,8 +5,10 @@
 This branch starts at PR #38, commit
 `ceb199a31bdd686a63ab8c3403c20ed1022046d1`.
 This initial commit only records the requested work before implementation.
-The first implementation stage is measured below; the sub-10-second target
-is not yet achieved. This document will retain each measured stage separately.
+Four implementation checkpoints are measured below; the sub-10-second target
+is not yet achieved. The current fastest source/unrestricted observation is
+52.970121 seconds. Each measured stage is retained separately. Public swarm
+coordination and external contributions are recorded in [Issue #44](https://github.com/evm-abstract-lab/lean-evm-decompiler/issues/44).
 
 PR #38's recorded same-window Router measurements were 174.736 seconds for
 source/evm64, 97.175 seconds for source/unrestricted, 190.668 seconds for
@@ -164,3 +166,87 @@ exited with code 2; it is excluded from performance evidence.
 Parallel experiments are investigating bounded histories of exact block
 requests and deferred publication for failed region/cell trials. Diagnostic
 times from concurrent or instrumented runs are not acceptance measurements.
+
+## Third checkpoint and rejected experiments
+
+Checkpoint `9b210794410b7a37dcff641925137d670b8419f1` adds six-version
+histories of complete transfer requests, a nine-field propagation projection,
+and deferred full publication. The historical full instruction and block loop
+are retained, and the projection is related to those actual functions by
+all-input theorems. Candidate region-phi rejection avoids optional publication
+only after the original closure, budget and mandatory physical checks pass.
+Ordered fact intersections stop on empty survivors and scan directly once at
+most four survivors remain.
+
+A single quiet window ran each of the following fresh processes in this order:
+
+| Candidate | Wall seconds | User CPU seconds | Peak RSS MiB |
+| --- | ---: | ---: | ---: |
+| Phase 3 | 54.655957 | 50.970661 | 1212.875 |
+| Only restore the old ordered intersection | 55.185145 | 51.670830 | 1214.918 |
+| Ordered pure Task mapping of eligible transfer alternatives | 63.030331 | 88.587992 | 1223.320 |
+
+All exited successfully without stderr and produced the complete 330,954-byte
+stdout with the original `d595218b...` hash. These are individual observations,
+not repeated estimates. The intersection difference is too small to establish
+a significant benefit. The Task experiment increased wall and CPU time and
+was rejected; its implementation was never added to the production path.
+[The raw phase-3 evidence](benchmarks/router-under-10s-phase3.json) includes
+binary hashes and the exact source patches needed to reproduce both experiments
+from the fixed checkpoint. Rebuild all dependent Lean and generated C modules
+when applying an experiment: mixing specialization objects from different
+versions previously caused an invalid diagnostic binary and a crash.
+
+A concurrent phase-3 diagnostic had taken 79.64 seconds. It is excluded from
+these measurements; its discrepancy demonstrates why a competing compilation
+or instrumented process must not be used as a performance acceptance sample.
+
+## Fourth checkpoint
+
+Checkpoint `72026ce48be00ed05608bdf1abf1db5a0ae185e4` also includes exact
+PUSH0–PUSH32 handling in the light transfer, a baseline-validation projection
+with the original dynamic scalar-name/capture-liveness behavior, and reuse of
+the current prepared guard memo when upgrading a deferred transfer. If the
+baseline itself is returned, its complete original publication is still
+materialized. The full `lake build decompile` completed successfully.
+
+With the other agents' CPU tasks paused, the fresh-process source/unrestricted
+run measured **52.970121 seconds wall**, **50.929569 seconds user CPU**,
+**1.813853 seconds system CPU**, and **1123.449 MiB peak RSS**. It exited 0,
+had no stderr, and retained the exact complete stdout hash. The binary SHA-256
+is `caae1837df9a8feaec20777d214be54254d38a536d58eb67fe9e3bf81aac2176`.
+[Raw phase-4 data and the complete tracked-input manifest](benchmarks/router-under-10s-phase4.json)
+are retained for independent comparison.
+
+This is one candidate observation. Wall time is 1.686 seconds below phase 3,
+but user CPU time is effectively unchanged; this does not establish a
+significant CPU improvement from the latest changes. Relative to the earlier
+same-host baseline, wall time is 47.41% lower, with increased peak memory.
+The other three configurations, repeated measurements and final acceptance
+are still required. The 10-second target has **not** been met.
+
+## Open structural work and collaboration
+
+Three independent investigations continue in Issue #44:
+
+- Exact single-state reuse across different context IDs or growing ordered
+  alternative lists, guarded by complete block/state equality. A phase-2
+  deterministic sample found about one third of actual singleton evaluations
+  repeated, which is diagnostic evidence and not a predicted total speedup.
+- Certified reuse across cooperative range refinements. A coherent full native
+  probe at the phase-3 checkpoint found that the second-to-third tables differ
+  at seven ADD PCs and none of the third control-cache computation's 2,749,851
+  actual raw range-table lookups reads them. A production optimization still
+  needs complete dependency coverage and an all-input replay certificate;
+  the runtime probe alone cannot justify skipping a solve.
+- Lazy exact scalar-name snapshots and literal load handling, while retaining
+  the historical full implementation and the projection correspondence.
+
+[Issue #43](https://github.com/evm-abstract-lab/lean-evm-decompiler/issues/43)
+contains a separate collaborator's investigation into the 16-alternative cap
+and order-sensitive precision loss. It is cross-linked for evidence exchange;
+these performance commits preserve the original join and refusal behavior.
+The capacity investigation has not yet established its contribution to Router's
+runtime regression. Participants identify their scope and fixed revision in
+comments; important results and failed experiments are shared, not inferred
+from account identity.
