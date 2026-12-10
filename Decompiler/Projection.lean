@@ -2313,7 +2313,7 @@ private def instructionCore (v : View) (l : Line) : Option String := Id.run do
     return some (capture ++ bytes ++ effect)
   if v.memoryDisplay.memory.contains l.pc then
     if let some scalar := v.physicalStoreScalar l.pc then
-      let effect := "mstore(" ++ (args[0]?.getD "?") ++ ", " ++ printExpr v scalar ++ ")"
+      let effect := wordStore v l (args[0]?.getD "?") (printExpr v scalar)
       let capture := ((byteCapture v l.pc).map (· ++ "\n")).getD ""
       return some (capture ++ effect)
   if let some captured := byteCapture v l.pc then
@@ -2557,9 +2557,6 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
     -- dropping only the output fields that the same printer omits.
     let omitted := plan.omitInputs pc op
     return rawDependencies v row ((List.range row.inputs.length).filter (!omitted.contains ·))
-  if let some pair := plan.arrays.elements[pc]? then
-    if (indexedLocation v row).isSome && plan.memory.contains pc then
-      return (pair.1 :: pair.2 :: (if op == 0x52 then row.inputs[1]?.toList else [])).flatMap (referenceDependencies v)
   if plan.buffers.loads.contains pc || plan.loads.contains pc then return []
   if (v.scalarStore pc).isSome || plan.buffers.captures.contains pc then
     return rawDependencies v row (if plan.memory.contains pc then [0,1] else [1])
@@ -2580,7 +2577,14 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
   return inputs.flatMap (referenceDependencies v)
 
 private def operationDependencies (v : View) (row : Line) : List ReadingDependency :=
-  Reading.EmptyBranch.operationInputs v.emptyBranches row.pc (operationDependenciesCore v row)
+  let physical := operationDependenciesCore v row
+  -- A view may expose the original scalar address or its two index
+  -- operands after layout specialization. Keep both dependencies live.
+  let index := if v.memoryDisplay.memory.contains row.pc then
+    (v.memoryDisplay.arrays.elements[row.pc]?).toList.flatMap fun (base,i) =>
+      referenceDependencies v base ++ referenceDependencies v i
+    else []
+  Reading.EmptyBranch.operationInputs v.emptyBranches row.pc (physical ++ index)
 
 private def definitionOnly (v : View) (row : Line) : Bool :=
   let op := row.instruction.opcode

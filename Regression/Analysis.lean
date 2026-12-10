@@ -306,8 +306,9 @@ def corpus : IO Unit := do
         11037,11085,11216,11290,11336,11357,11637,11726,11865,11958,12024,
         12094,12215,12287,12304,12376,12699,15142,15181,15270,19659,19731,
         19760,19832,20755,20827,20880,20952]
-      check "Router lost an existing or newly recovered live read-point substitution"
-        ((oldCaptures ++ newLiveCaptures).all (fun pc => recoveredObjects.contains pc || preservedMemoryRead displayView captures words pc))
+      let missing := (oldCaptures ++ newLiveCaptures).filter (fun pc =>
+        !recoveredObjects.contains pc && !preservedMemoryRead displayView captures words pc)
+      check s!"Router lost read-point substitutions at {missing}" missing.isEmpty
       check "Router retained the unconsumed read at 11937 after final dependency cleanup"
         (!captures.contains 11937 && !listing.contains "v11937")
       let frame := published.wordFrames.frames[12024]?
