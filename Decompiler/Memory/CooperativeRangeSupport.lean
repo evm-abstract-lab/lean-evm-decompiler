@@ -193,4 +193,33 @@ theorem forExprs_guard_agrees (table : Table) (extras guards : List Expr) :
   rw [forExprs_refine table (extras ++ guards) expression initial extended,
     forExprs_refine table guards expression initial member]
 
+/-- When an operand and a guard both mention an atom, both use the same
+    optional range from this table. Meeting it twice has the same endpoints
+    as the single first occurrence. This covers absent atoms, empty ranges,
+    and arbitrary starting intervals. -/
+theorem forExprs_refine_append (table : Table) (operands guards : List Expr)
+    (expression : Expr) (initial : Range) :
+    refineBounds (forExprs table (operands ++ guards)) expression initial =
+      refineBounds (forExprs table operands) expression
+        (refineBounds (forExprs table guards) expression initial) := by
+  have lookup (items : List Expr) (start : Range) :
+      refineBounds (forExprs table items) expression start =
+        if expression ∈ items.flatMap nodes then
+          if atom expression then (table[sourceKey expression]?).map (start.meet ·) |>.getD start
+          else start
+        else start := by
+    by_cases member : expression ∈ items.flatMap nodes
+    · simpa only [if_pos member] using forExprs_refine table items expression start member
+    · rw [if_neg member]
+      apply refine_absent
+      rintro present
+      obtain ⟨⟨_,bound⟩,inside,rfl⟩ := List.mem_map.mp present
+      exact member ((forExprs_member table items _ bound).mp inside).1
+  rw [lookup,lookup guards,lookup operands]
+  simp only [List.flatMap_append,List.mem_append]
+  by_cases operand : expression ∈ operands.flatMap nodes <;>
+    by_cases guard : expression ∈ guards.flatMap nodes <;>
+    cases atom expression <;> cases table[sourceKey expression]? <;>
+    simp [operand,guard,meet_repeat]
+
 end Decompiler.MemoryBytes.CooperativeRange

@@ -102,6 +102,14 @@ theorem Index.eq_of_same_facts {facts : List Fact} (left right : Index facts) : 
 instance {facts : List Fact} : Subsingleton (Index facts) :=
   ⟨Index.eq_of_same_facts⟩
 
+/-- Reuse the same runtime table when another ordered publication has
+    exactly the same refinement for every expression and initial interval. -/
+@[inline] def Index.ofRefineEq {facts published : List Fact} (index : Index facts)
+    (same : ∀ expression initial, refineBounds facts expression initial =
+      refineBounds published expression initial) : Index published :=
+  ⟨index.table,fun expression initial => (index.correct expression initial).trans
+    (same expression initial)⟩
+
 def Index.empty : Index [] :=
   ⟨{},by intro expression initial; simp [refine,refineBounds]⟩
 

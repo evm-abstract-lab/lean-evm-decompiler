@@ -19,44 +19,72 @@ structure Prepared (ranges : CooperativeRange.Table) (guards : List (Expr × Boo
   added : List Fact
   correct : added = ByteGuardPrefix.build
     (CooperativeRange.forExprs ranges (guards.map Prod.fst)) guards
-  /-- Store the entire derived guard index once. Its semantic certificate is
-      tied to the exact ordered prefix, including contradictory intervals. -/
-  index : Index added
-  /-- Retain the raw guard-fact suffix before deduplication. An operand may
-      mention a guard's source atom first, so caching an already deduplicated
-      concatenation would need a different first-occurrence argument. -/
-  sourceTail : List Fact
-  sourceTailCorrect : sourceTail =
-    (guards.map Prod.fst).foldr (CooperativeRange.factsAcc ranges) []
+  /-- The first occurrences in the guard suffix, in source traversal order. -/
+  source : List Fact
+  sourceCorrect : source = CooperativeRange.forExprs ranges (guards.map Prod.fst)
+  /-- Store both the ordered guard-only publication and its complete index.
+      Queries with operands extend this same index. -/
+  base : Context
+  baseFacts : base.facts = added ++ source
 
 def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
     Prepared ranges guards :=
-  let sourceTail := (guards.map Prod.fst).foldr (CooperativeRange.factsAcc ranges) []
-  let added := ByteGuardPrefix.build (CooperativeRange.distinct sourceTail {}) guards
-  ⟨added,rfl,Index.ofFacts added,sourceTail,rfl⟩
+  let source := CooperativeRange.forExprs ranges (guards.map Prod.fst)
+  let added := ByteGuardPrefix.build source guards
+  ⟨added,rfl,source,rfl,Context.ofFacts (added ++ source),rfl⟩
 
-/-- Prepend this query's actual operand occurrences to the unchanged raw guard
-    suffix, then run the original ordered distinct filter. No map union or
-    set enumeration supplies the published fact order. -/
+private def rawOperands (ranges : CooperativeRange.Table) (expressions : List Expr) : List Fact :=
+  expressions.foldr (CooperativeRange.factsAcc ranges) []
+
+/-- Operand first occurrences precede all guard atoms that they do not
+    already supply. The map is used only to filter the stored ordered suffix. -/
 def Prepared.select {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) : List Fact :=
-  CooperativeRange.distinct
-    (expressions.foldr (CooperativeRange.factsAcc ranges) prepared.sourceTail) {}
+  (CooperativeRange.distinctPrefix (rawOperands ranges expressions) {}).before prepared.source
 
 theorem Prepared.select_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) :
     prepared.select expressions =
       CooperativeRange.forExprs ranges (expressions ++ guards.map Prod.fst) := by
-  simp only [Prepared.select,prepared.sourceTailCorrect,CooperativeRange.forExprs,List.foldr_append]
+  simp only [Prepared.select,prepared.sourceCorrect,CooperativeRange.forExprs,rawOperands,
+    CooperativeRange.distinctPrefix_before,CooperativeRange.factsAcc_fold,List.flatMap_append]
 
-/-- Keep exactly the original operand/guard-source selection and publication
-    order. The already indexed branch prefix is extended by those selected
-    facts instead of being inserted again for every query. Current completed
-    access evidence is still added afterward by the caller. -/
+private theorem refine_append (first rest : List Fact) (expression : Expr)
+    (initial : MemoryRange.Range) :
+    refineBounds (first ++ rest) expression initial =
+      refineBounds rest expression (refineBounds first expression initial) := by
+  simp only [refineBounds,List.foldl_append]
+
+private theorem Prepared.index_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
+    (prepared : Prepared ranges guards) (expressions : List Expr) (expression : Expr)
+    (initial : MemoryRange.Range) :
+    refineBounds (prepared.base.facts ++
+      (CooperativeRange.distinctPrefix (rawOperands ranges expressions) {}).facts) expression initial =
+    refineBounds (prepared.added ++ prepared.select expressions) expression initial := by
+  rw [prepared.baseFacts,prepared.sourceCorrect,CooperativeRange.distinctPrefix_facts,prepared.select_eq]
+  simp only [refine_append]
+  exact (CooperativeRange.forExprs_refine_append ranges expressions (guards.map Prod.fst) expression
+    (refineBounds prepared.added expression initial)).symm
+
+/-- Publish the same ordered facts as the original query while inserting
+    only the operand first occurrences into the already indexed guard context.
+    An overlapping atom has its identical source bound on both sides, as
+    established for arbitrary intervals by `forExprs_refine_append`. -/
 def Prepared.query {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) : Context :=
-  let selected := prepared.select expressions
-  ⟨prepared.added ++ selected,prepared.index.append selected⟩
+  let raw := rawOperands ranges expressions
+  if raw.isEmpty then prepared.base else
+    let selection := CooperativeRange.distinctPrefix raw {}
+    ⟨prepared.added ++ selection.before prepared.source,
+      (prepared.base.index.append selection.facts).ofRefineEq (prepared.index_eq expressions)⟩
+
+private theorem Prepared.query_facts {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
+    (prepared : Prepared ranges guards) (expressions : List Expr) :
+    (prepared.query expressions).facts = prepared.added ++ prepared.select expressions := by
+  by_cases empty : rawOperands ranges expressions = []
+  · simp [Prepared.query,Prepared.select,empty,prepared.baseFacts,
+      CooperativeRange.distinctPrefix_empty_before]
+  · simp only [Prepared.query,List.isEmpty_iff,if_neg empty,Prepared.select]
 
 theorem Prepared.query_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) :
@@ -77,7 +105,8 @@ theorem Prepared.query_eq {ranges : CooperativeRange.Table} {guards : List (Expr
   -- is extensional and uses every initial interval; it is not definitional
   -- equality of two hash maps built in different insertion orders.
   apply Context.eq_of_facts
-  simpa only [Prepared.query,Prepared.select_eq,Context.prependAll,Context.ofFacts] using
+  rw [prepared.query_facts,prepared.select_eq]
+  simpa only [Context.prependAll,Context.ofFacts] using
     congrArg Context.facts original
 
 end Decompiler.MemoryBytes.ByteGuardQuery
