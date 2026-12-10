@@ -505,7 +505,8 @@ async function lookup(raw, targetView, nav) {
   $("editor").setAttribute("aria-busy", "true");
   try {
     const response = await fetch("/api/decompile?address=" + encodeURIComponent(address) +
-      "&context=" + encodeURIComponent(readingContext) + "&detail=" + encodeURIComponent(memoryDetail), {signal: request.signal});
+      "&context=" + encodeURIComponent(readingContext) +
+      (memoryDetail === "contextual" ? "&detail=contextual" : ""), {signal: request.signal});
     const result = await response.json();
     if (controller !== request) return;
     if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
