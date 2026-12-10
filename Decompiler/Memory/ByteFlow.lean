@@ -1078,24 +1078,110 @@ private def disjointPaths (a b : FlowState) : Bool :=
   a.guards.any fun x => b.guards.any fun y =>
     x.site == y.site && x.condition == y.condition && x.taken != y.taken
 
+private def commonStackReference (pc : Nat) (left right : List Expr) : List Expr :=
+  (List.range (max left.length right.length)).map fun depth =>
+    let ref := Expr.ref (.entry pc depth)
+    let l := left[depth]?.getD ref
+    let r := right[depth]?.getD ref
+    if l == r then l else ref
+
+@[inline] private def commonSlot (pc depth : Nat) : Option Expr → Option Expr → Expr
+  | some left, some right =>
+    if sameSharedField left right then left else .ref (.entry pc depth)
+  | _, _ => .ref (.entry pc depth)
+
+private theorem commonSlot_eq (pc depth : Nat) (left right : Option Expr) :
+    commonSlot pc depth left right =
+      let ref := Expr.ref (.entry pc depth)
+      let l := left.getD ref
+      let r := right.getD ref
+      if l == r then l else ref := by
+  cases left <;> cases right <;> simp [commonSlot, sameSharedField_iff, beq_iff_eq] <;>
+    exact fun equal => equal.symm
+
+/-- Consume both input lists from their heads. A missing side yields the
+    destination parameter at that same depth, including every unmatched tail
+    slot. The accumulator keeps the traversal tail recursive. -/
+private def commonStackLoop (pc : Nat) : Nat → Nat → List Expr → List Expr → Array Expr → Array Expr
+  | 0, _, _, _, result => result
+  | count + 1, depth, left, right, result =>
+    commonStackLoop pc count (depth + 1) left.tail right.tail
+      (result.push (commonSlot pc depth left.head? right.head?))
+
+private theorem commonStackLoop_eq (pc count depth : Nat) (left right : List Expr)
+    (result : Array Expr) :
+    (commonStackLoop pc count depth left right result).toList =
+      result.toList ++ (List.range count).map fun i => commonSlot pc (depth+i) left[i]? right[i]? := by
+  induction count generalizing depth left right result with
+  | zero => simp [commonStackLoop]
+  | succ n ih =>
+    rw [commonStackLoop, ih, List.range_succ_eq_map]
+    simp [List.map_map, Function.comp_def, List.head?_eq_getElem?, List.append_assoc,
+      Nat.add_comm, Nat.add_left_comm]
+
+private def commonStack (pc : Nat) (left right : List Expr) : List Expr :=
+  if sameSharedField left right then left else
+  let n := max left.length right.length
+  (commonStackLoop pc n 0 left right (Array.emptyWithCapacity n)).toList
+
+private theorem commonStack_eq (pc : Nat) (left right : List Expr) :
+    commonStack pc left right = commonStackReference pc left right := by
+  unfold commonStack
+  split
+  next same =>
+    obtain rfl := (sameSharedField_iff left right).mp same
+    apply List.ext_getElem
+    · simp [commonStackReference]
+    · intro i hi hj
+      simp [commonStackReference, List.getElem?_eq_getElem hi]
+  next => simp [commonStackLoop_eq, commonSlot_eq, commonStackReference]
+
+/-- Shared or equal lists already give the ordered intersection. For the
+    remaining many-query case, index the right list once and filter the left
+    list, preserving every surviving occurrence. -/
+private def commonSites (left right : List Nat) : List Nat :=
+  if sameSharedField left right then left else
+  match left, right with
+  | [], _ | _, [] => []
+  | [site], _ => if right.contains site then [site] else []
+  | _, _ =>
+    let index := Std.HashSet.ofList right
+    left.filter index.contains
+
+private theorem commonSites_eq (left right : List Nat) :
+    commonSites left right = left.filter right.contains := by
+  unfold commonSites
+  split
+  next same =>
+    obtain rfl := (sameSharedField_iff left right).mp same
+    exact (List.filter_eq_self.mpr (fun _ member => List.contains_iff_mem.mpr member)).symm
+  next =>
+    cases left with
+    | nil => rfl
+    | cons site tail =>
+      cases right with
+      | nil => simp [List.filter_eq_nil_iff]
+      | cons other rest =>
+        cases tail with
+        | nil => simp [List.filter_cons]
+        | cons next remaining =>
+          apply List.filter_congr
+          intro candidate _
+          exact Std.HashSet.contains_ofList
+
 /-- Joining overlapping path descriptions keeps only facts valid on both.
     An empty sparse heap means unknown content, not an unreachable state.
     Total images survive only when their complete histories agree. -/
-private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
+@[inline] private def commonStateWith (mergeStack : Nat → List Expr → List Expr → List Expr)
+    (mergeSites : List Nat → List Nat → List Nat) (pc : Nat) (a b : FlowState) : FlowState :=
   let guards := a.guards.filter b.guards.contains
-  let fallback := unknown pc
-  if a.unknownExit || b.unknownExit then {fallback with guards} else
-  let stack := (List.range (max a.stack.length b.stack.length)).map fun depth =>
-    let ref := Expr.ref (.entry pc depth)
-    let left := a.stack[depth]?.getD ref
-    let right := b.stack[depth]?.getD ref
-    if left == right then left else ref
+  if a.unknownExit || b.unknownExit then {unknown pc with guards} else
   {heap := ⟨a.heap.segments.filter b.heap.segments.contains⟩
    carriedRegions := a.carriedRegions.filter b.carriedRegions.contains
    boundRegions := a.boundRegions.filter b.boundRegions.contains
-   entryScopes := a.entryScopes.filter b.entryScopes.contains
+   entryScopes := mergeSites a.entryScopes b.entryScopes
    image := if a.image == b.image then a.image else none
-   stack
+   stack := mergeStack pc a.stack b.stack
    storage := a.storage.filter b.storage.contains
    returnData := if a.returnData == b.returnData then a.returnData else none
    returnedWindows := a.returnedWindows.filter b.returnedWindows.contains
@@ -1104,10 +1190,20 @@ private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
    cells := a.cells.filter b.cells.contains
    provenFacts := a.provenFacts.filter b.provenFacts.contains
    saved := a.saved.filter b.saved.contains
-   reads := a.reads.filter b.reads.contains
-   samples := a.samples.filter b.samples.contains
+   reads := mergeSites a.reads b.reads
+   samples := mergeSites a.samples b.samples
    accesses := a.accesses.filter b.accesses.contains
    guards}
+
+private def commonState (pc : Nat) (a b : FlowState) : FlowState :=
+  commonStateWith commonStack commonSites pc a b
+
+/-- The actual join returns the complete original state, for unequal stack
+    lengths, repeated sites and unknown exits as well as ordinary inputs. -/
+private theorem commonState_eq (pc : Nat) (a b : FlowState) :
+    commonState pc a b = commonStateWith commonStackReference
+      (fun left right => left.filter right.contains) pc a b := by
+  simp only [commonState, commonStateWith, commonStack_eq, commonSites_eq]
 
 private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
   | 0,_,_ => [unknown pc]
