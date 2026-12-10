@@ -14,22 +14,37 @@ inductive Reading.MemoryDetail where
   | adaptive | contextual
   deriving DecidableEq, Repr, Inhabited
 
+def Reading.MemoryDetail.name : Reading.MemoryDetail → String
+  | .adaptive => "adaptive"
+  | .contextual => "contextual"
+
+def Reading.MemoryDetail.parse : String → Option Reading.MemoryDetail
+  | "adaptive" => some .adaptive
+  | "contextual" => some .contextual
+  | _ => none
+
 private def readingDisplay (program : Program) (profile : Reading.Profile) (detail : Reading.MemoryDetail) : Option (MemoryPresentation.Plan × IR.DefUse) :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then none
   else
     let source : ByteArray := ⟨(program.sourceSSA.toList.flatMap (·.instruction.encode)).toArray⟩
     let mode := program.memoryMode.forBody program.executable
     let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
-    let control := MemoryPresentation.prepareDemandGraph ranges
+    let contextual := detail == .contextual || ranges.all (fun p => p.states.size ≤ 4096)
+    let control := MemoryPresentation.prepareDemandGraph ranges (!contextual)
     let buffers := MemoryBuffer.analyze program.layout source program.sourceSSA ranges
     let input : Reading.Cooperative.Input := {tree := program.layout,source,lines := program.sourceSSA,ranges,profile}
-    let analysis := if detail == .contextual || ranges.all (fun p => p.states.size ≤ 4096) then
+    let analysis := if contextual then
       Reading.Cooperative.analyze input
     else Reading.Cooperative.analyzePhysical input
     let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers analysis.content (prepared := some control)
+    -- A new literal publication supersedes the older layout at this same
+    -- source site. Leaving the old tree in the finalizer can revive capture
+    -- dependencies which the actual constant value no longer has.
+    let keep := fun pc => contextual || (!display.constantWindows.contains pc &&
+      !(display.content.scalarAliases[pc]?.any (fun e => e matches .lit _)))
     let display := {display with
-      layoutInputs := analysis.layouts.inputs
-      layouts := analysis.layouts.plans
+      layoutInputs := analysis.layouts.inputs.filter (fun pc _ => keep pc)
+      layouts := analysis.layouts.plans.filter (fun pc _ => keep pc)
       cooperation := some analysis.report}
     let display := display.materializeLayoutStores source program.sourceSSA
     some (display,display.flow source program.sourceSSA mode program.valueFlow)
@@ -112,7 +127,6 @@ theorem decompileForReading_eq (runtime : ByteArray) (profile : Reading.Profile)
   simp only [decompileForReading,finish,prepareReading,default_body]
   rfl
 
-
 @[simp] theorem prepareReading_hir (program : Program) (rangeBudget : Nat)
     (profile : Reading.Profile := .evm64) (detail : Reading.MemoryDetail := .adaptive) (structured : Bool := true) :
     (prepareReading program rangeBudget profile detail structured).program.toHIR = program.toHIR := rfl
@@ -155,7 +169,7 @@ theorem Reading.Prepared.source_without_display (prepared : Reading.Prepared)
   simp [Reading.Prepared.renderSourceOrder,absent]
 
 def renderSourceOrder (program : Program) (profile : Reading.Profile := .evm64) : String :=
-  (prepareReading program (profile := profile)).renderSourceOrder
+  (prepareReading program (profile := profile) (structured := false)).renderSourceOrder
 
 def render (program : Program) (profile : Reading.Profile := .evm64) : String :=
   (prepareReading program (profile := profile)).render

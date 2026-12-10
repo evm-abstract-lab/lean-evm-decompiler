@@ -131,8 +131,8 @@ private def measurements (code : ByteArray) (options : Options) : Except String 
   let program := decompile fullTrace code (strategy := options.strategy)
   -- Force the human-facing renderer too; successful graph recovery alone does
   -- not establish that its listing can be emitted.
-  -- This process has zero Lean task workers. Its evm64 reading profile always
-  -- takes the sequential cooperative solver (analyze_evm64_uses_sequential).
+  -- The worker uses the same adaptive reader. Its zero-worker task manager
+  -- evaluates required pure jobs without starting per-contract worker pools.
   let listing := render program (profile := .evm64)
   let region := counts program
   let text := listingCounts listing

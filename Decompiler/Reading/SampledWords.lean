@@ -1,4 +1,5 @@
 import Decompiler.Memory.ByteRegionPatchFacts
+import Decompiler.Memory.ByteObservedWordFacts
 import Decompiler.Graph
 
 namespace Decompiler.Reading.SampledWords
@@ -53,6 +54,12 @@ theorem Writes.preserves {env : Environment} {ss : List Store} {before after : B
 theorem Read.sound (r : Read) {env : Environment} {before after : ByteArray}
     (sampled : r.initial.Holds env before) (written : Writes env r.stores before after) :
     r.segment.Holds env after := written.preserves _ sampled
+
+theorem Read.sound_fromWord (r : Read) {env : Environment} {before after : ByteArray}
+    {address : UInt256} (point : r.address.eval env.words = some address)
+    (sampled : r.previous.eval env.words = some (MachineState.readWord before address.toNat))
+    (writes : Writes env r.stores before after) : r.segment.Holds env after :=
+  r.sound ⟨address,32,point,rfl,ByteObservedWord.word_resolves sampled⟩ writes
 
 def Read.expressions (r : Read) : List Expr :=
   r.previous :: r.address :: r.stores.flatMap fun s => [s.address,s.operand]

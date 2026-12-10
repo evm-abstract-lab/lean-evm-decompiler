@@ -1445,6 +1445,9 @@ private def refreshBytePlans (v : View) : View := Id.run do
   let mut result := {v with readingScalarNames := {}}
   let mut limited := false
   for (pc,value) in v.memoryDisplay.content.captures.toList do
+    if value matches .word (.lit _) | .byte (.lit _) | .empty | .zero (.lit _) then
+      result := {result with readingCaptures := result.readingCaptures.insert pc value}
+      continue
     result := {result with readingScalarNames := result.readingScalarNames.insert pc (freshByteNames result pc)}
     let (plan,stable) := canonicalBytePlan result pc (.value value)
     limited := limited || !stable
@@ -1953,6 +1956,14 @@ def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8
     else "revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
       String.intercalate ", " (payloads.map Payload.describe) ++ "], otherwise = original))"
 
+private def boundAddressOperand (v : View) : Expr → Bool
+  | .lit _ | .ref (.entry ..) => true
+  | .ref (.word pc) => !v.inlineSamples.contains pc
+  | .unary _ a => boundAddressOperand v a
+  | .binary _ a b => boundAddressOperand v a && boundAddressOperand v b
+  | .ternary _ a b c => boundAddressOperand v a && boundAddressOperand v b && boundAddressOperand v c
+  | .sampledHash .. | .sampledUnary .. => false
+
 /-- This is still a physical word access. Only recover the address on this
     occurrence, after normal operand selection. Scalar samples must stay at
     their original positions when commuting the addressing arithmetic. -/
@@ -1962,10 +1973,13 @@ private def indexedLocation (v : View) (line : Line) : Option String := do
   let ref ← line.inputs[0]?
   let address := boundExpr v (expr v ref)
   let ⟨access,_⟩ ← Reading.MemoryOperands.indexedAddress? address
-  guard (MemoryBytes.ByteQuery.scalarTotal address && (Reading.Finalize.refs address).all fun
-    | .word producer => !v.inlineSamples.contains producer
-    | .entry .. => true)
+  guard (MemoryBytes.ByteQuery.scalarTotal address && boundAddressOperand v address)
   return "word_array_at(" ++ printExpr v access.base ++ ")[" ++ printExpr v access.index ++ "]"
+
+private def wordStore (v : View) (line : Line) (address data : String) : String :=
+  match indexedLocation v line with
+  | some location => location ++ " = " ++ data
+  | none => "mstore(" ++ address ++ ", " ++ data ++ ")"
 
 def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
@@ -2002,6 +2016,9 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     let code := Reading.ByteText.renderWord (byteContext v l.pc) l.pc value
     return some (code.finish (lhs ++ code.value))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
+    if op == 0xfd then
+      if let some message := v.memoryDisplay.constantWindows[l.pc]?.bind MemoryPresentation.ConstantWindow.errorString? then
+        return some ("revert Error(" ++ reprStr message ++ ")")
     if let some line := byteConsumer v l.pc op args lhs value then return some line
   if v.memoryDisplay.content.callResults.contains l.pc then
     if let some index := MemoryBytes.consumerIndex op then
@@ -2030,7 +2047,7 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     let bytes := if (v.retainedCapture l.pc).isSome then
       s!"\nbytes{l.pc} = be32({first})" else ""
     let effect := if v.memoryDisplay.memory.contains l.pc then
-      "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
+      "\n" ++ wordStore v l (args[0]?.getD "?") first else ""
     return some (capture ++ bytes ++ effect)
   if v.memoryDisplay.memory.contains l.pc then
     if let some scalar := v.physicalStoreScalar l.pc then
@@ -2040,7 +2057,7 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
   if let some captured := byteCapture v l.pc then
     if !v.memoryDisplay.memory.contains l.pc then return some captured
     let effect := if op == 0x52 then
-        "mstore(" ++ (args[0]?.getD "?") ++ s!", decode32(bytes{l.pc}))"
+        wordStore v l (args[0]?.getD "?") s!"decode32(bytes{l.pc})"
       else if op == 0x53 then
         "mstore8(" ++ (args[0]?.getD "?") ++ s!", byte_at(bytes{l.pc}, 0))"
       else (v.memoryMode.accessText v.memoryWriters op l.pc args lhs (explicitMemory := true)).getD ""
@@ -2133,6 +2150,8 @@ private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) :
     v.capturePlacement.inputs[pc]? else none
   if let some sources := joined then
     sources.map Reading.Finalize.Dependency.capture
+  else if v.memoryDisplay.constantWindows.contains pc &&
+      (v.memoryDisplay.content.consumers[pc]? == some value || v.memoryDisplay.content.loads[pc]? == some value) then []
   else
   let names := byteNames v pc
   let scalarInputs := fun (expressions : List Expr) => expressions.flatMap fun expression =>

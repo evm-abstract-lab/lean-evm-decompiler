@@ -1,3 +1,4 @@
+import Decompiler.Analysis.ParallelAll
 import Decompiler.Memory.Range
 import Decompiler.IR.Body
 import Std.Data.HashMap
@@ -479,13 +480,20 @@ private def validState (b : Body) (s : State) : Bool :=
 
 /-- Recheck the whole fixed point independently of scheduling and widening.
     No claims are exposed for a partial search or an unclosed successor. -/
-def validates (b : Body) (states : Certificate) : Bool :=
+def validateWith (check : List (Key × State) → ((Key × State) → Bool) → Bool)
+    (b : Body) (states : Certificate) : Bool :=
   b.statements == (Body.compile b.image b.fork).statements &&
   (states[key b (0,{})]?).any (fun s => ({} : State).subset s) &&
-  states.toList.all fun (k,s) =>
+  check states.toList fun (k,s) =>
     k.1 < b.statements.size && k.1 < UInt256.size && validState b s &&
     key b (k.1,s) == k && s.stack.length ≤ 96 &&
     (outgoing b (k.1,s)).all fun q => (states[key b q]?).any (q.2.subset ·)
+
+def validates := validateWith List.all
+
+private theorem parallel_validates (b : Body) (states : Certificate) :
+    validateWith Analysis.ParallelAll.all b states = validates b states := by
+  simp [validates,validateWith]
 
 inductive Visit (b : Body) : Point → Prop
   | entry : Visit b (0,{})
@@ -534,7 +542,7 @@ def Plan.body (p : Plan) : Body := ⟨Code.compile p.source,p.fork,p.statements�
 theorem Plan.entry (p : Plan) :
     ∃ s, p.states[key p.body (0,{})]? = some s ∧ ({} : State).subset s = true := by
   have valid := p.checked
-  simp only [validates,Bool.and_eq_true,List.all_eq_true] at valid
+  simp only [validates,validateWith,Bool.and_eq_true,List.all_eq_true] at valid
   have h := valid.1.2
   change (p.states[key p.body (0,{})]?).any (fun s => ({} : State).subset s) = true at h
   cases hs : p.states[key p.body (0,{})]? with
@@ -547,7 +555,7 @@ theorem Plan.closed (p : Plan) {k : Key} {s : State}
     (member : (k,s) ∈ p.states.toList) {q : Point} (edge : q ∈ outgoing p.body (k.1,s)) :
     ∃ next, p.states[key p.body q]? = some next ∧ q.2.subset next = true := by
   have valid := p.checked
-  simp only [validates,Bool.and_eq_true,List.all_eq_true] at valid
+  simp only [validates,validateWith,Bool.and_eq_true,List.all_eq_true] at valid
   have h := (valid.2 (k,s) member).2 q edge
   change (p.states[key p.body q]?).any (q.2.subset ·) = true at h
   cases hs : p.states[key p.body q]? with
@@ -666,7 +674,8 @@ def analyze (b : Body) (budget : Nat := 200000) : Option Plan × Report := Id.ru
           pending := dest :: pending
           queued := queued.insert dest
   if !pending.isEmpty then return (none,⟨.budget,visits,states.size,0⟩)
-  if h : validates fixed states then
+  if valid : validateWith Analysis.ParallelAll.all fixed states then
+    have h : validates fixed states = true := (parallel_validates fixed states).symm.trans valid
     let summary := summaries fixed states
     let plan : Plan := ⟨b.image.source,b.fork,b.statements,states,h,summary,rfl⟩
     let linked := plan.rows.foldl (fun n r => n + (!r.sources.isEmpty).toNat) 0

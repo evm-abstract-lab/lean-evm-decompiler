@@ -742,7 +742,7 @@ def render (ctx : Context) (site : Nat) (input : Value) : Code :=
 
 private def fieldText (ctx : Context) (acc : Array String) : MemoryOperands.Fields → Build (Array String)
   | .scalar e => do return acc.push (← word ctx e)
-  | .capture site => pure (acc.push s!"bytes32(bytes{site})")
+  | .capture site => pure (acc.push s!"decode32(bytes{site})")
   | .append l r => do fieldText ctx (← fieldText ctx acc l) r
 
 private def frameFields (ctx : Context) : MemoryOperands.CallFrame → Build (Array String)

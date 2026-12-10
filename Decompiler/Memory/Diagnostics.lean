@@ -89,6 +89,10 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("regionsRejected",.arr (attempt.regionsRejected.toArray.map regionReference)),
       ("cellsRejected",.arr (attempt.cellsRejected.toArray.map cell))]))),
   ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
+  ("constantWindows",.arr ((plan.constantWindows.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,data) =>
+    Json.mkObj [("pc",toJson pc),("bytes",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex data))])),
+  ("localWordReads",.arr ((plan.localWords.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,read) =>
+    Json.mkObj [("pc",toJson pc),("producer",toJson read.producer),("interveningStores",toJson read.stores.length)])),
   ("callShapes",.arr (plan.callShapes.toList.toArray.map fun (pc,shape) => Json.mkObj [
     ("pc",toJson pc),("selector",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex shape.selector)),
     ("selectorStore",toJson shape.selectorStore),("argumentStores",toJson shape.argumentStores)])),

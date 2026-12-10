@@ -12,6 +12,19 @@ spec.loader.exec_module(bench)
 
 
 class ReadingMetrics(unittest.TestCase):
+    def test_indexed_access_and_guarded_calldata_remain_physical(self):
+        text = """
+          v1 = word_array_at(base)[i]
+          word_array_at(base)[i] = v1
+          v2 = words32(region1_0_0, byte_length=64)[i]
+          v3 = evm.staticcall(gas=1, target=2, input_data=abi.match_static(memory[p, length=n], selector=0x12345678, words=0, otherwise=original))
+          v4 = evm.call(gas=1, target=2, input_data=abi.encodeWithSelector(0x12345678, v1))
+        """
+        result = bench.visible_metrics(text)
+        self.assertEqual((result["indexed_physical_reads"], result["indexed_physical_writes"]), (1, 1))
+        self.assertEqual(result["immutable_region_word_reads"], 1)
+        self.assertEqual((result["static_abi_frames"], result["guarded_abi_frames"], result["call_raw_input"]), (1, 1, 1))
+
     def test_raw_call_input_notation_is_comparable(self):
         old = bench.visible_metrics("""
             ok = evm.call(gas=g, target=t, value=0,

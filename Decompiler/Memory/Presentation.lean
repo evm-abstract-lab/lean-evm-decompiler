@@ -10,6 +10,7 @@ import Decompiler.Reading.CaptureDefinitions
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ResidualDemandFacts
 import Decompiler.Memory.ResidualControlFacts
+import Decompiler.Memory.ConstantWindow
 import Decompiler.Reading.CallData
 import Decompiler.Reading.SampledWords
 
@@ -37,6 +38,7 @@ structure Plan where
       In particular, layouts can still mention an omitted capture when a
       forwarded scalar load makes that capture unnecessary at its old site. -/
   captureDefinitions : Std.HashMap Nat MemoryBytes.Value := {}
+  constantWindows : Std.HashMap Nat ByteArray := {}
   localWords : Std.HashMap Nat Reading.SampledWords.Read := {}
   callShapes : Std.HashMap Nat Reading.CallData.Shape := {}
   /-- Layout decisions belong to the same analyzed source generation as the
@@ -117,17 +119,58 @@ private def memoryOpcode (op : UInt8) : Bool :=
   [0x20,0x37,0x39,0x3c,0x3e,0x51,0x52,0x53,0x59,0x5e,
    0xa0,0xa1,0xa2,0xa3,0xa4,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains op
 
-private def demandGraph (ranges : Option MemoryRangeFlow.Plan) : Option ResidualControl.Data :=
-  ranges.bind fun range => (ResidualControl.build range).map (·.toData)
+structure CheckedControl where
+  ranges : MemoryRangeFlow.Plan
+  graph : ResidualControl.Plan ranges
+  bounds : Std.HashMap Nat Range
+  windows : Option (Std.HashMap Nat ByteArray)
+
+private def demandGraph (ranges : Option MemoryRangeFlow.Plan) (windows : Bool) : Option CheckedControl := do
+  let range ← ranges
+  let graph ← ResidualControl.build range
+  let results := if windows then some (ConstantWindow.analyze range graph) else none
+  return ⟨range,graph,range.resultRanges,results⟩
 
 /-- The shared task contains exactly the checked reverse graph for this
     immutable source range plan. Failed construction is an ordinary miss. -/
 structure DemandGraph (ranges : Option MemoryRangeFlow.Plan) where
-  task : Task (Option ResidualControl.Data)
-  correct : task.get = demandGraph ranges
+  windows : Bool
+  task : Task (Option CheckedControl)
+  correct : task.get = demandGraph ranges windows
 
-@[noinline] def prepareDemandGraph (ranges : Option MemoryRangeFlow.Plan) : DemandGraph ranges :=
-  ⟨Task.spawn (fun _ => demandGraph ranges),rfl⟩
+@[noinline] def prepareDemandGraph (ranges : Option MemoryRangeFlow.Plan) (windows : Bool := false) : DemandGraph ranges :=
+  ⟨windows,Task.spawn (fun _ => demandGraph ranges windows),rfl⟩
+
+/-- Singleton result ranges concern the value produced by the MLOAD in
+    every admitted context. An address range or a guessed allocation cursor
+    cannot supply that value. -/
+private def rangeLoads (content : MemoryBytes.FlowPlan) (lines : Array SSA.Line)
+    (bounds : Std.HashMap Nat Range) : MemoryBytes.FlowPlan := Id.run do
+  let mut result := content
+  for line in lines do
+    if line.instruction.opcode != 0x51 then continue
+    let some w := bounds[line.pc]?.bind Reading.CallData.singleton? | continue
+    let value := Expr.lit w
+    result := {result with
+      loads := result.loads.insert line.pc (.word value)
+      scalarAliases := result.scalarAliases.insert line.pc value}
+  return result
+
+/-- Assemble only a fully covered absolute frame. Nonliteral words retain
+    their original store captures and must be available at this consumer.
+    All other candidates retain the physical input and its dynamic matcher. -/
+private def staticFrames (content : MemoryBytes.FlowPlan) (shapes : Std.HashMap Nat Reading.CallData.Shape) :
+    MemoryBytes.FlowPlan := Id.run do
+  let mut result := content
+  for (pc,shape) in shapes.toList do
+    if shape.absoluteStart.isNone || result.consumers.contains pc then continue
+    let available := content.availableCaptures.getD pc []
+    if !shape.fields.all (fun f => f.literal.isSome || (available.contains f.site && content.writes.contains f.site)) then continue
+    for field in shape.fields do
+      if field.literal.isNone && !result.captures.contains field.site then
+        result := {result with captures := result.captures.insert field.site (.word (.ref field.operand))}
+    result := {result with consumers := result.consumers.insert pc shape.packet}
+  return result
 
 /-- Preserve all old pointwise operands, then add captures for validated
     reaching definitions. Only unresolved byte consumers propagate a demand
@@ -148,7 +191,45 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
             aligned := false,complete := false}
   let fork := (ranges.map (·.fork)).getD .Osaka
   let img := Graph.index source (lines.toList.map (·.instruction))
-  let localWords : Std.HashMap Nat Reading.SampledWords.Read := if content.closed && content.complete && img.blocks.flatMap (·.lines) == lines then
+  let body := Body.compile (Code.compile source) fork
+  let certified := ranges.filter (·.matchesBody body)
+  let aligned := img.blocks.flatMap (·.lines) == lines
+  let adaptive := aligned && content.closed && content.complete && !content.contextualControl
+  let control := if certified.isNone then none else
+    match prepared with
+    | some job => job.task.get
+    | none => demandGraph certified false
+  let bounds := match control with
+    | some c => c.bounds
+    | none => (certified.map (·.resultRanges)).getD {}
+  let shapes := if aligned then Reading.CallData.analyze img certified bounds else {}
+  let content := if adaptive then staticFrames (rangeLoads content lines bounds) shapes else content
+  let (content,constantWindows) := Id.run do
+    let some c := control | return (content,{})
+    if !adaptive then return (content,{})
+    let mut wanted : Std.HashSet Nat := {}
+    for line in lines do
+      let op := line.instruction.opcode
+      if op == 0xfd || op == 0xf3 || ((MemoryBytes.consumerIndex op).isSome &&
+          !content.consumers.contains line.pc) || (op == 0x51 && !content.loads.contains line.pc &&
+          (mode.ruleAt line.pc).word.isNone) then wanted := wanted.insert line.pc
+    let mut accepted : Std.HashMap Nat ByteArray := {}
+    let mut result := content
+    let candidates := match c.windows with
+      | some values => values
+      | none => ConstantWindow.analyze c.ranges c.graph (some wanted)
+    for (pc,bytes) in candidates.toList do
+      if !wanted.contains pc then continue
+      let some literal := ConstantWindow.literal? bytes | continue
+      if source[pc]? == some 0x51 then
+        let .word word := literal.val | continue
+        result := {result with
+          loads := result.loads.insert pc literal.val
+          scalarAliases := result.scalarAliases.insert pc word}
+      else result := {result with consumers := result.consumers.insert pc literal.val}
+      accepted := accepted.insert pc bytes
+    return (result,accepted)
+  let localWords : Std.HashMap Nat Reading.SampledWords.Read := if content.closed && content.complete && aligned then
       (Reading.SampledWords.analyze img).filter fun pc _ =>
         !content.loads.contains pc && (mode.ruleAt pc).word.isNone && !buffers.loads.contains pc
     else {}
@@ -174,9 +255,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   let buffers := {buffers with
     loads := bufferLoads
     captures := Std.HashMap.ofList (buffers.captures.toList.filter fun (_,header) => usedBuffers.contains header)}
-  let body := Body.compile (Code.compile source) fork
   let (oldRows,oldEdges) := fallback body lines mode
-  let certified := ranges.filter (·.matchesBody body)
   let (rows,edges) := match certified with
     | some p => (p.rows,p.edges)
     | none => (oldRows,oldEdges)
@@ -197,8 +276,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
       opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
         w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
-  let shapes := Reading.CallData.analyze img certified
-  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,callShapes := shapes}
+  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,callShapes := shapes}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.
@@ -265,13 +343,9 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
   let budget := residualBudget.getD (max 100000 (min 8000000 (512*lines.size+1024)))
-  let control := if certified.isNone then none else
-    match prepared with
-    | some job => job.task.get
-    | none => demandGraph certified
   let residual := match control with
-    | some graph => ResidualDemand.analyze accesses outputs graph.parents budget
-        (graph.keys.map Prod.fst)
+    | some c => ResidualDemand.analyze accesses outputs c.graph.parents budget
+        (c.graph.keys.map Prod.fst)
     | none => ResidualDemand.analyze accesses outputs parents budget
   plan := {plan with complete := residual.complete,residual}
   for a in accesses do

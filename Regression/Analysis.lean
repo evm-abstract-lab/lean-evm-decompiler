@@ -1,6 +1,7 @@
 import Decompiler
 import Decompiler.Proof.Debug
 import Regression.Memory
+import Regression.MemoryObjectReading
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -198,6 +199,7 @@ private def preservedMemoryRead (view : Projection.View)
   | _, _ => return false
 
 def corpus : IO Unit := do
+  Regression.MemoryObjectReading.boundaries
   check "source-word audit rejected a simultaneous call or block binding"
     (definedWords "(v1, returndata1) = evm.call()\n(v2, v3) = pair(v1)\nuse(v1, v2, v3)")
   check "source-word audit accepted an undefined tuple member or RHS input"
@@ -249,6 +251,8 @@ def corpus : IO Unit := do
     check (name ++ " spent the reading budget without a closed range plan")
       (prepared.program.memoryRangeReport.any fun r => r.status == .complete && r.linkedLoads > 0)
     if name == "router02" then
+      let some (published,_) := prepared.display | throw (IO.userError "missing adaptive Router display")
+      Regression.MemoryObjectReading.router p published
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
       let words := printedWords listing
