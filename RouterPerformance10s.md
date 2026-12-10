@@ -125,3 +125,42 @@ precision metrics. The other three Router modes and the full required build,
 test, browser and independent-acceptance gates are not established by this
 first screen. The next implementation stage targets structural reuse and
 avoiding publication work in failed speculative solver attempts.
+
+## Second measured checkpoint
+
+Checkpoint `2e7944e57669da30b9abcc3a33db2b5b54674631` adds four separately
+reviewable implementation commits after the first native screen:
+
+- `0b024ac7`: index common publication facts while preserving the first
+  candidate's order and repeated occurrences.
+- `a967c60a`: merge stacks by a linear paired traversal, share equal lists,
+  index ordered site intersections, and allocate an unknown fallback only
+  in its actual branch. `commonState_eq` covers the complete state.
+- `3ec25944`: share stable binding histories, remove intermediate depth-pair
+  lists, and construct each retirement frame once per arrival batch.
+  `retireBlockBindings_eq` and `bindArrivals_eq` preserve the original result.
+- `2e7944e5`: cache ordinary edge arrivals. The complete source size,
+  destination block and ordered predecessor outputs must match. Destinations
+  with region or cell parameters retain their original checks.
+  `enterBlock_result` covers arbitrary cache contents and the actual caller.
+
+The 771-job native target build succeeded. The frozen executable has SHA-256
+`782ef3d2bf233e9a45ad90948d5f30d0cfe32652000780e633f3884269a90a2b`.
+With other compilations and decompiler processes paused, a fresh
+source/unrestricted invocation measured **61.300649 seconds** wall time,
+**60.357195 seconds** user CPU, and **885.656 MiB** peak RSS. Its 330,954-byte
+complete stdout has the same `d595218b...` hash as PR #38 and the first stage.
+The command uses `--reading-context unrestricted --source-order --file`.
+
+This is a **single candidate observation**, not a new paired or repeated
+benchmark. It is 39.14% below the earlier same-host PR #38 observation and
+15.16% below the first-stage observation. Neither these ratios nor this one
+configuration establish the four-mode sub-10-second target.
+[The raw second-stage measurement](benchmarks/router-under-10s-phase2.json)
+records the exact command, binary, complete stdout hash and tracked-input
+manifest. The first attempted CLI invocation used invalid option names and
+exited with code 2; it is excluded from performance evidence.
+
+Parallel experiments are investigating bounded histories of exact block
+requests and deferred publication for failed region/cell trials. Diagnostic
+times from concurrent or instrumented runs are not acceptance measurements.
