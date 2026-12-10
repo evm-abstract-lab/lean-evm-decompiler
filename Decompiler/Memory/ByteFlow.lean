@@ -869,7 +869,7 @@ private theorem HeapUpdates.indexed_eq_reference : HeapUpdates.indexed = HeapUpd
         (fun segment => [segment.start,segment.size]))
     let regionFacts := (ResourceFacts.extend profile regionContext s.accesses).facts
     s := {s with
-      heap := BytePreservedRegions.write s.heap
+      heap := BytePreservedRegions.writeObserved s.reads s.heap
         (ByteIndexedRegion.write regionFacts s.heap
           (updates.write s.heap context a size (.saved line.pc size)) a size (.saved line.pc size))
         a (.saved line.pc size)
@@ -1185,7 +1185,7 @@ private structure StepClaims where
         (fun segment => [segment.start,segment.size]))
     let regionFacts := (ResourceFacts.extend profile regionContext s.accesses).facts
     s := {s with
-      heap := BytePreservedRegions.write s.heap
+      heap := BytePreservedRegions.writeObserved s.reads s.heap
         (ByteIndexedRegion.write regionFacts s.heap
           (updates.write s.heap context a size (.saved line.pc size)) a size (.saved line.pc size))
         a (.saved line.pc size)
