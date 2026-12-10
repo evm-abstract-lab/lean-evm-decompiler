@@ -39,7 +39,7 @@ private abbrev Terms := Std.HashMap Ref Term
 
 private def scalarOp (op : UInt8) := (Word.unary op).isSome || (Word.binary op).isSome || op == 8 || op == 9
 
-private def terms (block : Graph.Block) (anchor reload : Nat) : Terms := Id.run do
+def relativeTerms (block : Graph.Block) (anchor reload : Nat) : Terms := Id.run do
   let mut values : Terms := {}
   for row in block.lines do
     let some r := row.output | continue
@@ -85,7 +85,7 @@ private def candidate (block : Graph.Block) (rows : Rows) (constants : Constants
   let hashAddr ← rows[← arg hash 0]?
   guard (hashAddr.instruction.opcode == 1 && ((arg hashAddr 0 == some q && lit constants hashAddr 1 == some 32) ||
     (arg hashAddr 1 == some q && lit constants hashAddr 0 == some 32)))
-  let vals := terms block anchor.pc reload.pc
+  let vals := relativeTerms block anchor.pc reload.pc
   let .address end_ ← atTerm vals cursor 1 | none
   let .size diff ← atTerm vals header 1 | none
   guard (32 ≤ end_.toNat && end_.toNat ≤ 4096 && diff.toNat == end_.toNat-32)
@@ -145,12 +145,13 @@ def Plan.residualOnly (plan : Plan) (resolved : Nat → Bool) : Plan :=
 def Plan.replacesValue (plan : Plan) (pc : Nat) : Bool :=
   (plan.sites[pc]?).any fun (_,role) => role == .reload || role == .length || role == .hash
 
-def Plan.withRanges (f : Plan) (r : MemoryRangeFlow.Plan) (g : ResidualControl.Plan r) : Plan := Id.run do
+def Plan.withRanges (f : Plan) (r : MemoryRangeFlow.Plan) (g : ResidualControl.Plan r)
+    (otherOwners : Std.HashSet Nat := {}) : Plan := Id.run do
   if f.anchors.isEmpty then return f
   let body := r.body
   let mut fixed := f.fixedBases
   let mut bounds := f.entryBounds
-  let owners := Std.HashSet.ofList (f.packets.toList.map (fun (_,packet) => packet.owner))
+  let owners := f.packets.fold (init := otherOwners) (fun s _ p => s.insert p.owner)
   for (key,id) in g.keys.toList.zipIdx do
     if owners.contains key.1 then
       if let some state := r.states[key]? then bounds := bounds.insert id (state.stack.map (·.range)).toArray

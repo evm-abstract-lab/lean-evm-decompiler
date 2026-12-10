@@ -14,6 +14,13 @@ import Decompiler.Memory.ConstantWindow
 import Decompiler.Memory.ContextWindow
 import Decompiler.Memory.ErrorFrame
 import Decompiler.Memory.PackedHashScan
+import Decompiler.Memory.ObjectFrames
+import Decompiler.Memory.OutputScan
+import Decompiler.Memory.JoinedBytes
+import Decompiler.Memory.WordArrays
+import Decompiler.Memory.WordMoves
+import Decompiler.Memory.ReturnWords
+import Decompiler.Memory.ObjectForward
 import Decompiler.Reading.CallData
 import Decompiler.Reading.SampledWords
 
@@ -45,6 +52,17 @@ structure Plan where
   contextWindows : Option ContextWindow.Table := none
   errorFrames : Std.HashMap Nat ErrorFrame.Frame := {}
   packedHashes : PackedHash.Plan := {}
+  copyObjects : MemoryObjects.CopyPlan := {}
+  wordFrames : MemoryObjects.FramePlan := {}
+  wordSites : Std.HashMap Nat (Nat × Nat) := {}
+  forwarding : MemoryObjects.Forward.Plan := {}
+  returnWords : MemoryObjects.ReturnWords.Plan := {}
+  frameOutputs : Std.HashMap Nat MemoryObjects.ReturnWords.Output := {}
+  arrays : MemoryObjects.WordArrays.Plan := {}
+  moves : MemoryObjects.WordMoves.Plan := {}
+  dynamicABI : MemoryObjects.DynamicABI.Plan := {}
+  outputBuffers : MemoryObjects.OutputBuffer.Plan := {}
+  joinedBytes : MemoryObjects.JoinedBytes.Plan := {}
   terminalBytes : Std.HashMap Nat ByteArray := {}
   localWords : Std.HashMap Nat Reading.SampledWords.Read := {}
   callShapes : Std.HashMap Nat Reading.CallData.Shape := {}
@@ -183,18 +201,22 @@ private def staticFrames (content : MemoryBytes.FlowPlan) (shapes : Std.HashMap 
     snapshot from the packed writer. Its source binding still has to exist
     even though the allocation now performs the underlying memory effect. -/
 private def exportedPackedWords (plan : Plan) (mode : MemoryMode) (lines : Array SSA.Line) : Std.HashSet Nat := Id.run do
-  if plan.packedHashes.packets.isEmpty then return {}
+  if plan.packedHashes.packets.isEmpty && plan.copyObjects.objects.isEmpty && plan.wordFrames.frames.isEmpty && plan.arrays.reserves.isEmpty && plan.moves.moves.isEmpty then return {}
   let mut needed := {}
   for row in lines do
     let pc := row.pc
-    if plan.memory.contains pc || plan.packedHashes.sites.contains pc || plan.loads.contains pc ||
+    if plan.memory.contains pc || plan.packedHashes.sites.contains pc || plan.copyObjects.roles.contains pc ||
+        plan.wordFrames.roles.contains pc || plan.loads.contains pc ||
         plan.buffers.loads.contains pc || plan.content.loads.contains pc || plan.content.consumers.contains pc ||
         plan.content.callResults.contains pc then continue
     let rule := mode.ruleAt pc
     if rule.word.isSome || rule.bytes.isSome || rule.call.any (fun w => w.input.size == some 0) then continue
     let use := mode.useAt pc
     for writer in use.first ++ use.second ++ (use.pieces :: use.alternatives).flatMap (fun xs => xs.map (·.site)) do
-      if plan.packedHashes.sites.contains writer then needed := needed.insert writer
+      if plan.packedHashes.sites.contains writer || plan.copyObjects.roles.contains writer || plan.wordFrames.roles.contains writer ||
+          plan.arrays.headers.contains writer || plan.arrays.reserves.contains writer || plan.moves.moves.contains writer ||
+          plan.dynamicABI.roles.contains writer || plan.dynamicABI.headStores.contains writer then
+        needed := needed.insert writer
   return needed
 
 /-- Preserve all old pointwise operands, then add captures for validated
@@ -261,6 +283,27 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   let loads := localWords.fold (init := content.loads) fun table pc word =>
     table.insert pc word.segment.value
   let content := {content with loads}
+  let raw := Std.HashSet.ofList (lines.toList.filterMap fun l =>
+    if l.instruction.opcode == 0x51 && !content.loads.contains l.pc && (mode.ruleAt l.pc).word.isNone &&
+        !buffers.loads.contains l.pc then some l.pc else none)
+  let forwarding := (control.map fun c => MemoryObjects.Forward.analyze img c.ranges c.graph raw).getD {}
+  -- Keep sampled loads as actual definitions. This prevents cross-loop
+  -- reference cycles when two different source PCs can reach one another.
+  let anchors := Std.HashSet.ofList (forwarding.values.toList.filterMap fun (_,o) =>
+    match o with | .word src => some src | _ => none)
+  let promoted := forwarding.values.filter (fun pc _ => !anchors.contains pc)
+  let sourceRows := Std.HashMap.ofList (lines.toList.map fun l => (l.pc,l))
+  let content := promoted.fold (init := content) fun out pc origin => Id.run do
+    let mut out := out
+    let v : MemoryBytes.Value ← match origin with
+      | .literal w => pure (.word (.lit w))
+      | .word r => pure (.word (.ref (.word r)))
+      | .store site => do
+        let some ref := (sourceRows[site]?).bind (·.inputs[1]?) | return out
+        if !out.captures.contains site then out := {out with captures := out.captures.insert site (.word (.ref ref))}
+        pure (.saved site (.lit 32))
+    return {out with loads := out.loads.insert pc v}
+  let forwarding := {forwarding with values := promoted}
   let captureDefinitions := content.captures
   -- Existing executable word/byte rules already have the smallest reading.
   -- The new content domain fills their gaps rather than wrapping every old
@@ -313,12 +356,27 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     (ContextWindow.ofGraph source c.graph.toData r.partialErrors r.terminalRanges).map (·.val)
   let packedHashes := if aligned then (PackedHash.analyze img).residualOnly
     (fun pc => content.consumers.contains pc || (mode.ruleAt pc).bytes.isSome) else {}
-  let packedHashes := (control.map (fun c => packedHashes.withRanges c.ranges c.graph)).getD packedHashes
+  let copies := if aligned then MemoryObjects.copyPlan img else {}
+  let objectParents := if aligned then MemoryObjects.allParents img certified else {}
+  let packets := if aligned then MemoryObjects.framePlan img objectParents (MemoryObjects.uniqueParents objectParents) bounds else {}
+  let (wordSites,owners) := Id.run do
+    let mut sites : Std.HashMap Nat (Nat × Nat) := {}
+    let mut owners : Std.HashSet Nat := {}
+    for b in img.blocks do
+      let mut prior := b.pc
+      for l in b.lines do
+        if l.instruction.opcode == 0x51 then
+          sites := sites.insert l.pc (b.pc,prior)
+          owners := owners.insert b.pc
+        prior := l.pc
+    return (sites,owners)
+  let tracked := {packedHashes with anchors := wordSites.fold (init := packedHashes.anchors) (fun a k _ => a.insert k)}
+  let packedHashes := (control.map (fun c => tracked.withRanges c.ranges c.graph owners)).getD packedHashes
   let contextWindows := contextWindows <|> do
     guard (!packedHashes.fixedBases.isEmpty)
     let c ← control
     (ContextWindow.ofGraph source c.graph.toData {} {} true).map (·.val)
-  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,packedHashes,errorFrames := frames,callShapes := shapes}
+  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,packedHashes,errorFrames := frames,callShapes := shapes,copyObjects := copies,wordFrames := packets,wordSites,forwarding}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.
@@ -400,10 +458,42 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
       plan := {plan with memory := plan.memory.erase a.pc}
       if !plan.stores.contains a.pc then
         plan := {plan with hiddenStores := plan.hiddenStores.insert a.pc}
+  let dataCopies := copies.objects.filter fun _ a =>
+    plan.memory.contains a.copy || plan.memory.contains a.headerStore || plan.memory.contains a.cursorStore ||
+      a.tailStore.any plan.memory.contains
+  let copies := {copies with
+    objects := dataCopies
+    roles := copies.roles.filter (fun _ item => dataCopies.contains item.1)
+    zeroFills := copies.zeroFills.filter plan.memory.contains}
+  let usedCalls := packets.frames.fold (init := ({} : Std.HashSet Nat)) fun sites _ f =>
+    if (!content.consumers.contains f.consumer && (mode.ruleAt f.consumer).bytes.isNone) ||
+        f.fields.any (fun field => plan.memory.contains field.site) then sites.insert f.consumer else sites
+  let calls := packets.frames.filter (fun _ f => usedCalls.contains f.consumer)
+  let packets := {packets with frames := calls,roles := packets.roles.filter fun _ item => calls.contains item.1}
+  let returnWords := MemoryObjects.ReturnWords.analyze img (MemoryObjects.uniqueParents objectParents)
+    packets content.callResults.contains (raw.filter (fun pc => !plan.loads.contains pc && !content.loads.contains pc))
+  let remaining := raw.filter (fun pc => !plan.loads.contains pc && !content.loads.contains pc && !returnWords.contains pc)
+  let arrays := if aligned then MemoryObjects.WordArrays.analyze img objectParents (MemoryObjects.uniqueParents objectParents)
+      remaining plan.memory.contains else {}
+  let reserved := fun pc => arrays.reserves.contains pc || arrays.headers.contains pc || packets.roles.contains pc ||
+    copies.roles.contains pc || packedHashes.sites.contains pc
+  let moves := if aligned then MemoryObjects.WordMoves.analyze img
+    (fun pc => remaining.contains pc && !anchors.contains pc && !reserved pc && !arrays.lengths.contains pc)
+    (fun pc => !reserved pc && plan.memory.contains pc) else {}
+  let dyn := if aligned then MemoryObjects.DynamicABI.analyze img moves plan.memory.contains (fun pc => !reserved pc) else {}
+  let targets := fun pc => !packets.roles.contains pc && !content.consumers.contains pc && (mode.ruleAt pc).bytes.isNone &&
+    !(mode.ruleAt pc).call.any (fun call => call.input.size == some 0)
+  let outputBuffers := if aligned then MemoryObjects.OutputBuffer.analyze img objectParents moves dyn
+      (fun pc => !reserved pc) targets else {}
+  let joinedBytes := MemoryObjects.JoinedBytes.analyze img objectParents (MemoryObjects.uniqueParents objectParents) copies
+    (fun pc => remaining.contains pc && !arrays.lengths.contains pc && !moves.internal.contains pc && !outputBuffers.cursors.contains pc)
+  plan := {plan with joinedBytes,copyObjects := copies,wordFrames := packets,returnWords,frameOutputs := MemoryObjects.ReturnWords.producers packets,arrays,moves,dynamicABI := dyn,outputBuffers}
   -- The source residual worklist above still covers every unresolved hash
   -- window. Its job is complete before the new operand retires old byte
   -- rewrites for the cursor and header reloads.
-  let replaced := plan.packedHashes.replacesValue
+  let replaced := fun pc => plan.packedHashes.replacesValue pc ||
+    (dyn.roles[pc]?).any (fun (_,role) => role == .reload || role == .selectorRead) ||
+    (packets.roles[pc]?).any (fun (_,role) => role == .reload)
   let content := MemoryBytes.retainCaptures {plan.content with
     scalarAliases := plan.content.scalarAliases.filter (fun pc _ => !replaced pc)
     loads := plan.content.loads.filter (fun pc _ => !replaced pc && !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
@@ -513,7 +603,7 @@ theorem Plan.callOutputVisible_eq_false (plan : Plan) (pc : Nat) :
 def Plan.omitInputs (plan : Plan) (pc : Nat) (op : UInt8) : List Nat :=
   let replaced :=
     if plan.content.loads.contains pc || plan.loads.contains pc || plan.buffers.loads.contains pc then [0]
-    else if plan.content.consumers.contains pc then
+    else if plan.content.consumers.contains pc || (plan.wordFrames.roles[pc]?).any (fun (_,role) => role == .consumer) then
       ((MemoryBytes.consumerIndex op).map fun i => [i,i+1]).getD []
     else if !plan.memory.contains pc && plan.content.captures.contains pc then
       if [0x52,0x53,0x37,0x39,0x3e].contains op then [0]
@@ -522,7 +612,7 @@ def Plan.omitInputs (plan : Plan) (pc : Nat) (op : UInt8) : List Nat :=
       else []
     else if plan.hiddenStores.contains pc && op == 0x3e then [0]
     else []
-  let output := if plan.content.callResults.contains pc && !plan.callOutputVisible pc then
+  let output := if plan.frameOutputs.contains pc || (plan.content.callResults.contains pc && !plan.callOutputVisible pc) then
       ((Graph.callOutputIndex? op).map fun i => [i,i+1]).getD []
     else []
   replaced ++ output

@@ -23,6 +23,51 @@ def boundaries : IO Unit := do
     let found := (ConstantWindow.analyze ranges graph (some (({} : Std.HashSet Nat).insert pc)))[pc]?
     check (found.map Hex.bytesToHex == expected) s!"constant window at {pc} in {source}: {repr (found.map Hex.bytesToHex)}"
 
+/-- Exercise the template recognizer, SSA bindings and the reference EVM on
+    the complete dispatcher, including the post-copy bytes outside the array. -/
+def routerBuffers (p : Program) (plan : MemoryPresentation.Plan) : IO Unit := do
+  for site in [911,15403,15784,17090,17882,19199] do
+    let some b := plan.outputBuffers.consumers[site]? | throw (IO.userError s!"missing output loop at {site}")
+    for wr in b.writes do check (plan.outputBuffers.writes[wr]? == some site) s!"untracked output write at {wr}"
+  check ([15268,16955].all plan.dynamicABI.packets.contains && [17752,19045].all plan.dynamicABI.heads.contains)
+    "dynamic ABI constructor lost its source field order"
+  check ([15470,15500,17157,17187].all plan.joinedBytes.words.contains) "return-object join lost its sentinel arm"
+  let data := [1,64,2,1,1].foldl (fun a n => a ++ IR.be32 (UInt256.ofNat n)) (Hex.hexToBytes "d06ca61f")
+  let env : ExecutionEnv := {
+    address := 0x1234, origin := 128, caller := 128, weiValue := 0, calldata := data,
+    code := .empty, codeAddr := 0x1234, gasPrice := 0, header := default, depth := 0,
+    permitStateMutation := true, blobVersionedHashes := #[], fork := .Osaka }
+  let rows := Std.HashMap.ofList (p.sourceSSA.toList.map fun row => (row.pc,row))
+  let owners := Std.HashSet.ofList (plan.copyObjects.objects.toList.map fun (_,o) => o.owner)
+  let vars ← IO.mkRef ({} : Std.HashMap SSA.Ref UInt256)
+  let previous ← IO.mkRef (none : Option SSA.Ref)
+  let starts ← IO.mkRef ({} : Std.HashMap Nat ByteArray)
+  let pending ← IO.mkRef (none : Option ByteArray)
+  let seen ← IO.mkRef (0 : Nat)
+  let _ ← Regression.MemorySSA.execute p ⟨env,default,Substate.empty,2000000⟩ 4096 fun a => do
+    if !a.shell.running || !a.callers.isEmpty then return
+    let st := a.observe
+    let pc := st.pc.toNat
+    if let some expected ← pending.get then
+      check (st.memory == expected) s!"wrong post-copy memory at {pc}"
+      pending.set none
+      seen.modify (·+1)
+    if let some r ← previous.get then
+      if let some w := st.stack.head? then vars.modify (·.insert r w)
+    previous.set ((rows[pc]?).bind (·.output))
+    if owners.contains pc then
+      for (v,d) in st.stack.zipIdx do vars.modify (·.insert (.entry pc d) v)
+    let some (obj,role) := plan.copyObjects.roleAt pc | return
+    if role == .cursor then starts.modify (·.insert obj.copy st.memory)
+    if role == .tail then
+      let some m := (← starts.get)[obj.copy]? | throw (IO.userError "missing preallocation image")
+      let words ← vars.get
+      check ([obj.base,obj.count,obj.offset].all words.contains) s!"missing original copy operand at {pc}"
+      let model := obj.apply (words.getD · 0) data (.ofBytes m)
+      check (model.count == 2 && model.data.toBytes == IR.be32 1 ++ IR.be32 1) s!"wrong decoded path at {pc}"
+      pending.set (some model.after.toBytes)
+  check ((← seen.get) == 1) "dispatcher did not execute the expected calldata array constructor"
+
 /-- The two branches admit multiple concrete buffer bases. Check the exact
     source REVERT PCs against the reference EVM on separate real executions. -/
 def router (program : Program) (display : MemoryPresentation.Plan) : IO Unit := do

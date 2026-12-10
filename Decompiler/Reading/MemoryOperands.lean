@@ -12,12 +12,16 @@ structure IndexedAddress where
   baseFirst : Bool
   headerFirst : Bool
   scaleFirst : Bool
+  outerHeader : Bool := false
 
 def IndexedAddress.address (a : IndexedAddress) : Expr :=
   let width := numeral 32
   let scaled := if a.scaleFirst then Expr.binary 2 width a.index else Expr.binary 2 a.index width
   let offset := if a.headerFirst then Expr.binary 1 width scaled else Expr.binary 1 scaled width
-  if a.baseFirst then Expr.binary 1 a.base offset else Expr.binary 1 offset a.base
+  if a.outerHeader then
+    let pair := if a.baseFirst then Expr.binary 1 a.base scaled else Expr.binary 1 scaled a.base
+    if a.headerFirst then Expr.binary 1 width pair else Expr.binary 1 pair width
+  else if a.baseFirst then Expr.binary 1 a.base offset else Expr.binary 1 offset a.base
 
 private def stride? : Expr → Option (Expr × Bool)
   | .binary 2 l r =>
@@ -30,12 +34,18 @@ private def payload? (base : Expr) (baseFirst : Bool) : Expr → Option IndexedA
     let headerFirst := l == numeral 32
     guard (headerFirst || r == numeral 32)
     let (index,scaleFirst) ← stride? (if headerFirst then r else l)
-    return ⟨base,index,baseFirst,headerFirst,scaleFirst⟩
+    return ⟨base,index,baseFirst,headerFirst,scaleFirst,false⟩
   | _ => none
+
+private def outer? (header pair : Expr) (first : Bool) : Option IndexedAddress := do
+  guard (header == numeral 32)
+  let .binary 1 a b := pair | none
+  (do let (i,s) ← stride? b; return ⟨a,i,true,first,s,true⟩) <|>
+    (do let (i,s) ← stride? a; return ⟨b,i,false,first,s,true⟩)
 
 def indexedAddress? (input : Expr) : Option { a : IndexedAddress // a.address = input } := do
   let .binary 1 l r := input | none
-  let a ← payload? l true r <|> payload? r false l
+  let a ← payload? l true r <|> payload? r false l <|> outer? l r true <|> outer? r l false
   if h : a.address = input then some ⟨a,h⟩ else none
 
 private theorem mul_comm (a b : UInt256) : UInt256.mul a b = UInt256.mul b a := by
@@ -51,11 +61,11 @@ theorem IndexedAddress.eval_address (a : IndexedAddress) (env : SSA.Ref → UInt
       let base ← a.base.eval env
       let index ← a.index.eval env
       return UInt256.add base (UInt256.add (UInt256.ofNat 32) (UInt256.mul index (UInt256.ofNat 32)))) := by
-  rcases a with ⟨base,index,baseFirst,headerFirst,scaleFirst⟩
-  cases baseFirst <;> cases headerFirst <;> cases scaleFirst <;>
+  rcases a with ⟨base,index,baseFirst,headerFirst,scaleFirst,outerHeader⟩
+  cases outerHeader <;> cases baseFirst <;> cases headerFirst <;> cases scaleFirst <;>
     cases hb : base.eval env <;> cases hi : index.eval env <;>
     simp [IndexedAddress.address,numeral,Expr.eval,Word.binary,hb,hi,
-      WordLayout.add_comm,mul_comm]
+      WordLayout.add_comm,WordLayout.add_left_comm,mul_comm]
 
 /-- A word-indexed view of the bytes of one immutable region version.
     The length clips that version. The EVM word multiplication determines

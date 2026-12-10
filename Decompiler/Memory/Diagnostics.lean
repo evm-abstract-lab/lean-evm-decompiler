@@ -104,6 +104,31 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("contexts",toJson (plan.contextWindows.map (fun t => (t.atPC.getD f.anchor []).length))),
       ("fixedBases",.arr ((counts.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (base,n) =>
         Json.mkObj [("base",toJson base),("instances",toJson n),("exactPacked",toJson (f.normal? (EvmSemantics.UInt256.ofNat base)).isSome)]))])),
+  ("memoryObjects",Json.mkObj [
+    ("calldataWordArrays",numbers ((plan.copyObjects.objects.toList.filterMap fun (pc,f) =>
+      if f.kind == .calldataWords then some pc else none).toArray.qsort (· < ·))),
+    ("returnByteArrays",numbers ((plan.copyObjects.objects.toList.filterMap fun (pc,f) =>
+      if f.kind == .returnBytes then some pc else none).toArray.qsort (· < ·))),
+    ("calldataEndFills",numbers (plan.copyObjects.zeroFills.toArray.qsort (· < ·))),
+    ("wordArrays",numbers (plan.arrays.reserves.keysArray.qsort (· < ·))),
+    ("arrayLengthReads",numbers (plan.arrays.lengths.toArray.qsort (· < ·))),
+    ("wordFrames",.arr ((plan.wordFrames.frames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,f) =>
+      Json.mkObj [("reload",toJson pc),("consumer",toJson f.consumer),("width",toJson f.width),
+        ("slot",toJson f.slot.toNat),("stores",toJson (f.fields.map (·.site)))])),
+    ("selectorBytes",numbers (plan.dynamicABI.packets.keysArray.qsort (· < ·))),
+    ("dynamicHeads",numbers (plan.dynamicABI.heads.keysArray.qsort (· < ·))),
+    ("wordMoves",numbers (plan.moves.moves.keysArray.qsort (· < ·))),
+    ("sparseWordReads",numbers (plan.forwarding.values.keysArray.qsort (· < ·))),
+    ("partialWordReads",numbers (plan.forwarding.partialValues.keysArray.qsort (· < ·))),
+    ("wordQuerySteps",toJson plan.forwarding.processed),
+    ("callOutputReads",.arr ((plan.returnWords.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,use) =>
+      Json.mkObj [("pc",toJson pc),("call",toJson use.call),("slot",toJson use.output.slot.toNat),
+        ("capacity",toJson use.output.capacity.toNat),("access",match use.access with
+          | .cursor => toJson "cursor" | .word n => toJson n.toNat)])),
+    ("joinedByteWords",numbers (plan.joinedBytes.words.keysArray.qsort (· < ·))),
+    ("outputBuilders",.arr ((plan.outputBuffers.consumers.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,b) =>
+      Json.mkObj [("consumer",toJson pc),("init",toJson b.init),("slot",toJson b.slot.toNat),
+        ("stores",toJson b.writes.reverse),("cursorReads",toJson b.cursorReads.reverse)]))]),
   ("errorFrames",.arr ((plan.errorFrames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
     let paths := plan.contextWindows
     let fixed := (paths.bind (fun t => t.ranges[f.halt]?)).getD {}

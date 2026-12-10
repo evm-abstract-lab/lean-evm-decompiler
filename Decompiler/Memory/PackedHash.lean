@@ -97,27 +97,27 @@ def Matches (v : Sequence) (b : ByteArray) : Prop :=
 theorem ofBytes_matches (b : ByteArray) : Matches (.ofBytes b) b :=
   ⟨rfl,Sequence.ofBytes_at b⟩
 
-private theorem store_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr : Nat) (w : UInt256) :
+theorem store_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr : Nat) (w : UInt256) :
     Matches (store v addr w) (MachineState.writeBytes b (IR.be32 w) addr) := by
   constructor
   · simp [store,Sequence.imageWrite,Sequence.ofBytes,ok.1,MachineState.writeBytes_size,Proof.Memory.be32_size]
   · exact Sequence.imageWrite_writeBytes _ _ _ _ ok.2 rfl (Sequence.ofBytes_at _) addr
 
-private theorem slice_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr n : Nat) :
+theorem slice_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr n : Nat) :
     (v.slice addr n).toBytes = MachineState.readPadded b addr n := by
   apply Proof.Memory.bytes_ext (by simp [Sequence.slice])
   intro i inside
   have hi : i < n := by simpa [Sequence.slice] using inside
   rw [Sequence.toBytes_at,Sequence.slice_at hi,Proof.Memory.read_byte _ _ _ _ hi,ok.2]
 
-private theorem read_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr : Nat) :
+theorem read_matches {v : Sequence} {b : ByteArray} (ok : Matches v b) (addr : Nat) :
     wordAt v addr = MachineState.readWord b addr := by
   simp only [wordAt,MachineState.readWord,slice_matches ok]
 
 def fieldStores (p : UInt256) (env : Ref → UInt256) (fields : List Field) (m : ByteArray) :=
   fields.foldl (fun b field => MachineState.writeBytes b (IR.be32 (field.operand.eval env)) (fieldStart p field)) m
 
-private theorem fields_match (p : UInt256) (env : Ref → UInt256) (fields : List Field)
+theorem fields_match (p : UInt256) (env : Ref → UInt256) (fields : List Field)
     {v : Sequence} {b : ByteArray} (ok : Matches v b) : Matches (fieldImage p env fields v) (fieldStores p env fields b) := by
   induction fields generalizing v b with
   | nil => exact ok
@@ -180,13 +180,13 @@ def concatenate (env : Ref → UInt256) : List Field → Sequence
   | [] => Sequence.zero 0
   | f::fs => ((Sequence.ofBytes (IR.be32 (f.operand.eval env))).slice 0 f.width).concat (concatenate env fs)
 
-private theorem concatenate_size (env : Ref → UInt256) (fs : List Field) :
+theorem concatenate_size (env : Ref → UInt256) (fs : List Field) :
     (concatenate env fs).size = (fs.map Field.width).sum := by
   induction fs with
   | nil => rfl
   | cons f fs ih => simp [concatenate,Sequence.concat,Sequence.slice,ih]
 
-private theorem concatenate_at (env : Ref → UInt256) (fs : List Field) (i : Nat)
+theorem concatenate_at (env : Ref → UInt256) (fs : List Field) (i : Nat)
     (inside : i < (fs.map Field.width).sum) :
     (concatenate env fs).at i = ((packedOrigin fs i).map (fieldByte env)).getD 0 := by
   induction fs generalizing i with
@@ -203,7 +203,7 @@ private theorem concatenate_at (env : Ref → UInt256) (fs : List Field) (i : Na
 
 def Packet.encoded (f : Packet) (env : Ref → UInt256) := concatenate env f.fields
 
-private theorem field_byte (p : UInt256) (env : Ref → UInt256) (fields : List Field) (v : Sequence) (a : Nat) :
+theorem field_byte (p : UInt256) (env : Ref → UInt256) (fields : List Field) (v : Sequence) (a : Nat) :
     (fieldImage p env fields v).at a = ((lastOrigin p a fields).map (fieldByte env)).getD (v.at a) := by
   induction fields generalizing v with
   | nil => rfl
@@ -233,7 +233,7 @@ private theorem store_byte (v : Sequence) (p : Nat) (w : UInt256) (i : Nat) :
     simp [hits,h.1,below,h.2,Sequence.at]
   · rw [if_neg h,if_neg (by unfold hits at h; omega)]
 
-private theorem slice_bytes (a b : Sequence) (start : Nat)
+theorem slice_bytes (a b : Sequence) (start : Nat)
     (agree : ∀ i < 32, a.at (start+i) = b.at (start+i)) :
     (a.slice start 32).toBytes = (b.slice start 32).toBytes := by
   apply Proof.Memory.bytes_ext (by simp [Sequence.slice])
@@ -241,7 +241,7 @@ private theorem slice_bytes (a b : Sequence) (start : Nat)
   have hi : i < 32 := by simpa [Sequence.slice] using bound
   rw [Sequence.toBytes_at,Sequence.toBytes_at,Sequence.slice_at hi,Sequence.slice_at hi,agree i hi]
 
-private theorem read_store (m : Sequence) (p : Nat) (w : UInt256) : wordAt (store m p w) p = w := by
+theorem read_store (m : Sequence) (p : Nat) (w : UInt256) : wordAt (store m p w) p = w := by
   have same : ((store m p w).slice p 32).toBytes = IR.be32 w := by
     apply Proof.Memory.bytes_ext (by simp [Sequence.slice,Proof.Memory.be32_size])
     intro i bound

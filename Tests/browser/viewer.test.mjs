@@ -50,7 +50,7 @@ function checkSampleBindings(text, view) {
   // A bytesN cast is syntax. A bytesN variable outside call position
   // still needs a producing source checkpoint.
   const names = value => value.replace(/\bbytes(?:[1-9]|[12]\d|3[0-2])(?=\s*\()/g, "")
-    .match(/\b(?:(?:v|local|bytes|storageHead|length|wordCount|paddedLength|returndata|packed)\d+|region\d+_\d+_\d+)\b/g) || [];
+    .match(/\b(?:(?:v|local|bytes|storageHead|length|wordCount|paddedLength|returndata|packed|field|frame|packet|buffer|array|head|move|output|written|resultBytes)\d+|region\d+_\d+_\d+)\b/g) || [];
   const frozen = name => /^(?:returndata\d+|region\d+_\d+_\d+)$/.test(name);
   const defined = new Set();
   for (const match of code.matchAll(/^\s*(\w+|\(\s*\w+(?:\s*,\s*\w+)*\s*\))\s*=(?!=)/gm)) {
@@ -98,7 +98,9 @@ function checkSampleBindings(text, view) {
 
 function checkRouterReadBindings(routerOutput) {
   const recoveredErrors = new Set([12215, 12287, 12304, 12376]);
-  const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
+  const frames = new Map([[10098, 10175], [11865, 11913], [12024, 12070]]);
+  const literals = new Map([[11785, ["0x13d", "0x1fa"]], [21289, ["0x13d"]], [10055, ["0x13d", "0x1fa"]],
+    [11958, ["0x13d", "0x1fa"]], [15142, ["0x13d", "0x1fa"]], [15181, ["0x13d", "0x1fa"]], [15270, ["0x1a1", "0x25e"]]]);
   // Regression.corpus checks all 48 original PCs against the actual byte
   // claims and final projection. Four of these physical loads only feed two
   // fully reconstructed error buffers in both views. Check their absence and
@@ -110,8 +112,16 @@ function checkRouterReadBindings(routerOutput) {
       assert.doesNotMatch(routerOutput, new RegExp(`\\bv${pc}\\b`));
       continue;
     }
-    assert.ok(capturedSites.has(String(pc)),
-    `Router lost the live scalar-field capture at ${pc}`);
+    const bindings = [...routerOutput.matchAll(new RegExp("^\\s*v" + pc + " = (.+)$", "gm"))].map(match => match[1]);
+    const consumer = frames.get(pc);
+    if (consumer) {
+      assert.match(routerOutput, new RegExp("frame" + consumer + " = memory\\.(?:abiFrame|cursorFrame)\\("));
+      assert.ok(bindings.every(rhs => rhs === "frame" + consumer + ".start" || rhs === "mem64"));
+    } else {
+      const accepted = ["mem64", ...(literals.get(pc) || []), ...(pc === 15181 ? ["packet15268.header"] : [])];
+      assert.ok(bindings.length > 0 && bindings.every(rhs => accepted.includes(rhs)),
+        `Router lost the verified physical read at ${pc}: ${bindings}`);
+    }
   }
   const eliminatedReads = [5119, 6447, 10956, 12613, 3572, 3661, 5205, 6533,
     9905, 9994, 10199, 11037, 11085, 11216, 11290, 11336, 11357, 11637, 11726,
@@ -121,7 +131,10 @@ function checkRouterReadBindings(routerOutput) {
   // The next live read after the formerly unconsumed 11937 still captures
   // mem64 before its memory-writing consumer.
   assert.doesNotMatch(routerOutput, /^\s*v11937 =/m);
-  assert.match(routerOutput, /v11958 = mem64\n\s+mstore\(v11958,/);
+  for (const match of routerOutput.matchAll(/^\s*v11958 = (mem64|0x13d|0x1fa)$/gm)) {
+    const frame = /frame12070 = memory\.(?:abiFrame|cursorFrame)\(at=([^,]+), cursor_slot=0x40, fields=abi\.encodeWithSelector\(0x89afcb44,/.exec(routerOutput.slice(match.index));
+    assert.ok(frame && [match[1], "v11958"].includes(frame[1]), "11958 did not supply the 12070 call frame");
+  }
 }
 
 function checkRouterCallSnapshots(text) {
@@ -815,8 +828,11 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
-  const packedPair = routerOutput.match(/packed16682 = memory\.allocatePacked\(at=0x80, data=abi\.encodePacked\(address\(value120\), address\(value119\)\), cursor_slot=0x40,\s*trailing_bytes=12\)/);
+  const packedPair = routerOutput.match(/packed16682 = memory\.allocatePacked\(at=0x80, data=abi\.encodePacked\(address\((value\d+)\), address\((value\d+)\)\), cursor_slot=0x40,\s*trailing_bytes=12\)/);
   assert.ok(packedPair, "the reported Router branch should pack exactly two addresses at the known base");
+  assert.notEqual(packedPair[1], packedPair[2]);
+  assert.ok(routerOutput.slice(0, packedPair.index).includes(`(${packedPair[2]}, ${packedPair[1]}) = (`),
+    "packed addresses lost their order relative to the incoming branch tuple");
   assert.match(routerOutput, /packed16808 = memory\.allocatePacked\(at=0xc8, data=abi\.encodePacked\(bytes1\(0xff\), address\(0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f\),\s*bytes32\(v16682\),/);
   assert.match(routerOutput, /mem64 = packed16808\.next\s+v16808 = keccak256\(packed16808\.data\)/);
   assert.match(routerOutput, /packed16682 = memory\.packWords\(base=v16601, header_offset=0, cursor_slot=0x40,/);
@@ -841,7 +857,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   // reader. Generic Lean fixtures separately test aliases, use multiplicity,
   // physical GAS adjacency, and return-data changes across every call family.
   assert.match(routerOutput, /bytes20278 = be32\(v3374\)/);
-  assert.match(routerOutput, /mstore\(0x84, v3374\)/);
+  assert.match(routerOutput, /field20278 = v3374[\s\S]*?frame20373 = memory\.abiFrame\(at=0x80, cursor_slot=0x40, fields=abi\.encodeWithSelector\(0xe6a43905, field20278, field20286\)/);
   assert.match(routerOutput, /bytes20286 = be32\(0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2\)/);
   checkRouterCallSnapshots(routerOutput);
   const routerCall = page.locator(".line").filter({hasText: "(v20373, returndata20373) = evm.staticcall("}).first();
