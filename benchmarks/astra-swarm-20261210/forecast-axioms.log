@@ -1,0 +1,10 @@
+_private.Decompiler.Reading.ByteRoundForecast.0.Decompiler.Reading.ByteRoundForecast.sameBucket_iff [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.ByteRoundForecast.0.Decompiler.Reading.ByteRoundForecast.representation_injective [propext,
+ Quot.sound]
+Decompiler.Reading.ByteRoundForecast.Prepared.resolve_eq [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveAhead_eq [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.Reading.Cooperative.analyze_eq_fresh [propext, Classical.choice, Quot.sound]

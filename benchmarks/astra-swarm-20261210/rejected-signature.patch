@@ -1,0 +1,189 @@
+diff --git a/Decompiler/Memory/ByteFlow.lean b/Decompiler/Memory/ByteFlow.lean
+index 8f85bd2..3f0cf79 100644
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -3063,6 +3063,83 @@ private theorem sharedBlockDecEq_eq (left right : Graph.Block) :
+     (inferInstance : DecidableEq Graph.Block) left right = blockDecEq left right :=
+   Subsingleton.elim _ _
+ 
++/-- Source handles and operation heads distinguish most scalar forms without
++    recursively hashing a potentially shared expression tree. A signature
++    collision only asks the original structural equality to do more work. -/
++private def scalarHeadHash : Expr → UInt64
++  | .ref ref => mixHash 1 (hash ref)
++  | .sampledHash site => mixHash 2 (hash site)
++  | .sampledUnary site op _ => mixHash (mixHash 3 (hash op)) (hash site)
++  | .lit value => mixHash 4 (hash value)
++  | .unary op _ => mixHash 5 (hash op)
++  | .binary op _ _ => mixHash 6 (hash op)
++  | .ternary op _ _ _ => mixHash 7 (hash op)
++
++/-- Carry a few independently varying input fields into the bucket discriminator:
++    the ordered branch-site/direction history, top scalar, latest heap address,
++    loop parameters, and prior samples. Other fields and all nested expressions
++    still participate in every successful complete-state comparison. -/
++private def stateHistoryHash (state : FlowState) : UInt64 :=
++  let stack := match state.stack with
++    | [] => 0
++    | top :: _ => scalarHeadHash top
++  let memory := match state.heap.segments with
++    | [] => 0
++    | segment :: _ => scalarHeadHash segment.start
++  let region := match state.carriedRegions with
++    | [] => 0
++    | current :: _ => hash current.slot.reference
++  let cell := match state.cells with
++    | [] => 0
++    | first :: _ => scalarHeadHash first.address
++  let history := mixHash (hash state.guards) (hash state.samples.head?)
++  mixHash (mixHash history stack) (mixHash memory (mixHash region cell))
++
++private def historyHash (states : List FlowState) : UInt64 :=
++  states.foldl (fun code state => mixHash code (stateHistoryHash state)) 11
++
++/-- One immutable input version is shared by the worklist, its transfer history
++    and closure. Force its ordered signature only when two distinct list
++    objects meet. Each forced thunk retains the computed UInt64. -/
++private structure InputBatch where
++  states : List FlowState
++  signature : Thunk UInt64
++  correct : signature.get = historyHash states
++
++private def InputBatch.prepare (states : List FlowState) : InputBatch :=
++  ⟨states,⟨fun _ => historyHash states⟩,rfl⟩
++
++private theorem InputBatch.eq_of_states (left right : InputBatch)
++    (equal : left.states = right.states) : left = right := by
++  rcases left with ⟨left,lCode,lProof⟩
++  rcases right with ⟨right,rCode,rProof⟩
++  change left = right at equal
++  subst right
++  have codes : lCode = rCode := by
++    rcases lCode with ⟨lFn⟩
++    rcases rCode with ⟨rFn⟩
++    apply congrArg Thunk.mk
++    funext u
++    cases u
++    exact lProof.trans rProof.symm
++  cases codes
++  rfl
++
++private def InputBatch.statesDecEq (left right : InputBatch) : Decidable (left.states = right.states) :=
++  withPtrEqDecEq left.states right.states fun _ =>
++    if same : left.signature.get = right.signature.get then
++      inferInstanceAs (Decidable (left.states = right.states))
++    else isFalse (fun h => same (left.correct.trans ((congrArg historyHash h).trans right.correct.symm)))
++
++private instance : DecidableEq InputBatch := fun left right =>
++  match left.statesDecEq right with
++  | isTrue same => isTrue (left.eq_of_states right same)
++  | isFalse diff => isFalse (fun same => diff (congrArg InputBatch.states same))
++
++private theorem InputBatch.decide_eq (left right : InputBatch) :
++    decide (left = right) = decide (left.states = right.states) :=
++  decide_eq_decide.mpr ⟨congrArg InputBatch.states,left.eq_of_states right⟩
++
+ /-- Transfer consumes exactly this immutable block, optional summary and full
+     incoming state list. The node ID also separates distinct control contexts.
+     Region-slot selection belongs to incoming/join; every effect it has on a
+@@ -3071,9 +3148,12 @@ private structure TransferRequest where
+   node : Nat
+   block : Graph.Block
+   summary : Option MemoryByteLoops.Summary
+-  states : List FlowState
++  inputs : InputBatch
+   deriving DecidableEq
+ 
++@[inline] private def TransferRequest.states (request : TransferRequest) : List FlowState :=
++  request.inputs.states
++
+ private def TransferRequest.run (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (request : TransferRequest) :
+     TransferOutput (Thunk FlowPlan) :=
+@@ -4125,9 +4205,9 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   let some entry := controlEntry | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+   let initial := if cyclic[entry]?.getD true then unknown 0 else
+     {unknown 0 with image := some ByteImage.empty}
+-  let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
++  let mut inputs : Array (Option InputBatch) := Array.replicate blocks.size none
+   let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
+-  inputs := inputs.set! entry (some [initial])
++  inputs := inputs.set! entry (some (InputBatch.prepare [initial]))
+   let mut pending := [entry]
+   let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
+   let mut processed := 0
+@@ -4136,7 +4216,8 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+     pending := rest
+     queued := queued.erase id
+     let some block := blocks[id]? | return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
+-    let states := (inputs[id]?.join).getD []
++    let batch := (inputs[id]?.join).getD (InputBatch.prepare [])
++    let states := batch.states
+     let cost := block.lines.size*states.length+states.length+1
+     spent := spent+cost
+     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
+@@ -4144,7 +4225,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+     -- Retry reuse never contributes an input state or a solved claim by
+     -- itself. Only the current complete request can select a local result;
+     -- all queue updates and final edge checks below still run unchanged.
+-    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
++    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,batch⟩
+     let executed ← runTransfer source refinements profile speculative validate request
+     -- Mandatory definition refusals have already run. Optional merged
+     -- publication metadata is not needed to propagate these exact states.
+@@ -4162,10 +4243,10 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+         failure := some s!"incomplete region or cell argument entering {pc}"}
+       let incoming := arrival.toOption.getD []
+       if incoming.isEmpty then continue
+-      let prior := (inputs[target]?.join).getD []
++      let prior := ((inputs[target]?.join).map (·.states)).getD []
+       let joined := joinInputs refinements cuts components frames target pc prior incoming regionSlots cellSeeds
+       if joined != prior then
+-        inputs := inputs.set! target (some joined)
++        inputs := inputs.set! target (some (InputBatch.prepare joined))
+         if !queued.contains target then
+           pending := enqueueByRank cuts target pending
+           queued := queued.insert target
+@@ -4174,8 +4255,8 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   -- Full input equality permits the certified pure result to be reused; a
+   -- changed input recomputes transfer and still faces the output/edge checks.
+   -- The logical transfer cost below is deliberately unchanged on a hit.
+-  if joinInputs refinements cuts components frames entry 0 ((inputs[entry]?.join).getD []) [initial] regionSlots cellSeeds !=
+-      (inputs[entry]?.join).getD [] then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
++  if joinInputs refinements cuts components frames entry 0 (((inputs[entry]?.join).map (·.states)).getD []) [initial] regionSlots cellSeeds !=
++      ((inputs[entry]?.join).map (·.states)).getD [] then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+   let mut plan : FlowPlan := {
+     processed,contextualControl := contextual.isSome
+     controlNodes := blocks.size,controlEdges := graph.edges
+@@ -4192,10 +4273,11 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   let validationOnly := validate && !(discovery.get.1.isEmpty && discovery.get.2.isEmpty)
+   let mut grouped : Std.HashMap Nat (List (List PathGuard × FlowPlan)) := {}
+   for (block,id) in blocks.toList.zipIdx do
+-    let some states := inputs[id]?.join | continue
++    let some batch := inputs[id]?.join | continue
++    let states := batch.states
+     spent := spent+block.lines.size*states.length+states.length+1
+     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+-    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
++    let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,batch⟩
+     let executed ← runTransfer source refinements profile speculative validate request
+     let after := executed.after
+     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+@@ -4211,7 +4293,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+         failure := some s!"incomplete final region or cell argument entering {pc}"}
+       let incoming := arrival.toOption.getD []
+       if incoming.isEmpty then continue
+-      let reached := (inputs[target]?.join).getD []
++      let reached := ((inputs[target]?.join).map (·.states)).getD []
+       let expected := joinInputs refinements cuts components frames target pc reached incoming regionSlots cellSeeds
+       if reached != expected then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+     if contextual.isSome then
+@@ -4249,7 +4331,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+     for (block,id) in blocks.toList.zipIdx do
+       if !headers.contains block.pc then continue
+       let height := (contextual.bind (fun data => data.nodes[id]?)).map (·.key.2.height) |>.getD 96
+-      for state in (inputs[id]?.join).getD [] do
++      for state in ((inputs[id]?.join).map (·.states)).getD [] do
+         for (value,depth) in (state.stack.take height).zipIdx do
+           if value == Expr.ref (.entry block.pc depth) then
+             depths := depths.insert block.pc ((depth :: depths.getD block.pc []).eraseDups.mergeSort)

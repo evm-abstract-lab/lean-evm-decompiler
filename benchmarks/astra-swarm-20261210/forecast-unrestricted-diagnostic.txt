@@ -1,0 +1,4 @@
+FORECAST started witness=14859 rows=4932
+SEED exact
+REQUEST other req=4932 predicted=4932 diff=7 missing=0 first=[9082, 9280, 9753, 6228, 14493, 14661, 14859]
+FORECAST FULL HIT

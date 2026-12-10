@@ -1,0 +1,37 @@
+Generated C comparison for 317b709f2eb41d4789dc8e5c75eaacb7a3bb4aa2, parent 7b0dc24.
+
+ByteGuardQuery.c 164-185 MemoryBytes_ByteGuardQuery_prepare
+171 v_source_44_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_CooperativeRange_forExprs(v_ranges_40_, v___x_43_);
+173 v_built_45_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_ByteGuardPrefix_buildWithContext(v_source_44_, v_guards_41_);
+180 lean_ctor_set(v___x_48_, 0, v_fst_46_);
+181 lean_ctor_set(v___x_48_, 1, v_source_44_);
+182 lean_ctor_set(v___x_48_, 2, v_snd_47_);
+
+ByteGuardPrefix.c 681-852 MemoryBytes_ByteGuardPrefix_collectAtom
+708 v___x_209_ = lp_lean__evm__decompiler_Decompiler_Expr_predicate(v_fst_203_, v___x_208_);
+773 lean_ctor_set(v___x_220_, 1, v___y_216_);
+774 lean_ctor_set(v___x_220_, 0, v_fst_210_);
+782 lean_ctor_set(v_reuseFailAlloc_238_, 0, v_fst_210_);
+783 lean_ctor_set(v_reuseFailAlloc_238_, 1, v___y_216_);
+791 v_withTruth_224_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_FactIndex_Context_prepend(v_snd_218_, v_truth_223_);
+796 v___x_227_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler_Decompiler_MemoryBytes_FactIndex_Index_bounds___boxed), 3, 2);
+801 v_consequences_229_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_FactIndex_derived(v___x_227_, v_fst_210_, v___x_228_);
+804 lean_ctor_set_tag(v___x_206_, 1);
+805 lean_ctor_set(v___x_206_, 1, v_fst_217_);
+806 lean_ctor_set(v___x_206_, 0, v_truth_223_);
+814 lean_ctor_set(v_reuseFailAlloc_237_, 0, v_truth_223_);
+815 lean_ctor_set(v_reuseFailAlloc_237_, 1, v_fst_217_);
+823 v___x_232_ = l_List_appendTR___redArg(v_consequences_229_, v___x_231_);
+824 v___x_233_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_FactIndex_Context_prependAll(v_withTruth_224_, v_consequences_229_);
+827 lean_ctor_set(v___x_213_, 1, v___x_233_);
+828 lean_ctor_set(v___x_213_, 0, v___x_232_);
+836 lean_ctor_set(v_reuseFailAlloc_236_, 0, v___x_232_);
+837 lean_ctor_set(v_reuseFailAlloc_236_, 1, v___x_233_);
+
+ByteGuardPrefix.c 905-917 MemoryBytes_ByteGuardPrefix_buildWithContext
+910 v___x_264_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_FactIndex_Context_ofFacts(v_initial_261_);
+912 lean_ctor_set(v___x_265_, 0, v___x_263_);
+913 lean_ctor_set(v___x_265_, 1, v___x_264_);
+914 v___x_266_ = lp_lean__evm__decompiler_List_foldl___at___00Decompiler_MemoryBytes_ByteGuardPrefix_buildWithContext_spec__1(v___x_265_, v_guards_262_);
+
+The compiler specializes the predicate truth branch. The two static paths join before deriving consequences and updating the same context. The root preparation contains no second Context.ofFacts, no prefix length or take, and no flattened list of all guard atoms.

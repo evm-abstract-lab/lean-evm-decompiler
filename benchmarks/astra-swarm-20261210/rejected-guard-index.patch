@@ -1,0 +1,123 @@
+diff --git a/Decompiler/Memory/ByteFactIndex.lean b/Decompiler/Memory/ByteFactIndex.lean
+index 8584df5..3f09548 100644
+--- a/Decompiler/Memory/ByteFactIndex.lean
++++ b/Decompiler/Memory/ByteFactIndex.lean
+@@ -19,9 +19,54 @@ private abbrev Table := Std.ExtHashMap Expr Range
+ private def refine (table : Table) (expression : Expr) (initial : Range) : Range :=
+   (table[expression]?).map (initial.meet ·) |>.getD initial
+ 
+-private def prepend (table : Table) (fact : Fact) : Table :=
++private def prependReference (table : Table) (fact : Fact) : Table :=
+   table.insert fact.1 ((table[fact.1]?).map (fact.2.meet ·) |>.getD fact.2)
+ 
++/-- A fresh expression needs one bucket search. When the existing interval
++    already implies the incoming fact, the original table can be shared:
++    even an empty or out-of-word interval has the same meet in that case. -/
++private def prepend (table : Table) (fact : Fact) : Table :=
++  let probe := table.getThenInsertIfNew? fact.1 fact.2
++  match probe.1 with
++  | none => probe.2
++  | some old =>
++    if fact.2.lo ≤ old.lo ∧ old.hi ≤ fact.2.hi then probe.2
++    else probe.2.insert fact.1 (fact.2.meet old)
++
++private theorem prepend_eq_reference (table : Table) (fact : Fact) :
++    prepend table fact = prependReference table fact := by
++  unfold prepend prependReference
++  simp only [Std.ExtHashMap.getThenInsertIfNew?_fst,Std.ExtHashMap.getThenInsertIfNew?_snd,
++    Std.ExtHashMap.get?_eq_getElem?]
++  cases found : table[fact.1]? with
++  | none =>
++    have absent : fact.1 ∉ table := by
++      simp only [Std.ExtHashMap.mem_iff_isSome_getElem?,found,Option.isSome_none,Bool.false_eq_true,
++        not_false_eq_true]
++    apply Std.ExtHashMap.ext_getElem?
++    intro key
++    simp only [Std.ExtHashMap.getElem?_insertIfNew,Std.ExtHashMap.getElem?_insert,
++      absent,not_false_eq_true,and_true,Option.map_none,Option.getD_none]
++  | some old =>
++    have present : fact.1 ∈ table := Std.ExtHashMap.mem_iff_isSome_getElem?.mpr (by simp [found])
++    by_cases same : fact.2.lo ≤ old.lo ∧ old.hi ≤ fact.2.hi
++    · have meet : fact.2.meet old = old := by
++        cases old
++        simp_all [Range.meet]
++      simp only [if_pos same,Option.map_some,Option.getD_some,meet]
++      apply Std.ExtHashMap.ext_getElem?
++      intro key
++      simp only [Std.ExtHashMap.getElem?_insertIfNew,Std.ExtHashMap.getElem?_insert,
++        present,not_true_eq_false,and_false,if_false]
++      split
++      next eq => simpa only [← beq_iff_eq.mp eq] using found
++      next => rfl
++    · simp only [if_neg same,Option.map_some,Option.getD_some]
++      apply Std.ExtHashMap.ext_getElem?
++      intro key
++      simp only [Std.ExtHashMap.getElem?_insertIfNew,Std.ExtHashMap.getElem?_insert,
++        present,not_true_eq_false,and_false,if_false]
++
+ private theorem meet_assoc (a b c : Range) : (a.meet b).meet c = a.meet (b.meet c) := by
+   cases a; cases b; cases c
+   simp [Range.meet,Nat.max_assoc,Nat.min_assoc]
+@@ -33,7 +78,8 @@ private theorem meet_comm (a b : Range) : a.meet b = b.meet a := by
+ private theorem refine_prepend (table : Table) (fact : Fact) (expression : Expr) (initial : Range) :
+     refine (prepend table fact) expression initial =
+       refine table expression (if fact.1 == expression then initial.meet fact.2 else initial) := by
+-  unfold prepend refine
++  rw [prepend_eq_reference]
++  unfold prependReference refine
+   rw [Std.ExtHashMap.getElem?_insert]
+   by_cases same : fact.1 = expression
+   · subst expression
+diff --git a/Decompiler/Memory/ByteGuardQuery.lean b/Decompiler/Memory/ByteGuardQuery.lean
+index 131fb40..c202af0 100644
+--- a/Decompiler/Memory/ByteGuardQuery.lean
++++ b/Decompiler/Memory/ByteGuardQuery.lean
+@@ -27,12 +27,47 @@ structure Prepared (ranges : CooperativeRange.Table) (guards : List (Expr × Boo
+   base : Context
+   baseFacts : base.facts = added ++ source
+ 
+-def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++def prepareReference (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
+     Prepared ranges guards :=
+   let source := CooperativeRange.forExprs ranges (guards.map Prod.fst)
+   let added := ByteGuardPrefix.build source guards
+   ⟨added,rfl,source,rfl,Context.ofFacts (added ++ source),rfl⟩
+ 
++/-- Path extension always prepends its new facts to the original suffix.
++    With an empty suffix the entire published list can be shared directly. -/
++private def addedPrefix (published source : List Fact) : List Fact :=
++  if source.isEmpty then published else published.take (published.length - source.length)
++
++private theorem addedPrefix_append (added source : List Fact) :
++    addedPrefix (added ++ source) source = added := by
++  cases source <;> simp [addedPrefix]
++
++private theorem path_eq_base (source : List Fact) (guards : List (Expr × Bool)) :
++    (Context.ofFacts source).path guards =
++      Context.ofFacts (ByteGuardPrefix.build source guards ++ source) := by
++  apply Context.eq_of_facts
++  rw [← ByteGuardPrefix.replay]
++  rfl
++
++/-- Derive the complete guard context once. `Context.assumeOne` reuses the
++    index containing the fresh predicate when installing its consequences.
++    Its final index is the query's base for subsequent operand extensions. -/
++def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++    Prepared ranges guards :=
++  let source := CooperativeRange.forExprs ranges (guards.map Prod.fst)
++  let base := (Context.ofFacts source).path guards
++  let added := addedPrefix base.facts source
++  have published : base.facts = ByteGuardPrefix.build source guards ++ source :=
++    congrArg Context.facts (path_eq_base source guards)
++  have prefix_eq : added = ByteGuardPrefix.build source guards :=
++    (congrArg (addedPrefix · source) published).trans (addedPrefix_append _ _)
++  ⟨added,prefix_eq,source,rfl,base,published.trans (congrArg (· ++ source) prefix_eq.symm)⟩
++
++theorem prepare_eq_reference (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++    prepare ranges guards = prepareReference ranges guards := by
++  simp only [prepare,prepareReference,path_eq_base]
++  simp only [Context.ofFacts,addedPrefix_append]
++
+ private def rawOperands (ranges : CooperativeRange.Table) (expressions : List Expr) : List Fact :=
+   expressions.foldr (CooperativeRange.factsAcc ranges) []
+ 

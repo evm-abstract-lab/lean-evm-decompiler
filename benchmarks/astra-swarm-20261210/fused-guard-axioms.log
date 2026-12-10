@@ -1,0 +1,4 @@
+Decompiler.MemoryBytes.ByteGuardPrefix.buildWithContext_eq [propext, Classical.choice, Quot.sound]
+Decompiler.MemoryBytes.ByteGuardPrefix.buildWithContext_path [propext, Classical.choice, Quot.sound]
+Decompiler.MemoryBytes.ByteGuardQuery.prepare_eq_reference [propext, Classical.choice, Quot.sound]
+Decompiler.MemoryBytes.ByteGuardQuery.Prepared.query_eq [propext, Classical.choice, Quot.sound]
