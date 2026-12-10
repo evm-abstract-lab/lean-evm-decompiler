@@ -1,5 +1,10 @@
 # PR #41: resumed performance swarm, 2026-12-10
 
+The subsequent selected recovery/refactoring stage, changed-output audit and
+latest validation are in
+[RouterMemoryRecoverySwarm20261210.md](RouterMemoryRecoverySwarm20261210.md).
+This file preserves the independently measured first-stage checkpoint.
+
 ## Updated user criteria
 
 The user explicitly permits refactoring and changed output, including output

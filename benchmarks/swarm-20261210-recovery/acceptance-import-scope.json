@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "script_sha256": "9d0b32172c1e1d4ab741ba3b44372c7afd8efef394a317b2c8f0b77c1b294f65",
+  "repository_revisions": {
+    "candidate": {
+      "commit": "ef5405a3f781da403cd4a7710cb738ea1584042d",
+      "tree": "9d3254ba853091bf12f30e3b8988e1979ea0c6bb"
+    },
+    "approved_base": {
+      "commit": "e2417c1ca8b8e23a2db3a2c1cf676533c5259060",
+      "tree": "5529ffefc94af13c32757b641b11a75c8bc47120"
+    },
+    "lean_evm_ir": {
+      "commit": "4a7d17c10486915f75962387745d190f0db76bca",
+      "tree": "a362da4ec8d99a8b2cb705f120a0a1f6a447ee03"
+    },
+    "evm_semantics": {
+      "commit": "2f8714d6ba960a3de67720019b54513f5bc1a2e3",
+      "tree": "89588bb7b2ff65beae9e5bf342f5b5fd33939dd8"
+    },
+    "batteries": {
+      "commit": "4488d40d070b9700d4d5a6aa342f0d40c31b2a2d",
+      "tree": "5a1de86f7997958aaffec998882c29006b688d1e"
+    }
+  },
+  "fixed_target": {
+    "module": "DecompilerBaseAcceptance",
+    "repository": "approved_base",
+    "path": "verification/Acceptance.lean",
+    "sha256": "b18dbad24dd7b2c7746fc9720b2b0693fa6f89e8f9fc915ca1606586b85d0eef"
+  },
+  "fixed_direct_imports": [
+    {
+      "module": "Decompiler.Soundness",
+      "template_line": 3,
+      "repository": "candidate",
+      "path": "Decompiler/Soundness.lean",
+      "blob": "03c3cb0ce2c338fcd48a919e9678f238b07520a2",
+      "direct_imports": [
+        "Decompiler.Pass",
+        "Decompiler.Proof.Program",
+        "Decompiler.Proof.LanguageBoundary"
+      ]
+    },
+    {
+      "module": "Decompiler.Contract",
+      "template_line": 4,
+      "repository": "candidate",
+      "path": "Decompiler/Contract.lean",
+      "blob": "f91d75b128a5cd1269060b35bea750cb4b8978e5",
+      "direct_imports": [
+        "Decompiler.Soundness",
+        "DecompilerBase.Contract"
+      ]
+    },
+    {
+      "module": "DecompilerBase.Contract",
+      "template_line": 5,
+      "repository": "approved_base",
+      "path": "DecompilerBase/Contract.lean",
+      "blob": "1c93d89003bf57fb1b71134a6a30d19c5cb1d35d",
+      "direct_imports": [
+        "DecompilerBase.Pass",
+        "DecompilerBase.Execution"
+      ]
+    },
+    {
+      "module": "DecompilerBase.Audit",
+      "template_line": 6,
+      "repository": "approved_base",
+      "path": "DecompilerBase/Audit.lean",
+      "blob": "b70817c5b3d054c08ec0318109f34390cd18a586",
+      "direct_imports": [
+        "Lean.Util.CollectAxioms",
+        "Lean.Elab.Command"
+      ]
+    }
+  ],
+  "targets": {
+    "Decompiler.Memory.RangeFlow": {
+      "repository": "candidate",
+      "path": "Decompiler/Memory/RangeFlow.lean",
+      "blob": "e0877ca5a53914230e8b0d2f3b97c806530c31c6",
+      "reachable_in_scanned_git_sources": true,
+      "shortest_paths_from_reaching_fixed_roots": {
+        "Decompiler.Soundness": [
+          "Decompiler.Soundness",
+          "Decompiler.Pass",
+          "Decompiler.Recovery",
+          "Decompiler.DSL",
+          "Decompiler.Memory.RangeFlow"
+        ],
+        "Decompiler.Contract": [
+          "Decompiler.Contract",
+          "Decompiler.Soundness",
+          "Decompiler.Pass",
+          "Decompiler.Recovery",
+          "Decompiler.DSL",
+          "Decompiler.Memory.RangeFlow"
+        ]
+      }
+    },
+    "Decompiler.Memory.ByteFlow": {
+      "repository": "candidate",
+      "path": "Decompiler/Memory/ByteFlow.lean",
+      "blob": "c6ca19e4ee69a12923b3ec119df583c60c8b25d6",
+      "reachable_in_scanned_git_sources": false,
+      "shortest_paths_from_reaching_fixed_roots": {}
+    },
+    "Decompiler.Memory.BytePreservedRegionsFacts": {
+      "repository": "candidate",
+      "path": "Decompiler/Memory/BytePreservedRegionsFacts.lean",
+      "blob": "28bc5e1c88e50f58d0c7b4cd89fb14cab221e1e4",
+      "reachable_in_scanned_git_sources": false,
+      "shortest_paths_from_reaching_fixed_roots": {}
+    },
+    "Decompiler.Reading.Cooperative": {
+      "repository": "candidate",
+      "path": "Decompiler/Reading/Cooperative.lean",
+      "blob": "c2ef73d3e3d6ac373eb266863b6e2ea9be1c264e",
+      "reachable_in_scanned_git_sources": false,
+      "shortest_paths_from_reaching_fixed_roots": {}
+    },
+    "Decompiler.Render": {
+      "repository": "candidate",
+      "path": "Decompiler/Render.lean",
+      "blob": "193a00ec8498e298aad95fbf5df8bd95ddf0be76",
+      "reachable_in_scanned_git_sources": false,
+      "shortest_paths_from_reaching_fixed_roots": {}
+    }
+  },
+  "walked_source_counts": {
+    "approved_base": 7,
+    "batteries": 6,
+    "candidate": 105,
+    "evm_semantics": 70,
+    "lean_evm_ir": 23
+  },
+  "walked_sources_total": 211,
+  "walked_source_identities_sha256": "22425c427fa2038423bf2dd0dc865e5bef29815b4b718a509bbfd84eaf4c5ab6",
+  "boundary_modules": [
+    "Init.Data.ByteArray",
+    "Lean",
+    "Lean.DocString",
+    "Lean.Elab.Command",
+    "Lean.Elab.Exception",
+    "Lean.Elab.InfoTree.Main",
+    "Lean.Elab.Tactic",
+    "Lean.Elab.Tactic.ElabTerm",
+    "Lean.ExtraModUses",
+    "Lean.Linter.Deprecated",
+    "Lean.Meta.Check",
+    "Lean.Meta.Instances",
+    "Lean.Meta.MatchUtil",
+    "Lean.Meta.Tactic.Cases",
+    "Lean.Meta.Tactic.Simp.Main",
+    "Lean.Meta.Tactic.Simp.SimpTheorems",
+    "Lean.Parser.Module",
+    "Lean.Structure",
+    "Lean.Util.CollectAxioms",
+    "Lean.Util.CollectFVars",
+    "Lean.Util.CollectLevelParams",
+    "Lean.Util.FoldConsts",
+    "Lean.Util.ForEachExpr",
+    "Lean.Util.Recognizers",
+    "Std.Data.HashMap",
+    "Std.Data.HashSet",
+    "Std.Data.HashSet.Basic",
+    "Std.Data.HashSet.Lemmas"
+  ],
+  "scope": "Static walk of explicit module-header import statements read from exact Git blobs of the candidate, approved base, IR, EVM, and batteries. Paths omit the common first edge from the fixed acceptance template to each listed root. Unresolved module names are listed as boundaries. It does not traverse the pinned toolchain internals or measure elaborator plugins, dynamically loaded modules, native execution, theorem dependencies, or end-to-end rendered-text semantics."
+}

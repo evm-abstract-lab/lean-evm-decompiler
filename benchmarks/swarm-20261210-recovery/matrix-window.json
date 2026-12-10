@@ -1,0 +1,52 @@
+{
+  "events": [
+    {
+      "time_utc": "2026-12-10T05:56:38.886293+00:00",
+      "state": "waiting_for_lock"
+    },
+    {
+      "time_utc": "2026-12-10T05:56:38.886769+00:00",
+      "state": "lock_acquired"
+    },
+    {
+      "time_utc": "2026-12-10T05:56:38.887166+00:00",
+      "state": "running_matrix"
+    },
+    {
+      "time_utc": "2026-12-10T06:17:55.390534+00:00",
+      "state": "finished_matrix"
+    }
+  ],
+  "LEAN_NUM_THREADS": null,
+  "complete": true,
+  "scope": "lock queue excluded by original per-process sample timer",
+  "command": [
+    "python",
+    "-B",
+    "-u",
+    "Tests/bench_memory_reading.py",
+    "--baseline",
+    "/workspace/scratch/980712a41862/evidence/decompile-baseline-112d7cb5",
+    "--candidate",
+    "/workspace/scratch/980712a41862/evidence/decompile-combined-4fbd65c",
+    "--baseline-revision",
+    "112d7cb56efd1ea183582cbc562b6ad6a401d80d",
+    "--candidate-revision",
+    "eb33f5a099f8b61a55e27ced3afa16bd791f1652",
+    "--fixtures",
+    "Tests/Fixtures/router02.hex",
+    "--views",
+    "source",
+    "structured",
+    "--profiles",
+    "unrestricted",
+    "evm64",
+    "--rounds",
+    "2",
+    "--save-outputs",
+    "/workspace/scratch/980712a41862/evidence/recovery-outputs",
+    "--output",
+    "/workspace/scratch/980712a41862/evidence/recovery-matrix.json"
+  ],
+  "exit_code": 0
+}

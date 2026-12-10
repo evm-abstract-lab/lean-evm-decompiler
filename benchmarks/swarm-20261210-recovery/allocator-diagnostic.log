@@ -1,0 +1,541 @@
+allocator-warm header=56 complete=true closed=true joint=0 region=0 proposal=some (true, true, 1850, none)
+allocator-warm CANDIDATES [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } },
+ { header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+allocator-warm PUBLISHED [{ header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+allocator-warm REJECTED []
+allocator-cold header=56 complete=true closed=true joint=2 region=0 proposal=none
+allocator-cold CANDIDATES [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } },
+ { header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+allocator-cold PUBLISHED [{ header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+allocator-cold REJECTED [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } }]
+allocator-previous-check false
+allocator raw=0 offset=0 child=0 visits=2 halt=EvmSemantics.HaltKind.Returned words=[18, 19]
+allocator raw=0 offset=0 child=1 visits=2 halt=EvmSemantics.HaltKind.Returned words=[19, 20]
+allocator raw=0 offset=0 child=48 visits=2 halt=EvmSemantics.HaltKind.Returned words=[66, 67]
+allocator raw=0 offset=31 child=0 visits=2 halt=EvmSemantics.HaltKind.Returned words=[18, 19]
+allocator raw=0 offset=31 child=1 visits=2 halt=EvmSemantics.HaltKind.Returned words=[19, 20]
+allocator raw=0 offset=31 child=48 visits=2 halt=EvmSemantics.HaltKind.Returned words=[66, 67]
+allocator raw=1 offset=0 child=0 visits=3 halt=EvmSemantics.HaltKind.Returned words=[18, 19, 20]
+allocator raw=1 offset=0 child=1 visits=3 halt=EvmSemantics.HaltKind.Returned words=[19, 20, 21]
+allocator raw=1 offset=0 child=48 visits=3 halt=EvmSemantics.HaltKind.Returned words=[66, 67, 68]
+allocator raw=1 offset=31 child=0 visits=3 halt=EvmSemantics.HaltKind.Returned words=[18, 19, 20]
+allocator raw=1 offset=31 child=1 visits=3 halt=EvmSemantics.HaltKind.Returned words=[19, 20, 21]
+allocator raw=1 offset=31 child=48 visits=3 halt=EvmSemantics.HaltKind.Returned words=[66, 67, 68]
+allocator raw=3 offset=0 child=0 visits=5 halt=EvmSemantics.HaltKind.Returned words=[18, 19, 20, 21, 22]
+allocator raw=3 offset=0 child=1 visits=5 halt=EvmSemantics.HaltKind.Returned words=[19, 20, 21, 22, 23]
+allocator raw=3 offset=0 child=48 visits=5 halt=EvmSemantics.HaltKind.Returned words=[66, 67, 68, 69, 70]
+allocator raw=3 offset=31 child=0 visits=5 halt=EvmSemantics.HaltKind.Returned words=[18, 19, 20, 21, 22]
+allocator raw=3 offset=31 child=1 visits=5 halt=EvmSemantics.HaltKind.Returned words=[19, 20, 21, 22, 23]
+allocator raw=3 offset=31 child=48 visits=5 halt=EvmSemantics.HaltKind.Returned words=[66, 67, 68, 69, 70]
+fallback original: passed
+alias-warm header=56 complete=true closed=true joint=0 region=0 proposal=some (true, true, 1898, none)
+alias-warm CANDIDATES [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } },
+ { header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+alias-warm PUBLISHED []
+alias-warm REJECTED []
+alias-cold header=56 complete=true closed=true joint=2 region=0 proposal=none
+alias-cold CANDIDATES [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } },
+ { header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+alias-cold PUBLISHED []
+alias-cold REJECTED [{ header := 56,
+   ordinal := 0,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32))) } },
+ { header := 56,
+   ordinal := 1,
+   cell := { address := Decompiler.Expr.lit 64,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.binary
+                              1
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  22
+                                  (Decompiler.Expr.lit 31)
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                                (Decompiler.Expr.lit 256))
+                              (Decompiler.Expr.binary
+                                1
+                                (Decompiler.Expr.binary
+                                  2
+                                  (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                                  (Decompiler.Expr.lit 32))
+                                (Decompiler.Expr.lit 32)))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 2,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 3,
+   cell := { address := Decompiler.Expr.binary
+                          1
+                          (Decompiler.Expr.binary
+                            22
+                            (Decompiler.Expr.lit 31)
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 2)))
+                          (Decompiler.Expr.lit 256),
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } },
+ { header := 56,
+   ordinal := 4,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.equal
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52)) } },
+ { header := 56,
+   ordinal := 5,
+   cell := { address := Decompiler.Expr.lit 128,
+             predicate := Decompiler.MemoryBytes.ByteCellInvariant.Predicate.between
+                            (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 52))
+                            4398046511103 } }]
+alias-previous-check false
+alias raw=0 child=0 halt=EvmSemantics.HaltKind.Returned words=[18, 19]
+alias raw=0 child=1 halt=EvmSemantics.HaltKind.Reverted words=[]
+alias raw=0 child=48 halt=EvmSemantics.HaltKind.Reverted words=[]
+alias raw=3 child=0 halt=EvmSemantics.HaltKind.Returned words=[18, 19, 20, 21, 22]
+alias raw=3 child=1 halt=EvmSemantics.HaltKind.Reverted words=[]
+alias raw=3 child=48 halt=EvmSemantics.HaltKind.Reverted words=[]
+ALL checked

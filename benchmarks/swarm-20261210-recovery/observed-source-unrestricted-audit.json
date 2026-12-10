@@ -1,0 +1,3686 @@
+{
+  "schema": 1,
+  "fixture_bytes_sha256": "ccef50da4af021b09ada39d78db5d281fffff81a57969c7028bccc1f50d37854",
+  "fixture_physical_mload_pcs": 347,
+  "method": "Bindings describe printed occurrences, including repeated structured scopes. A vanished binding can have been inlined or removed. A nonraw binding is lexical evidence, not a proof of equivalent bytes or of retired writes. Hunk attribution uses vPC assignments and site-owned bytePart/byteLayout/byteScalar names. A hunk may be shared by several sites. Overlay byte lengths include their nested expressions. Replacement layouts check definite assignment of site-local names across printed if/else arms; global definition presence does not establish dominance. Ordinary-write pairs describe a syntactically linear bytecode interval and do not establish reachability, dynamic nonaliasing, or availability of sampled inputs.",
+  "ordinary_write_pairs_visible_before": [
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 3300,
+      "later_mload_pc": 3316,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 3303,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 3311,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 3315,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart3316_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 4845,
+      "later_mload_pc": 4875,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 4857,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 4864,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart4875_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 7017,
+      "later_mload_pc": 7091,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 7029,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 7080,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart7091_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 7329,
+      "later_mload_pc": 7403,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 7341,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 7392,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart7403_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 8029,
+      "later_mload_pc": 8072,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 8064,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 8070,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart8072_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 9086,
+      "later_mload_pc": 9106,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 9098,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart9106_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 11528,
+      "later_mload_pc": 11602,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 11540,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 11591,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart11602_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 13063,
+      "later_mload_pc": 13137,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 13075,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 13126,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart13137_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 13546,
+      "later_mload_pc": 13566,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 13558,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart13566_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 14665,
+      "later_mload_pc": 14685,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 14677,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 0,
+      "after_direct_or_replacement_rhs": [
+        "decode32(bytePart14685_0)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 16601,
+      "later_mload_pc": 16662,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 16650,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16660,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 16662,
+      "later_mload_pc": 16784,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 16670,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16676,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16720,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16732,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16740,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16782,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 16821,
+      "later_mload_pc": 16868,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 16850,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16858,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16866,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 16868,
+      "later_mload_pc": 16957,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 16876,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16883,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 16955,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 19256,
+      "later_mload_pc": 19345,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 19291,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 19298,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 19305,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 19343,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 20104,
+      "later_mload_pc": 20193,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 20139,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 20146,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 20153,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 20191,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 21014,
+      "later_mload_pc": 21103,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 21049,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21056,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21063,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21101,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    },
+    {
+      "literal_address": 64,
+      "earlier_mload_pc": 21128,
+      "later_mload_pc": 21217,
+      "intervening_ordinary_writes": [
+        {
+          "pc": 21163,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21170,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21177,
+          "opcode": "MSTORE"
+        },
+        {
+          "pc": 21215,
+          "opcode": "MSTORE"
+        }
+      ],
+      "before_raw_occurrences": 1,
+      "after_raw_occurrences": 1,
+      "after_direct_or_replacement_rhs": [
+        "mload(0x40)"
+      ]
+    }
+  ],
+  "before": {
+    "path": "/workspace/scratch/980712a41862/evidence/final-outputs/router02-source-unrestricted-candidate-0.txt",
+    "sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "visible": {
+      "lines": 6539,
+      "bytes": 330954,
+      "mload": 157,
+      "mstore": 258,
+      "mstore8": 0,
+      "copies": 38,
+      "memory_windows": 51,
+      "raw_return": 4,
+      "raw_revert": 22,
+      "raw_hash": 2,
+      "call_raw_input": 23,
+      "calls": 33,
+      "returndata_tuple_bindings": 33,
+      "overlay_slices": 88,
+      "max_line_length": 886
+    },
+    "direct_raw_bound_occurrences": 157,
+    "direct_raw_bound_unique_pcs": 157,
+    "non_mload_instruction_pcs_with_direct_raw_bindings": [],
+    "raw_without_direct_binding": [],
+    "overlay_expression_sizes": {
+      "overlay_slice": {
+        "occurrences": 88,
+        "total_bytes_including_nested": 25644,
+        "p95_bytes": 357,
+        "max_lines": 8,
+        "largest_by_bytes": [
+          {
+            "first_line": 5607,
+            "last_line": 5614,
+            "lines": 8,
+            "bytes": 379
+          },
+          {
+            "first_line": 5653,
+            "last_line": 5660,
+            "lines": 8,
+            "bytes": 379
+          },
+          {
+            "first_line": 401,
+            "last_line": 407,
+            "lines": 7,
+            "bytes": 374
+          }
+        ]
+      },
+      "overlay_image": {
+        "occurrences": 32,
+        "total_bytes_including_nested": 2576,
+        "p95_bytes": 82,
+        "max_lines": 1,
+        "largest_by_bytes": [
+          {
+            "first_line": 2549,
+            "last_line": 2549,
+            "lines": 1,
+            "bytes": 82
+          },
+          {
+            "first_line": 2563,
+            "last_line": 2563,
+            "lines": 1,
+            "bytes": 82
+          },
+          {
+            "first_line": 3776,
+            "last_line": 3776,
+            "lines": 1,
+            "bytes": 82
+          }
+        ]
+      },
+      "patch_window": {
+        "occurrences": 372,
+        "total_bytes_including_nested": 37761,
+        "p95_bytes": 148,
+        "max_lines": 2,
+        "largest_by_bytes": [
+          {
+            "first_line": 4336,
+            "last_line": 4337,
+            "lines": 2,
+            "bytes": 194
+          },
+          {
+            "first_line": 4341,
+            "last_line": 4342,
+            "lines": 2,
+            "bytes": 194
+          },
+          {
+            "first_line": 5116,
+            "last_line": 5117,
+            "lines": 2,
+            "bytes": 194
+          }
+        ]
+      }
+    }
+  },
+  "after": {
+    "path": "/workspace/scratch/980712a41862/evidence/outputs/router02-source-unrestricted-observed-0.txt",
+    "sha256": "a69e92e8a83d4d4d171c66b0e7bd7d02c7e34f84faac9dff6d4210f88448919d",
+    "visible": {
+      "lines": 6789,
+      "bytes": 332870,
+      "mload": 143,
+      "mstore": 258,
+      "mstore8": 0,
+      "copies": 38,
+      "memory_windows": 51,
+      "raw_return": 4,
+      "raw_revert": 22,
+      "raw_hash": 2,
+      "call_raw_input": 23,
+      "calls": 33,
+      "returndata_tuple_bindings": 33,
+      "overlay_slices": 115,
+      "max_line_length": 886
+    },
+    "direct_raw_bound_occurrences": 143,
+    "direct_raw_bound_unique_pcs": 143,
+    "non_mload_instruction_pcs_with_direct_raw_bindings": [],
+    "raw_without_direct_binding": [],
+    "overlay_expression_sizes": {
+      "overlay_slice": {
+        "occurrences": 115,
+        "total_bytes_including_nested": 32285,
+        "p95_bytes": 353,
+        "max_lines": 8,
+        "largest_by_bytes": [
+          {
+            "first_line": 5857,
+            "last_line": 5864,
+            "lines": 8,
+            "bytes": 379
+          },
+          {
+            "first_line": 5903,
+            "last_line": 5910,
+            "lines": 8,
+            "bytes": 379
+          },
+          {
+            "first_line": 365,
+            "last_line": 371,
+            "lines": 7,
+            "bytes": 374
+          }
+        ]
+      },
+      "overlay_image": {
+        "occurrences": 18,
+        "total_bytes_including_nested": 1446,
+        "p95_bytes": 82,
+        "max_lines": 1,
+        "largest_by_bytes": [
+          {
+            "first_line": 4269,
+            "last_line": 4269,
+            "lines": 1,
+            "bytes": 82
+          },
+          {
+            "first_line": 4285,
+            "last_line": 4285,
+            "lines": 1,
+            "bytes": 82
+          },
+          {
+            "first_line": 2564,
+            "last_line": 2564,
+            "lines": 1,
+            "bytes": 81
+          }
+        ]
+      },
+      "patch_window": {
+        "occurrences": 309,
+        "total_bytes_including_nested": 32376,
+        "p95_bytes": 148,
+        "max_lines": 2,
+        "largest_by_bytes": [
+          {
+            "first_line": 4562,
+            "last_line": 4563,
+            "lines": 2,
+            "bytes": 194
+          },
+          {
+            "first_line": 4567,
+            "last_line": 4568,
+            "lines": 2,
+            "bytes": 194
+          },
+          {
+            "first_line": 5342,
+            "last_line": 5343,
+            "lines": 2,
+            "bytes": 194
+          }
+        ]
+      }
+    }
+  },
+  "visible_delta": {
+    "lines": 250,
+    "bytes": 1916,
+    "mload": -14,
+    "mstore": 0,
+    "mstore8": 0,
+    "copies": 0,
+    "memory_windows": 0,
+    "raw_return": 0,
+    "raw_revert": 0,
+    "raw_hash": 0,
+    "call_raw_input": 0,
+    "calls": 0,
+    "returndata_tuple_bindings": 0,
+    "overlay_slices": 27,
+    "max_line_length": 0
+  },
+  "changed_direct_mload_sites": [
+    {
+      "pc": 3316,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 1116,
+          "last_line": 1116,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 1055,
+          "last_line": 1055,
+          "rhs": "decode32(bytePart3316_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 1031,
+          "last_line": 1055,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 3303,
+              "opcode": "0x52",
+              "definition_lines": [
+                1025
+              ]
+            },
+            {
+              "pc": 3311,
+              "opcode": "0x52",
+              "definition_lines": [
+                1027
+              ]
+            },
+            {
+              "pc": 3315,
+              "opcode": "0x52",
+              "definition_lines": [
+                1029
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 3300,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1117
+      ],
+      "after_scalar_use_lines": [
+        1056
+      ],
+      "related_hunks": [
+        38
+      ]
+    },
+    {
+      "pc": 4875,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 1472,
+          "last_line": 1472,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 1416,
+          "last_line": 1416,
+          "rhs": "decode32(bytePart4875_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 1395,
+          "last_line": 1416,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 4857,
+              "opcode": "0x52",
+              "definition_lines": [
+                1389
+              ]
+            },
+            {
+              "pc": 4864,
+              "opcode": "0x52",
+              "definition_lines": [
+                1392
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 4845,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1478,
+        1479
+      ],
+      "after_scalar_use_lines": [
+        1422,
+        1423
+      ],
+      "related_hunks": [
+        50
+      ]
+    },
+    {
+      "pc": 7091,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 1874,
+          "last_line": 1874,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 1866,
+          "last_line": 1866,
+          "rhs": "decode32(bytePart7091_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 1820,
+          "last_line": 1866,
+          "if_branches": 3,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 7029,
+              "opcode": "0x52",
+              "definition_lines": [
+                1814
+              ]
+            },
+            {
+              "pc": 7080,
+              "opcode": "0x52",
+              "definition_lines": [
+                1817
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 7017,
+              "opcode": "0x51"
+            },
+            {
+              "pc": 17081,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1879,
+        1880,
+        1881
+      ],
+      "after_scalar_use_lines": [
+        1871,
+        1872,
+        1873
+      ],
+      "related_hunks": [
+        53
+      ]
+    },
+    {
+      "pc": 7403,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 1925,
+          "last_line": 1925,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 1940,
+          "last_line": 1940,
+          "rhs": "decode32(bytePart7403_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 1919,
+          "last_line": 1940,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 7341,
+              "opcode": "0x52",
+              "definition_lines": [
+                1913
+              ]
+            },
+            {
+              "pc": 7392,
+              "opcode": "0x52",
+              "definition_lines": [
+                1916
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 7329,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1930,
+        1931,
+        1932
+      ],
+      "after_scalar_use_lines": [
+        1945,
+        1946,
+        1947
+      ],
+      "related_hunks": [
+        56
+      ]
+    },
+    {
+      "pc": 8072,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 2015,
+          "last_line": 2015,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 2054,
+          "last_line": 2054,
+          "rhs": "decode32(bytePart8072_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 2032,
+          "last_line": 2054,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 8064,
+              "opcode": "0x52",
+              "definition_lines": [
+                2028
+              ]
+            },
+            {
+              "pc": 8070,
+              "opcode": "0x52",
+              "definition_lines": [
+                2030
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 8029,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        2020,
+        2021,
+        2022
+      ],
+      "after_scalar_use_lines": [
+        2059,
+        2060,
+        2061
+      ],
+      "related_hunks": [
+        59
+      ]
+    },
+    {
+      "pc": 8398,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 2072,
+          "last_line": 2072,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 2135,
+          "last_line": 2135,
+          "rhs": "decode32(bytePart8398_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 2113,
+          "last_line": 2135,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 8380,
+              "opcode": "0x52",
+              "definition_lines": [
+                2107
+              ]
+            },
+            {
+              "pc": 8387,
+              "opcode": "0x52",
+              "definition_lines": [
+                2110
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 8196,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        2078,
+        2079
+      ],
+      "after_scalar_use_lines": [
+        2141,
+        2142
+      ],
+      "related_hunks": [
+        62
+      ]
+    },
+    {
+      "pc": 9106,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 2186,
+          "last_line": 2186,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 2264,
+          "last_line": 2264,
+          "rhs": "decode32(bytePart9106_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 2249,
+          "last_line": 2264,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 9098,
+              "opcode": "0x52",
+              "definition_lines": [
+                2246
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 9086,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        2192,
+        2193,
+        2217,
+        2218,
+        2219,
+        2221,
+        2222,
+        2223,
+        2228,
+        2234,
+        2235,
+        2236,
+        2238,
+        2239,
+        2240,
+        2241,
+        2267,
+        2268,
+        2270,
+        2271,
+        2272,
+        2277,
+        2282,
+        2283,
+        2285,
+        2286,
+        2287,
+        2288
+      ],
+      "after_scalar_use_lines": [
+        2270,
+        2271,
+        2295,
+        2296,
+        2297,
+        2299,
+        2300,
+        2301,
+        2306,
+        2312,
+        2313,
+        2314,
+        2316,
+        2317,
+        2318,
+        2319,
+        2345,
+        2346,
+        2348,
+        2349,
+        2350,
+        2355,
+        2360,
+        2361,
+        2363,
+        2364,
+        2365,
+        2366
+      ],
+      "related_hunks": [
+        63
+      ]
+    },
+    {
+      "pc": 11602,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 2752,
+          "last_line": 2752,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 2834,
+          "last_line": 2834,
+          "rhs": "decode32(bytePart11602_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 2813,
+          "last_line": 2834,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 11540,
+              "opcode": "0x52",
+              "definition_lines": [
+                2807
+              ]
+            },
+            {
+              "pc": 11591,
+              "opcode": "0x52",
+              "definition_lines": [
+                2810
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 11528,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1930,
+        1931,
+        1932
+      ],
+      "after_scalar_use_lines": [
+        1945,
+        1946,
+        1947
+      ],
+      "related_hunks": [
+        75
+      ]
+    },
+    {
+      "pc": 13137,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 3024,
+          "last_line": 3024,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 3154,
+          "last_line": 3154,
+          "rhs": "decode32(bytePart13137_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 3108,
+          "last_line": 3154,
+          "if_branches": 3,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 13075,
+              "opcode": "0x52",
+              "definition_lines": [
+                3102
+              ]
+            },
+            {
+              "pc": 13126,
+              "opcode": "0x52",
+              "definition_lines": [
+                3105
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 13063,
+              "opcode": "0x51"
+            },
+            {
+              "pc": 17081,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        3030,
+        3031,
+        3032
+      ],
+      "after_scalar_use_lines": [
+        3160,
+        3161,
+        3162
+      ],
+      "related_hunks": [
+        78
+      ]
+    },
+    {
+      "pc": 13566,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 3082,
+          "last_line": 3082,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 3246,
+          "last_line": 3246,
+          "rhs": "decode32(bytePart13566_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 3213,
+          "last_line": 3246,
+          "if_branches": 3,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 13558,
+              "opcode": "0x52",
+              "definition_lines": [
+                3210
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 13546,
+              "opcode": "0x51"
+            },
+            {
+              "pc": 17081,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        3088,
+        3089,
+        3113
+      ],
+      "after_scalar_use_lines": [
+        3252,
+        3253,
+        3277,
+        3287,
+        3296,
+        3297,
+        3301,
+        3302
+      ],
+      "related_hunks": [
+        80
+      ]
+    },
+    {
+      "pc": 13757,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 3120,
+          "last_line": 3120,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 3311,
+          "last_line": 3311,
+          "rhs": "decode32(bytePart13757_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 3287,
+          "last_line": 3311,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 13688,
+              "opcode": "0x52",
+              "definition_lines": [
+                3278
+              ]
+            },
+            {
+              "pc": 13739,
+              "opcode": "0x52",
+              "definition_lines": [
+                3281
+              ]
+            },
+            {
+              "pc": 13745,
+              "opcode": "0x52",
+              "definition_lines": [
+                3284
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 13566,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        3126,
+        3127,
+        3128
+      ],
+      "after_scalar_use_lines": [
+        3317,
+        3318,
+        3319
+      ],
+      "related_hunks": [
+        84
+      ]
+    },
+    {
+      "pc": 13934,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 3184,
+          "last_line": 3184,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 3399,
+          "last_line": 3399,
+          "rhs": "decode32(bytePart13934_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 3377,
+          "last_line": 3399,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 13872,
+              "opcode": "0x52",
+              "definition_lines": [
+                3371
+              ]
+            },
+            {
+              "pc": 13923,
+              "opcode": "0x52",
+              "definition_lines": [
+                3374
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 13805,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        3190,
+        3191,
+        3192
+      ],
+      "after_scalar_use_lines": [
+        3405,
+        3406,
+        3407
+      ],
+      "related_hunks": [
+        87
+      ]
+    },
+    {
+      "pc": 14685,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 3323,
+          "last_line": 3323,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 3553,
+          "last_line": 3553,
+          "rhs": "decode32(bytePart14685_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 3538,
+          "last_line": 3553,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 14677,
+              "opcode": "0x52",
+              "definition_lines": [
+                3535
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 14665,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        3329,
+        3330,
+        3355,
+        3356,
+        3357,
+        3359,
+        3360,
+        3361,
+        3366,
+        3372,
+        3373,
+        3374,
+        3376,
+        3377,
+        3378,
+        3379,
+        3407,
+        3408,
+        3410,
+        3411,
+        3412,
+        3417,
+        3422,
+        3423,
+        3425,
+        3426,
+        3427,
+        3428
+      ],
+      "after_scalar_use_lines": [
+        3559,
+        3560,
+        3585,
+        3586,
+        3587,
+        3589,
+        3590,
+        3591,
+        3596,
+        3602,
+        3603,
+        3604,
+        3606,
+        3607,
+        3608,
+        3609,
+        3637,
+        3638,
+        3640,
+        3641,
+        3642,
+        3647,
+        3652,
+        3653,
+        3655,
+        3656,
+        3657,
+        3658
+      ],
+      "related_hunks": [
+        88
+      ]
+    },
+    {
+      "pc": 18762,
+      "source_instruction_is_mload": true,
+      "status": "only_nonraw_bindings_after",
+      "before_raw": 1,
+      "after_raw": 0,
+      "before_bindings": [
+        {
+          "line": 5378,
+          "last_line": 5378,
+          "rhs": "mload(0x40)",
+          "direct_mload": true
+        }
+      ],
+      "after_bindings": [
+        {
+          "line": 5628,
+          "last_line": 5628,
+          "rhs": "decode32(bytePart18762_0)",
+          "direct_mload": false
+        }
+      ],
+      "replacement_layouts": [
+        {
+          "first_line": 5606,
+          "last_line": 5628,
+          "if_branches": 1,
+          "local_assignment_issues": [],
+          "captured_bytes": [
+            {
+              "pc": 18700,
+              "opcode": "0x52",
+              "definition_lines": [
+                5600
+              ]
+            },
+            {
+              "pc": 18751,
+              "opcode": "0x52",
+              "definition_lines": [
+                5603
+              ]
+            }
+          ],
+          "be32_scalar_inputs": [
+            {
+              "pc": 18556,
+              "opcode": "0x51"
+            }
+          ],
+          "scalar_references_without_printed_definition": []
+        }
+      ],
+      "before_scalar_use_lines": [
+        1930,
+        1931,
+        1932
+      ],
+      "after_scalar_use_lines": [
+        1945,
+        1946,
+        1947
+      ],
+      "related_hunks": [
+        101
+      ]
+    }
+  ],
+  "changed_hunks": [
+    {
+      "id": 1,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 224,
+        "last_line": 226,
+        "lines": 3,
+        "bytes": 307,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 2,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 230,
+        "last_line": 230,
+        "lines": 1,
+        "bytes": 61,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 227,
+        "last_line": 227,
+        "lines": 1,
+        "bytes": 60,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 3,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 235,
+        "last_line": 237,
+        "lines": 3,
+        "bytes": 307,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 4,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 241,
+        "last_line": 241,
+        "lines": 1,
+        "bytes": 132,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 235,
+        "last_line": 235,
+        "lines": 1,
+        "bytes": 131,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 5,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 247,
+        "last_line": 250,
+        "lines": 4,
+        "bytes": 286,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 241,
+        "last_line": 244,
+        "lines": 4,
+        "bytes": 281,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 6,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 252,
+        "last_line": 258,
+        "lines": 7,
+        "bytes": 711,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 246,
+        "last_line": 246,
+        "lines": 1,
+        "bytes": 33,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 7,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 262,
+        "last_line": 262,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 250,
+        "last_line": 250,
+        "lines": 1,
+        "bytes": 58,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 8,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 267,
+        "last_line": 272,
+        "lines": 6,
+        "bytes": 677,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 9,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 276,
+        "last_line": 277,
+        "lines": 2,
+        "bytes": 199,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 258,
+        "last_line": 259,
+        "lines": 2,
+        "bytes": 194,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 10,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 290,
+        "last_line": 293,
+        "lines": 4,
+        "bytes": 288,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 272,
+        "last_line": 275,
+        "lines": 4,
+        "bytes": 283,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 11,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 295,
+        "last_line": 298,
+        "lines": 4,
+        "bytes": 346,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": 277,
+        "last_line": 277,
+        "lines": 1,
+        "bytes": 33,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 12,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 302,
+        "last_line": 302,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 281,
+        "last_line": 281,
+        "lines": 1,
+        "bytes": 60,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 13,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 307,
+        "last_line": 309,
+        "lines": 3,
+        "bytes": 312,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 14,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 313,
+        "last_line": 314,
+        "lines": 2,
+        "bytes": 201,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 289,
+        "last_line": 290,
+        "lines": 2,
+        "bytes": 198,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 15,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 319,
+        "last_line": 322,
+        "lines": 4,
+        "bytes": 286,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 295,
+        "last_line": 298,
+        "lines": 4,
+        "bytes": 281,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 16,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 324,
+        "last_line": 330,
+        "lines": 7,
+        "bytes": 711,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 300,
+        "last_line": 300,
+        "lines": 1,
+        "bytes": 33,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 17,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 334,
+        "last_line": 334,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 304,
+        "last_line": 304,
+        "lines": 1,
+        "bytes": 58,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 18,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 339,
+        "last_line": 344,
+        "lines": 6,
+        "bytes": 677,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 19,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 348,
+        "last_line": 349,
+        "lines": 2,
+        "bytes": 199,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 312,
+        "last_line": 313,
+        "lines": 2,
+        "bytes": 194,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 20,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 468,
+        "last_line": 475,
+        "lines": 8,
+        "bytes": 474,
+        "overlay_calls": {
+          "patch_window": 1,
+          "overlay_slice": 1
+        }
+      },
+      "after": {
+        "first_line": 432,
+        "last_line": 432,
+        "lines": 1,
+        "bytes": 49,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 21,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 477,
+        "last_line": 479,
+        "lines": 3,
+        "bytes": 319,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 22,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 483,
+        "last_line": 483,
+        "lines": 1,
+        "bytes": 65,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 437,
+        "last_line": 437,
+        "lines": 1,
+        "bytes": 64,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 23,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 489,
+        "last_line": 489,
+        "lines": 1,
+        "bytes": 49,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 443,
+        "last_line": 443,
+        "lines": 1,
+        "bytes": 49,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 24,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 493,
+        "last_line": 504,
+        "lines": 12,
+        "bytes": 886,
+        "overlay_calls": {
+          "patch_window": 3,
+          "overlay_image": 1,
+          "overlay_slice": 1
+        }
+      },
+      "after": {
+        "first_line": 447,
+        "last_line": 448,
+        "lines": 2,
+        "bytes": 84,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 25,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 506,
+        "last_line": 511,
+        "lines": 6,
+        "bytes": 701,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 26,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 515,
+        "last_line": 515,
+        "lines": 1,
+        "bytes": 66,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 453,
+        "last_line": 453,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 27,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 530,
+        "last_line": 530,
+        "lines": 1,
+        "bytes": 46,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 468,
+        "last_line": 468,
+        "lines": 1,
+        "bytes": 45,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 28,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 534,
+        "last_line": 542,
+        "lines": 9,
+        "bytes": 478,
+        "overlay_calls": {
+          "patch_window": 1,
+          "overlay_slice": 1
+        }
+      },
+      "after": {
+        "first_line": 472,
+        "last_line": 473,
+        "lines": 2,
+        "bytes": 78,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 29,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 544,
+        "last_line": 546,
+        "lines": 3,
+        "bytes": 312,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 30,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 550,
+        "last_line": 550,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 478,
+        "last_line": 478,
+        "lines": 1,
+        "bytes": 60,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 31,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 556,
+        "last_line": 556,
+        "lines": 1,
+        "bytes": 46,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 484,
+        "last_line": 484,
+        "lines": 1,
+        "bytes": 45,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 32,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 560,
+        "last_line": 571,
+        "lines": 12,
+        "bytes": 843,
+        "overlay_calls": {
+          "patch_window": 3,
+          "overlay_image": 1,
+          "overlay_slice": 1
+        }
+      },
+      "after": {
+        "first_line": 488,
+        "last_line": 489,
+        "lines": 2,
+        "bytes": 76,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 33,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 573,
+        "last_line": 578,
+        "lines": 6,
+        "bytes": 677,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 34,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 582,
+        "last_line": 582,
+        "lines": 1,
+        "bytes": 62,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 494,
+        "last_line": 494,
+        "lines": 1,
+        "bytes": 58,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 35,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1025,
+        "last_line": 1025,
+        "lines": 1,
+        "bytes": 29,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 36,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1027,
+        "last_line": 1027,
+        "lines": 1,
+        "bytes": 29,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 37,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1029,
+        "last_line": 1029,
+        "lines": 1,
+        "bytes": 29,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 38,
+      "associated_changed_read_pcs": [
+        3316
+      ],
+      "before": {
+        "first_line": 1116,
+        "last_line": 1116,
+        "lines": 1,
+        "bytes": 20,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1031,
+        "last_line": 1055,
+        "lines": 25,
+        "bytes": 1021,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 3
+        }
+      }
+    },
+    {
+      "id": 39,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1229,
+        "last_line": 1231,
+        "lines": 3,
+        "bytes": 288,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 40,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1235,
+        "last_line": 1235,
+        "lines": 1,
+        "bytes": 54,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1171,
+        "last_line": 1171,
+        "lines": 1,
+        "bytes": 52,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 41,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1240,
+        "last_line": 1242,
+        "lines": 3,
+        "bytes": 288,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 42,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1246,
+        "last_line": 1246,
+        "lines": 1,
+        "bytes": 126,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 1179,
+        "last_line": 1179,
+        "lines": 1,
+        "bytes": 124,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 43,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1252,
+        "last_line": 1252,
+        "lines": 1,
+        "bytes": 38,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1185,
+        "last_line": 1185,
+        "lines": 1,
+        "bytes": 38,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 44,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1256,
+        "last_line": 1262,
+        "lines": 7,
+        "bytes": 666,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 1189,
+        "last_line": 1189,
+        "lines": 1,
+        "bytes": 26,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 45,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1266,
+        "last_line": 1266,
+        "lines": 1,
+        "bytes": 55,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1193,
+        "last_line": 1193,
+        "lines": 1,
+        "bytes": 51,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 46,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1271,
+        "last_line": 1276,
+        "lines": 6,
+        "bytes": 640,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 47,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1280,
+        "last_line": 1280,
+        "lines": 1,
+        "bytes": 126,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 1201,
+        "last_line": 1201,
+        "lines": 1,
+        "bytes": 122,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 48,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1468,
+        "last_line": 1468,
+        "lines": 1,
+        "bytes": 56,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1389,
+        "last_line": 1390,
+        "lines": 2,
+        "bytes": 120,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 49,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1392,
+        "last_line": 1392,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 50,
+      "associated_changed_read_pcs": [
+        4875
+      ],
+      "before": {
+        "first_line": 1472,
+        "last_line": 1472,
+        "lines": 1,
+        "bytes": 20,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1395,
+        "last_line": 1416,
+        "lines": 22,
+        "bytes": 739,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 51,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1814,
+        "last_line": 1814,
+        "lines": 1,
+        "bytes": 89,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 52,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1872,
+        "last_line": 1872,
+        "lines": 1,
+        "bytes": 77,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1817,
+        "last_line": 1818,
+        "lines": 2,
+        "bytes": 119,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 53,
+      "associated_changed_read_pcs": [
+        7091
+      ],
+      "before": {
+        "first_line": 1874,
+        "last_line": 1874,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1820,
+        "last_line": 1866,
+        "lines": 47,
+        "bytes": 1920,
+        "overlay_calls": {
+          "overlay_slice": 4,
+          "patch_window": 2
+        }
+      }
+    },
+    {
+      "id": 54,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1913,
+        "last_line": 1913,
+        "lines": 1,
+        "bytes": 89,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 55,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 1923,
+        "last_line": 1923,
+        "lines": 1,
+        "bytes": 77,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1916,
+        "last_line": 1917,
+        "lines": 2,
+        "bytes": 119,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 56,
+      "associated_changed_read_pcs": [
+        7403
+      ],
+      "before": {
+        "first_line": 1925,
+        "last_line": 1925,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 1919,
+        "last_line": 1940,
+        "lines": 22,
+        "bytes": 827,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 57,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2028,
+        "last_line": 2028,
+        "lines": 1,
+        "bytes": 89,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 58,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2030,
+        "last_line": 2030,
+        "lines": 1,
+        "bytes": 36,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 59,
+      "associated_changed_read_pcs": [
+        8072
+      ],
+      "before": {
+        "first_line": 2015,
+        "last_line": 2015,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2032,
+        "last_line": 2054,
+        "lines": 23,
+        "bytes": 906,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 60,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2107,
+        "last_line": 2107,
+        "lines": 1,
+        "bytes": 89,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 61,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2110,
+        "last_line": 2110,
+        "lines": 1,
+        "bytes": 28,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 62,
+      "associated_changed_read_pcs": [
+        8398
+      ],
+      "before": {
+        "first_line": 2072,
+        "last_line": 2072,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2113,
+        "last_line": 2135,
+        "lines": 23,
+        "bytes": 906,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 63,
+      "associated_changed_read_pcs": [
+        9106
+      ],
+      "before": {
+        "first_line": 2186,
+        "last_line": 2186,
+        "lines": 1,
+        "bytes": 24,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2249,
+        "last_line": 2264,
+        "lines": 16,
+        "bytes": 552,
+        "overlay_calls": {
+          "overlay_slice": 1
+        }
+      }
+    },
+    {
+      "id": 64,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2518,
+        "last_line": 2520,
+        "lines": 3,
+        "bytes": 305,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 65,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2524,
+        "last_line": 2524,
+        "lines": 1,
+        "bytes": 59,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2599,
+        "last_line": 2599,
+        "lines": 1,
+        "bytes": 56,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 66,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2529,
+        "last_line": 2531,
+        "lines": 3,
+        "bytes": 305,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 67,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2535,
+        "last_line": 2535,
+        "lines": 1,
+        "bytes": 132,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      },
+      "after": {
+        "first_line": 2607,
+        "last_line": 2607,
+        "lines": 1,
+        "bytes": 129,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 68,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2541,
+        "last_line": 2541,
+        "lines": 1,
+        "bytes": 43,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2613,
+        "last_line": 2613,
+        "lines": 1,
+        "bytes": 43,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 69,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2545,
+        "last_line": 2551,
+        "lines": 7,
+        "bytes": 706,
+        "overlay_calls": {
+          "patch_window": 4,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 2617,
+        "last_line": 2617,
+        "lines": 1,
+        "bytes": 31,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 70,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2555,
+        "last_line": 2555,
+        "lines": 1,
+        "bytes": 60,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2621,
+        "last_line": 2621,
+        "lines": 1,
+        "bytes": 56,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 71,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2560,
+        "last_line": 2566,
+        "lines": 7,
+        "bytes": 796,
+        "overlay_calls": {
+          "patch_window": 5,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 72,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2570,
+        "last_line": 2570,
+        "lines": 1,
+        "bytes": 60,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2629,
+        "last_line": 2629,
+        "lines": 1,
+        "bytes": 129,
+        "overlay_calls": {
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 73,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2807,
+        "last_line": 2807,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 74,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 2750,
+        "last_line": 2750,
+        "lines": 1,
+        "bytes": 80,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2810,
+        "last_line": 2811,
+        "lines": 2,
+        "bytes": 124,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 75,
+      "associated_changed_read_pcs": [
+        11602
+      ],
+      "before": {
+        "first_line": 2752,
+        "last_line": 2752,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 2813,
+        "last_line": 2834,
+        "lines": 22,
+        "bytes": 846,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 76,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3102,
+        "last_line": 3102,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 77,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3022,
+        "last_line": 3022,
+        "lines": 1,
+        "bytes": 79,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3105,
+        "last_line": 3106,
+        "lines": 2,
+        "bytes": 123,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 78,
+      "associated_changed_read_pcs": [
+        13137
+      ],
+      "before": {
+        "first_line": 3024,
+        "last_line": 3024,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3108,
+        "last_line": 3154,
+        "lines": 47,
+        "bytes": 1953,
+        "overlay_calls": {
+          "overlay_slice": 4,
+          "patch_window": 2
+        }
+      }
+    },
+    {
+      "id": 79,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3210,
+        "last_line": 3210,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 80,
+      "associated_changed_read_pcs": [
+        13566
+      ],
+      "before": {
+        "first_line": 3082,
+        "last_line": 3082,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3213,
+        "last_line": 3246,
+        "lines": 34,
+        "bytes": 1262,
+        "overlay_calls": {
+          "overlay_slice": 2
+        }
+      }
+    },
+    {
+      "id": 81,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3278,
+        "last_line": 3278,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 82,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3116,
+        "last_line": 3116,
+        "lines": 1,
+        "bytes": 79,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3281,
+        "last_line": 3282,
+        "lines": 2,
+        "bytes": 123,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 83,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3284,
+        "last_line": 3284,
+        "lines": 1,
+        "bytes": 35,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 84,
+      "associated_changed_read_pcs": [
+        13757
+      ],
+      "before": {
+        "first_line": 3120,
+        "last_line": 3120,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3287,
+        "last_line": 3311,
+        "lines": 25,
+        "bytes": 1142,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 3
+        }
+      }
+    },
+    {
+      "id": 85,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3371,
+        "last_line": 3371,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 86,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3182,
+        "last_line": 3182,
+        "lines": 1,
+        "bytes": 79,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3374,
+        "last_line": 3375,
+        "lines": 2,
+        "bytes": 123,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 87,
+      "associated_changed_read_pcs": [
+        13934
+      ],
+      "before": {
+        "first_line": 3184,
+        "last_line": 3184,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3377,
+        "last_line": 3399,
+        "lines": 23,
+        "bytes": 927,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    },
+    {
+      "id": 88,
+      "associated_changed_read_pcs": [
+        14685
+      ],
+      "before": {
+        "first_line": 3323,
+        "last_line": 3323,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3538,
+        "last_line": 3553,
+        "lines": 16,
+        "bytes": 567,
+        "overlay_calls": {
+          "overlay_slice": 1
+        }
+      }
+    },
+    {
+      "id": 89,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3554,
+        "last_line": 3554,
+        "lines": 1,
+        "bytes": 97,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3784,
+        "last_line": 3798,
+        "lines": 15,
+        "bytes": 863,
+        "overlay_calls": {
+          "overlay_slice": 1
+        }
+      }
+    },
+    {
+      "id": 90,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3739,
+        "last_line": 3743,
+        "lines": 5,
+        "bytes": 569,
+        "overlay_calls": {
+          "patch_window": 4
+        }
+      },
+      "after": {
+        "first_line": 3983,
+        "last_line": 3984,
+        "lines": 2,
+        "bytes": 219,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      }
+    },
+    {
+      "id": 91,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3747,
+        "last_line": 3747,
+        "lines": 1,
+        "bytes": 63,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3988,
+        "last_line": 3988,
+        "lines": 1,
+        "bytes": 63,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 92,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3752,
+        "last_line": 3757,
+        "lines": 6,
+        "bytes": 708,
+        "overlay_calls": {
+          "patch_window": 5
+        }
+      },
+      "after": {
+        "first_line": 3993,
+        "last_line": 3995,
+        "lines": 3,
+        "bytes": 351,
+        "overlay_calls": {
+          "patch_window": 3
+        }
+      }
+    },
+    {
+      "id": 93,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3761,
+        "last_line": 3761,
+        "lines": 1,
+        "bytes": 64,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 3999,
+        "last_line": 3999,
+        "lines": 1,
+        "bytes": 63,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 94,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3767,
+        "last_line": 3770,
+        "lines": 4,
+        "bytes": 302,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 4005,
+        "last_line": 4008,
+        "lines": 4,
+        "bytes": 297,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 95,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3772,
+        "last_line": 3780,
+        "lines": 9,
+        "bytes": 991,
+        "overlay_calls": {
+          "patch_window": 6,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 4010,
+        "last_line": 4012,
+        "lines": 3,
+        "bytes": 254,
+        "overlay_calls": {
+          "patch_window": 2
+        }
+      }
+    },
+    {
+      "id": 96,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3784,
+        "last_line": 3784,
+        "lines": 1,
+        "bytes": 64,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 4016,
+        "last_line": 4016,
+        "lines": 1,
+        "bytes": 63,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 97,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3789,
+        "last_line": 3797,
+        "lines": 9,
+        "bytes": 1089,
+        "overlay_calls": {
+          "patch_window": 7,
+          "overlay_image": 1
+        }
+      },
+      "after": {
+        "first_line": 4021,
+        "last_line": 4023,
+        "lines": 3,
+        "bytes": 352,
+        "overlay_calls": {
+          "patch_window": 3
+        }
+      }
+    },
+    {
+      "id": 98,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 3801,
+        "last_line": 3802,
+        "lines": 2,
+        "bytes": 136,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 4027,
+        "last_line": 4028,
+        "lines": 2,
+        "bytes": 135,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 99,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": null,
+        "last_line": null,
+        "lines": 0,
+        "bytes": 0,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 5600,
+        "last_line": 5600,
+        "lines": 1,
+        "bytes": 90,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 100,
+      "associated_changed_read_pcs": [],
+      "before": {
+        "first_line": 5376,
+        "last_line": 5376,
+        "lines": 1,
+        "bytes": 79,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 5603,
+        "last_line": 5604,
+        "lines": 2,
+        "bytes": 123,
+        "overlay_calls": {}
+      }
+    },
+    {
+      "id": 101,
+      "associated_changed_read_pcs": [
+        18762
+      ],
+      "before": {
+        "first_line": 5378,
+        "last_line": 5378,
+        "lines": 1,
+        "bytes": 25,
+        "overlay_calls": {}
+      },
+      "after": {
+        "first_line": 5606,
+        "last_line": 5628,
+        "lines": 23,
+        "bytes": 927,
+        "overlay_calls": {
+          "overlay_slice": 2,
+          "patch_window": 1
+        }
+      }
+    }
+  ]
+}

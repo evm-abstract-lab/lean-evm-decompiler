@@ -3,8 +3,11 @@
 ## Latest continuation — 2026-12-10
 
 The resumed four-agent swarm, current AMD-host repeated four-configuration
-measurements, production-path proofs, original local gate results and browser
-environment block are documented in [RouterPerformanceSwarm20261210.md](RouterPerformanceSwarm20261210.md).
+measurements, production-path proofs, sampled-memory recovery, original local
+gate results and browser environment block are documented in
+[RouterMemoryRecoverySwarm20261210.md](RouterMemoryRecoverySwarm20261210.md).
+The earlier byte-identical stage is retained separately in
+[RouterPerformanceSwarm20261210.md](RouterPerformanceSwarm20261210.md).
 The sub-10-second target is still unmet. The final exact-SHA independent gate
 outcomes are posted in PR #41 and Issue #44 after that report is frozen.
 

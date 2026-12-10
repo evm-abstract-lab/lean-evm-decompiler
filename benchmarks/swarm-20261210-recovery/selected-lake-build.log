@@ -1,0 +1,5 @@
+✔ [882/886] Built Regression.ByteCellInvariant (24s)
+✔ [883/886] Built Regression.ByteCellInvariant:c.o (1.1s)
+✔ [884/886] Built Tests (3.3s)
+✔ [886/886] Built decompiler_tests:exe (1.4s)
+Build completed successfully (886 jobs).

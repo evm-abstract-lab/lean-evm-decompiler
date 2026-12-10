@@ -1,0 +1,3 @@
+Router plan (Decompiler.Reading.Profile.unrestricted): loads=201 consumers=172 phis=8 cells=0 regionAttempts=0 regionAttemptCost=0 cellAttempts=0 cellAttemptCost=0 cost=805951
+getAmountsOut: 24 byte checkpoints, 4 checked complete-region entries, 3 element reads; region-valued read=false; amounts=[10, 18, 30, 46]
+getAmountsIn: 22 byte checkpoints, 4 checked complete-region entries, 3 element reads; region-valued read=false; amounts=[3, 4, 6, 10]

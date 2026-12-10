@@ -1,0 +1,19 @@
+{
+  "selected_local_revision": "b2eaeb2dbfaff22135e55e9ba2c6faffc167d0e2",
+  "selected_public_revision": "ef5405a3f781da403cd4a7710cb738ea1584042d",
+  "selected_tree": "9d3254ba853091bf12f30e3b8988e1979ea0c6bb",
+  "measured_production_local_revision": "4fbd65c997b37dfe52f44288f7920e2b9f2e44b2",
+  "measured_production_public_revision": "eb33f5a099f8b61a55e27ced3afa16bd791f1652",
+  "production_tree": "ac4e54b4cfdb6ba34ba6e3c16ff0089ff57cf903",
+  "binary_sha256": "3e0fda78c4189e0ba7c1271f64aadf3b2872c025d7cd45c18bca52e9137217d3",
+  "existing_tracked_files_different_from_frozen_binary_manifest": [
+    "Regression/ByteCellInvariant.lean",
+    "Regression/ByteObservedWord.lean"
+  ],
+  "new_tracked_files_since_binary_freeze": [
+    "Tests/compare_read_recovery.py"
+  ],
+  "all_other_tracked_inputs_match_manifest": true,
+  "coherent_local_decompile_binary_matches_frozen": true,
+  "scope": "Final later evidence and Markdown changes are not CLI inputs. New all-input proofs, helpers and runtime production source are all included in the frozen manifest."
+}

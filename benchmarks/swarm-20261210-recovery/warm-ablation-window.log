@@ -1,0 +1,9 @@
+{"time_utc": "2026-12-10T05:32:22.189595+00:00", "state": "waiting_for_lock"}
+{"time_utc": "2026-12-10T05:34:10.893587+00:00", "state": "lock_acquired"}
+{"time_utc": "2026-12-10T05:34:10.894833+00:00", "state": "running_observed"}
+{"time_utc": "2026-12-10T05:35:07.198469+00:00", "state": "finished_observed"}
+{"version": "observed", "seconds": 55.996393899000395, "user_cpu_seconds": 53.437169, "peak_rss_bytes": 1226182656, "output_sha256": "a69e92e8a83d4d4d171c66b0e7bd7d02c7e34f84faac9dff6d4210f88448919d", "mload": 143}
+{"time_utc": "2026-12-10T05:35:07.198910+00:00", "state": "running_combined"}
+{"time_utc": "2026-12-10T05:35:54.008420+00:00", "state": "finished_combined"}
+{"version": "combined", "seconds": 46.36025727099877, "user_cpu_seconds": 44.016223, "peak_rss_bytes": 1128599552, "output_sha256": "a69e92e8a83d4d4d171c66b0e7bd7d02c7e34f84faac9dff6d4210f88448919d", "mload": 143}
+{"time_utc": "2026-12-10T05:35:54.009130+00:00", "state": "complete"}

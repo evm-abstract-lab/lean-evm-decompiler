@@ -1,0 +1,22 @@
+{
+  "observed_production_commit": "5a8d10e5a221c990b00195c5cf700470ece97c91",
+  "test_only_commit": "d2f57b58bb5e5f5c361ade550fb898e76e697e10",
+  "before_production_commit": "ea9e2832d28fc6d56f5124989086405c8a2d9220",
+  "combined_production_commit": "4fbd65c997b37dfe52f44288f7920e2b9f2e44b2",
+  "checked_object_sha256": {
+    ".lake/build/ir/Decompiler/Memory/ByteFlow.c": "5143c1ee3d78154026c1d9d7760394f1549c0f714c38a42daaedd3ac72f6bf19",
+    ".lake/build/ir/Decompiler/Memory/BytePreservedRegions.c": "f5e64a2e6bb64c3c1a71eb383bb5c8cc1066bae7ef97ed3ddf34d06cd54e10f9",
+    ".lake/build/ir/Regression/ByteObservedWord.c": "349eeefd849187abf00778c6231be12b633f234ce4cec55151b1ab004772ce95",
+    ".lake/build/ir/Regression/ByteObservedWord.c.o.export": "1b3ba065045ddc0be46851886eda217fc7bdca10c12165cb39f84d82b74501d2"
+  },
+  "evidence_sha256": {
+    "RouterCapture.lean": "22ee736e30bebe884b570a0055dfa404c7674e83b82de24b43c5e5ec8266431f",
+    "router-capture-stage1.log": "ab6059d59a3184aa5306382ef1d0e971d49b2f98dbebf51b9fb2f291bb7f33bc",
+    "router-capture-observed.log": "5c06534eac85aa2fba4c69c73aec30688d14cff3238216b6e2ba1f28280312d5",
+    "router-capture-combined.log": "5c06534eac85aa2fba4c69c73aec30688d14cff3238216b6e2ba1f28280312d5",
+    "router-stage1-build.log": "80b0ffdc83ceefc6e45dc9b216b609ce0a17afe014005c1e354567f8b7713d12",
+    "module-build.log": "82ad2fa4107ca4f492321f7e1f88adc98278df19e9996d526a906f559fac5d6d",
+    "focused-native.log": "71f2c8c51df7a88d76d92bae6acd50c53e55759b0a90b5e1fa1d25998192b2e6",
+    "observed-loop-plan.log": "5b77f7342b3847d0ba5b309ca6661a6284c4593ca59c803e67af4508b7a6871d"
+  }
+}
