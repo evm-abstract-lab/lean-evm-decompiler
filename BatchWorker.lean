@@ -131,7 +131,9 @@ private def measurements (code : ByteArray) (options : Options) : Except String 
   let program := decompile fullTrace code (strategy := options.strategy)
   -- Force the human-facing renderer too; successful graph recovery alone does
   -- not establish that its listing can be emitted.
-  let listing := render program
+  -- This process has zero Lean task workers. Its evm64 reading profile always
+  -- takes the sequential cooperative solver (analyze_evm64_uses_sequential).
+  let listing := render program (profile := .evm64)
   let region := counts program
   let text := listingCounts listing
   let residual := text.checkedOrResidualJumps != 0 || text.rawJumpOpcodes != 0

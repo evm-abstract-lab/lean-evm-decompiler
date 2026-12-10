@@ -1,5 +1,6 @@
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ByteFlow
+import Decompiler.Reading.ByteRoundForecast
 import Decompiler.CertifiedCache
 import Decompiler.Memory.CooperativeRangeEquality
 import Decompiler.Reading.LayoutFacts
@@ -208,8 +209,6 @@ private abbrev DomainDelta := Delta Domain Fact Domain
 private abbrev DomainSolution := SolveResult Domain Fact Domain
 local instance : DecidableEq CooperativeRange.Table := CooperativeRange.structuralDecEq
 
-deriving instance DecidableEq for CandidateHint
-
 private abbrev ByteAnalyzer := CooperativeRange.Table → Option CandidateHint → FlowPlan
 private abbrev ByteRequest := CooperativeRange.Table × Option CandidateHint
 
@@ -279,36 +278,81 @@ private theorem evaluateCached_key (input : Input) (analyze : ByteAnalyzer)
   | layouts => simp [evaluateCached,task]
   | bytes => simp [evaluateCached,task,CertifiedCache.resolve_input]
 
-/-- Carry the previous byte request alongside the scheduler. Tickets,
-    read receipts, self-wakeups, commit/retry handling and logical steps
-    still use the original start/evaluate/commit operations. -/
-private def cachedRounds (input : Input) (analyze : ByteAnalyzer) :
+/-- The three arguments are the current cells themselves. A lookup created
+    by partial application has no need to retain the old publication chain. -/
+@[noinline] private def lookupCurrent (ranges bytes layouts : Cell Fact) : Domain → Cell Fact
+  | .ranges => ranges
+  | .bytes => bytes
+  | .layouts => layouts
+
+private def compactSnapshot (snapshot : Snapshot Domain Fact) : Snapshot Domain Fact :=
+  let ranges := snapshot.lookup .ranges
+  let bytes := snapshot.lookup .bytes
+  let layouts := snapshot.lookup .layouts
+  {snapshot with lookup := lookupCurrent ranges bytes layouts}
+
+private theorem compactSnapshot_eq (snapshot : Snapshot Domain Fact) :
+    compactSnapshot snapshot = snapshot := by
+  cases snapshot with
+  | mk generation nextVersion lookup =>
+    apply congrArg (Snapshot.mk generation nextVersion)
+    funext domain
+    cases domain <;> rfl
+
+/-- State.commit returns a nonempty changed list only after publishing a
+    delta. Empty writes and rejected tickets can keep their existing lookup.
+    The jobs, receipts, ticket counter and complete snapshot stay equal. -/
+private def compactPublication (committed : CommitResult Domain Fact Domain) : DomainState :=
+  if committed.changed.isEmpty then committed.state else
+    {committed.state with snapshot := compactSnapshot committed.state.snapshot}
+
+private theorem compactPublication_eq (committed : CommitResult Domain Fact Domain) :
+    compactPublication committed = committed.state := by
+  simp [compactPublication,compactSnapshot_eq]
+
+/-- `finish` receives the actual last byte request when this segment uses its
+    fuel. A job-less queue returns immediately. Every dispatched job uses
+    the same ticket, dependency receipts, writes and step accounting. -/
+private def cachedPrefix (input : Input) (analyze : ByteAnalyzer)
+    (finish : DomainState → PreviousBytes analyze → DomainSolution) :
     Nat → DomainState → PreviousBytes analyze → DomainSolution
-  | 0,state,_ => {state,steps := 0,exhausted := state.jobs.any Job.isReady}
+  | 0,state,previous => finish state previous
   | fuel+1,state,previous =>
     match state.start? with
     | none => {state,steps := 0,exhausted := false}
     | some (run,active) =>
       let evaluation := evaluateCached input analyze run previous
-      let next := (active.commit evaluation.1).state
-      let result := cachedRounds input analyze fuel next evaluation.2
+      let next := compactPublication (active.commit evaluation.1)
+      let result := cachedPrefix input analyze finish fuel next evaluation.2
       {result with steps := result.steps+1}
 
-/-- Equality covers complete snapshots, jobs, versions, dependency receipts,
-    remaining work and exhaustion, for arbitrary starting scheduler states,
-    fuel and certified cache contents. No freshness or closure premise is
-    needed to share one complete pure computation. -/
+/-- A continuation can change how the pure analysis is evaluated and still
+    preserve all jobs, versions, receipts, closure and exhaustion. The two
+    segments consume only the original combined domain fuel. -/
+private theorem cachedPrefix_eq (input : Input) (analyze : ByteAnalyzer) (remaining : Nat)
+    (finish : DomainState → PreviousBytes analyze → DomainSolution)
+    (correct : ∀ state previous, finish state previous = state.solve (rule input analyze) remaining)
+    (fuel : Nat) (state : DomainState) (previous : PreviousBytes analyze) :
+    cachedPrefix input analyze finish fuel state previous =
+      state.solve (rule input analyze) (fuel + remaining) := by
+  induction fuel generalizing state previous with
+  | zero => simpa only [cachedPrefix,Nat.zero_add] using correct state previous
+  | succ fuel ih =>
+    cases started : state.start? with
+    | none => simp only [cachedPrefix,Nat.succ_add,State.solve,started]
+    | some pair =>
+      rcases pair with ⟨run,active⟩
+      simp only [cachedPrefix,Nat.succ_add,State.solve,started,ih,compactPublication_eq,evaluateCached_eq]
+
+private def cachedRounds (input : Input) (analyze : ByteAnalyzer)
+    (fuel : Nat) (state : DomainState) (previous : PreviousBytes analyze) : DomainSolution :=
+  cachedPrefix input analyze (fun final _ => {state := final,steps := 0,exhausted := final.jobs.any Job.isReady})
+    fuel state previous
+
 private theorem cachedRounds_eq (input : Input) (analyze : ByteAnalyzer)
     (fuel : Nat) (state : DomainState) (previous : PreviousBytes analyze) :
     cachedRounds input analyze fuel state previous = state.solve (rule input analyze) fuel := by
-  induction fuel generalizing state previous with
-  | zero => rfl
-  | succ fuel ih =>
-    cases started : state.start? with
-    | none => simp only [cachedRounds,State.solve,started]
-    | some pair =>
-      rcases pair with ⟨run,active⟩
-      simp only [cachedRounds,State.solve,started,ih,evaluateCached_eq]
+  exact cachedPrefix_eq input analyze 0 _ (fun _ _ => rfl) fuel state previous
 
 structure Result where
   ranges : CooperativeRange.Table
@@ -351,6 +395,68 @@ private theorem solveCached_eq (input : Input) (budget : Nat)
   funext initial
   exact cachedRounds_eq input analyzeBytes budget initial none
 
+/-- Read the actual snapshot reached by the prefix. Changes in dispatch order,
+    absent domains or a wrong guess cannot authorize an incorrect byte result. -/
+private def predict (input : Input) (seed : CooperativeRange.Table) (state : State Domain Fact Domain) :
+    Option (ByteRoundForecast.Guess × Option CandidateHint) := do
+  guard (state.jobs.any fun job => job.task == .bytes && job.isReady)
+  let cell := state.snapshot.lookup .ranges
+  guard (cell.version != 0)
+  let some (.ranges current) := cell.value | none
+  let some (.bytes first) := (state.snapshot.lookup .bytes).value | none
+  guard (first.complete && first.closed && !first.accessArgs.isEmpty)
+  let guess ← ByteRoundForecast.guess (ByteRoundForecast.opportunities input.lines first) seed current
+  return (guess,first.candidateHint?)
+
+/-- At most one forecast runs. The last actual answer crosses the checkpoint
+    even when it belongs to a byte ticket followed by several other jobs.
+    Extensional equality lets both phases use the same certified cache entry.
+    A forecast miss still evaluates the original full analyzer. -/
+@[noinline] private def resume (input : Input) (seed : CooperativeRange.Table)
+    (analyze : ByteAnalyzer) (fuel : Nat) (state : DomainState)
+    (previous : PreviousBytes analyze) : DomainSolution :=
+  match predict input seed state with
+  | none => cachedRounds input analyze fuel state previous
+  | some (guess,hint) =>
+    let future := ByteRoundForecast.start analyze guess hint
+    have agrees : future.resolve = analyze := funext fun ranges => funext (future.resolve_eq ranges)
+    cachedRounds input future.resolve fuel state (agrees.symm ▸ previous)
+
+private theorem resume_eq (input : Input) (seed : CooperativeRange.Table)
+    (analyze : ByteAnalyzer) (fuel : Nat) (state : DomainState) (previous : PreviousBytes analyze) :
+    resume input seed analyze fuel state previous = state.solve (rule input analyze) fuel := by
+  unfold resume
+  cases predicted : predict input seed state with
+  | none => exact cachedRounds_eq input analyze fuel state previous
+  | some pair =>
+    obtain ⟨guess,hint⟩ := pair
+    dsimp only
+    rw [cachedRounds_eq]
+    apply congrArg (fun callback => state.solve (rule input callback) fuel)
+    exact funext fun ranges => funext (ByteRoundForecast.Future.resolve_eq _ ranges)
+
+/-- Four original scheduler ticks establish the checkpoint. The evm64 reader
+    (including the zero-thread batch worker) and short budgets always use the
+    sequential cache. A single continuation owns all remaining domain fuel. -/
+private def solveAhead (input : Input) (budget : Nat) (analyze : ByteAnalyzer) : Result :=
+  if input.profile = .evm64 ∨ budget < 8 then solveCached input budget analyze else
+    solveUsing input analyze fun initial =>
+      let seed := rangeValue (initial.snapshot.lookup .ranges).value
+      cachedPrefix input analyze (resume input seed analyze (budget-4)) 4 initial none
+
+private theorem solveAhead_eq (input : Input) (budget : Nat) (analyze : ByteAnalyzer) :
+    solveAhead input budget analyze = solve input budget analyze := by
+  unfold solveAhead
+  split
+  · exact solveCached_eq input budget analyze
+  · rename_i enabled
+    apply congrArg (solveUsing input analyze)
+    funext initial
+    dsimp only
+    rw [cachedPrefix_eq _ _ _ _ (resume_eq input _ analyze _)]
+    have fuel : 4 + (budget-4) = budget := by omega
+    rw [fuel]
+
 /-- Source certification is performed before constructing the shared handle.
     The original range certificate is fixed for this invocation; the range
     domain's later tables remain separate arguments to byte analysis. -/
@@ -385,7 +491,16 @@ theorem analyzeCold_eq_fresh (input : Input) (budget : Nat) :
 def analyze (input : Input) (budget : Nat := 48) : Result :=
   let input := checkedInput input
   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
-  solveCached input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
+  solveAhead input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
+
+/-- The zero-thread worker's evm64 profile directly selects the sequential
+    cooperative cache, including its warm proposal handling. -/
+theorem analyze_evm64_uses_sequential (input : Input) (budget : Nat) :
+    analyze {input with profile := .evm64} budget =
+      let checked := checkedInput {input with profile := .evm64}
+      let control := MemoryBytes.ControlCache.prepare checked.tree checked.source checked.lines
+        checked.ranges checked.byteBudget true
+      solveCached checked budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := checked.profile)) := rfl
 
 /-- Hoisting the immutable preparation also preserves the full result for the
     proposal-driven schedule, including its separate attempt diagnostics. -/
@@ -396,6 +511,6 @@ theorem analyze_eq_fresh (input : Input) (budget : Nat) :
         (MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true).analyzeWithProposal
           hint ranges (profile := input.profile)) := by
   unfold analyze
-  rw [solveCached_eq]
+  rw [solveAhead_eq]
 
 end Decompiler.Reading.Cooperative
