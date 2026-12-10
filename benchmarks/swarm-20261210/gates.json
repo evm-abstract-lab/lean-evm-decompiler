@@ -1,0 +1,73 @@
+{
+  "revision": "6f0725ad00d2ae8c72c4724161b4868cfc45b5ea",
+  "started_at_utc": "2026-12-10T04:15:09.017669+00:00",
+  "complete": true,
+  "steps": [
+    {
+      "name": "lake-build",
+      "command": [
+        "lake",
+        "build"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 154.72991986100078,
+      "log": "/workspace/scratch/980712a41862/evidence/lake-build.log"
+    },
+    {
+      "name": "lake-test",
+      "command": [
+        "lake",
+        "test"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 287.57415733699963,
+      "log": "/workspace/scratch/980712a41862/evidence/lake-test.log"
+    },
+    {
+      "name": "router-build",
+      "command": [
+        "lake",
+        "build",
+        "router_region_checks"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 6.066027863000272,
+      "log": "/workspace/scratch/980712a41862/evidence/router-build.log"
+    },
+    {
+      "name": "router-evm64",
+      "command": [
+        ".lake/build/bin/router_region_checks"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 80.94797451700015,
+      "log": "/workspace/scratch/980712a41862/evidence/router-evm64.log"
+    },
+    {
+      "name": "router-unrestricted",
+      "command": [
+        ".lake/build/bin/router_region_checks",
+        "unrestricted"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 49.16907696099952,
+      "log": "/workspace/scratch/980712a41862/evidence/router-unrestricted.log"
+    },
+    {
+      "name": "browser",
+      "command": [
+        "npm",
+        "test"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser",
+      "exit_code": 1,
+      "seconds": 0.6643659339997612,
+      "log": "/workspace/scratch/980712a41862/evidence/browser.log"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+[
+  {
+    "local_sha": "4ffdde570493788720d39f7d4533344821b59a0b",
+    "parent": "112d7cb56efd1ea183582cbc562b6ad6a401d80d",
+    "tree": "ab3c08ca0602cf0c6f41beb4cb6baa96cdebd307",
+    "message": "Skip cell scans on range transfers without a write",
+    "paths": [
+      "Decompiler/Memory/RangeFlow.lean"
+    ],
+    "remote_sha": "15da2df3f20e196d84cefca7a5ae71daf31baeab"
+  },
+  {
+    "local_sha": "54c7090b7c32c368c737890c65b2ede68096681d",
+    "parent": "4ffdde570493788720d39f7d4533344821b59a0b",
+    "tree": "489553aafce678e62175beae462e0b9691d843b4",
+    "message": "Compute range context height and continuations in one pass",
+    "paths": [
+      "Decompiler/Memory/RangeFlow.lean"
+    ],
+    "remote_sha": "aaf8734ee50212881560ec7f9db680c6153330b6"
+  },
+  {
+    "local_sha": "2553d7011268de018b50ea7eb3f98e576b4c5687",
+    "parent": "54c7090b7c32c368c737890c65b2ede68096681d",
+    "tree": "4ad1caa1c09322d61b93035fcc492be3d3e5550a",
+    "message": "Reuse the full guard fact index for operand queries",
+    "paths": [
+      "Decompiler/Memory/ByteFactIndex.lean",
+      "Decompiler/Memory/ByteGuardQuery.lean",
+      "Decompiler/Memory/CooperativeRangeDistinct.lean",
+      "Decompiler/Memory/CooperativeRangeSupport.lean"
+    ],
+    "remote_sha": "13ac24facdf7f0e5cfc12d390dd66aed774089ab"
+  },
+  {
+    "local_sha": "3e1a572335b9cb502f31f090280ebc5b5ac6abdd",
+    "parent": "2553d7011268de018b50ea7eb3f98e576b4c5687",
+    "tree": "9e7a138324245c06308e11c7be086a642751ed62",
+    "message": "Reuse the transfer fact index when erasing heap segments",
+    "paths": [
+      "Decompiler/Memory/ByteHeapIndex.lean"
+    ],
+    "remote_sha": "9a01c73ef0e17cd7da916eb2c75a4118230e3160"
+  },
+  {
+    "local_sha": "6f0725ad00d2ae8c72c4724161b4868cfc45b5ea",
+    "parent": "3e1a572335b9cb502f31f090280ebc5b5ac6abdd",
+    "tree": "69ecf96af4cc164c3f2a28d5245add2642d7d94b",
+    "message": "Reuse the current fact index for byte-flow heap updates",
+    "paths": [
+      "Decompiler/Memory/ByteFlow.lean"
+    ],
+    "remote_sha": "ea9e2832d28fc6d56f5124989086405c8a2d9220"
+  }
+]

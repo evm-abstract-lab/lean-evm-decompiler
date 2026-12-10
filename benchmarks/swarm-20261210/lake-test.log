@@ -1,0 +1,31 @@
+WETH9 approve memory: { boundWords := 4,
+  fixed := 0,
+  local_ := 0,
+  zero := 0,
+  writer := 0,
+  pieces := 0,
+  inputWords := 0,
+  lanes := 0,
+  literal := 0,
+  slice := 0,
+  slicePCs := [],
+  hashes := [1530, 1469],
+  restored := 0,
+  messages := [] }
+Router02 getAmountsOut memory: { boundWords := 2,
+  fixed := 10,
+  local_ := 5,
+  zero := 0,
+  writer := 9,
+  pieces := 0,
+  inputWords := 4,
+  lanes := 0,
+  literal := 0,
+  slice := 0,
+  slicePCs := [],
+  hashes := [16808, 16682],
+  restored := 1,
+  messages := [21331] }
+weth9: 3124 bytes, 6 single arms, 2 diamonds, 4 loops, 14 guards
+router02: 21943 bytes, 73 single arms, 12 diamonds, 4 loops, 200 guards
+Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests.

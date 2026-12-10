@@ -1,5 +1,18 @@
 # Router performance follow-up: sub-10-second target
 
+## Latest continuation — 2026-12-10
+
+The resumed four-agent swarm, current AMD-host repeated four-configuration
+measurements, production-path proofs, original local gate results and browser
+environment block are documented in [RouterPerformanceSwarm20261210.md](RouterPerformanceSwarm20261210.md).
+The sub-10-second target is still unmet. The final exact-SHA independent gate
+outcomes are posted in PR #41 and Issue #44 after that report is frozen.
+
+The sections below retain the **earlier Intel-host investigation**. Statements
+below about an offline executor, pending final measurements, or the current
+fastest observation describe that historical checkpoint, not the resumed host.
+
+
 ## Starting point and status
 
 This branch starts at PR #38, commit
