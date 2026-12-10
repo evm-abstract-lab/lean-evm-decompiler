@@ -2688,6 +2688,53 @@ private theorem ordinaryLocal_coreParts (light full : FlowState → FlowState ×
     · simp only [List.map_map,Function.comp_def,guardedTransferCore]
       rfl
 
+private theorem mandatoryMergeCheck_validation (parts : List (List PathGuard × FlowPlan)) :
+    mandatoryMergeCheck (parts.map guardedValidationCore) = mandatoryMergeCheck parts := by
+  have nested : (parts.map guardedValidationCore).map guardedTransferCore =
+      parts.map guardedTransferCore := by
+    simp only [List.map_map,Function.comp_def,guardedTransferCore,guardedValidationCore]
+    rfl
+  rw [← mandatoryMergeCheck_transferCore (parts.map guardedValidationCore),
+    nested,mandatoryMergeCheck_transferCore]
+
+private theorem zipValidation (states : List FlowState) (results : List (FlowState × FlowPlan)) :
+    (states.zip (results.map fun result => (result.1,result.2.validationCore)) |>.map
+      (fun result => (result.1.guards,result.2.2))) =
+      (states.zip results |>.map (fun result => (result.1.guards,result.2.2))).map guardedValidationCore := by
+  induction states generalizing results with
+  | nil => simp
+  | cons state rest ih =>
+    cases results with
+    | nil => simp
+    | cons result more =>
+      simp only [List.map_cons,List.zip_cons_cons,guardedValidationCore,List.cons.injEq,true_and]
+      exact ih more
+
+private theorem ordinaryLocal_validation (light full : FlowState → FlowState × FlowPlan)
+    (same : ∀ state, light state = ((full state).1,(full state).2.validationCore))
+    (states : List FlowState) :
+    ordinaryLocal light states =
+      let original := ordinaryLocal full states
+      (original.1,original.2.map guardedValidationCore) := by
+  have mapped : states.map light = (states.map full).map (fun result => (result.1,result.2.validationCore)) := by
+    simp only [List.map_map,Function.comp_def]
+    exact List.map_congr_left fun state _ => same state
+  unfold ordinaryLocal
+  split
+  · rfl
+  · dsimp only
+    rw [mapped,zipValidation,mandatoryMergeCheck_validation]
+    split
+    · simp only [List.map_map,Function.comp_def]
+    · simp only [List.map_map,Function.comp_def,guardedValidationCore]
+      rfl
+
+private theorem validationParts_transferCore (parts : List (List PathGuard × FlowPlan)) :
+    (parts.map guardedValidationCore).map guardedTransferCore = parts.map guardedTransferCore := by
+  simp only [List.map_map,Function.comp_def,guardedTransferCore,guardedValidationCore]
+  rfl
+
+
 /-- A rejected candidate still checks each physical block's mandatory
     publications, in its original order. The projection commutes with appending
     all contexts for repeated physical PCs, and preserves the budget charge. -/
@@ -2833,9 +2880,11 @@ private structure TransferReplay (source : ByteArray) (ranges : CooperativeRange
     (profile : Reading.Profile) (request : TransferRequest) where
   after : List FlowState
   coreParts : Thunk (List (List PathGuard × FlowPlan))
+  validationParts : Thunk (List (List PathGuard × FlowPlan))
   full : Thunk (TransferOutput (Thunk FlowPlan))
   after_eq : after = (request.run source ranges profile).1
   coreParts_eq : coreParts.get = (request.run source ranges profile).2.2.map guardedTransferCore
+  validationParts_eq : validationParts.get = (request.run source ranges profile).2.2.map guardedValidationCore
   full_eq : full.get = request.run source ranges profile
 
 
@@ -2893,14 +2942,59 @@ private theorem transferBlockCoreCached_eq (source : ByteArray) (ranges : Cooper
       (full.1,full.2.transferCore) :=
   transferBlockCoreWith_eq _ source ranges profile block input
 
+private def transferBlockValidationCached (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (memo : GuardMemo ranges) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan :=
+  let entry := match memo.get? input.guards with
+    | some found => found
+    | none => GuardEvaluation.prepare ranges input.guards
+  transferBlockValidationWith (preparedQuery ranges input.guards entry.prepared) source ranges profile block input
+
+private theorem transferBlockValidationCached_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (memo : GuardMemo ranges) (block : Graph.Block) (input : FlowState) :
+    transferBlockValidationCached source ranges profile memo block input =
+      let full := transferBlockCached source ranges profile memo block input
+      (full.1,full.2.validationCore) :=
+  transferBlockValidationWith_eq _ source ranges profile block input
+
+private def TransferRequest.validated (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (guards : GuardMemo ranges) (request : TransferRequest)
+    (ordinary : request.summary = none) : TransferReplay source ranges profile request :=
+  let block := request.block
+  let calculated := ordinaryLocal (transferBlockValidationCached source ranges profile guards block) request.states
+  let original := ordinaryLocal (transferBlockCached source ranges profile guards block) request.states
+  have projected : calculated = (original.1,original.2.map guardedValidationCore) :=
+    ordinaryLocal_validation _ _ (transferBlockValidationCached_eq source ranges profile guards block) request.states
+  have after : calculated.1 = (request.run source ranges profile).1 := by
+    rw [projected]
+    change (ordinaryLocal _ _).1 = _
+    rw [ordinaryLocal_after,ordinaryOutputs_eq _ ranges profile block request.states,
+      ← request.runCached_eq source ranges profile guards]
+    simp only [TransferRequest.runCached,ordinary,block]
+  have valid : calculated.2 = (request.run source ranges profile).2.2.map guardedValidationCore := by
+    rw [projected]
+    change (ordinaryLocal _ _).2.map guardedValidationCore = _
+    rw [ordinaryLocal_parts_eq _ ranges profile block request.states,
+      ← request.runCached_eq source ranges profile guards]
+    simp only [TransferRequest.runCached,ordinary,block]
+  {after := calculated.1,coreParts := ⟨fun _ => calculated.2.map guardedTransferCore⟩,
+   validationParts := Thunk.pure calculated.2,full := ⟨fun _ => request.run source ranges profile⟩,
+   after_eq := after,coreParts_eq := (congrArg (List.map guardedTransferCore) valid).trans (validationParts_transferCore _),
+   validationParts_eq := valid,full_eq := rfl}
+
+
 private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (guards : GuardMemo ranges) (speculative : Bool)
+    (profile : Reading.Profile) (guards : GuardMemo ranges) (speculative validate : Bool)
     (request : TransferRequest) : TransferReplay source ranges profile request :=
-  if ordinary : speculative && request.summary.isNone then
+  if validator : validate && request.summary.isNone then
+    request.validated source ranges profile guards (Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp validator).2)
+  else if ordinary : speculative && request.summary.isNone then
     let computed := ordinaryLocal (transferBlockCoreCached source ranges profile guards request.block) request.states
     -- Closing a previously speculative entry recomputes its *full* local parts.
     -- Capturing the request alone avoids retaining prior versions of the guard table.
-    {after := computed.1,coreParts := Thunk.pure computed.2,full := ⟨fun _ => request.run source ranges profile⟩,full_eq := rfl,
+    {after := computed.1,coreParts := Thunk.pure computed.2,
+     validationParts := ⟨fun _ => (request.run source ranges profile).2.2.map guardedValidationCore⟩,
+     validationParts_eq := rfl,full := ⟨fun _ => request.run source ranges profile⟩,full_eq := rfl,
      coreParts_eq := by
       have absent : request.summary = none := Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp ordinary).2
       change (ordinaryLocal _ _).2 = _
@@ -2918,7 +3012,9 @@ private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRan
   else
     let full := request.runCached source ranges profile guards
     let same := request.runCached_eq source ranges profile guards
-    {after := full.1,coreParts := ⟨fun _ => full.2.2.map guardedTransferCore⟩,full := Thunk.pure full,
+    {after := full.1,coreParts := ⟨fun _ => full.2.2.map guardedTransferCore⟩,
+      validationParts := ⟨fun _ => full.2.2.map guardedValidationCore⟩,
+      validationParts_eq := congrArg (fun answer => answer.2.2.map guardedValidationCore) same,full := Thunk.pure full,
       after_eq := congrArg Prod.fst same,
       coreParts_eq := congrArg (fun answer => answer.2.2.map guardedTransferCore) same,
       full_eq := same}
@@ -2927,7 +3023,7 @@ private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRan
     retry needs again. Bound each node to six distinct versions, retaining
     the original comparison and the full equality certificate for every hit. -/
 private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest) :
+    (profile : Reading.Profile) (speculative validate : Bool) (request : TransferRequest) :
     StateM (TransferMemo source ranges profile) (TransferReplay source ranges profile request) :=
   modifyGet fun (memo : TransferMemo source ranges profile) =>
     let versions := memo.blocks.getD request.node []
@@ -2937,23 +3033,23 @@ private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
       let guards := if request.summary.isSome then memo.guards else
         request.states.foldl (fun acc state => (resolveGuard ranges state.guards acc).2) memo.guards
       let result : TransferReplay source ranges profile request :=
-        request.replay source ranges profile guards speculative
+        request.replay source ranges profile guards speculative validate
       let versions := ⟨request,result⟩ :: versions.take 5
       (result,{memo with blocks := memo.blocks.insert request.node versions,guards})
 
 private theorem runTransfer_after (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest)
+    (profile : Reading.Profile) (speculative validate : Bool) (request : TransferRequest)
     (memo : TransferMemo source ranges profile) :
-    ((runTransfer source ranges profile speculative request).run memo).1.after =
+    ((runTransfer source ranges profile speculative validate request).run memo).1.after =
       (request.run source ranges profile).1 :=
-  ((runTransfer source ranges profile speculative request).run memo).1.after_eq
+  ((runTransfer source ranges profile speculative validate request).run memo).1.after_eq
 
 private theorem runTransfer_full (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest)
+    (profile : Reading.Profile) (speculative validate : Bool) (request : TransferRequest)
     (memo : TransferMemo source ranges profile) :
-    ((runTransfer source ranges profile speculative request).run memo).1.full.get =
+    ((runTransfer source ranges profile speculative validate request).run memo).1.full.get =
       request.run source ranges profile :=
-  ((runTransfer source ranges profile speculative request).run memo).1.full_eq
+  ((runTransfer source ranges profile speculative validate request).run memo).1.full_eq
 
 private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
@@ -3535,7 +3631,8 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     (preparation : ControlPreparation)
     (regionSlots : List ByteRegionPhi.Slot := [])
     (entryDepths : Std.HashMap Nat (List Nat) := {})
-    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
+    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := [])
+    (validateBaseline : Bool := false) :
     StateM (TransferMemo source refinements profile) FlowPlan :=
   preparation.run fun control => do
   let img := control.image
@@ -3544,6 +3641,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
   -- states and the same checked guarded publications for every exact request.
   let speculative := !cellSeeds.isEmpty || (!regionSlots.isEmpty && !(← get).sawPhysicalRejection)
   let contextual := control.contextual
+  let validate := validateBaseline && contextual.isSome && regionSlots.isEmpty && cellSeeds.isEmpty
   let blocks := control.blocks
   let graph := control.graph
   let components := control.components
@@ -3575,7 +3673,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     -- itself. Only the current complete request can select a local result;
     -- all queue updates and final edge checks below still run unchanged.
     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
-    let executed ← runTransfer source refinements profile speculative request
+    let executed ← runTransfer source refinements profile speculative validate request
     -- Mandatory definition refusals have already run. Optional merged
     -- publication metadata is not needed to propagate these exact states.
     let after := executed.after
@@ -3616,13 +3714,17 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
   let regionDecision := if regionSlots.isEmpty && cellSeeds.isEmpty then none else
     some (publishRegionPhis refinements regionSlots blocks graph outputs byHeader profile cellSeeds)
   let discard := regionDecision.any fun answer => !answer.isOk
+  let discovery : Thunk (List ByteRegionPhi.Slot × List ByteCellInvariant.Seed) :=
+    ⟨fun _ => discoverRegionSlots source.size refinements blocks graph cuts components frames outputs profile⟩
+  -- If this plan cannot start a candidate trial, publish it immediately.
+  let validationOnly := validate && !(discovery.get.1.isEmpty && discovery.get.2.isEmpty)
   let mut grouped : Std.HashMap Nat (List (List PathGuard × FlowPlan)) := {}
   for (block,id) in blocks.toList.zipIdx do
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
-    let executed ← runTransfer source refinements profile speculative request
+    let executed ← runTransfer source refinements profile speculative validate request
     let after := executed.after
     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
@@ -3643,7 +3745,8 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     if contextual.isSome then
       -- The physical merge consumes the original guarded parts directly.
       -- Forcing a discarded local merged plan here would repeat that work.
-      let parts := if discard then executed.coreParts.get else executed.full.get.2.2
+      let parts := if validationOnly then executed.validationParts.get else
+        if discard then executed.coreParts.get else executed.full.get.2.2
       grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
     else if !discard then plan := appendPlan plan executed.full.get.2.1.get
   -- A source instruction still has one published reading contract. Merge
@@ -3657,13 +3760,14 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
       let some parts := grouped[block.pc]? | continue
       spent := spent+block.lines.size*parts.length+1
       if spent > budget then return {complete := false,processed,analysisCost := spent, failure := some "physical publication budget"}
-      let some claims := physicalPublication discard parts | return {
+      let checked := if validationOnly then mergeValidationPlans parts else physicalPublication discard parts
+      let some claims := checked | return {
         complete := false,processed,analysisCost := spent
         failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
       if !discard then plan := appendPlan plan claims
   match regionDecision with
   | none =>
-    let (candidates,cellCandidates) := discoverRegionSlots source.size refinements blocks graph cuts components frames outputs profile
+    let (candidates,cellCandidates) := discovery.get
     let headers := candidates.map (·.reference.header) ++ cellCandidates.map (·.header)
     let mut depths : Std.HashMap Nat (List Nat) := {}
     for (block,id) in blocks.toList.zipIdx do
@@ -3680,53 +3784,12 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     return {
       complete := false,processed,analysisCost := spent
       regionRejected := rejected,failure := some "unmergeable physical region edge arguments"}
-  -- Merging path alternatives can expose another identity choice or complete
-  -- slice. The cleanup uses structured byte expressions and is followed by
-  -- capture liveness, so removed dependencies cannot leave redundant names.
-  let simplifyValues (values : Std.HashMap Nat Value) : Std.HashMap Nat Value × Bool :=
-    values.fold (fun (normalized,limited) pc value =>
-      let first := ByteNormalize.normalizeReport value
-      let named := ScalarNames.value (plan.scalarNames.getD pc []) (first.accepted value)
-      -- Choosing a shared scalar name can make two byte alternatives equal.
-      -- Close that new expression before liveness sees its dependencies.
-      let last := ByteNormalize.normalizeReport named
-      (normalized.insert pc (last.accepted named),limited || !first.stable || !last.stable)) ({},false)
-  let (captures,captureLimited) := simplifyValues plan.captures
-  let (consumers,consumerLimited) := simplifyValues plan.consumers
-  let (loads,loadLimited) := simplifyValues plan.loads
-  let normalizationLimited := plan.normalizationLimited || captureLimited || consumerLimited || loadLimited
-  plan := retainCaptures {plan with
-    closed := true
-    analysisCost := spent
-    normalizationLimited
-    captures,consumers,loads}
-  let edgeValues := plan.regionPhis.flatMap fun phi =>
-    phi.incoming.map fun edge => (edge.source,edge.value)
-  let published : ByteDefinitions.Published := {
-    consumers := plan.consumers.toList ++ edgeValues
-    loads := plan.loads.toList
-    captures := plan.captures.toList
-    calls := plan.callResults.toList.map fun (pc,result) =>
-      (pc,result.outputOffset,result.outputCapacity)
-    returnDataSizes := plan.returnDataSizes.toList }
-  if !ByteDefinitions.definitionsClosed source lines published then
-    return {
-      complete := false,processed,analysisCost := spent
-      failure := some "published byte definitions are not closed"}
-  let bound := plan.regionPhis.map (·.slot.reference)
-  if !(published.roots.all fun (_,value) => value.regionRefs.all bound.contains) then
-    return {
-      complete := false,processed,analysisCost := spent
-      failure := some "published region definitions are not closed"}
-  let unavailable := (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).flatMap
-    fun (pc,value) => if regionsAvailable (plan.commonFacts.getD pc [])
-      (plan.availableRegions.getD pc []) (plan.availablePaths.getD pc []) value then []
-      else value.regionRefs
-  if !unavailable.isEmpty then return {
-    complete := false,processed,analysisCost := spent
-    regionRejected := unavailable.eraseDups
-    failure := some "region binding unavailable at a published byte checkpoint"}
-  return plan
+  plan := normalizePublished plan spent
+  if validationOnly then
+    if let some (reason,rejected) := validationFailure source lines plan.validationCore then
+      return publicationRefusal processed spent reason rejected
+    return plan
+  return finishPublication source lines processed spent plan
 
 /-- Reference composition with a fresh control preparation. The queue and
     publication algorithm are shared with the replay path, rather than being
@@ -3752,10 +3815,11 @@ private def analyzeCorePrepared (tree : Region) (source : ByteArray) (lines : Ar
     (prepared : CertifiedCache.Entry (prepareControl tree source lines ranges budget))
     (regionSlots : List ByteRegionPhi.Slot := [])
     (entryDepths : Std.HashMap Nat (List Nat) := {})
-    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := []) :
+    (profile : Reading.Profile := .unrestricted) (cellSeeds : List ByteCellInvariant.Seed := [])
+    (validateBaseline : Bool := false) :
     StateM (TransferMemo source refinements profile) FlowPlan :=
   analyzePrepared source lines ranges budget refinements prepared.input prepared.result
-    regionSlots entryDepths profile cellSeeds
+    regionSlots entryDepths profile cellSeeds validateBaseline
 
 /-- All-input equality of the actual replayed solver and the fresh composition,
     including early failures, logical costs, transfer-memo updates and every
@@ -3832,7 +3896,8 @@ def ControlCache.analyze {tree : Region} {source : ByteArray} {lines : Array Lin
     (useRegions : Bool := true) (profile : Reading.Profile := .unrestricted) : FlowPlan := (do
   let prepare := prepareControl tree source lines ranges budget
   let firstControl := control.entry
-  let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl (profile := profile)
+  let result ← analyzeCorePrepared tree source lines ranges budget refinements firstControl
+    (profile := profile) (validateBaseline := useRegions)
   let (baseline,baselineControl) ← if result.complete || !useContexts || ranges.isNone then
     pure (result,firstControl)
   else do
@@ -3902,7 +3967,13 @@ def ControlCache.analyze {tree : Region} {source : ByteArray} {lines : Array Lin
       if next.length == slots.length && nextCells.length == cells.length then break
       slots := next
       cells := nextCells
-  return {baseline with
+  -- The checked contextual baseline was only a candidate probe. Reproduce
+  -- every optional table under exactly its original control mode if all such
+  -- candidates fail; a partial plan is never returned as the fallback.
+  let published ← if baseline.contextualControl then
+    analyzeCorePrepared tree source lines ranges budget refinements baselineControl (profile := profile)
+    else pure baseline
+  return {published with
     cellRejected := rejectedCells
     cellAttempts
     cellAttemptCost := cellCost
