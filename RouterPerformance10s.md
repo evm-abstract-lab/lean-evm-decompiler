@@ -269,6 +269,67 @@ These are nested, concurrent diagnostic timings, not additive standalone
 benchmarks. [Exact boundary evidence](benchmarks/router-under-10s-phase4-boundaries.json)
 includes the complete output hash and the bit-identical unwrapped relink.
 
+## Sixth checkpoint and the next rejected screen
+
+Production checkpoint `0fe45b3867011b22516f087e9ad1d5f7504bb0d2` contains three separate
+corrections: deferring unused collected projections (`3df1d2aa`), literal
+MLOAD alias handling (`1f06c9d9`), and concrete shared block-name snapshots
+(`0fe45b38`). The all-input proofs retain the historical full implementation,
+including repeated PCs and complete publication. The native target build
+completed successfully.
+
+Generated C exposed a flaw in phase 5's intended representation: the curried
+name resolver rebuilt and immediately forced a new thunk at each query.
+Matching cache keys did not establish physical sharing. Phase 6 stores a real
+snapshot object; generated C constructs its thunk once per block and reads
+the stored field on subsequent queries.
+
+| Checkpoint | Wall seconds | User CPU seconds | Peak RSS MiB |
+| --- | ---: | ---: | ---: |
+| Phase 4, fastest single production observation | 52.970121 | 50.929569 | 1123.449 |
+| Phase 6, latest published production code | 55.101560 | 52.371425 | 1164.215 |
+| Phase 7, uncommitted three-change candidate | 56.409473 | 53.849769 | 1211.898 |
+
+These are fresh-process single observations with all known workers' CPU tasks
+paused. Both latest outputs remain byte-identical to the complete PR #38
+baseline: 330,954 bytes, SHA-256
+`d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99`.
+Phase 6 has not surpassed phase 4. Phase 7 combines recursive expression
+sharing checks, guard-only context reuse, and a shared heap-write interval
+index. Its coherent 773-job native build passed, but its measured runtime did
+not improve. These candidate source changes are not included in this commit;
+their individual performance contribution remains unverified.
+
+A separate phase-5 name-resolver C ablation measured 56.254858 wall seconds
+and did not recover phase 4. A typed cross-range block-history prototype
+coherently rebuilt all native consumers but measured 60.273436 wall seconds
+and 1525.656 MiB RSS; it was rejected and is absent from the production driver.
+Both retained the complete original output.
+
+A phase-6 guard counter probe found that 162,757 of 647,909 queries (25.12%)
+left the raw guard suffix unchanged; 160,912 of those suffixes were nonempty.
+This establishes redundant fact/index work. The phase-7 result demonstrates
+why that count alone cannot establish a useful end-to-end optimization.
+
+[Phase-6 completed measurements and diagnostic records](benchmarks/router-under-10s-phase6.json)
+and [the phase-7 negative screen](benchmarks/router-under-10s-phase7-screen.json)
+preserve the values read from completed native reports before the executor
+lost its connection. The exact published phase-6 source is recoverable from
+its commit; full local manifests and the uncommitted phase-7 candidate await
+reconnection.
+
+The main remaining implementation is complete-analysis dependency
+certification. Actual full/core/validation ordinary blocks, macro groups and
+complete region discovery/publication have passed isolated pinned-kernel
+checks. The actual queue and candidate-retry historical bridges are still
+being composed. No pending proof is reported as complete. The executor is
+currently offline, so local implementation and final acceptance are blocked;
+GitHub issue coordination remains available.
+
+**The sub-10-second target is not achieved.** The final four-mode fresh-process
+measurements, full build/test/browser checks, and independent exact-final-SHA
+acceptance remain required.
+
 ## Open structural work and collaboration
 
 Three independent investigations continue in Issue #44:
