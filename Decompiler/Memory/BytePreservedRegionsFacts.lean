@@ -34,6 +34,22 @@ theorem write_sound {env : Environment} {memory bytes : ByteArray}
     exact update_sound (old previous member) hp computed written accepted
   · exact after result (List.mem_of_mem_drop tail)
 
+/-- The extra sampled words describe the same concrete post-store memory as
+    the ordinary heap. The evidence covers any overlap and zero-padded old
+    bytes; the captured data must denote precisely the bytes actually written. -/
+theorem writeObserved_sound {env : Environment} {memory bytes : ByteArray}
+    {reads : List Nat} {before afterWrite : Heap} (old : before.Holds env memory)
+    {point : Expr} {address : UInt256} {data : Value} {sequence : Sequence}
+    (hp : point.eval env.words = some address) (computed : data.eval env = some sequence)
+    (written : sequence.toBytes = bytes)
+    (after : afterWrite.Holds env (MachineState.writeBytes memory bytes address.toNat)) :
+    (writeObserved reads before afterWrite point data).Holds env
+      (MachineState.writeBytes memory bytes address.toNat) := by
+  intro result member
+  rcases writeObserved_mem member with original | ⟨previous,member,accepted⟩
+  · exact write_sound old hp computed written after result original
+  · exact ByteRegionPatch.update_sound (old previous member) hp computed written accepted
+
 theorem updateReturned_sound {env : Environment} {memory out : ByteArray}
     {afterWrite : Heap} {previous result : Segment} (known : previous.Holds env memory)
     {site : Nat} {point capacity : Expr} {address width : UInt256}
