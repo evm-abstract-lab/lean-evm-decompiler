@@ -173,6 +173,7 @@ structure Results where
   /-- Individual successful instances of a REVERT whose bytes are not
       universal. Missing context indices deliberately have no interpretation. -/
   partialErrors : Std.HashMap Nat (Std.HashMap Nat String) := {}
+  terminalRanges : Std.HashMap Nat (Std.HashMap Nat (Nat × Nat)) := {}
   deriving Inhabited
 
 /-- A reader can be published only when *every* certified context gives
@@ -196,14 +197,20 @@ def analyzeContexts (plan : MemoryRangeFlow.Plan) (graph : ResidualControl.Plan 
   let bounds := (ceilings graph.parents (events.map upper)).map (·.val)
   let mut result : Results := {}
   for (pc,ids) in readers.toList do
-    let get := fun id => do
+    let location := fun id => do
       let key ← graph.keys[id]?
       let state ← plan.states[key]?
       let window ← (observe state (body.atPC (UInt256.ofNat pc))).reads.head?
-      let start ← exact window.start
-      let width ← exact window.size
+      return (← exact window.start, ← exact window.size)
+    let get := fun id => do
+      let (start,width) ← location id
       sample plan.source graph.toData events bounds id start width
     if plan.source[pc]? == some 0xfd then
+      let fixed := Std.HashMap.ofList (ids.filterMap fun id => do
+        let pair ← location id
+        guard (pair.2 ≥ 68 && pair.2 ≤ 324)
+        return (id,pair))
+      if !fixed.isEmpty then result := {result with terminalRanges := result.terminalRanges.insert pc fixed}
       let samples := Std.HashMap.ofList (ids.filterMap fun id => (get id).map (id,·))
       if let some agreed := consensus (samples[·]?) ids then
         result := {result with absolute := result.absolute.insert pc agreed.val}

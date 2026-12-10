@@ -132,6 +132,7 @@ def visible_metrics(text):
         "static_abi_frames": count(r"\babi\.encodeWithSelector\s*\("),
         "guarded_abi_frames": count(r"\babi\.match_static\s*\("),
         "symbolic_error_frames": count(r"\babi\.errorFrame\s*\("),
+        "encoded_prefix_reverts": count(r"\brevert_bytes\s*\(\s*concat\s*\(\s*slice\s*\(\s*abi\.encodeWithSignature\s*\("),
         "matched_revert_windows": count(r"\brevert_bytes\s*\(\s*match_bytes\s*\("),
         "decoded_revert_strings": count(r"\brevert Error\s*\("),
         "copies": count(r"\b(?:mcopy|calldatacopy|codecopy|returndatacopy|extcodecopy)\s*\("),

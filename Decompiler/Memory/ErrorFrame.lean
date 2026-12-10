@@ -130,6 +130,50 @@ theorem accepted_bytes {ws : List Patch} {n : Nat}
     (f.val.project slot m).toBytes = returned slot ws n m := by
   rw [Encoding.project_bytes,f.property.1,f.property.2]
 
+theorem cursor_of_width {p q n : UInt256} (width : UInt256.sub (UInt256.add p n) q = n) : q = p := by
+  have aligned := sub_add_cancel (UInt256.add p n) q
+  rw [width,add_comm n q] at aligned
+  have cancel := congrArg (fun w => UInt256.sub w n) aligned
+  simpa only [add_sub_cancel] using cancel
+
+def Encoding.canonical (f : Encoding) : ByteArray :=
+  ⟨#[8,195,121,160]⟩ ++ IR.be32 32 ++ IR.be32 (UInt256.ofNat f.message.utf8ByteSize) ++
+    f.message.toUTF8 ++ ⟨Array.replicate f.padding 0⟩
+
+/-- Certify exactly the byte prefix supplied by writes at an observed base
+    and every unchanged byte after it. The actual last-writer query is used
+    here too, so no contiguous-address assumption is needed. -/
+def Encoding.prefixAt (f : Encoding) (start : Nat) : Option { k : Nat // ∀ i < f.width,
+    newest (UInt256.ofNat start) (start+i) f.writes =
+      if i < k then some (f.canonical[i]?.getD 0) else none } := do
+  let k := if f.body == .copied then 68+f.message.utf8ByteSize else f.width
+  let packet := f.canonical
+  if valid : (List.range f.width).all (fun i =>
+      decide (newest (UInt256.ofNat start) (start+i) f.writes =
+        if i < k then some (packet[i]?.getD 0) else none)) then
+    return ⟨k,fun i hi => of_decide_eq_true (List.all_eq_true.mp valid i (List.mem_range.mpr hi))⟩
+  else none
+
+theorem Encoding.observed_byte (f : Encoding) (m : ByteArray) (slot start : Nat)
+    (sample : MachineState.readWord
+      (applyWrites (MachineState.readWord m slot) m f.writes) slot = UInt256.ofNat start)
+    (width : UInt256.sub (UInt256.add (MachineState.readWord m slot) (UInt256.ofNat f.width))
+      (UInt256.ofNat start) = UInt256.ofNat f.width)
+    (startFits : start < UInt256.size) (widthFits : f.width < UInt256.size)
+    {k : Nat} (checked : ∀ i < f.width, newest (UInt256.ofNat start) (start+i) f.writes =
+      if i < k then some (f.canonical[i]?.getD 0) else none)
+    {i : Nat} (hi : i < f.width) :
+    (f.project slot m).at i =
+      if i < k then f.canonical[i]?.getD 0 else m[start+i]?.getD 0 := by
+  have cursor := cursor_of_width width
+  have sNat : (UInt256.ofNat start).toNat = start := Nat.mod_eq_of_lt startFits
+  have nNat : (UInt256.ofNat f.width).toNat = f.width := Nat.mod_eq_of_lt widthFits
+  rw [← MemoryBytes.Sequence.toBytes_at,Encoding.project_bytes]
+  unfold returned
+  dsimp only
+  rw [sample,width,sNat,nNat,Proof.Memory.read_byte _ _ _ _ hi,newest_byte,← cursor,checked i hi]
+  split <;> rfl
+
 inductive Term where
   | literal (n : UInt256)
   | address (offset : UInt256)

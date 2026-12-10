@@ -93,6 +93,9 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
     Json.mkObj [("pc",toJson pc),("bytes",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex data))])),
   ("errorFrames",.arr ((plan.errorFrames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
     let paths := plan.contextWindows
+    let fixed := (paths.bind (fun t => t.ranges[f.halt]?)).getD {}
+    let counts := fixed.fold (init := ({} : Std.HashMap (Nat × Nat) Nat)) fun acc _ window =>
+      acc.insert window (1+acc.getD window 0)
     Json.mkObj [("pc",toJson f.halt),("entry",toJson f.entry),("cursorRead",toJson f.firstPC),
       ("cursorReload",toJson f.reloadPC),("cursorSlot",toJson f.slot),("message",toJson f.encoding.message),
       ("copyBody",toJson (f.encoding.body == .copied)),("width",toJson f.encoding.width),
@@ -100,6 +103,8 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("sourceWrites",.arr (f.sourceWrites.toArray.map fun w => Json.mkObj [("pc",toJson w.pc),
         ("opcode",toJson w.opcode.toNat),("offset",toJson w.patch.offset),("width",toJson w.patch.bytes.size)])),
       ("absoluteBytes",toJson (plan.terminalBytes[f.halt]?.map EvmSemantics.Hex.bytesToHex)),
+      ("fixedWindows",.arr ((counts.toList.mergeSort (fun a b => decide (a.1 ≤ b.1))).toArray.map fun ((start,width),n) =>
+        Json.mkObj [("start",toJson start),("width",toJson width),("instances",toJson n)])),
       ("contextInstances",toJson (paths.map (fun t => (t.atPC.getD f.halt []).length))),
       ("individualCanonicalInstances",toJson (paths.bind fun t => t.messages[f.halt]?.map (·.size)))])),
   ("localWordReads",.arr ((plan.localWords.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,read) =>

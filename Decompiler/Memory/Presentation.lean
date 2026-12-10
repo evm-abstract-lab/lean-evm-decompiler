@@ -233,7 +233,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
           scalarAliases := result.scalarAliases.insert pc word}
       else result := {result with consumers := result.consumers.insert pc literal.val}
       accepted := accepted.insert pc bytes
-    return (result,accepted,(ContextWindow.ofGraph source c.graph.toData candidates.partialErrors).map (·.val))
+    return (result,accepted,(ContextWindow.ofGraph source c.graph.toData candidates.partialErrors candidates.terminalRanges).map (·.val))
   let localWords : Std.HashMap Nat Reading.SampledWords.Read := if content.closed && content.complete && aligned then
       (Reading.SampledWords.analyze img).filter fun pc _ =>
         !content.loads.contains pc && (mode.ruleAt pc).word.isNone && !buffers.loads.contains pc
@@ -290,7 +290,7 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   let contextWindows := contextWindows <|> do
     let r ← extra
     let c ← control
-    (ContextWindow.ofGraph source c.graph.toData r.partialErrors).map (·.val)
+    (ContextWindow.ofGraph source c.graph.toData r.partialErrors r.terminalRanges).map (·.val)
   let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,errorFrames := frames,callShapes := shapes}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not

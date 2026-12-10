@@ -27,7 +27,9 @@ class ReadingMetrics(unittest.TestCase):
 
     def test_symbolic_error_is_separate_from_an_exact_or_matched_revert(self):
         metrics = bench.visible_metrics('revert_bytes(abi.errorFrame("mstore(", background=memory))\n'
-                                       'revert Error("x")\nrevert_bytes(match_bytes(memory[p, length=n]))')
+                                       'revert Error("x")\nrevert_bytes(match_bytes(memory[p, length=n]))\n'
+                                       'revert_bytes(concat(slice(abi.encodeWithSignature("Error(string)", "y"), 0, 69), tail))')
+        self.assertEqual(metrics["encoded_prefix_reverts"], 1)
         self.assertEqual((metrics["symbolic_error_frames"], metrics["matched_revert_windows"],
                           metrics["decoded_revert_strings"], metrics["mstore"]), (1, 1, 1, 0))
 

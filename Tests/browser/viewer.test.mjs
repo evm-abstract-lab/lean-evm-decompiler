@@ -815,6 +815,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   checkRouterReadBindings(routerOutput);
   assert.match(routerOutput, /require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail \{\s*revert Error\("UniswapV2Library: IDENTICAL_ADDRESSES"\)\s*\}\)/);
   assert.match(routerOutput, /abi\.errorFrame\("UniswapV2Library: IDENTICAL_ADDRESSES", cursor_slot=0x40, body=copy, padding=preserve\(27\),/);
+  assert.equal((routerOutput.match(/abi\.encodeWithSignature\(\s*"Error\(string\)", "UniswapV2Library: IDENTICAL_ADDRESSES"\), 0, 105\), memory\[0x1a6,\s*length=27\]/g) || []).length, 3);
   assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_A_AMOUNT"\)/);
   assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_B_AMOUNT"\)/);
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");

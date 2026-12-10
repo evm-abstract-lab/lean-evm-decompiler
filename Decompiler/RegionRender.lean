@@ -21,7 +21,7 @@ def argsAt (v : View) (pc depth : Nat) (out : Array String) : Array String :=
 /-- A straight source fragment, ending at its actual REVERT. Only stack
     arithmetic and memory construction may be folded into the terminal bytes.
     A jump destination inside the fragment can have an independent caller. -/
-private def terminalError (v : View) (pc : Nat) (ops : Array Instr) : Option String := do
+private def terminalValue (v : View) (pc : Nat) (ops : Array Instr) : Option String := do
   guard (ops.back?.any (·.opcode == 0xfd) && ops.size > 1)
   let prefixOps := ops.extract 0 (ops.size-1)
   guard (prefixOps.all fun i =>
@@ -30,12 +30,22 @@ private def terminalError (v : View) (pc : Nat) (ops : Array Instr) : Option Str
       [0x39,0x50,0x51,0x52,0x53].contains op)
   let halt := pc+instrBytes prefixOps
   if let some msg := v.memoryDisplay.terminalBytes[halt]?.bind MemoryPresentation.ConstantWindow.errorString? then
-    return msg
+    return "revert Error(" ++ reprStr msg ++ ")"
   let table ← v.memoryDisplay.contextWindows
-  guard (table.messages.contains halt)
+  guard (table.messages.contains halt || table.ranges.contains halt)
   let edge := halt-(← prefixOps.back?).size
   let within ← table.follow v.memoryPath pc edge halt
-  table.message (some within) halt
+  if let some msg := table.message (some within) halt then return "revert Error(" ++ reprStr msg ++ ")"
+  let group ← table.ranges[halt]?
+  let fixed ← MemoryPresentation.ContextWindow.agreed group within.nodes
+  let (start,width) := fixed.val
+  let owner ← v.owners[halt]?
+  let frame ← v.memoryDisplay.errorFrames[owner]?
+  guard (frame.entry == pc && width == frame.encoding.width && start < EvmSemantics.UInt256.size)
+  let k := (← frame.encoding.prefixAt start).val
+  if k == width then return "revert Error(" ++ reprStr frame.encoding.message ++ ")"
+  let address := "0x" ++ (String.ofList (Nat.toDigits 16 (start+k))).toLower
+  return s!"revert_bytes(concat(slice(abi.encodeWithSignature(\"Error(string)\", {reprStr frame.encoding.message}), 0, {k}), memory[{address}, length={width-k}]))"
 
 def memoryEdge (v : View) (pc edge target : Nat) : View :=
   {v with memoryPath := v.memoryDisplay.contextWindows.bind fun t =>
@@ -64,8 +74,7 @@ private def frameText (v : View) (f : MemoryPresentation.ErrorFrame.Frame) : Str
 
 private def bodyRows (v : View) (pc depth : Nat) (ops : Array Instr) (out : Array String) :
     Array String := Id.run do
-  if let some message := terminalError v pc ops then
-    return emit out depth ("revert Error(" ++ reprStr message ++ ")")
+  if let some rendered := terminalValue v pc ops then return emit out depth rendered
   let mut pos := pc
   let mut result := out
   for i in ops do

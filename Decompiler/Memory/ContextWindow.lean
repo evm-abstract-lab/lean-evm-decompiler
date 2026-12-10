@@ -15,6 +15,7 @@ structure Table where
   children : Array (List Nat)
   source : ByteArray
   messages : Std.HashMap Nat (Std.HashMap Nat String)
+  ranges : Std.HashMap Nat (Std.HashMap Nat (Nat × Nat))
   deriving Inhabited
 
 def Table.covers (t : Table) (graph : ResidualControl.Data) : Bool :=
@@ -30,15 +31,15 @@ theorem Table.covered (t : Table) {graph : ResidualControl.Data}
   simpa only [Bool.and_eq_true,List.contains_iff_mem,List.all_eq_true] using entry
 
 def ofGraph (source : ByteArray) (graph : ResidualControl.Data)
-    (messages : Std.HashMap Nat (Std.HashMap Nat String)) : Option { t : Table // t.covers graph = true ∧ t.pcs = graph.keys.map Prod.fst } := Id.run do
-  if messages.isEmpty then return none
+    (messages : Std.HashMap Nat (Std.HashMap Nat String)) (ranges : Std.HashMap Nat (Std.HashMap Nat (Nat × Nat))) : Option { t : Table // t.covers graph = true ∧ t.pcs = graph.keys.map Prod.fst } := Id.run do
+  if messages.isEmpty && ranges.isEmpty then return none
   let mut atPC := {}
   let mut children := Array.replicate graph.keys.size ([] : List Nat)
   for (key,index) in graph.keys.toList.zipIdx do
     atPC := atPC.insert key.1 (index :: atPC.getD key.1 [])
     for parent in graph.parents[index]?.getD [] do
       children := children.modify parent (index :: ·)
-  let result : Table := ⟨graph.keys.map Prod.fst,atPC,children,source,messages⟩
+  let result : Table := ⟨graph.keys.map Prod.fst,atPC,children,source,messages,ranges⟩
   if valid : result.covers graph = true then return some ⟨result,valid,rfl⟩
   return none
 
@@ -121,8 +122,8 @@ theorem Table.follow_covers (t : Table) (cursor : Option Cursor) {start edge des
 
 /-- All admitted instances of this arm must agree, including the one with
     the least precise byte state. A previously unknown instance vetoes it. -/
-def agreed (values : Std.HashMap Nat String) (nodes : List Nat) :
-    Option { msg : String // ∀ n ∈ nodes, values[n]? = some msg } := do
+def agreed {α : Type} [DecidableEq α] (values : Std.HashMap Nat α) (nodes : List Nat) :
+    Option { msg : α // ∀ n ∈ nodes, values[n]? = some msg } := do
   let first :: _ := nodes | none
   let msg ← values[first]?
   if same : nodes.all (fun n => decide (values[n]? = some msg)) then
