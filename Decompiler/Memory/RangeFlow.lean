@@ -188,10 +188,39 @@ def observe (s : State) (i : Instruction) : Row := Id.run do
     ((exact? (rangeAt s 0)).bind (cellAt s)).map (·.sources) |>.getD [] else []
   return {offset := exact? range, size, range, storedRange := rangeAt s 1, sources, reads, writes}
 
+/-- Cell invalidation only observes a write window. In particular, arithmetic
+    and stack instructions keep the original list without visiting the cells. -/
+private def writeWindow (s : State) : Action → Option Window
+  | .state .memoryStore => some (fixedWindow s 0 32)
+  | .state .memoryByte => some (fixedWindow s 0 1)
+  | .state .memoryCopy | .environment .CALLDATACOPY | .environment .CODECOPY
+  | .environment .RETURNDATACOPY => some (window s 0 2)
+  | .environment .EXTCODECOPY => some (window s 1 3)
+  | .system .CALL | .system .CALLCODE => some (window s 5 6)
+  | .system .DELEGATECALL | .system .STATICCALL => some (window s 4 5)
+  | _ => none
+
+private theorem writeWindow_eq (s : State) (i : Instruction) :
+    (writeWindow s i.action).toList = (observe s i).writes := by
+  cases act : i.action <;> simp only [observe,act,writeWindow] <;> try rfl
+  case state op => cases op <;> rfl
+  case environment op => cases op <;> rfl
+  case system op => cases op <;> rfl
+
+private def retainedCells (s : State) (i : Instruction) : List Cell :=
+  match writeWindow s i.action with
+  | none => s.cells
+  | some w => s.cells.filter fun c => w.disjoint ⟨Range.exact c.offset,Range.exact 32⟩
+
+private theorem retainedCells_eq (s : State) (i : Instruction) :
+    retainedCells s i = s.cells.filter fun c =>
+      (observe s i).writes.all fun w => w.disjoint ⟨Range.exact c.offset,Range.exact 32⟩ := by
+  rw [← writeWindow_eq]
+  cases h : writeWindow s i.action <;> simp [retainedCells,h]
+  exact (List.filter_eq_self.mpr (by simp)).symm
+
 private def nextCells (s : State) (pc : Nat) (i : Instruction) : List Cell := Id.run do
-  let effects := observe s i
-  let mut kept := s.cells.filter fun c =>
-    effects.writes.all fun w => w.disjoint ⟨Range.exact c.offset,Range.exact 32⟩
+  let mut kept := retainedCells s i
   if i.action == .state .memoryStore then
     -- A repeated writing PC gives a new dynamic definition. Do not offer an
     -- older cell under the same printed source name at another address.
@@ -199,6 +228,20 @@ private def nextCells (s : State) (pc : Nat) (i : Instruction) : List Cell := Id
     if let some p := exact? (rangeAt s 0) then
       kept := (⟨p,{valueAt s 1 with test := none},[pc]⟩ :: kept).take 32
   return kept
+
+/-- The production transfer keeps exactly the old ordered cells and source
+    lists, including repeated offsets and repeated stores at the same PC. -/
+theorem nextCells_eq_reference (s : State) (pc : Nat) (i : Instruction) :
+    nextCells s pc i = (Id.run do
+      let effects := observe s i
+      let mut kept := s.cells.filter fun c =>
+        effects.writes.all fun w => w.disjoint ⟨Range.exact c.offset,Range.exact 32⟩
+      if i.action == .state .memoryStore then
+        kept := kept.filter fun c => !c.sources.contains pc
+        if let some p := exact? (rangeAt s 0) then
+          kept := (⟨p,{valueAt s 1 with test := none},[pc]⟩ :: kept).take 32
+      return kept) := by
+  simp only [nextCells,retainedCells_eq]
 
 def transfer (b : Body) (pc : Nat) (s : State) : State :=
   let i := b.atPC (UInt256.ofNat pc)
