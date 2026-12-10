@@ -225,6 +225,50 @@ same-host baseline, wall time is 47.41% lower, with increased peak memory.
 The other three configurations, repeated measurements and final acceptance
 are still required. The 10-second target has **not** been met.
 
+## Fifth checkpoint: regression and cache ablation
+
+Checkpoint `cbaec9482e7b8c5ef803aafc2d6324f813ad298c` adds separate
+literal-index (`25676424`), block-name (`59b9d0a2`), and exact single-state
+cache (`cbaec948`) commits. The full native target build passed. With known
+collaborators' CPU tasks stopped and the shared compilation lock held, one
+fresh source/unrestricted process measured **56.786028 seconds wall**,
+**54.574299 seconds user CPU**, and **1161.285 MiB RSS**. Complete stdout
+remained byte-identical. This is slower than phase 4; phase 4 remains the
+fastest observed production checkpoint. The new cache is not a demonstrated
+performance improvement.
+
+A separate diagnostic bypassed only the generated C `replayLocally` function
+body through the existing original replay. All generated declarations, object
+layouts and other objects were retained. An unmodified relink first reproduced
+the production `e748d9b0...` binary exactly. With known CPU work paused, the
+bypass measured 58.414887 wall / 56.017106 user / 2.238534 system seconds,
+again with the complete original stdout. It is a C diagnostic, not a proposed
+native substitution or an all-input Lean equivalence proof. One such
+observation does not establish a significant difference; disabling this cache
+did not recover the phase-4 observation.
+
+An independently instrumented coherent phase-5 executable found only 6 exact
+single-state hits in 76,875 requests: 3/20,892 full, 0/24,507 core, and
+3/31,476 validation. The earlier phase-2 sample did not separate these modes,
+included different range rounds, and preceded later whole-group interception.
+Its roughly one-third duplicate fraction therefore cannot predict this
+cache's current hit rate. The cache survives candidate retries but is reset
+for each scalar range table. The generated C also evaluates `collectedLocal`
+before its full-mode switch and then discards it; however, that redundant
+check measured only about 0.022 thread-CPU seconds, insufficient to explain
+the entire regression. Its correction and the name-snapshot implementation
+are being checked separately.
+
+[Raw phase-5 results, input manifest, cache-bypass provenance and counters](benchmarks/router-under-10s-phase5.json)
+retain the failed screen. An additional phase-4 boundary diagnostic measured
+44.344 thread-CPU seconds inside three `ControlCache` calls, 49.677 seconds
+inside `prepareReading` (including those calls and 2.972 seconds of initial
+range analysis), and 3.155 seconds in source rendering. Its total process CPU
+was 56.913 seconds, leaving about 12.57 seconds outside `ControlCache`.
+These are nested, concurrent diagnostic timings, not additive standalone
+benchmarks. [Exact boundary evidence](benchmarks/router-under-10s-phase4-boundaries.json)
+includes the complete output hash and the bit-identical unwrapped relink.
+
 ## Open structural work and collaboration
 
 Three independent investigations continue in Issue #44:
@@ -232,7 +276,8 @@ Three independent investigations continue in Issue #44:
 - Exact single-state reuse across different context IDs or growing ordered
   alternative lists, guarded by complete block/state equality. A phase-2
   deterministic sample found about one third of actual singleton evaluations
-  repeated, which is diagnostic evidence and not a predicted total speedup.
+  repeated, but the phase-5 population above shows why that result must not be
+  generalized to a different cache or solver stage.
 - Certified reuse across cooperative range refinements. A coherent full native
   probe at the phase-3 checkpoint found that the second-to-third tables differ
   at seven ADD PCs and none of the third control-cache computation's 2,749,851
@@ -246,7 +291,8 @@ Three independent investigations continue in Issue #44:
 contains a separate collaborator's investigation into the 16-alternative cap
 and order-sensitive precision loss. It is cross-linked for evidence exchange;
 these performance commits preserve the original join and refusal behavior.
-The capacity investigation has not yet established its contribution to Router's
-runtime regression. Participants identify their scope and fixed revision in
+The external capacity diagnostic reports unchanged solver/closure counts under
+its precision prototype and makes no formal speed claim. Its broader precision
+change is separate from this performance-equivalence work. Participants identify their scope and fixed revision in
 comments; important results and failed experiments are shared, not inferred
 from account identity.
