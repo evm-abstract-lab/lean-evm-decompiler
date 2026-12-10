@@ -1,0 +1,372 @@
+{
+  "candidate_code": "a293c9cff776cc3576479636a5a299c36ed6af1c",
+  "baseline": "f88d40618ea6bae2c389fd99b008d1cafa205f5a",
+  "source_stdout_sha256": "14aa71aad769a3bd1ef43d7e07bc9f94f545ef913b5d719b6d89500b71ca8dfe",
+  "runtime": "Tests/Fixtures/router02.hex",
+  "sites": [
+    {
+      "width": 40,
+      "reload": 16662,
+      "pc": 16682,
+      "lengthLoad": 16678,
+      "headerStore": 16670,
+      "headOffset": 0,
+      "fixedBases": [
+        {
+          "instances": 11,
+          "exactPacked": true,
+          "base": 128
+        },
+        {
+          "instances": 5,
+          "exactPacked": true,
+          "base": 317
+        }
+      ],
+      "fields": [
+        {
+          "width": 20,
+          "store": 16650,
+          "operands": [
+            {
+              "pc": 16597,
+              "kind": "entry",
+              "depth": 1
+            }
+          ],
+          "offset": 32
+        },
+        {
+          "width": 20,
+          "store": 16660,
+          "operands": [
+            {
+              "pc": 16597,
+              "kind": "entry",
+              "depth": 0
+            }
+          ],
+          "offset": 52
+        }
+      ],
+      "endOffset": 72,
+      "cursorStore": 16676,
+      "cursorSlot": 64,
+      "cursorSample": 16601,
+      "contexts": 42,
+      "block": 16597
+    },
+    {
+      "width": 85,
+      "reload": 16784,
+      "pc": 16808,
+      "lengthLoad": 16802,
+      "headerStore": 16792,
+      "headOffset": 72,
+      "fixedBases": [
+        {
+          "instances": 11,
+          "exactPacked": true,
+          "base": 128
+        },
+        {
+          "instances": 5,
+          "exactPacked": true,
+          "base": 317
+        }
+      ],
+      "fields": [
+        {
+          "width": 1,
+          "store": 16720,
+          "operands": [],
+          "offset": 104
+        },
+        {
+          "width": 20,
+          "store": 16732,
+          "operands": [
+            {
+              "pc": 16597,
+              "kind": "entry",
+              "depth": 7
+            }
+          ],
+          "offset": 105
+        },
+        {
+          "width": 32,
+          "store": 16740,
+          "operands": [
+            {
+              "pc": 16682,
+              "kind": "word"
+            }
+          ],
+          "offset": 125
+        },
+        {
+          "width": 32,
+          "store": 16782,
+          "operands": [],
+          "offset": 157
+        }
+      ],
+      "endOffset": 189,
+      "cursorStore": 16800,
+      "cursorSlot": 64,
+      "cursorSample": 16601,
+      "contexts": 42,
+      "block": 16597
+    }
+  ],
+  "reported_structured_path": {
+    "baseline": {
+      "source_range": [
+        16601,
+        16808
+      ],
+      "lines": 52
+    },
+    "candidate": {
+      "source_range": [
+        16601,
+        16808
+      ],
+      "lines": 8,
+      "listing": [
+        "v16601 = 0x80",
+        "packed16682 = memory.allocatePacked(at=0x80, data=abi.encodePacked(address(value120), address(value119)), cursor_slot=0x40,",
+        "trailing_bytes=12)",
+        "v16682 = keccak256(packed16682.data)",
+        "packed16808 = memory.allocatePacked(at=0xc8, data=abi.encodePacked(bytes1(0xff), address(0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f),",
+        "bytes32(v16682), bytes32(0x96e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f)), cursor_slot=0x40, trailing_bytes=0)",
+        "mem64 = packed16808.next",
+        "v16808 = keccak256(packed16808.data)"
+      ]
+    }
+  },
+  "pinned_factory_call": {
+    "block_number": 26600556,
+    "block_hash": "0x72c9e53af51e122c019577fb35522aad6878884d6759237127f7dea84d79b3a3",
+    "router": "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+    "runtime_bytes": 21943,
+    "inner_preimage": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "salt": "0x85053f65cd1ece2bb37b70c13d66eadebf2779df5ddd68cf12f3ccfdc6bfe760",
+    "outer_preimage": "0xff5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f85053f65cd1ece2bb37b70c13d66eadebf2779df5ddd68cf12f3ccfdc6bfe76096e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f",
+    "outer_digest": "0xdffd4ca0c0d2ed270a050539b4e16d0168e52d35cacd2c6185b44281ec28c9dc",
+    "factory": "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
+    "get_pair_calldata": "0xe6a43905000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48000000000000000000000000c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "get_pair_result": "0x000000000000000000000000b4e16d0168e52d35cacd2c6185b44281ec28c9dc",
+    "pair": "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc"
+  },
+  "gigahorse": {
+    "revision": "96a8bb7a419851396835f0f568bc8070c1dd18b7",
+    "relations_by_original_pc": {
+      "MemoryStatement_ActualArgNew": {
+        "16682": {
+          "physical_pc_instances": 22,
+          "clones_with_rows": 22,
+          "row_count": 44,
+          "first_example": [
+            [
+              "['VAR', '0x29b0x4101', nil]",
+              "0"
+            ],
+            [
+              "['VAR', '0x29b0x410f', nil]",
+              "1"
+            ]
+          ]
+        },
+        "16808": {
+          "physical_pc_instances": 22,
+          "clones_with_rows": 0,
+          "row_count": 0,
+          "first_example": []
+        }
+      },
+      "StatementUsesMemory_ActualMemoryArg": {
+        "16682": {
+          "physical_pc_instances": 22,
+          "clones_with_rows": 22,
+          "row_count": 44,
+          "first_example": [
+            [
+              "SHA3",
+              "0",
+              "0x29b0x4101"
+            ],
+            [
+              "SHA3",
+              "1",
+              "0x29b0x410f"
+            ]
+          ]
+        },
+        "16808": {
+          "physical_pc_instances": 22,
+          "clones_with_rows": 22,
+          "row_count": 22,
+          "first_example": [
+            [
+              "SHA3",
+              "0",
+              "0x29b0x4190"
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "byte_boundary_regression": {
+    "fixture": "Tests/Fixtures/packed-hash-cursor.hex",
+    "bases": [
+      128,
+      317,
+      44
+    ],
+    "overlap_case": {
+      "initial_cursor": 44,
+      "reloaded_cursor": 1,
+      "hash_length": 83,
+      "next_cursor": 116
+    },
+    "dirty_tail": {
+      "range": [
+        200,
+        212
+      ],
+      "before": "ffffffffffffffffffffffff",
+      "after": "000000000000000000000000"
+    }
+  },
+  "physical_ssa_sha256": "f3fcb236f3b84c77c16e0d7babba8e50f8deb1e77a724bb47314e2d226623fce",
+  "web": {
+    "method": "systemd fresh HTTP service, eight Lean workers on CPUs 32-40, fetching deployed Router02 bytecode and materializing all three views; analysisMs excludes RPC and transport",
+    "paired": [
+      {
+        "schedule": "initial",
+        "analysisMs": 9208,
+        "httpSeconds": 9.465,
+        "sha256": {
+          "sourceOrder": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f",
+          "structured": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+          "ssa": "597d5ca46529a5e36e3b79ed6413629b7cca5097f37e380804f590220b489b90"
+        }
+      },
+      {
+        "schedule": "revised",
+        "analysisMs": 8780,
+        "httpSeconds": 9.042,
+        "sha256": {
+          "sourceOrder": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f",
+          "structured": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+          "ssa": "597d5ca46529a5e36e3b79ed6413629b7cca5097f37e380804f590220b489b90"
+        }
+      },
+      {
+        "schedule": "revised",
+        "analysisMs": 8372,
+        "httpSeconds": 8.638,
+        "sha256": {
+          "sourceOrder": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f",
+          "structured": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+          "ssa": "597d5ca46529a5e36e3b79ed6413629b7cca5097f37e380804f590220b489b90"
+        }
+      },
+      {
+        "schedule": "initial",
+        "analysisMs": 9011,
+        "httpSeconds": 9.274,
+        "sha256": {
+          "sourceOrder": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f",
+          "structured": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+          "ssa": "597d5ca46529a5e36e3b79ed6413629b7cca5097f37e380804f590220b489b90"
+        }
+      }
+    ],
+    "initial_deployment": [
+      {
+        "case": "router",
+        "analysisMs": 9987,
+        "cacheHit": false,
+        "httpSeconds": 10.261,
+        "runtimeBytes": 21943,
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+        "structuredSha256": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+        "sourceSha256": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 9987,
+        "cacheHit": true,
+        "httpSeconds": 0.277,
+        "runtimeBytes": 21943,
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+        "structuredSha256": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+        "sourceSha256": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 2972,
+        "cacheHit": false,
+        "httpSeconds": 3.239,
+        "runtimeBytes": 3124,
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23",
+        "structuredSha256": "d1d880d27cf7c3d8a55c18c4291de1eecee04c892294fd9a93a6d242e9dbc0e7",
+        "sourceSha256": "96fe580259520df2560c284c89f37591565c482ed439fffe5cf851d19e15812a"
+      }
+    ],
+    "final_deployment": [
+      {
+        "case": "router",
+        "analysisMs": 9143,
+        "cacheHit": false,
+        "httpSeconds": 9.416,
+        "runtimeBytes": 21943,
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+        "structuredSha256": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+        "sourceSha256": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 9143,
+        "cacheHit": true,
+        "httpSeconds": 0.324,
+        "runtimeBytes": 21943,
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+        "structuredSha256": "e9de4c22d3ff6fa79a297b5efba95ade71bfe6e06c50a4d841527f46018631aa",
+        "sourceSha256": "18a65d039d255d78e21280f7ce3dde3bc5c1c5a37b5af9002ca9aeefed9e4a8f"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 3033,
+        "cacheHit": false,
+        "httpSeconds": 3.315,
+        "runtimeBytes": 3124,
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23",
+        "structuredSha256": "d1d880d27cf7c3d8a55c18c4291de1eecee04c892294fd9a93a6d242e9dbc0e7",
+        "sourceSha256": "96fe580259520df2560c284c89f37591565c482ed439fffe5cf851d19e15812a"
+      }
+    ],
+    "browser": {
+      "elapsed": "分析耗时 9.14 秒（缓存结果）",
+      "analysisMs": 9143,
+      "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+      "sourceFallback": true,
+      "branch": [
+        "v16601 = 0x80",
+        "packed16682 = memory.allocatePacked(at=0x80, data=abi.encodePacked(address(value120), address(value119)), cursor_slot=0x40,",
+        "trailing_bytes=12)",
+        "v16682 = keccak256(packed16682.data)",
+        "packed16808 = memory.allocatePacked(at=0xc8, data=abi.encodePacked(bytes1(0xff), address(0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f),",
+        "bytes32(v16682), bytes32(0x96e8ac4277198ff8b6f785478aa9a39f403cb768dd02cbee326c3e7da348845f)), cursor_slot=0x40, trailing_bytes=0)",
+        "mem64 = packed16808.next",
+        "v16808 = keccak256(packed16808.data)"
+      ],
+      "help": "此处已验证哈希输入等于打包值。操作保留长度头、游标更新和最后一次 MSTORE 写到尾端以后的字节。"
+    },
+    "binary_sha256": "142c268ae6cbb29d29b35d44b0f255faea125f4f4f48f3ced4a326d20887fd4e"
+  }
+}
