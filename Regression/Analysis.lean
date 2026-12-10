@@ -253,6 +253,7 @@ def corpus : IO Unit := do
     if name == "router02" then
       let some (published,_) := prepared.display | throw (IO.userError "missing adaptive Router display")
       Regression.MemoryObjectReading.router p published
+      Regression.MemoryObjectReading.routerIdentical p published
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
       let words := printedWords listing

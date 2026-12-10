@@ -93,12 +93,13 @@ function checkSampleBindings(text, view) {
     `${view} references a word, byte sample, snapshot, region, or local with no producing definition`);
 }
 
-function checkRouterReadBindings(routerOutput, recoveredErrors = new Set()) {
+function checkRouterReadBindings(routerOutput) {
+  const recoveredErrors = new Set([12215, 12287, 12304, 12376]);
   const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
   // Regression.corpus checks all 48 original PCs against the actual byte
-  // claims and final projection. Contextual output keeps its historical
-  // captures. In adaptive output four of them feed two fully reconstructed
-  // EVM error payloads and have no remaining scalar consumers.
+  // claims and final projection. Four of these physical loads only feed two
+  // fully reconstructed error buffers in both views. Check their absence and
+  // the two replacement payloads on each actual listing.
   const retainedReads = [9284, 11785, 14863, 17622, 17665, 18490, 21289,
     10055, 10098, 11865, 11958, 12024, 12215, 12287, 12304, 12376, 15142, 15181, 15270];
   for (const pc of retainedReads) {
@@ -811,8 +812,9 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
-  const errorReads = new Set([12215, 12287, 12304, 12376]);
-  checkRouterReadBindings(routerOutput, errorReads);
+  checkRouterReadBindings(routerOutput);
+  assert.match(routerOutput, /require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail \{\s*revert Error\("UniswapV2Library: IDENTICAL_ADDRESSES"\)\s*\}\)/);
+  assert.match(routerOutput, /abi\.errorFrame\("UniswapV2Library: IDENTICAL_ADDRESSES", cursor_slot=0x40, body=copy, padding=preserve\(27\),/);
   assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_A_AMOUNT"\)/);
   assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_B_AMOUNT"\)/);
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
@@ -1017,6 +1019,8 @@ test("inspect the complete contextual Router listing and its original analysis d
   assert.match(await page.locator("#analysis-time").textContent(), /缓存结果/);
   checkSampleBindings(text, "contextual Router");
   checkRouterReadBindings(text);
+  assert.match(text, /revert Error\("UniswapV2Router: INSUFFICIENT_A_AMOUNT"\)/);
+  assert.match(text, /revert Error\("UniswapV2Router: INSUFFICIENT_B_AMOUNT"\)/);
   checkRouterCallSnapshots(text);
   await checkRegionHelp(page, text);
   await checkCompactImageHelp(page, text);

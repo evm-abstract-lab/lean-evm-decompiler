@@ -25,6 +25,12 @@ class ReadingMetrics(unittest.TestCase):
         self.assertEqual(result["immutable_region_word_reads"], 1)
         self.assertEqual((result["static_abi_frames"], result["guarded_abi_frames"], result["call_raw_input"]), (1, 1, 1))
 
+    def test_symbolic_error_is_separate_from_an_exact_or_matched_revert(self):
+        metrics = bench.visible_metrics('revert_bytes(abi.errorFrame("mstore(", background=memory))\n'
+                                       'revert Error("x")\nrevert_bytes(match_bytes(memory[p, length=n]))')
+        self.assertEqual((metrics["symbolic_error_frames"], metrics["matched_revert_windows"],
+                          metrics["decoded_revert_strings"], metrics["mstore"]), (1, 1, 1, 0))
+
     def test_raw_call_input_notation_is_comparable(self):
         old = bench.visible_metrics("""
             ok = evm.call(gas=g, target=t, value=0,

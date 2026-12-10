@@ -880,9 +880,34 @@ private def testRevertBuffers : IO Unit := do
     assertThat "actual bytes did not match recovered case" (m.revertView before output == .known output.toList)
     assertThat "unexpected bytes lost" (m.revertView before (bytes "42") == .original [0x42])
     assertThat "unrelated code consumed a payload case" (m.revertView (initial .empty) output == .original output.toList)
-    assertThat "dirty padding incorrectly described as a canonical ABI string"
-      ((render p).contains "/* Error(" == (pad == 0))
+    let img := Graph.index code (p.sourceSSA.map (·.instruction)).toList
+    let some (_,f) := (MemoryPresentation.ErrorFrame.analyze img).toList.find? (fun (_,f) => f.halt == before.pc.toNat) |
+      throw (IO.userError "missing source error frame")
+    let entry := initial code
+    let actual ← Regression.MemoryObjectReading.checkFrame p f ⟨entry.executionEnv,entry.accountMap,entry.substate,entry.gasAvailable⟩
+    assertThat "frame projection dropped source bytes" (actual == output)
+    let text := render p
+    let exact := "revert Error(" ++ reprStr msg ++ ")"
+    assertThat "dirty padding incorrectly represented as canonical bytes" (text.contains exact == (pad == 0))
+    if pad != 0 then
+      assertThat "dirty padding missing from byte-exact output" (text.contains "0xffffffffffffffff" && text.contains msg)
     if name == "router-codecopy-liquidity-guard" then
+      -- Move the initial buffer to 60: its own ABI offset word overwrites
+      -- [64,96), so the second cursor is 32. This reaches the real REVERT.
+      let overlap := code.set! 1 60
+      let aliasProgram := decompile fullTrace overlap
+      let image := Graph.index overlap (aliasProgram.sourceSSA.map (·.instruction)).toList
+      let some (_,aliasFrame) := (MemoryPresentation.ErrorFrame.analyze image).toList.head? |
+        throw (IO.userError "alias fixture lost the frame")
+      let unusual ← Regression.MemoryObjectReading.checkFrame aliasProgram aliasFrame
+        ⟨(initial overlap).executionEnv,entry.accountMap,entry.substate,entry.gasAvailable⟩
+      assertThat "overwritten cursor was replaced by the original pointer" (unusual.size == 160 &&
+        (MemoryPresentation.ConstantWindow.errorString? unusual).isNone)
+      let some copy := p.sourceSSA.find? (·.instruction.opcode == 0x39) | throw (IO.userError "missing CODECOPY")
+      let dynamic := code.set! copy.pc 0x37
+      let changed := decompile fullTrace dynamic
+      let img := Graph.index dynamic (changed.sourceSSA.map (·.instruction)).toList
+      assertThat "CALLDATACOPY was treated as immutable code" (MemoryPresentation.ErrorFrame.analyze img).isEmpty
       let s := initial code
       let dirty := {s with memory := ⟨(Array.replicate 288 0).set! 236 0xa5⟩, activeWords := 9}
       let changed := ⟨output.data.set! 108 0xa5⟩
