@@ -1,0 +1,2304 @@
+{
+  "fixture": "Tests/Fixtures/router02.hex",
+  "source": "compiled evm64 source order; origin PCs are byte offsets",
+  "candidate_code": "0791948d9863405ad164bb47e0974c796cbe412f",
+  "source_output_sha256": "779f482a5687aac7511aa6fd3ffc85cc6dd5ef7f84eec3bee0c1d39a8adc5cf9",
+  "golden_mainnet_call": {
+    "block": 26600057,
+    "block_hash": "0xb1a19a9d3e06721e0dba8634a2e669e6ab631696167a58fe00a83d97d8dd229b",
+    "address": "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+    "calldata": "0x02751cec000000000000000000000000c02aaa39b223fe8d0a0e5c4f27ead9083c756cc20000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "returned": "0x08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000025556e697377617056324c6962726172793a204944454e544943414c5f414444524553534553000000000000000000000000000000000000000000000000000000",
+    "runtime_bytes": 21943
+  },
+  "visible_ordinary_address_kinds": {
+    "baseline": {
+      "mload": {
+        "cursor_slot_0x40": 72,
+        "expression": 5,
+        "variable": 51
+      },
+      "mstore": {
+        "cursor_slot_0x40": 20,
+        "expression": 44,
+        "other_literal": 45,
+        "variable": 138
+      }
+    },
+    "candidate": {
+      "mload": {
+        "cursor_slot_0x40": 38,
+        "expression": 5,
+        "variable": 51
+      },
+      "mstore": {
+        "cursor_slot_0x40": 20,
+        "expression": 29,
+        "other_literal": 45,
+        "variable": 88
+      }
+    }
+  },
+  "quoted_contexts": {
+    "pc": 20006,
+    "context_graph_nodes": 40705,
+    "serialized_graph_sha256": "9675f6a7993b5f51dc5c7be972120073c94f394e29890e8a659f80bc2d46fe6e",
+    "non_singleton_location_or_width": 41,
+    "fully_determined_by_base": {
+      "128": 13,
+      "317": 5,
+      "506": 3
+    },
+    "known_base_with_unresolved_suffix": {
+      "base": 317,
+      "length": 132,
+      "first_unknown_offset": 105,
+      "suffix_bytes": 27,
+      "earlier_possible_write_pc_on_each_context": [
+        5180,
+        6508,
+        12674
+      ]
+    }
+  },
+  "frames": [
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 3607,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 3614,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 3621,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 3659,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 3670,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        },
+        {
+          "width": 100,
+          "start": 317,
+          "instances": 1
+        }
+      ],
+      "entry": 3569,
+      "cursorSlot": 64,
+      "cursorReload": 3661,
+      "cursorRead": 3572,
+      "copyBody": false,
+      "contextInstances": 2,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 3966,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 3973,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 3980,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 4018,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 4029,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 3928,
+      "cursorSlot": 64,
+      "cursorReload": 4020,
+      "cursorRead": 3931,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 4226,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 4233,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 4240,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 4278,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 4289,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 4188,
+      "cursorSlot": 64,
+      "cursorReload": 4280,
+      "cursorRead": 4191,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 4455,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 4468,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 4472,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 4483,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 4497,
+      "message": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 4418,
+      "cursorSlot": 64,
+      "cursorReload": 4492,
+      "cursorRead": 4420,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 5386,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 5393,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 5400,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 5438,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 5449,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 5348,
+      "cursorSlot": 64,
+      "cursorReload": 5440,
+      "cursorRead": 5351,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 5615,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 5628,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 5632,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 5643,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 5657,
+      "message": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 5578,
+      "cursorSlot": 64,
+      "cursorReload": 5652,
+      "cursorRead": 5580,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 5787,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 5794,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 5801,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 5839,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 5850,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 5749,
+      "cursorSlot": 64,
+      "cursorReload": 5841,
+      "cursorRead": 5752,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 6047,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 6054,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 6061,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 6099,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 6110,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 6009,
+      "cursorSlot": 64,
+      "cursorReload": 6101,
+      "cursorRead": 6012,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 6273,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 6286,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 6290,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 39,
+          "pc": 6301,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 25,
+      "pc": 6315,
+      "message": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 6236,
+      "cursorSlot": 64,
+      "cursorReload": 6310,
+      "cursorRead": 6238,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 6702,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 6709,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 6716,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 6754,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 6765,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 6664,
+      "cursorSlot": 64,
+      "cursorReload": 6756,
+      "cursorRead": 6667,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 7522,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 7535,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 7539,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 7550,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 7564,
+      "message": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 7485,
+      "cursorSlot": 64,
+      "cursorReload": 7559,
+      "cursorRead": 7487,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 7623,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 7630,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 7637,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 7675,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 7686,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 7585,
+      "cursorSlot": 64,
+      "cursorReload": 7677,
+      "cursorRead": 7588,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 7883,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 7890,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 7897,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 7935,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 7946,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 7845,
+      "cursorSlot": 64,
+      "cursorReload": 7937,
+      "cursorRead": 7848,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 8261,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 8274,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 8278,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 8289,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 8303,
+      "message": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 8224,
+      "cursorSlot": 64,
+      "cursorReload": 8298,
+      "cursorRead": 8226,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 8503,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 8510,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 8517,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 8555,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 8566,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 8465,
+      "cursorSlot": 64,
+      "cursorReload": 8557,
+      "cursorRead": 8468,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 8730,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 8737,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 8744,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 8782,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 8793,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 8692,
+      "cursorSlot": 64,
+      "cursorReload": 8784,
+      "cursorRead": 8695,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 8959,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 8972,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 8976,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 8987,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 9001,
+      "message": "UniswapV2Router: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 8922,
+      "cursorSlot": 64,
+      "cursorReload": 8996,
+      "cursorRead": 8924,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 9572,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 9579,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 9586,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 9624,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 9635,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 9534,
+      "cursorSlot": 64,
+      "cursorReload": 9626,
+      "cursorRead": 9537,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 9798,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 9811,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 9815,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 39,
+          "pc": 9826,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 25,
+      "pc": 9840,
+      "message": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 9761,
+      "cursorSlot": 64,
+      "cursorReload": 9835,
+      "cursorRead": 9763,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 9940,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 9947,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 9954,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 9992,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 10003,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        },
+        {
+          "width": 100,
+          "start": 317,
+          "instances": 1
+        }
+      ],
+      "entry": 9902,
+      "cursorSlot": 64,
+      "cursorReload": 9994,
+      "cursorRead": 9905,
+      "copyBody": false,
+      "contextInstances": 2,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 10418,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 10425,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 10432,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 10470,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 10481,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 10380,
+      "cursorSlot": 64,
+      "cursorReload": 10472,
+      "cursorRead": 10383,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 10645,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 10652,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 10659,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 10697,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 10708,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 10607,
+      "cursorSlot": 64,
+      "cursorReload": 10699,
+      "cursorRead": 10610,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 11672,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 11679,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 11686,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 11724,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 11735,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 3
+        },
+        {
+          "width": 100,
+          "start": 317,
+          "instances": 3
+        }
+      ],
+      "entry": 11634,
+      "cursorSlot": 64,
+      "cursorReload": 11726,
+      "cursorRead": 11637,
+      "copyBody": false,
+      "contextInstances": 6,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 12250,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 12263,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 12267,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 38,
+          "pc": 12278,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 26,
+      "pc": 12292,
+      "message": "UniswapV2Router: INSUFFICIENT_A_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 3
+        },
+        {
+          "width": 132,
+          "start": 506,
+          "instances": 3
+        }
+      ],
+      "entry": 12213,
+      "cursorSlot": 64,
+      "cursorReload": 12287,
+      "cursorRead": 12215,
+      "copyBody": true,
+      "contextInstances": 6,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026556e69737761705632526f757465723a20494e53554646494349454e545f415f414d4f554e540000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 12339,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 12352,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 12356,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 38,
+          "pc": 12367,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 26,
+      "pc": 12381,
+      "message": "UniswapV2Router: INSUFFICIENT_B_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 3
+        },
+        {
+          "width": 132,
+          "start": 506,
+          "instances": 3
+        }
+      ],
+      "entry": 12302,
+      "cursorSlot": 64,
+      "cursorReload": 12376,
+      "cursorRead": 12304,
+      "copyBody": true,
+      "contextInstances": 6,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026556e69737761705632526f757465723a20494e53554646494349454e545f425f414d4f554e540000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 12877,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 12884,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 12891,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 12929,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 12940,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 12839,
+      "cursorSlot": 64,
+      "cursorReload": 12931,
+      "cursorRead": 12842,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 13276,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 13283,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 13290,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 13328,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 13339,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 13238,
+      "cursorSlot": 64,
+      "cursorReload": 13330,
+      "cursorRead": 13241,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 14085,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 14092,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 14099,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 14137,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 14148,
+      "message": "UniswapV2Router: EXPIRED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 14047,
+      "cursorSlot": 64,
+      "cursorReload": 14139,
+      "cursorRead": 14050,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000018556e69737761705632526f757465723a20455850495245440000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 14312,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 14319,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 14326,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 14364,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 14375,
+      "message": "UniswapV2Router: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 14274,
+      "cursorSlot": 64,
+      "cursorReload": 14366,
+      "cursorRead": 14277,
+      "copyBody": false,
+      "contextInstances": 1,
+      "absoluteBytes": "08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001d556e69737761705632526f757465723a20494e56414c49445f50415448000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 14538,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 14551,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 14555,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 39,
+          "pc": 14566,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 25,
+      "pc": 14580,
+      "message": "UniswapV2Router: EXCESSIVE_INPUT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 14501,
+      "cursorSlot": 64,
+      "cursorReload": 14575,
+      "cursorRead": 14503,
+      "copyBody": true,
+      "contextInstances": 1,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 15544,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 15551,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 15558,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 15596,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 15607,
+      "message": "TransferHelper: TRANSFER_FAILED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 15506,
+      "cursorSlot": 64,
+      "cursorReload": 15598,
+      "cursorRead": 15509,
+      "copyBody": false,
+      "contextInstances": 4,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 15884,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 15897,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 15901,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 35,
+          "pc": 15912,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 29,
+      "pc": 15926,
+      "message": "TransferHelper: ETH_TRANSFER_FAILED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 15847,
+      "cursorSlot": 64,
+      "cursorReload": 15921,
+      "cursorRead": 15849,
+      "copyBody": true,
+      "contextInstances": 8,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 15979,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 15992,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 15996,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 43,
+          "pc": 16007,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 21,
+      "pc": 16021,
+      "message": "UniswapV2Library: INSUFFICIENT_INPUT_AMOUNT",
+      "individualCanonicalInstances": 1,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 15942,
+      "cursorSlot": 64,
+      "cursorReload": 16016,
+      "cursorRead": 15944,
+      "copyBody": true,
+      "contextInstances": 8,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 16080,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 16093,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 16097,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 40,
+          "pc": 16108,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 24,
+      "pc": 16122,
+      "message": "UniswapV2Library: INSUFFICIENT_LIQUIDITY",
+      "individualCanonicalInstances": 1,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 16043,
+      "cursorSlot": 64,
+      "cursorReload": 16117,
+      "cursorRead": 16045,
+      "copyBody": true,
+      "contextInstances": 8,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 16275,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 16282,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 16289,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 16327,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 16338,
+      "message": "UniswapV2Library: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 16237,
+      "cursorSlot": 64,
+      "cursorReload": 16329,
+      "cursorRead": 16240,
+      "copyBody": false,
+      "contextInstances": 4,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 17230,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 17243,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 17247,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 36,
+          "pc": 17258,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 28,
+      "pc": 17272,
+      "message": "TransferHelper: TRANSFER_FROM_FAILED",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 17193,
+      "cursorSlot": 64,
+      "cursorReload": 17267,
+      "cursorRead": 17195,
+      "copyBody": true,
+      "contextInstances": 7,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 17979,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 17986,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 17993,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 18031,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 18042,
+      "message": "UniswapV2Library: INVALID_PATH",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [],
+      "entry": 17941,
+      "cursorSlot": 64,
+      "cursorReload": 18033,
+      "cursorRead": 17944,
+      "copyBody": false,
+      "contextInstances": 4,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19291,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19298,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19305,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 19343,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 19354,
+      "message": "ds-math-sub-underflow",
+      "individualCanonicalInstances": 1,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 19253,
+      "cursorSlot": 64,
+      "cursorReload": 19345,
+      "cursorRead": 19256,
+      "copyBody": false,
+      "contextInstances": 9,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19402,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19415,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19419,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 44,
+          "pc": 19430,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 20,
+      "pc": 19444,
+      "message": "UniswapV2Library: INSUFFICIENT_OUTPUT_AMOUNT",
+      "individualCanonicalInstances": 1,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 19365,
+      "cursorSlot": 64,
+      "cursorReload": 19439,
+      "cursorRead": 19367,
+      "copyBody": true,
+      "contextInstances": 5,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19503,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19516,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19520,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 40,
+          "pc": 19531,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 24,
+      "pc": 19545,
+      "message": "UniswapV2Library: INSUFFICIENT_LIQUIDITY",
+      "individualCanonicalInstances": 1,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        }
+      ],
+      "entry": 19466,
+      "cursorSlot": 64,
+      "cursorReload": 19540,
+      "cursorRead": 19468,
+      "copyBody": true,
+      "contextInstances": 5,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19694,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19707,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19711,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 37,
+          "pc": 19722,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 27,
+      "pc": 19736,
+      "message": "UniswapV2Library: INSUFFICIENT_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        },
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 4
+        }
+      ],
+      "entry": 19657,
+      "cursorSlot": 64,
+      "cursorReload": 19731,
+      "cursorRead": 19659,
+      "copyBody": true,
+      "contextInstances": 5,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000025556e697377617056324c6962726172793a20494e53554646494349454e545f414d4f554e54000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19795,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19808,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19812,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 40,
+          "pc": 19823,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 24,
+      "pc": 19837,
+      "message": "UniswapV2Library: INSUFFICIENT_LIQUIDITY",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 1
+        },
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 4
+        }
+      ],
+      "entry": 19758,
+      "cursorSlot": 64,
+      "cursorReload": 19832,
+      "cursorRead": 19760,
+      "copyBody": true,
+      "contextInstances": 5,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000028556e697377617056324c6962726172793a20494e53554646494349454e545f4c4951554944495459000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 19964,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 19977,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 19981,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 37,
+          "pc": 19992,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 27,
+      "pc": 20006,
+      "message": "UniswapV2Library: IDENTICAL_ADDRESSES",
+      "individualCanonicalInstances": 21,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 128,
+          "instances": 13
+        },
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 8
+        },
+        {
+          "width": 132,
+          "start": 506,
+          "instances": 3
+        }
+      ],
+      "entry": 19927,
+      "cursorSlot": 64,
+      "cursorReload": 20001,
+      "cursorRead": 19929,
+      "copyBody": true,
+      "contextInstances": 65,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 20139,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 20146,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 20153,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 20191,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 20202,
+      "message": "UniswapV2Library: ZERO_ADDRESS",
+      "individualCanonicalInstances": 24,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 13
+        },
+        {
+          "width": 100,
+          "start": 317,
+          "instances": 8
+        },
+        {
+          "width": 100,
+          "start": 506,
+          "instances": 3
+        }
+      ],
+      "entry": 20101,
+      "cursorSlot": 64,
+      "cursorReload": 20193,
+      "cursorRead": 20104,
+      "copyBody": false,
+      "contextInstances": 65,
+      "absoluteBytes": null
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 20790,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 20803,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 20807,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 38,
+          "pc": 20818,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 26,
+      "pc": 20832,
+      "message": "UniswapV2Router: INSUFFICIENT_B_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 2
+        }
+      ],
+      "entry": 20753,
+      "cursorSlot": 64,
+      "cursorReload": 20827,
+      "cursorRead": 20755,
+      "copyBody": true,
+      "contextInstances": 2,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026556e69737761705632526f757465723a20494e53554646494349454e545f425f414d4f554e540000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 132,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 20915,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 20928,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 20932,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 38,
+          "pc": 20943,
+          "opcode": 57,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 26,
+      "pc": 20957,
+      "message": "UniswapV2Router: INSUFFICIENT_A_AMOUNT",
+      "individualCanonicalInstances": null,
+      "fixedWindows": [
+        {
+          "width": 132,
+          "start": 317,
+          "instances": 2
+        }
+      ],
+      "entry": 20878,
+      "cursorSlot": 64,
+      "cursorReload": 20952,
+      "cursorRead": 20880,
+      "copyBody": true,
+      "contextInstances": 2,
+      "absoluteBytes": "08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000026556e69737761705632526f757465723a20494e53554646494349454e545f415f414d4f554e540000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 21049,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 21056,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 21063,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 21101,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 21112,
+      "message": "ds-math-mul-overflow",
+      "individualCanonicalInstances": 11,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 7
+        },
+        {
+          "width": 100,
+          "start": 317,
+          "instances": 4
+        }
+      ],
+      "entry": 21011,
+      "cursorSlot": 64,
+      "cursorReload": 21103,
+      "cursorRead": 21014,
+      "copyBody": false,
+      "contextInstances": 44,
+      "absoluteBytes": null
+    },
+    {
+      "width": 100,
+      "sourceWrites": [
+        {
+          "width": 32,
+          "pc": 21163,
+          "opcode": 82,
+          "offset": 0
+        },
+        {
+          "width": 32,
+          "pc": 21170,
+          "opcode": 82,
+          "offset": 4
+        },
+        {
+          "width": 32,
+          "pc": 21177,
+          "opcode": 82,
+          "offset": 36
+        },
+        {
+          "width": 32,
+          "pc": 21215,
+          "opcode": 82,
+          "offset": 68
+        }
+      ],
+      "preservedPadding": 0,
+      "pc": 21226,
+      "message": "ds-math-add-overflow",
+      "individualCanonicalInstances": 2,
+      "fixedWindows": [
+        {
+          "width": 100,
+          "start": 128,
+          "instances": 2
+        }
+      ],
+      "entry": 21125,
+      "cursorSlot": 64,
+      "cursorReload": 21217,
+      "cursorRead": 21128,
+      "copyBody": false,
+      "contextInstances": 13,
+      "absoluteBytes": null
+    }
+  ]
+}
