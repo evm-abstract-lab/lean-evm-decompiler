@@ -1131,30 +1131,46 @@ private theorem plainStepOpcode (op : UInt8) (ordinary : op ∉ specialStepOpcod
   have specific := all ⟨op.toNat,UInt8.toNat_lt op⟩
   exact (by simpa only [UInt8.ofNat_toNat] using specific : op ∉ specialStepOpcodes → PlainStepOpcode op) ordinary
 
+/-- This is the only optional instruction table needed to validate an empty-region
+    baseline. Every new capture, load, consumer or call binding is already a memory
+    access. RETURNDATASIZE can add a size binding separately. Checking the prior
+    domains as well preserves metadata published on repeated source PCs. -/
+private def StepClaims.updateNames (claims : StepClaims) (query : ContextQuery)
+    (state : FlowState) (line : Line) (names : Std.HashMap Nat ScalarNames.Names) :
+    Std.HashMap Nat ScalarNames.Names :=
+  if memoryAccessOpcode line.instruction.opcode || claims.captures.contains line.pc ||
+      claims.consumers.contains line.pc || claims.loads.contains line.pc ||
+      claims.callResults.contains line.pc || claims.returnDataSizes.contains line.pc ||
+      (line.instruction.opcode == 0x3d && state.returnData.isSome) then
+    names.insert line.pc (availableNamesWith query state line.pc)
+  else names
+
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 9000000 in
 /-- Compare directly to the pre-staging instruction body, with arbitrary prior claims,
     block-local PC reuse, malformed operands and optional outputs. Both sides retain
     the same returned word in addition to the state and propagation claims. -/
-private theorem stepCoreBody_eq (query : ContextQuery) (source : ByteArray)
+private theorem stepCoreBody_validation_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
-    stepCoreBody query source profile line args state (StepClaims.read plan) =
+    (let (next,claims,word) := stepCoreBody query source profile line args state (.read plan)
+     (next,claims,(StepClaims.read plan).updateNames query state line plan.scalarNames,word)) =
       let (next,claims,word) := stepWithBody query source ranges profile line args state plan
-      (next,StepClaims.read claims,word) := by
+      (next,StepClaims.read claims,claims.scalarNames,word) := by
   rcases line with ⟨pc,⟨code,immediate⟩,inputs,output⟩
   by_cases special : code ∈ specialStepOpcodes
   · simp only [specialStepOpcodes,List.mem_cons,List.not_mem_nil,or_false] at special
     rcases special with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     all_goals
       cases output <;>
-        simp [stepCoreBody,stepWithBody,StepClaims.read,consumerIndex,memoryAccessOpcode,
+        simp [stepCoreBody,stepWithBody,StepClaims.read,StepClaims.updateNames,consumerIndex,memoryAccessOpcode,
           copyOpcode,sourceKind,Graph.callOutputIndex?] <;>
         repeat' first | rfl | (split <;> try simp_all)
+    all_goals cases returned : state.returnData <;> simp_all
   · obtain ⟨consumer,memory,sourceNone,noCall,noLoad,noStore,noByte,noCopy,noSload,
       noSstore,noCreate,noCreate2,noReturnSize,noCodeSize⟩ := plainStepOpcode code special
     cases output <;>
-      simp [stepCoreBody,stepWithBody,StepClaims.read,consumer,memory,sourceNone,noCall,
+      simp [stepCoreBody,stepWithBody,StepClaims.read,StepClaims.updateNames,consumer,memory,sourceNone,noCall,
         noLoad,noStore,noByte,noCopy,noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize] <;>
       repeat' first | rfl | (split <;> try simp_all)
     all_goals
@@ -1163,6 +1179,23 @@ private theorem stepCoreBody_eq (query : ContextQuery) (source : ByteArray)
       by_cases shape : namingShape word = true ∧ 5 ≤ exprNodes 24 word <;>
         simp only [shape,↓reduceIte,pure,Bind.bind] <;>
         repeat' first | rfl | (split <;> try simp_all only)
+    all_goals
+      simp_all [Id.run]
+      repeat' first | rfl | constructor | (split <;> try simp_all)
+
+private theorem stepCoreBody_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    stepCoreBody query source profile line args state (StepClaims.read plan) =
+      let (next,claims,word) := stepWithBody query source ranges profile line args state plan
+      (next,StepClaims.read claims,word) := by
+  have same := stepCoreBody_validation_eq query source ranges profile line args state plan
+  generalize stepCoreBody query source profile line args state (.read plan) = core at *
+  generalize stepWithBody query source ranges profile line args state plan = full at *
+  rcases core with ⟨state,claims,word⟩
+  rcases full with ⟨other,all,value⟩
+  exact congrArg (fun (r : FlowState × StepClaims × Std.HashMap Nat ScalarNames.Names × Expr) =>
+    (r.1,r.2.1,r.2.2.2)) same
 
 /-- PUSH has a literal word independent of the range query. Even an artificial output
     must perform both dynamic-name retirements and replace its sampled-PC entry. -/
@@ -1234,6 +1267,44 @@ private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
       rw [pushCore_eq query source profile line args state _ push]
       exact stepCoreBody_eq query source ranges profile line args state plan
     · exact stepCoreBody_eq query source ranges profile line args state plan
+
+private def FlowPlan.validationCore (p : FlowPlan) : FlowPlan := {
+  consumers := p.consumers, loads := p.loads, captures := p.captures
+  callResults := p.callResults, returnDataSizes := p.returnDataSizes
+  scalarAliases := p.scalarAliases, writes := p.writes, loops := p.loops
+  normalizationLimited := p.normalizationLimited, scalarNames := p.scalarNames }
+
+private def guardedValidationCore (part : List PathGuard × FlowPlan) : List PathGuard × FlowPlan :=
+  (part.1,part.2.validationCore)
+
+private abbrev ValidationClaims := StepClaims × Std.HashMap Nat ScalarNames.Names
+
+private def readValidationClaims (plan : FlowPlan) : ValidationClaims :=
+  (StepClaims.read plan,plan.scalarNames)
+
+private def stepValidationWith (query : ContextQuery) (source : ByteArray)
+    (profile : Reading.Profile) (line : Line) (args : List Expr) (state : FlowState)
+    (before : ValidationClaims) : FlowState × ValidationClaims × Expr :=
+  let (next,claims,word) := stepCoreWith query source profile line args state before.1
+  (next,(claims,before.1.updateNames query state line before.2),word)
+
+private theorem stepValidationWith_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    stepValidationWith query source profile line args state (readValidationClaims plan) =
+      let (next,claims,word) := stepWith query source ranges profile line args state plan
+      (next,readValidationClaims claims,word) := by
+  unfold stepValidationWith readValidationClaims
+  rw [stepCoreWith_eq query source ranges profile,stepWith_eq]
+  have same := stepCoreBody_validation_eq query source ranges profile line args state plan
+  generalize stepWithBody query source ranges profile line args state plan = full at *
+  generalize stepCoreBody query source profile line args state (StepClaims.read plan) = core at same
+  rcases core with ⟨s,c,w⟩
+  rcases full with ⟨next,claims,word⟩
+  have names := congrArg (fun (r : FlowState × StepClaims × Std.HashMap Nat ScalarNames.Names × Expr) =>
+    r.2.2.1) same
+  dsimp only at names ⊢
+  rw [names]
 
 private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
@@ -1799,6 +1870,70 @@ private theorem mandatoryMergeCheck_eq (plans : List (List PathGuard × FlowPlan
   unfold mandatoryMergeCheck mergePlans
   exact (mandatoryGuards_isSome _ _ _ _).symm
 
+private def mergeValidationPlans (plans : List (List PathGuard × FlowPlan)) : Option FlowPlan := do
+  let captures := mergeValues plans (·.captures)
+  guard (plans.all fun (_,plan) => plan.captures.toList.all fun (pc,_) => captures.contains pc)
+  let consumers := mergeValues plans (·.consumers)
+  let loads := mergeValues plans (·.loads)
+  let firstCalls := (plans.head?.map (·.2.callResults)).getD {}
+  let callResults := Std.HashMap.ofList (firstCalls.toList.filter fun (pc,result) =>
+    plans.all fun (_,plan) => plan.callResults[pc]? == some result)
+  -- Outgoing images can mention these post-call definitions just as they
+  -- mention captures. Never publish an image with a missing call binding.
+  guard (plans.all fun (_,plan) => plan.callResults.toList.all fun (pc,_) => callResults.contains pc)
+  let firstSizes := (plans.head?.map (·.2.returnDataSizes)).getD {}
+  let returnDataSizes := Std.HashMap.ofList (firstSizes.toList.filter fun (pc,site) =>
+    plans.all fun (_,plan) => plan.returnDataSizes[pc]? == some site)
+  -- An alias is available only when every reached incoming state agrees on
+  -- the same sampled producer. Unlike byte values, aliases cannot be lifted
+  -- through a conditional because that would change definition scope.
+  let aliases := (plans.head?.map (·.2.scalarAliases)).getD {}
+  let scalarAliases := Std.HashMap.ofList (aliases.toList.filter fun (pc,value) =>
+    plans.all fun (_,plan) => plan.scalarAliases[pc]? == some value)
+  let scalarNames := ByteMergeLists.commonIndexed plans (fun (_,plan) => plan.scalarNames)
+  let writes : Std.HashSet Nat := plans.foldl
+    (fun all (_,plan) => plan.writes.fold (fun set pc => set.insert pc) all) {}
+  let loops := (plans.head?.map (·.2.loops)).getD {}
+  guard (plans.all fun (_,plan) => plan.loops.toList.all fun (pc,_) => loops.contains pc)
+  let normalizationLimited := plans.any (·.2.normalizationLimited)
+  return {consumers,loads,captures,callResults,returnDataSizes,scalarAliases,scalarNames,writes,loops,normalizationLimited}
+
+private theorem validateGuards_some (a b c : Bool) (full : FlowPlan) :
+    (do guard a; guard b; guard c; pure full : Option FlowPlan).map FlowPlan.validationCore =
+      (do guard a; guard b; guard c; pure full.validationCore : Option FlowPlan) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+private theorem mergeValidationPlans_eq (plans : List (List PathGuard × FlowPlan)) :
+    mergeValidationPlans plans = (mergePlans plans).map FlowPlan.validationCore := by
+  unfold mergeValidationPlans mergePlans
+  rw [validateGuards_some]
+  rfl
+
+private theorem mergeValues_mapped (plans : List (List PathGuard × FlowPlan))
+    (field : FlowPlan → Std.HashMap Nat Value)
+    (same : ∀ p, field p.validationCore = field p) :
+    mergeValues (plans.map guardedValidationCore) field = mergeValues plans field := by
+  cases plans with
+  | nil => rfl
+  | cons first rest =>
+    simp only [mergeValues,List.map_cons,List.head?_cons,List.mapM_cons,List.mapM_map,
+      guardedValidationCore,Function.comp_def,same]
+
+private theorem mergeValidationPlans_map (plans : List (List PathGuard × FlowPlan)) :
+    mergeValidationPlans (plans.map guardedValidationCore) = mergeValidationPlans plans := by
+  unfold mergeValidationPlans
+  rw [mergeValues_mapped _ (·.captures) (fun _ => rfl),
+    mergeValues_mapped _ (·.consumers) (fun _ => rfl),
+    mergeValues_mapped _ (·.loads) (fun _ => rfl)]
+  simp only [ByteMergeLists.commonIndexed_eq,ByteMergeLists.common,List.head?_map,Option.map_map,
+    List.all_map,List.foldl_map,List.any_map,← List.map_tail,guardedValidationCore,Function.comp_def,
+    FlowPlan.validationCore]
+
+private theorem mergeGuardedValidationCore (plans : List (List PathGuard × FlowPlan)) :
+    mergeValidationPlans (plans.map guardedValidationCore) =
+      (mergePlans plans).map FlowPlan.validationCore :=
+  (mergeValidationPlans_map plans).trans (mergeValidationPlans_eq plans)
+
 private def guardedTransferCore (item : List PathGuard × FlowPlan) : List PathGuard × FlowPlan :=
   (item.1,item.2.transferCore)
 
@@ -1873,37 +2008,39 @@ private abbrev BlockProgress (α : Type) := FlowState × α × Std.HashMap Ref E
   finishBlock block input.stack entries (block.lines.foldl
     (blockInstruction runStep query block.pc entries) (input,empty,{}))
 
-private def readBlockProgress (c : BlockProgress FlowPlan) : BlockProgress StepClaims :=
-  (c.1,StepClaims.read c.2.1,c.2.2)
+private def readBlockProgress {α : Type} (read : FlowPlan → α) (c : BlockProgress FlowPlan) : BlockProgress α :=
+  (c.1,read c.2.1,c.2.2)
 
-private theorem blockInstruction_read (full : StepRunner FlowPlan) (core : StepRunner StepClaims)
-    (same : ∀ line args state plan, core line args state (.read plan) =
+private theorem blockInstruction_read {α : Type} (read : FlowPlan → α)
+    (full : StepRunner FlowPlan) (core : StepRunner α)
+    (same : ∀ line args state plan, core line args state (read plan) =
       let (next,claims,word) := full line args state plan
-      (next,StepClaims.read claims,word))
+      (next,read claims,word))
     (query : ContextQuery) (pc : Nat) (entries : Array Expr)
     (c : BlockProgress FlowPlan) (line : Line) :
-    blockInstruction core query pc entries (readBlockProgress c) line =
-      readBlockProgress (blockInstruction full query pc entries c line) := by
+    blockInstruction core query pc entries (readBlockProgress read c) line =
+      readBlockProgress read (blockInstruction full query pc entries c line) := by
   rcases c with ⟨state,plan,defs⟩
   simp only [blockInstruction,readBlockProgress,same]
   generalize full line _ state plan = step
   rcases step with ⟨next,claims,word⟩
   rfl
 
-private theorem transferBlockFold_read (full : StepRunner FlowPlan) (core : StepRunner StepClaims)
-    (same : ∀ line args state plan, core line args state (.read plan) =
+private theorem transferBlockFold_read {α : Type} (read : FlowPlan → α)
+    (full : StepRunner FlowPlan) (core : StepRunner α)
+    (same : ∀ line args state plan, core line args state (read plan) =
       let (next,claims,word) := full line args state plan
-      (next,StepClaims.read claims,word))
+      (next,read claims,word))
     (query : ContextQuery) (block : Graph.Block) (input : FlowState) :
-    transferBlockFold (.read {}) core query block input =
+    transferBlockFold (read {}) core query block input =
       let (state,plan) := transferBlockFold {} full query block input
-      (state,StepClaims.read plan) := by
+      (state,read plan) := by
   dsimp only [transferBlockFold]
-  rw [show (input,StepClaims.read {},({} : Std.HashMap Ref Expr)) =
-    readBlockProgress (input,{},({} : Std.HashMap Ref Expr)) from rfl]
-  rw [Array.foldl_hom readBlockProgress (xs := block.lines)
+  rw [show (input,read {},({} : Std.HashMap Ref Expr)) =
+    readBlockProgress read (input,{},({} : Std.HashMap Ref Expr)) from rfl]
+  rw [Array.foldl_hom (readBlockProgress read) (xs := block.lines)
     (init := (input,{},({} : Std.HashMap Ref Expr)))
-    (blockInstruction_read full core same query block.pc input.stack.toArray)]
+    (blockInstruction_read read full core same query block.pc input.stack.toArray)]
   generalize block.lines.foldl _ _ = progress
   rcases progress with ⟨state,claims,defs⟩
   rfl
@@ -1998,7 +2135,27 @@ private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteAr
       let full := transferBlockWith query source ranges profile block input
       (full.1,full.2.transferCore) := by
   unfold transferBlockCoreWith transferBlockWith
-  rw [transferBlockFold_read _ _ (stepCoreWith_eq query source ranges profile)]
+  rw [transferBlockFold_read StepClaims.read _ _ (stepCoreWith_eq query source ranges profile)]
+  rw [transferBlockFold_eq]
+  rfl
+
+/-- Rechecking an empty-region baseline additionally retains scalar naming. Every
+    other optional table remains deferred until this exact full plan is requested. -/
+private def transferBlockValidationWith (query : ContextQuery) (source : ByteArray)
+    (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
+  let (state,c) := transferBlockFold (readValidationClaims {})
+    (stepValidationWith query source profile) query block input
+  (state,{c.1.install {} with scalarNames := c.2})
+
+private theorem transferBlockValidationWith_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (input : FlowState) :
+    transferBlockValidationWith query source ranges profile block input =
+      let full := transferBlockWith query source ranges profile block input
+      (full.1,full.2.validationCore) := by
+  unfold transferBlockValidationWith transferBlockWith
+  rw [transferBlockFold_read readValidationClaims _ _ (stepValidationWith_eq query source ranges profile)]
   rw [transferBlockFold_eq]
   rfl
 
@@ -2904,6 +3061,56 @@ private def appendPlan (all part : FlowPlan) : FlowPlan :=
     writes := part.writes.fold (fun result pc => result.insert pc) all.writes
     loops := part.loops.fold (fun result pc summary => result.insert pc summary) all.loops}
 
+private def appendValidationPlan (all part : FlowPlan) : FlowPlan :=
+  (appendPlan all part).validationCore
+
+private theorem appendValidationPlan_eq (all part : FlowPlan) :
+    appendValidationPlan all.validationCore part.validationCore =
+      (appendPlan all part).validationCore := rfl
+
+private def normalizePublished (plan : FlowPlan) (spent : Nat) : FlowPlan :=
+  let simplifyValues (values : Std.HashMap Nat Value) : Std.HashMap Nat Value × Bool :=
+    values.fold (fun (normalized,limited) pc value =>
+      let first := ByteNormalize.normalizeReport value
+      let named := ScalarNames.value (plan.scalarNames.getD pc []) (first.accepted value)
+      -- Choosing a shared scalar name can make two byte alternatives equal.
+      -- Close that new expression before liveness sees its dependencies.
+      let last := ByteNormalize.normalizeReport named
+      (normalized.insert pc (last.accepted named),limited || !first.stable || !last.stable)) ({},false)
+  let (captures,captureLimited) := simplifyValues plan.captures
+  let (consumers,consumerLimited) := simplifyValues plan.consumers
+  let (loads,loadLimited) := simplifyValues plan.loads
+  let normalizationLimited := plan.normalizationLimited || captureLimited || consumerLimited || loadLimited
+  retainCaptures {plan with
+    closed := true
+    analysisCost := spent
+    normalizationLimited
+    captures,consumers,loads}
+
+private theorem normalizePublished_validation (plan : FlowPlan) (spent : Nat)
+    (noRegions : plan.regionPhis = []) :
+    (normalizePublished plan.validationCore spent).validationCore =
+      (normalizePublished plan spent).validationCore := by
+  cases plan
+  dsimp only at noRegions
+  subst_vars
+  rfl
+
+private theorem unavailable_empty_of_closed_roots (values : List (Nat × Value))
+    (available : Nat → Value → Bool)
+    (closed : values.all (fun (_,v) => v.regionRefs.all ([] : List RegionRef).contains) = true) :
+    values.flatMap (fun pair => if available pair.1 pair.2 then [] else pair.2.regionRefs) = [] := by
+  induction values with
+  | nil => rfl
+  | cons first rest ih =>
+    rcases first with ⟨pc,v⟩
+    simp only [List.all_cons,Bool.and_eq_true] at closed
+    have empty : v.regionRefs = [] := by
+      cases h : v.regionRefs with
+      | nil => rfl
+      | cons _ _ => simp [h] at closed
+    simp only [List.flatMap_cons,empty,ite_self,List.nil_append,ih closed.2]
+
 /-- Discover only coordinates from the first closed solve. No byte RHS is
     carried from this pass into the second solve. Every physical context of
     the same header contributes its actual external predecessor states. -/
@@ -2976,6 +3183,142 @@ private def regionsAvailable (facts : List Fact) (common : List RegionRef)
   Reading.ValueAvailability.check (fun _ _ => true) (fun _ _ => true) (fun _ _ => true)
     (fun facts reference => common.contains reference ||
       AvailablePath.permits facts paths (fun path => path.regions.contains reference)) facts value
+
+private def publishedDefinitions (plan : FlowPlan) : ByteDefinitions.Published :=
+  let edgeValues := plan.regionPhis.flatMap fun phi =>
+    phi.incoming.map fun edge => (edge.source,edge.value)
+  {consumers := plan.consumers.toList ++ edgeValues
+   loads := plan.loads.toList
+   captures := plan.captures.toList
+   calls := plan.callResults.toList.map fun (pc,result) =>
+     (pc,result.outputOffset,result.outputCapacity)
+   returnDataSizes := plan.returnDataSizes.toList}
+
+/-- The three checks are evaluated in the production order. The payload carries every
+    region named by a failed availability check in its original first occurrence order. -/
+private def publicationFailure (source : ByteArray) (lines : Array Line) (plan : FlowPlan) :
+    Option (String × List RegionRef) := Id.run do
+  let published := publishedDefinitions plan
+  if !ByteDefinitions.definitionsClosed source lines published then
+    return some ("published byte definitions are not closed",[])
+  let bound := plan.regionPhis.map (·.slot.reference)
+  if !(published.roots.all fun (_,value) => value.regionRefs.all bound.contains) then
+    return some ("published region definitions are not closed",[])
+  let unavailable := (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).flatMap
+    fun (pc,value) => if regionsAvailable (plan.commonFacts.getD pc [])
+      (plan.availableRegions.getD pc []) (plan.availablePaths.getD pc []) value then []
+      else value.regionRefs
+  if !unavailable.isEmpty then
+    return some ("region binding unavailable at a published byte checkpoint",unavailable.eraseDups)
+  return none
+
+private def validationFailure (source : ByteArray) (lines : Array Line) (plan : FlowPlan) :
+    Option (String × List RegionRef) := Id.run do
+  let published := publishedDefinitions plan
+  if !ByteDefinitions.definitionsClosed source lines published then
+    return some ("published byte definitions are not closed",[])
+  if !(published.roots.all fun (_,value) => value.regionRefs.all ([] : List RegionRef).contains) then
+    return some ("published region definitions are not closed",[])
+  return none
+
+private theorem definitions_validation (plan : FlowPlan) (empty : plan.regionPhis = []) :
+    publishedDefinitions plan.validationCore = publishedDefinitions plan := by
+  simp only [publishedDefinitions,FlowPlan.validationCore,empty,List.flatMap_nil,List.append_nil]
+
+private theorem validationFailure_eq (source : ByteArray) (lines : Array Line) (plan : FlowPlan)
+    (empty : plan.regionPhis = []) :
+    validationFailure source lines plan.validationCore = publicationFailure source lines plan := by
+  dsimp only [validationFailure,publicationFailure,Id.run,pure]
+  rw [definitions_validation plan empty, empty]
+  have without : ([] : List RegionPhiPlan).map (·.slot.reference) = [] := rfl
+  rw [without]
+  split
+  · rfl
+  split
+  · rfl
+  rename_i closed
+  have roots : (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).all
+      (fun (_,v) => v.regionRefs.all ([] : List RegionRef).contains) = true := by
+    simpa [ByteDefinitions.Published.roots,publishedDefinitions,empty] using closed
+  let available (pc : Nat) (value : Value) := regionsAvailable (plan.commonFacts.getD pc [])
+    (plan.availableRegions.getD pc []) (plan.availablePaths.getD pc []) value
+  rw [unavailable_empty_of_closed_roots _ available roots]
+  rfl
+
+private theorem normalized_no_regions (plan : FlowPlan) (spent : Nat) (empty : plan.regionPhis = []) :
+    (normalizePublished plan spent).regionPhis = [] := by
+  cases plan
+  dsimp only at empty
+  subst_vars
+  rfl
+
+/-- The validated baseline retains both refusal strings, including the independent
+    definition check. The full fallback can be published from the original inputs. -/
+private theorem normalized_validationFailure_eq (source : ByteArray) (lines : Array Line)
+    (plan : FlowPlan) (spent : Nat) (empty : plan.regionPhis = []) :
+    validationFailure source lines (normalizePublished plan.validationCore spent).validationCore =
+      publicationFailure source lines (normalizePublished plan spent) := by
+  rw [normalizePublished_validation plan spent empty]
+  exact validationFailure_eq _ _ _ (normalized_no_regions plan spent empty)
+
+/-- The original physical publication checks, kept in their original order after
+    normalization and capture pruning. Every refusal preserves its original diagnostic. -/
+private def finishPublication (source : ByteArray) (lines : Array Line) (processed spent : Nat)
+    (plan : FlowPlan) : FlowPlan := Id.run do
+  let edgeValues := plan.regionPhis.flatMap fun phi =>
+    phi.incoming.map fun edge => (edge.source,edge.value)
+  let published : ByteDefinitions.Published := {
+    consumers := plan.consumers.toList ++ edgeValues
+    loads := plan.loads.toList
+    captures := plan.captures.toList
+    calls := plan.callResults.toList.map fun (pc,result) =>
+      (pc,result.outputOffset,result.outputCapacity)
+    returnDataSizes := plan.returnDataSizes.toList }
+  if !ByteDefinitions.definitionsClosed source lines published then
+    return {
+      complete := false,processed,analysisCost := spent
+      failure := some "published byte definitions are not closed"}
+  let bound := plan.regionPhis.map (·.slot.reference)
+  if !(published.roots.all fun (_,value) => value.regionRefs.all bound.contains) then
+    return {
+      complete := false,processed,analysisCost := spent
+      failure := some "published region definitions are not closed"}
+  let unavailable := (plan.consumers.toList ++ plan.loads.toList ++ plan.captures.toList).flatMap
+    fun (pc,value) => if regionsAvailable (plan.commonFacts.getD pc [])
+      (plan.availableRegions.getD pc []) (plan.availablePaths.getD pc []) value then []
+      else value.regionRefs
+  if !unavailable.isEmpty then return {
+    complete := false,processed,analysisCost := spent
+    regionRejected := unavailable.eraseDups
+    failure := some "region binding unavailable at a published byte checkpoint"}
+  return plan
+
+private def publicationRefusal (processed spent : Nat) (message : String) (regions : List RegionRef) :
+    FlowPlan :=
+  {complete := false,processed,analysisCost := spent,regionRejected := regions,failure := some message}
+
+private theorem finishPublication_eq (source : ByteArray) (lines : Array Line) (processed spent : Nat)
+    (plan : FlowPlan) :
+    finishPublication source lines processed spent plan =
+      match publicationFailure source lines plan with
+      | none => plan
+      | some (message,regions) => publicationRefusal processed spent message regions := by
+  unfold finishPublication publicationFailure publishedDefinitions
+  dsimp only [Id.run,pure]
+  split <;> try rfl
+  split <;> try rfl
+  split <;> rfl
+
+/-- The full postprocessing result and every failed baseline return use the same
+    definition and region checks. Replaying the full plan is only needed to obtain
+    its published fields when the validated baseline itself is returned. -/
+private theorem finishPublication_validation_eq (source : ByteArray) (lines : Array Line)
+    (processed spent : Nat) (plan : FlowPlan) (empty : plan.regionPhis = []) :
+    finishPublication source lines processed spent (normalizePublished plan spent) =
+      match validationFailure source lines (normalizePublished plan.validationCore spent).validationCore with
+      | none => normalizePublished plan spent
+      | some (message,regions) => publicationRefusal processed spent message regions := by
+  rw [normalized_validationFailure_eq source lines plan spent empty,finishPublication_eq]
 
 /-- Merge physical edge arguments only after closure recomputed every RHS
     in its own final predecessor state. A single source edge may represent
