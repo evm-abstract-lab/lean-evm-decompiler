@@ -513,6 +513,90 @@ private theorem blockNames_eq (query : ContextQuery) (input : FlowState) :
     blockNames query input = availableNamesWith query :=
   preparedNames_eq query input.scalarNames input.provenFacts input.guards
 
+private def onlyLiteral : Expr → Option Expr
+  | .lit value => some (.lit value)
+  | _ => none
+
+private theorem onlyLiteral_scalar (names : ScalarNames.Names) (word : Expr) :
+    onlyLiteral (ScalarNames.scalar names word) =
+      (if (ScalarNames.lookup names word).isSome then none else onlyLiteral word) := by
+  cases word <;> rw [ScalarNames.scalar] <;>
+    split <;> simp_all [onlyLiteral]
+
+private theorem lookup_names_append (left right : ScalarNames.Names) (word : Expr) :
+    ScalarNames.lookup (left ++ right) word =
+      (match ScalarNames.lookup left word with
+       | some pc => some pc
+       | none => ScalarNames.lookup right word) := by
+  induction left with
+  | nil => rfl
+  | cons entry rest ih =>
+    rcases entry with ⟨key,pc⟩
+    simp only [List.cons_append,ScalarNames.lookup]
+    split <;> simp_all only
+
+private theorem lookup_refined_literal (context : FactIndex.Context) (value : UInt256)
+    (names : ScalarNames.Names) :
+    ScalarNames.lookup (names.filterMap (refinedName context)) (.lit value) = none := by
+  induction names with
+  | nil => rfl
+  | cons entry rest ih =>
+    rcases entry with ⟨key,pc⟩
+    by_cases eligible :
+        context.index.simplify key != key && namingShape (context.index.simplify key)
+    · have different : context.index.simplify key ≠ .lit value := by
+        intro h
+        simp [h,namingShape] at eligible
+      simp [refinedName,eligible,ScalarNames.lookup,different,ih]
+    · simp [refinedName,eligible,ih]
+
+private theorem lookup_available_literal (query : ContextQuery) (state : FlowState)
+    (site : Nat) (value : UInt256) :
+    ScalarNames.lookup (availableNamesWith query state site) (.lit value) =
+      ScalarNames.lookup (state.scalarNames.filter fun x => x.2 != site) (.lit value) := by
+  unfold availableNamesWith
+  let context := stateIndexWith query state (state.scalarNames.map (·.1))
+  let names := state.scalarNames.filter fun x => x.2 != site
+  change ScalarNames.lookup (names ++ names.filterMap (refinedName context)) (.lit value) =
+    ScalarNames.lookup names (.lit value)
+  rw [lookup_names_append,lookup_refined_literal]
+  cases ScalarNames.lookup names (.lit value) <;> rfl
+
+/-- The load publishes a scalar alias only for a literal. A source name at a
+    different checkpoint may replace that exact literal by a sampled word.
+    Every refined name has an arithmetic shape, so it cannot replace a literal. -/
+private def loadLiteral (state : FlowState) (site : Nat) : Expr → Option Expr
+  | .lit value =>
+    if (ScalarNames.lookup (state.scalarNames.filter fun x => x.2 != site) (.lit value)).isSome then
+      none
+    else some (.lit value)
+  | _ => none
+
+private theorem loadLiteral_eq (query : ContextQuery) (state : FlowState) (site : Nat) (word : Expr) :
+    loadLiteral state site word = onlyLiteral (ScalarNames.scalar (availableNamesWith query state site) word) := by
+  rw [onlyLiteral_scalar]
+  cases word <;> simp [loadLiteral,onlyLiteral,lookup_available_literal]
+
+private abbrev LoadChoice :=
+  {α : Type} → ContextQuery → FlowState → Nat → Expr → (Expr → α) → α → α
+
+private def chooseNamedLoad : LoadChoice := fun query state site word publish prior =>
+  let named := ScalarNames.scalar (availableNamesWith query state site) word
+  match named with
+  | .lit _ => publish named
+  | _ => prior
+
+private def chooseLiteralLoad : LoadChoice := fun _query state site word publish prior =>
+  match loadLiteral state site word with
+  | some named => publish named
+  | none => prior
+
+private theorem chooseLiteralLoad_eq : @chooseLiteralLoad = @chooseNamedLoad := by
+  funext α query state site word publish prior
+  unfold chooseLiteralLoad chooseNamedLoad
+  rw [loadLiteral_eq query]
+  cases ScalarNames.scalar (availableNamesWith query state site) word <;> rfl
+
 private def availableNames (state : FlowState) (site : Nat)
     (ranges : CooperativeRange.Table := {}) : ScalarNames.Names :=
   availableNamesWith (contextualIndex ranges) state site
@@ -663,7 +747,7 @@ private theorem passiveOpcode_checks (opcode : UInt8) (checked : passiveOpcode o
 /-- The original instruction transfer, retained as one reference body.
     `stepWith_eq` connects the production shortcut to this complete function
     for arbitrary queries, lines, arguments, states and accumulated claims. -/
-private def stepWithBodyNames (resolveNames : NameResolver) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
@@ -711,10 +795,8 @@ private def stepWithBodyNames (resolveNames : NameResolver) (query : ContextQuer
         -- Only a literal is exported globally here. Reference aliases need
         -- the reading projector's consumer/lifetime check; source-PC sample
         -- availability alone does not identify every later dynamic visit.
-        let named := ScalarNames.scalar (resolveNames state line.pc) result
-        match named with
-        | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
-        | _ => pure ()
+        p := chooseLoad query state line.pc result (fun named =>
+          {p with scalarAliases := p.scalarAliases.insert line.pc named}) p
       else
         -- The bytes may already be exact while decoding their word needs a
         -- real scalar result (for example a short CALL prefix or an overlay).
@@ -899,7 +981,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (query : ContextQuer
   return (s,p,result)
 
 private abbrev stepWithBody (query : ContextQuery) :=
-  stepWithBodyNames (availableNamesWith query) query
+  stepWithBodyNames (availableNamesWith query) chooseNamedLoad query
 
 private theorem passiveScalar_none (opcode : UInt8) (args : List Expr)
     (unary : (Word.unary opcode).isNone = true)
@@ -933,14 +1015,14 @@ private theorem stepWithBody_passive (query : ContextQuery) (source : ByteArray)
     noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize,noPush,scalarNone,
     output,captures,consumers,loads,calls,sizes]
 
-private def stepWithNames (resolveNames : NameResolver) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table)
+private def stepWithNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr :=
   if passiveStep line plan then (state,plan,sampled line)
-  else stepWithBodyNames resolveNames query source ranges profile line args state plan
+  else stepWithBodyNames resolveNames chooseLoad query source ranges profile line args state plan
 
 private abbrev stepWith (query : ContextQuery) :=
-  stepWithNames (availableNamesWith query) query
+  stepWithNames (availableNamesWith query) chooseNamedLoad query
 
 private theorem stepWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -981,7 +1063,7 @@ private structure StepClaims where
 /-- Propagation carries the same heap, sampled word, and source-bound claims as the full
     step. Operand, bound, naming and availability publication never feeds this state
     transition. The projection theorem below checks the unchanged full instruction body. -/
-private def stepCoreBodyNames (resolveNames : NameResolver) (query : ContextQuery) (source : ByteArray)
+private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray)
     (profile : Reading.Profile) (line : Line)
     (args : List Expr) (state : FlowState) (plan : StepClaims) : FlowState × StepClaims × Expr := Id.run do
   let op := line.instruction.opcode
@@ -1029,10 +1111,8 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (query : ContextQuer
         -- Only a literal is exported globally here. Reference aliases need
         -- the reading projector's consumer/lifetime check; source-PC sample
         -- availability alone does not identify every later dynamic visit.
-        let named := ScalarNames.scalar (resolveNames state line.pc) result
-        match named with
-        | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
-        | _ => pure ()
+        p := chooseLoad query state line.pc result (fun named =>
+          {p with scalarAliases := p.scalarAliases.insert line.pc named}) p
       else
         -- The bytes may already be exact while decoding their word needs a
         -- real scalar result (for example a short CALL prefix or an overlay).
@@ -1194,7 +1274,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (query : ContextQuer
   return (s,p,result)
 
 private abbrev stepCoreBody (query : ContextQuery) :=
-  stepCoreBodyNames (availableNamesWith query) query
+  stepCoreBodyNames (availableNamesWith query) chooseNamedLoad query
 
 /-- The remaining opcodes have only the scalar/PUSH cases in the transfer. Classify
     using the actual byte consumer, source, access, and call predicates so a future
@@ -1254,7 +1334,7 @@ private theorem stepCoreBody_validation_eq (query : ContextQuery) (source : Byte
     all_goals
       cases output <;>
         simp [stepCoreBody,stepCoreBodyNames,stepWithBody,stepWithBodyNames,StepClaims.read,
-          StepClaims.updateNames,StepClaims.updateNamesWith,consumerIndex,memoryAccessOpcode,
+          StepClaims.updateNames,StepClaims.updateNamesWith,chooseNamedLoad,consumerIndex,memoryAccessOpcode,
           copyOpcode,sourceKind,Graph.callOutputIndex?] <;>
         repeat' first | rfl | (split <;> try simp_all)
     all_goals cases returned : state.returnData <;> simp_all
@@ -1262,7 +1342,7 @@ private theorem stepCoreBody_validation_eq (query : ContextQuery) (source : Byte
       noSstore,noCreate,noCreate2,noReturnSize,noCodeSize⟩ := plainStepOpcode code special
     cases output <;>
       simp [stepCoreBody,stepCoreBodyNames,stepWithBody,stepWithBodyNames,StepClaims.read,
-          StepClaims.updateNames,StepClaims.updateNamesWith,consumer,memory,sourceNone,noCall,
+          StepClaims.updateNames,StepClaims.updateNamesWith,chooseNamedLoad,consumer,memory,sourceNone,noCall,
         noLoad,noStore,noByte,noCopy,noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize] <;>
       repeat' first | rfl | (split <;> try simp_all)
     all_goals
@@ -1335,17 +1415,17 @@ private theorem pushCore_eq (query : ContextQuery) (source : ByteArray)
 private theorem passiveStep_core (line : Line) (plan : FlowPlan) :
     (StepClaims.read plan).passive line = passiveStep line plan := rfl
 
-@[inline] private def stepCoreWithNames (resolveNames : NameResolver) (query : ContextQuery) (source : ByteArray)
+@[inline] private def stepCoreWithNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray)
     (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (claims : StepClaims) :
     FlowState × StepClaims × Expr :=
   if claims.passive line then (state,claims,sampled line)
   else if 0x5f ≤ line.instruction.opcode ∧ line.instruction.opcode ≤ 0x7f then
     pushCore line state claims
-  else stepCoreBodyNames resolveNames query source profile line args state claims
+  else stepCoreBodyNames resolveNames chooseLoad query source profile line args state claims
 
 private abbrev stepCoreWith (query : ContextQuery) :=
-  stepCoreWithNames (availableNamesWith query) query
+  stepCoreWithNames (availableNamesWith query) chooseNamedLoad query
 
 private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -1377,14 +1457,14 @@ private abbrev ValidationClaims := StepClaims × Std.HashMap Nat ScalarNames.Nam
 private def readValidationClaims (plan : FlowPlan) : ValidationClaims :=
   (StepClaims.read plan,plan.scalarNames)
 
-private def stepValidationWithNames (resolveNames : NameResolver) (query : ContextQuery) (source : ByteArray)
+private def stepValidationWithNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray)
     (profile : Reading.Profile) (line : Line) (args : List Expr) (state : FlowState)
     (before : ValidationClaims) : FlowState × ValidationClaims × Expr :=
-  let (next,claims,word) := stepCoreWithNames resolveNames query source profile line args state before.1
+  let (next,claims,word) := stepCoreWithNames resolveNames chooseLoad query source profile line args state before.1
   (next,(claims,before.1.updateNamesWith resolveNames state line before.2),word)
 
 private abbrev stepValidationWith (query : ContextQuery) :=
-  stepValidationWithNames (availableNamesWith query) query
+  stepValidationWithNames (availableNamesWith query) chooseNamedLoad query
 
 private theorem stepValidationWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -2217,7 +2297,7 @@ private theorem transferBlockFold_eq (runStep : StepRunner FlowPlan)
 private def transferBlockWith (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
-  transferBlockUsing (stepWithNames (blockNames query input) query source ranges profile) query block input
+  transferBlockUsing (stepWithNames (blockNames query input) chooseLiteralLoad query source ranges profile) query block input
 
 /-- Propagation keeps mandatory definitions and presence information, but does not
     populate the optional per-PC operand, bound, availability, or scalar-name tables. -/
@@ -2225,7 +2305,7 @@ private def transferBlockCoreWith (query : ContextQuery) (source : ByteArray)
     (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
   let (state,claims) := transferBlockFold (StepClaims.read {})
-    (stepCoreWithNames (blockNames query input) query source profile) query block input
+    (stepCoreWithNames (blockNames query input) chooseLiteralLoad query source profile) query block input
   (state,claims.install {})
 
 private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteArray)
@@ -2235,7 +2315,7 @@ private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteAr
       let full := transferBlockWith query source ranges profile block input
       (full.1,full.2.transferCore) := by
   unfold transferBlockCoreWith transferBlockWith
-  simp only [blockNames_eq]
+  simp only [blockNames_eq,chooseLiteralLoad_eq]
   rw [transferBlockFold_read StepClaims.read _ _ (stepCoreWith_eq query source ranges profile)]
   rw [transferBlockFold_eq]
   rfl
@@ -2246,7 +2326,7 @@ private def transferBlockValidationWith (query : ContextQuery) (source : ByteArr
     (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
   let (state,c) := transferBlockFold (readValidationClaims {})
-    (stepValidationWithNames (blockNames query input) query source profile) query block input
+    (stepValidationWithNames (blockNames query input) chooseLiteralLoad query source profile) query block input
   (state,{c.1.install {} with scalarNames := c.2})
 
 private theorem transferBlockValidationWith_eq (query : ContextQuery) (source : ByteArray)
@@ -2256,7 +2336,7 @@ private theorem transferBlockValidationWith_eq (query : ContextQuery) (source : 
       let full := transferBlockWith query source ranges profile block input
       (full.1,full.2.validationCore) := by
   unfold transferBlockValidationWith transferBlockWith
-  simp only [blockNames_eq]
+  simp only [blockNames_eq,chooseLiteralLoad_eq]
   rw [transferBlockFold_read readValidationClaims _ _ (stepValidationWith_eq query source ranges profile)]
   rw [transferBlockFold_eq]
   rfl
@@ -2294,7 +2374,7 @@ private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange
     transferBlock source ranges profile block input =
       transferBlockReference source ranges profile block input := by
   dsimp only [transferBlock,transferBlockWith]
-  rw [blockNames_eq,preparedQuery_eq]
+  rw [blockNames_eq,chooseLiteralLoad_eq,preparedQuery_eq]
   have sameStep : stepWith (contextualIndex ranges) source ranges profile =
       stepWithBody (contextualIndex ranges) source ranges profile := by
     funext line args state plan
