@@ -1980,6 +1980,30 @@ private def TransferRequest.run (source : ByteArray) (ranges : CooperativeRange.
     TransferOutput (Thunk FlowPlan) :=
   transferDeferred source ranges profile request.block request.summary request.states
 
+/-- On an ordinary destination there is no region or cell parameter to
+    initialize. Its edge result depends on the routing predicates, source
+    size, destination block, and complete ordered predecessor outputs. -/
+private structure OrdinaryArrival where
+  sourceSize : Nat
+  block : Graph.Block
+  outputs : List FlowState
+  deriving DecidableEq
+
+private def OrdinaryArrival.run (ranges : CooperativeRange.Table) (request : OrdinaryArrival) :
+    List FlowState :=
+  bindArrivals request.sourceSize request.block
+    (request.outputs.filterMap (arriving ranges · request.block.pc))
+
+private theorem bindRegions_ordinary (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
+    (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
+    (noRegions : slots.filter (·.reference.header == block.pc) = [])
+    (noCells : cells.filter (·.header == block.pc) = []) :
+    bindRegions sourceSize ranges block slots depths states profile cells =
+      .ok (bindArrivals sourceSize block states) := by
+  simp [bindRegions,noRegions,noCells,pure,Except.pure]
+
+
 /-- The compute type fixes the source, complete scalar range table and reading
     profile for one analyze invocation. A later domain round or profile starts
     from an empty memo; it cannot reuse a result under different premises. -/
@@ -1987,6 +2011,7 @@ private structure TransferMemo (source : ByteArray) (ranges : CooperativeRange.T
     (profile : Reading.Profile) where
   blocks : Std.HashMap Nat (CertifiedCache.Entry (TransferRequest.run source ranges profile)) := {}
   guards : GuardMemo ranges := {}
+  arrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (OrdinaryArrival.run ranges)) := {}
 
 /-- Select the prefix only for the input state's own ordered path predicates.
     The original query remains in effect even if a transfer subsequently
@@ -2029,7 +2054,7 @@ private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
         request.states.foldl (fun acc state => (resolveGuard ranges state.guards acc).2) memo.guards
       let entry : CertifiedCache.Entry (TransferRequest.run source ranges profile) :=
         ⟨request,request.runCached source ranges profile guards,request.runCached_eq source ranges profile guards⟩
-      (entry,{blocks := memo.blocks.insert request.node entry,guards})
+      (entry,{memo with blocks := memo.blocks.insert request.node entry,guards})
     match memo.blocks[request.node]? with
     | some previous =>
       if same : previous.input = request then
@@ -2038,26 +2063,63 @@ private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
       else miss ()
     | none => miss ()
 
-private def enterBlock (sourceSize : Nat) (ranges : CooperativeRange.Table)
-    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (entryDepths : Std.HashMap Nat (List Nat))
+private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
     (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
-    {source : ByteArray} : StateM (TransferMemo source ranges profile) (Except ArrivalFailure (List FlowState)) :=
-  modifyGet fun memo =>
-    let (arrived,guards) := cachedArrivals ranges block.pc states memo.guards
-    (bindRegions sourceSize ranges block slots entryDepths arrived profile cells,{memo with guards})
+    (edge : Nat × Nat) {source : ByteArray} : StateM (TransferMemo source ranges profile)
+    { result // result = bindRegions sourceSize ranges block slots depths
+      (states.filterMap (arriving ranges · block.pc)) profile cells } :=
+  modifyGet fun (memo : TransferMemo source ranges profile) =>
+    let withParameters := fun _ : Unit =>
+      let routed := cachedArrivals ranges block.pc states memo.guards
+      (⟨bindRegions sourceSize ranges block slots depths routed.1 profile cells,
+        congrArg (fun parts => bindRegions sourceSize ranges block slots depths parts profile cells)
+          (cachedArrivals_eq ranges block.pc states memo.guards)⟩,{memo with guards := routed.2})
+    if noRegions : slots.filter (·.reference.header == block.pc) = [] then
+      if noCells : cells.filter (·.header == block.pc) = [] then
+        let request : OrdinaryArrival := ⟨sourceSize,block,states⟩
+        let ordinary := bindRegions_ordinary sourceSize ranges block slots depths
+          (states.filterMap (arriving ranges · block.pc)) profile cells noRegions noCells
+        let miss := fun _ : Unit =>
+          let routed := cachedArrivals ranges block.pc states memo.guards
+          let entry : CertifiedCache.Entry (OrdinaryArrival.run ranges) :=
+            ⟨request,bindArrivals sourceSize block routed.1,
+              congrArg (bindArrivals sourceSize block) (cachedArrivals_eq ranges block.pc states memo.guards)⟩
+          (⟨.ok entry.result,(congrArg Except.ok entry.correct).trans ordinary.symm⟩,
+            {memo with guards := routed.2,arrivals := memo.arrivals.insert edge entry})
+        match memo.arrivals[edge]? with
+        | some previous =>
+          if same : previous.input = request then
+            (⟨.ok previous.result,
+              (congrArg Except.ok (previous.correct.trans (congrArg _ same))).trans ordinary.symm⟩,memo)
+          else miss ()
+        | none => miss ()
+      else withParameters ()
+    else withParameters ()
 
-/-- The worklist and its independent closure pass use this same edge entry.
-    For all inputs, the returned rejection or ordered list of states equals
-    applying every route, predicate, binding retirement, and region check afresh. -/
-private theorem enterBlock_result (sourceSize : Nat) (ranges : CooperativeRange.Table)
-    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (entryDepths : Std.HashMap Nat (List Nat))
+/-- The edge pair routes to a bounded cache bucket. Only a complete
+    input equality proof can select a cached ordinary arrival. Parameterized
+    destinations still run their original full argument and retirement checks. -/
+private def enterBlock (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
     (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
-    {source : ByteArray} (memo : TransferMemo source ranges profile) :
-    ((enterBlock sourceSize ranges block slots entryDepths states profile cells).run memo).1 =
-      bindRegions sourceSize ranges block slots entryDepths
-        (states.filterMap (arriving ranges · block.pc)) profile cells := by
-  exact congrArg (fun arrived => bindRegions sourceSize ranges block slots entryDepths arrived profile cells)
-    (cachedArrivals_eq ranges block.pc states memo.guards)
+    (edge : Nat × Nat) {source : ByteArray} :
+    StateM (TransferMemo source ranges profile) (Except ArrivalFailure (List FlowState)) :=
+  fun memo =>
+    let (result,next) := (enterBlockChecked sourceSize ranges block slots depths states profile cells edge).run memo
+    (result.val,next)
+
+/-- For every bucket and complete old cache, the actual edge entering the
+    production solver equals the original filter-map, binding and check. -/
+private theorem enterBlock_result (sourceSize : Nat) (ranges : CooperativeRange.Table)
+    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
+    (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
+    (edge : Nat × Nat) {source : ByteArray} (memo : TransferMemo source ranges profile) :
+    ((enterBlock sourceSize ranges block slots depths states profile cells edge).run memo).1 =
+      bindRegions sourceSize ranges block slots depths
+        (states.filterMap (arriving ranges · block.pc)) profile cells :=
+  ((enterBlockChecked sourceSize ranges block slots depths states profile cells edge).run memo).1.property
+
 
 private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (request : TransferRequest)
@@ -2442,7 +2504,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds
+      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target)
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected.regions,cellRejected := rejected.cells,
@@ -2481,7 +2543,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
       let pc := destination.pc
-      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds
+      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target)
       if let .error rejected := arrival then return {
         complete := false,processed,analysisCost := spent
         regionRejected := rejected.regions,cellRejected := rejected.cells,
