@@ -62,7 +62,8 @@ private def inspect (p : Program) (plan : Plan) (input : Invocation) : IO (Array
       if f.fields.head?.any (·.site == pc) then origins.modify (·.insert f.hash st.memory)
     if role != .hash then return
     let some before := (← origins.get)[pc]? | throw (IO.userError "missing pre-allocation memory")
-    let actual := f.apply anchor env (.ofBytes before)
+    check (MachineState.readWord before f.slot == f.head anchor) s!"incorrect cursor sample at {pc}"
+    let actual := f.forward anchor env (.ofBytes before)
     let some offset := st.stack[0]? | throw (IO.userError "missing hash offset")
     let some width := st.stack[1]? | throw (IO.userError "missing hash length")
     let bytes := MachineState.readPadded st.memory offset.toNat width.toNat

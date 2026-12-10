@@ -311,7 +311,8 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     let r ← extra
     let c ← control
     (ContextWindow.ofGraph source c.graph.toData r.partialErrors r.terminalRanges).map (·.val)
-  let packedHashes := if aligned then PackedHash.analyze img else {}
+  let packedHashes := if aligned then (PackedHash.analyze img).residualOnly
+    (fun pc => content.consumers.contains pc || (mode.ruleAt pc).bytes.isSome) else {}
   let packedHashes := (control.map (fun c => packedHashes.withRanges c.ranges c.graph)).getD packedHashes
   let contextWindows := contextWindows <|> do
     guard (!packedHashes.fixedBases.isEmpty)
@@ -399,10 +400,14 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
       plan := {plan with memory := plan.memory.erase a.pc}
       if !plan.stores.contains a.pc then
         plan := {plan with hiddenStores := plan.hiddenStores.insert a.pc}
+  -- The source residual worklist above still covers every unresolved hash
+  -- window. Its job is complete before the new operand retires old byte
+  -- rewrites for the cursor and header reloads.
+  let replaced := plan.packedHashes.replacesValue
   let content := MemoryBytes.retainCaptures {plan.content with
-    loads := Std.HashMap.ofList (plan.content.loads.toList.filter fun (pc,_) =>
-      !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
-  plan := {plan with content}
+    scalarAliases := plan.content.scalarAliases.filter (fun pc _ => !replaced pc)
+    loads := plan.content.loads.filter (fun pc _ => !replaced pc && !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
+  plan := {plan with content,localWords := plan.localWords.filter (fun pc _ => !replaced pc)}
   return {plan with packedHashes := {plan.packedHashes with exportedWords := exportedPackedWords plan mode lines}}
 
 /-- A historical MLOAD layout may still need a store snapshot after ordinary

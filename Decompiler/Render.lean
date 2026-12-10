@@ -40,8 +40,8 @@ private def readingDisplay (program : Program) (profile : Reading.Profile) (deta
     -- A new literal publication supersedes the older layout at this same
     -- source site. Leaving the old tree in the finalizer can revive capture
     -- dependencies which the actual constant value no longer has.
-    let keep := fun pc => contextual || (!display.constantWindows.contains pc &&
-      !(display.content.scalarAliases[pc]?.any (fun e => e matches .lit _)))
+    let keep := fun pc => !display.packedHashes.replacesValue pc && (contextual || (!display.constantWindows.contains pc &&
+      !(display.content.scalarAliases[pc]?.any (fun e => e matches .lit _))))
     let display := {display with
       layoutInputs := analysis.layouts.inputs.filter (fun pc _ => keep pc)
       layouts := analysis.layouts.plans.filter (fun pc _ => keep pc)

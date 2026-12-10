@@ -80,14 +80,16 @@ structure Result where
 /-- Denotation of the stateful packed allocation. Even when the writes
     overlap the cursor slot, both reloads see the exact intervening stores.
     Word-address arithmetic wraps, and each MSTORE covers linear bytes. -/
-def Packet.apply (f : Packet) (p : UInt256) (env : Ref → UInt256) (before : Sequence) : Result :=
-  let image := fieldImage p env f.fields before
-  let q := wordAt image f.slot
+private def Packet.finish (f : Packet) (p q : UInt256) (image : Sequence) : Result :=
   let written := UInt256.sub (offsetWord p (f.endOffset-32)) q
   let next := offsetWord p f.endOffset
   let after := store (store image q.toNat written) f.slot next
   let len := wordAt after q.toNat
   ⟨after,after.slice (offsetWord q 32).toNat len.toNat,q,written,len,next⟩
+
+def Packet.apply (f : Packet) (p : UInt256) (env : Ref → UInt256) (before : Sequence) : Result :=
+  let image := fieldImage p env f.fields before
+  f.finish p (wordAt image f.slot) image
 
 def Matches (v : Sequence) (b : ByteArray) : Prop :=
   v.size = b.size ∧ ∀ i, v.at i = b[i]?.getD 0
@@ -140,16 +142,17 @@ def Packet.source (f : Packet) (p : UInt256) (env : Ref → UInt256) (b : ByteAr
   let n := MachineState.readWord after q.toNat
   ⟨after,MachineState.readPadded after (offsetWord q 32).toNat n.toNat,q,written,n,offsetWord p f.endOffset⟩
 
+def Result.Agrees (projected : Result) (actual : Concrete) : Prop :=
+  Matches projected.after actual.after ∧ projected.data.toBytes = actual.data ∧
+    projected.header = actual.header ∧ projected.writtenLength = actual.writtenLength ∧
+    projected.length = actual.length ∧ projected.next = actual.next
+
 theorem Packet.apply_source (f : Packet) (p : UInt256) (env : Ref → UInt256)
-    {v : Sequence} {b : ByteArray} (ok : Matches v b) :
-    let projected := f.apply p env v
-    let actual := f.source p env b
-    Matches projected.after actual.after ∧ projected.data.toBytes = actual.data ∧
-      projected.header = actual.header ∧ projected.writtenLength = actual.writtenLength ∧
-      projected.length = actual.length ∧ projected.next = actual.next := by
+    {v : Sequence} {b : ByteArray} (ok : Matches v b) : (f.apply p env v).Agrees (f.source p env b) := by
+  unfold Result.Agrees
   have fs := fields_match p env f.fields ok
   have q := read_matches fs f.slot
-  simp only [apply,source]
+  simp only [apply,finish,source]
   rw [q]
   have last := store_matches (store_matches fs (MachineState.readWord (fieldStores p env f.fields b) f.slot).toNat (UInt256.sub (offsetWord p (f.endOffset-32))
     (MachineState.readWord (fieldStores p env f.fields b) f.slot))) f.slot (offsetWord p f.endOffset)
@@ -313,4 +316,41 @@ theorem Packet.normal_data (f : Packet) (p : UInt256) (env : Ref → UInt256) (m
     cases found : packedOrigin f.fields i <;> simp_all
   · have beyond : ¬i < (f.fields.map Field.width).sum := normal.total ▸ hi
     simp [encoded,Sequence.at,Sequence.slice,hi,concatenate_size,beyond]
+private def patches (env : Ref → UInt256) (fields : List Field) : List ErrorFrame.Patch :=
+  fields.map fun f => ⟨f.offset,IR.be32 (f.operand.eval env)⟩
+
+private theorem field_replay (p : UInt256) (env : Ref → UInt256) (fields : List Field) (b : ByteArray) :
+    ErrorFrame.applyWrites p b (patches env fields) = fieldStores p env fields b := by
+  induction fields generalizing b with
+  | nil => rfl
+  | cons f fs ih => exact ih _
+
+/-- The input cursor word has already been sampled, or written by the
+    preceding accepted allocation. Only intersections with the field writes
+    can change it. Rebuild that word from the sample even when an earlier
+    scalar forwarding pass no longer materializes its backing store. -/
+def Packet.forward (f : Packet) (p : UInt256) (env : Ref → UInt256) (before : Sequence) : Result :=
+  let old := IR.be32 (f.head p)
+  let window := ErrorFrame.window p (patches env f.fields) f.slot 32 (fun i => old[i]?.getD 0)
+  let q := UInt256.ofNat (Data.Bytes.bytesToBigEndianNat window.toBytes)
+  f.finish p q (fieldImage p env f.fields before)
+
+theorem Packet.forward_eq (f : Packet) (p : UInt256) (env : Ref → UInt256) {v : Sequence} {b : ByteArray}
+    (ok : Matches v b) (sample : MachineState.readWord b f.slot = f.head p) :
+    f.forward p env v = f.apply p env v := by
+  have bytes := ErrorFrame.window_bytes p (patches env f.fields) f.slot 32 b
+    (fun i => (IR.be32 (f.head p))[i]?.getD 0) (by
+      intro i hi
+      rw [← sample,ByteObservedWord.be32_readWord]
+      exact Proof.Memory.read_byte _ _ _ _ hi)
+  simp only [forward,apply]
+  rw [bytes,field_replay,read_matches (fields_match p env f.fields ok)]
+  rfl
+
+theorem Packet.forward_source (f : Packet) (p : UInt256) (env : Ref → UInt256)
+    {v : Sequence} {b : ByteArray} (ok : Matches v b) (sample : MachineState.readWord b f.slot = f.head p) :
+    (f.forward p env v).Agrees (f.source p env b) := by
+  rw [f.forward_eq p env ok sample]
+  exact f.apply_source p env ok
+
 end Decompiler.MemoryPresentation.PackedHash

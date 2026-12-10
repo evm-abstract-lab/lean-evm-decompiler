@@ -135,6 +135,16 @@ private def collect (block : Graph.Block) (initial : Plan) : Plan := Id.run do
 
 def analyze (img : Graph.Image) : Plan := img.blocks.foldl (fun p b => collect b p) {}
 
+/-- Preserve an already recovered hash byte value. An alias-aware allocation
+    may need entry-memory bytes, so it may only replace a residual input for
+    which the producer's physical demand was retained. -/
+def Plan.residualOnly (plan : Plan) (resolved : Nat → Bool) : Plan :=
+  plan.packets.fold (init := {}) fun keep pc f =>
+    if resolved pc then keep else keep.insert f
+
+def Plan.replacesValue (plan : Plan) (pc : Nat) : Bool :=
+  (plan.sites[pc]?).any fun (_,role) => role == .reload || role == .length || role == .hash
+
 def Plan.withRanges (f : Plan) (r : MemoryRangeFlow.Plan) (g : ResidualControl.Plan r) : Plan := Id.run do
   if f.anchors.isEmpty then return f
   let body := r.body
