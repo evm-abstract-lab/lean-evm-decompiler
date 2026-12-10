@@ -1,0 +1,126 @@
+diff --git a/Decompiler/Reading/Cooperative.lean b/Decompiler/Reading/Cooperative.lean
+index 21c4c17..c708a57 100644
+--- a/Decompiler/Reading/Cooperative.lean
++++ b/Decompiler/Reading/Cooperative.lean
+@@ -194,6 +194,64 @@ private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → Flow
+     let writes := if old.isSome && sameLayouts (layoutValue old) next then [] else [(.layouts,.layouts next)]
+     return (writes,if bytes.closed && !next.limited then .stable else .limited)
+ 
++private abbrev DomainState := State Domain Fact Domain
++private abbrev DomainSolution := SolveResult Domain Fact Domain
++
++/-- The three arguments are the current cells themselves. A lookup created
++    by partial application has no need to retain the old publication chain. -/
++@[noinline] private def lookupCurrent (ranges bytes layouts : Cell Fact) : Domain → Cell Fact
++  | .ranges => ranges
++  | .bytes => bytes
++  | .layouts => layouts
++
++private def compactSnapshot (snapshot : Snapshot Domain Fact) : Snapshot Domain Fact :=
++  let ranges := snapshot.lookup .ranges
++  let bytes := snapshot.lookup .bytes
++  let layouts := snapshot.lookup .layouts
++  {snapshot with lookup := lookupCurrent ranges bytes layouts}
++
++private theorem compactSnapshot_eq (snapshot : Snapshot Domain Fact) :
++    compactSnapshot snapshot = snapshot := by
++  cases snapshot with
++  | mk generation nextVersion lookup =>
++    apply congrArg (Snapshot.mk generation nextVersion)
++    funext domain
++    cases domain <;> rfl
++
++/-- State.commit returns a nonempty changed list only after publishing a
++    delta. Empty writes and rejected tickets can keep their existing lookup.
++    The jobs, receipts, ticket counter and complete snapshot stay equal. -/
++private def compactPublication (committed : CommitResult Domain Fact Domain) : DomainState :=
++  if committed.changed.isEmpty then committed.state else
++    {committed.state with snapshot := compactSnapshot committed.state.snapshot}
++
++private theorem compactPublication_eq (committed : CommitResult Domain Fact Domain) :
++    compactPublication committed = committed.state := by
++  simp [compactPublication,compactSnapshot_eq]
++
++private def compactRounds (input : Input) (analyze : CooperativeRange.Table → FlowPlan) :
++    Nat → DomainState → DomainSolution
++  | 0,state => {state,steps := 0,exhausted := state.jobs.any Job.isReady}
++  | fuel+1,state =>
++    match state.start? with
++    | none => {state,steps := 0,exhausted := false}
++    | some (run,active) =>
++      let next := compactPublication (active.commit (run.evaluate (rule input analyze run.task)))
++      let result := compactRounds input analyze fuel next
++      {result with steps := result.steps+1}
++
++private theorem compactRounds_eq (input : Input) (analyze : CooperativeRange.Table → FlowPlan)
++    (fuel : Nat) (state : DomainState) :
++    compactRounds input analyze fuel state = state.solve (rule input analyze) fuel := by
++  induction fuel generalizing state with
++  | zero => rfl
++  | succ fuel ih =>
++    cases started : state.start? with
++    | none => simp only [compactRounds,State.solve,started]
++    | some pair =>
++      rcases pair with ⟨run,active⟩
++      simp only [compactRounds,State.solve,started,ih,compactPublication_eq]
++
+ structure Result where
+   ranges : CooperativeRange.Table
+   content : FlowPlan
+@@ -205,12 +263,12 @@ structure Result where
+ /-- Domain fuel is distinct from the byte solver's transfer budget. Exhaustion
+     remains observable and does not publish a falsely closed coupled result.
+     The fallback reuses only the independent conservative source analyses. -/
+-private def solve (input : Input) (budget : Nat)
+-    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
++private def solveUsing (input : Input) (analyzeBytes : CooperativeRange.Table → FlowPlan)
++    (run : DomainState → DomainSolution) : Result :=
+   let seed := input.ranges.map (·.resultRanges) |>.getD {}
+-  let initial : State Domain Fact Domain := .initial [.ranges,.bytes,.layouts]
++  let initial : DomainState := .initial [.ranges,.bytes,.layouts]
+     (fun key => if key == .ranges then some (.ranges seed) else none)
+-  let solved := initial.solve (rule input analyzeBytes) budget
++  let solved := run initial
+   let report := solved.state.report
+   let closed := report.closure == .closed
+   let content := if closed then byteValue ((solved.state.snapshot.lookup .bytes).value)
+@@ -220,6 +278,21 @@ private def solve (input : Input) (budget : Nat)
+     content,layouts,report,
+     steps := solved.steps, exhausted := solved.exhausted}
+ 
++private def solve (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
++  solveUsing input analyzeBytes (fun initial => initial.solve (rule input analyzeBytes) budget)
++
++private def solveCompact (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
++  solveUsing input analyzeBytes (compactRounds input analyzeBytes budget)
++
++private theorem solveCompact_eq (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) :
++    solveCompact input budget analyzeBytes = solve input budget analyzeBytes := by
++  apply congrArg (solveUsing input analyzeBytes)
++  funext initial
++  exact compactRounds_eq input analyzeBytes budget initial
++
+ /-- Source certification is performed before constructing the shared handle.
+     The original range certificate is fixed for this invocation; the range
+     domain's later tables remain separate arguments to byte analysis. -/
+@@ -233,7 +306,7 @@ private def checkedInput (input : Input) : Input :=
+ def analyze (input : Input) (budget : Nat := 48) : Result :=
+   let input := checkedInput input
+   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
+-  solve input budget (fun ranges => control.analyze ranges (profile := input.profile))
++  solveCompact input budget (fun ranges => control.analyze ranges (profile := input.profile))
+ 
+ /-- The production cooperative run equals the shared driver with fresh byte
+     analysis on every call, for every source and domain fuel. Equality covers
+@@ -243,6 +316,8 @@ theorem analyze_eq_fresh (input : Input) (budget : Nat) :
+       let input := checkedInput input
+       solve input budget (fun ranges => MemoryBytes.analyze input.tree input.source input.lines
+         input.ranges input.byteBudget ranges (profile := input.profile)) := by
++  unfold analyze
++  rw [solveCompact_eq]
+   exact congrArg (solve (checkedInput input) budget) (funext fun ranges =>
+     MemoryBytes.ControlCache.analyze_eq
+       (MemoryBytes.ControlCache.prepare (checkedInput input).tree (checkedInput input).source

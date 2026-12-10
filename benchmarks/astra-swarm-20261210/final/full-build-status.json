@@ -1,0 +1,26 @@
+{
+  "local_revision": "42552785420d250d0b7e4aeab1a8f1a25e756dc9",
+  "tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a",
+  "commands": [
+    {
+      "command": [
+        "lake",
+        "build"
+      ],
+      "started_at_utc": "2026-12-10T06:33:08.924767+00:00",
+      "exit_code": 0,
+      "finished_at_utc": "2026-12-10T06:36:59.937123+00:00"
+    },
+    {
+      "command": [
+        "lake",
+        "build",
+        "router_region_checks"
+      ],
+      "started_at_utc": "2026-12-10T06:36:59.937611+00:00",
+      "exit_code": 0,
+      "finished_at_utc": "2026-12-10T06:37:04.525176+00:00"
+    }
+  ],
+  "complete": true
+}

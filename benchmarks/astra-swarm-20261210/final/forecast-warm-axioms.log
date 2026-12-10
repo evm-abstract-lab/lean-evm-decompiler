@@ -1,0 +1,10 @@
+Decompiler.Analysis.Cooperation.State.continueWith_eq [propext]
+Decompiler.Reading.ByteRoundForecast.Future.resolve_eq [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.resume_eq [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveAhead_eq [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.Reading.Cooperative.analyze_evm64_uses_sequential [propext, Classical.choice, Quot.sound]
+Decompiler.Reading.Cooperative.analyze_eq_fresh [propext, Classical.choice, Quot.sound]

@@ -1,0 +1,12 @@
+{
+  "checked_utc": "2026-12-10T06:46:06.814346+00:00",
+  "exclusive_lock_available": true,
+  "running_executable_positive_control": "ETXTBSY",
+  "stopped_executable_control": "available",
+  "final_fixture_executables": {
+    "decompile": "available",
+    "decompile-web": "available"
+  },
+  "chromium": "available",
+  "method": "A nontruncating write-open performs the Linux executable inode ETXTBSY check across process namespaces. File contents were never written. Stopped/running controls used a temporary owned executable on the same filesystem."
+}

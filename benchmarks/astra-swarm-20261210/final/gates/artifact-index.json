@@ -1,0 +1,38 @@
+{
+  "base-and-rejections.log": {
+    "bytes": 2345,
+    "sha256": "cac8d235b9bcd2fa7ce55424a7aac15a8cfc231feeeef00b53b92ab483c8877d"
+  },
+  "base-provenance.json": {
+    "bytes": 2318,
+    "sha256": "c6377d8d4aca17a02cc7930c1ce9f9c67ab6cf719875abbb0b0d3804e24c9676"
+  },
+  "base-result.json": {
+    "bytes": 1269,
+    "sha256": "47a9c80ab8ba5e0ce58be39fcc6b3c1d72f8018866c67404b2c88efae7cc2422"
+  },
+  "base-verification.log": {
+    "bytes": 12616,
+    "sha256": "be21ce6bf7cfca4c307dbbcf383fe46a67c03cde9f7216257db9195119b28e05"
+  },
+  "browser-binaries.json": {
+    "bytes": 389,
+    "sha256": "82814da1bfdc9e10b7f3e63c439df88cba096dc2de72e7a9903b807b8a8617ad"
+  },
+  "browser-cleanup.json": {
+    "bytes": 553,
+    "sha256": "c8f2012fb05afebeeaf43761281ec91218d26a953ee5e693c0c6807228432b5b"
+  },
+  "browser-result.json": {
+    "bytes": 1419,
+    "sha256": "11b537b05ea8e15cb6e54bc28c66933d2235720b357b20af986508439716d256"
+  },
+  "browser-runtime.json": {
+    "bytes": 670,
+    "sha256": "ee3d46aac687e9aac356606d80c0d8d3823a0cefa60726975f70497de417c08b"
+  },
+  "browser.log": {
+    "bytes": 5329,
+    "sha256": "8572a663c2e2e85ff8c07f14294a291c6a57958f8ab80a8cdd3aa7b8a3a9c29b"
+  }
+}

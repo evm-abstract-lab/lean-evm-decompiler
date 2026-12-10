@@ -1,0 +1,13 @@
+DOMAIN Decompiler.Reading.Cooperative.Domain.ranges remaining=48
+ACTUAL BYTE REQUEST remaining=47 rangeVersion=0 rows=4932 first
+DOMAIN Decompiler.Reading.Cooperative.Domain.layouts remaining=46
+DOMAIN Decompiler.Reading.Cooperative.Domain.ranges remaining=45
+ACTUAL BYTE REQUEST remaining=44 rangeVersion=3 rows=4932 previousVersion=0 fullRawSame=false valueChanges=139 removed=0 firstChanges=[16385, 16393, 16397, 18, 16402, 16414, 16416, 16429, 16483, 16543, 16545, 16569, 8838, 8841, 8847, 8866, 8874, 17171,
+ 9067, 9069, 1040, 1043, 1049, 1068]
+DOMAIN Decompiler.Reading.Cooperative.Domain.layouts remaining=43
+DOMAIN Decompiler.Reading.Cooperative.Domain.ranges remaining=42
+ACTUAL BYTE REQUEST remaining=41 rangeVersion=6 rows=4932 previousVersion=3 fullRawSame=false valueChanges=163 removed=0 firstChanges=[16441, 16442, 16460, 16471, 16474, 16475, 16481, 16483, 16494, 16497, 16498, 16515, 16517, 16526, 16529, 16530, 16543,
+ 16545, 16547, 16558, 16562, 16563, 16569, 8896]
+DOMAIN Decompiler.Reading.Cooperative.Domain.layouts remaining=40
+DOMAIN Decompiler.Reading.Cooperative.Domain.ranges remaining=39
+ACTUAL BYTE REQUEST remaining=38 rangeVersion=6 rows=4932 previousVersion=6 fullRawSame=true valueChanges=0 removed=0 firstChanges=[]

@@ -1,0 +1,34 @@
+{
+  "parent": "eb33f5a099f8b61a55e27ced3afa16bd791f1652",
+  "tree": "ac4e54b4cfdb6ba34ba6e3c16ff0089ff57cf903",
+  "published": [
+    {
+      "local_sha": "e447bb49feb583c01d4ef8e54490cccccc02b846",
+      "tree": "e83419b616dd6eb50efd55c31ed88cbdb6b5278a",
+      "message": "Validate at most one prior region proposal before the full cold search",
+      "paths": [
+        "Decompiler/Memory/ByteFlow.lean"
+      ],
+      "remote_sha": "f3f3576959c775c8e52f3dc44a56f0a22bf67eee"
+    },
+    {
+      "local_sha": "397b6ad57b4420e7848f54ffd08956445cb83567",
+      "tree": "448b7771308ee38f78aca95698793ba75904e05e",
+      "message": "Pass previously validated candidate declarations between cooperative rounds",
+      "paths": [
+        "Decompiler/Memory/Diagnostics.lean",
+        "Decompiler/Reading/Cooperative.lean"
+      ],
+      "remote_sha": "53e33ccfa4ee1e1f619874ab14109d50bc800e54"
+    },
+    {
+      "local_sha": "4fbd65c997b37dfe52f44288f7920e2b9f2e44b2",
+      "tree": "ac4e54b4cfdb6ba34ba6e3c16ff0089ff57cf903",
+      "message": "Prove the complete cold retry computation against its retained historical driver",
+      "paths": [
+        "Decompiler/Memory/ByteFlow.lean"
+      ],
+      "remote_sha": "eb33f5a099f8b61a55e27ced3afa16bd791f1652"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+_private.Decompiler.Memory.CooperativeRangeEquality.0.Decompiler.MemoryBytes.CooperativeRange.sameBucket_iff [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Memory.CooperativeRangeEquality.0.Decompiler.MemoryBytes.CooperativeRange.representation_injective [propext,
+ Quot.sound]
+Decompiler.MemoryBytes.CooperativeRange.structuralDecEq [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateByteAnswer [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateCached_eq [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateCached_key [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.compactSnapshot_eq [propext, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.compactPublication_eq [propext, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.cachedPrefix_eq [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.cachedRounds_eq [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.Reading.ByteRoundForecast.Future.resolve_eq [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.resume_eq [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveCached_eq [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveAhead_eq [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.Reading.Cooperative.analyze_evm64_uses_sequential [propext, Classical.choice, Quot.sound]
+Decompiler.Reading.Cooperative.analyzeCold_eq_fresh [propext, Classical.choice, Quot.sound]
+Decompiler.Reading.Cooperative.analyze_eq_fresh [propext, Classical.choice, Quot.sound]

@@ -1,0 +1,240 @@
+diff --git a/Decompiler/Reading/ByteRoundForecast.lean b/Decompiler/Reading/ByteRoundForecast.lean
+new file mode 100644
+index 0000000..26b0d37
+--- /dev/null
++++ b/Decompiler/Reading/ByteRoundForecast.lean
+@@ -0,0 +1,155 @@
++import Decompiler.Memory.ByteFlow
++
++namespace Decompiler.Reading.ByteRoundForecast
++
++open EvmSemantics MemoryBytes
++
++abbrev Table := CooperativeRange.Table
++private abbrev Bucket := Std.DHashMap.Internal.AssocList Nat (fun _ => MemoryRange.Range)
++
++private def sameBucket : Bucket → Bucket → Bool
++  | .nil, .nil => true
++  | .cons key value rest, .cons other candidate tail =>
++    key == other && decide (value = candidate) && sameBucket rest tail
++  | _, _ => false
++
++private theorem sameBucket_iff (left right : Bucket) : sameBucket left right = true ↔ left = right := by
++  induction left generalizing right with
++  | nil => cases right <;> simp [sameBucket]
++  | cons key value rest ih =>
++    cases right with
++    | nil => simp [sameBucket]
++    | cons other candidate tail =>
++      by_cases equal : key = other
++      · subst other
++        simp [sameBucket,ih]
++      · simp [sameBucket,equal]
++
++private instance : DecidableEq Bucket := fun left right => withPtrEqDecEq left right fun _ =>
++  if equal : sameBucket left right = true then isTrue ((sameBucket_iff left right).mp equal)
++  else isFalse fun proof => equal ((sameBucket_iff left right).mpr proof)
++
++/-- Structural equality is intentionally stronger than pointwise equality of
++    lookups. In particular, no theorem about which keys a byte solver, retry,
++    closure or publication might read is required for a hit. -/
++private def representation (table : Table) : Nat × Array Bucket :=
++  (table.inner.inner.size, table.inner.inner.buckets)
++
++private theorem representation_injective (left right : Table)
++    (same : representation left = representation right) : left = right := by
++  rcases left with ⟨⟨⟨ls,lb⟩,lw⟩⟩
++  rcases right with ⟨⟨⟨rs,rb⟩,rwf⟩⟩
++  simp only [representation, Prod.mk.injEq] at same
++  obtain ⟨rfl,rfl⟩ := same
++  rfl
++
++private def tableDecEq (left right : Table) : Decidable (left = right) :=
++  withPtrEqDecEq left right fun _ =>
++    if same : representation left = representation right then isTrue (representation_injective left right same)
++    else isFalse fun proof => same (congrArg representation proof)
++
++structure Guess where
++  input : Table
++  /-- A site changed while calculating the guess. Most calls with an unrelated
++      table reject at this lookup before comparing thousands of buckets. -/
++  witness : Nat
++
++private def sampledAdd : Expr → Option Nat
++  | .binary 0x01 (.ref (.word site)) (.lit _) | .binary 0x01 (.lit _) (.ref (.word site)) => some site
++  | _ => none
++
++structure Opportunity where
++  producer : Nat
++  atom : Nat
++  expression : Expr
++
++/-- A load can already contain an expanded address involving an earlier sampled
++    word. Predict an ensuing range version only for an immediately preceding
++    physical ADD supplying that load, and only when the source atom changed.
++    This calculation supplies no range fact. Even an arbitrary wrong address,
++    stale word or malformed instruction list can only cause an unconsumed task. -/
++def opportunities (lines : Array SSA.Line) (first : FlowPlan) : Array Opportunity := Id.run do
++  let mut found := #[]
++  for i in [:lines.size-1] do
++    let some producer := lines[i]? | continue
++    if producer.instruction.opcode != 0x01 then continue
++    let some consumer := lines[i+1]? | continue
++    if consumer.instruction.opcode != 0x51 || consumer.pc != producer.pc+producer.instruction.size ||
++        consumer.inputs.head? != some (.word producer.pc) then continue
++    let some expression := (first.accessArgs[consumer.pc]?.bind (·[0]?)).join | continue
++    let some atom := sampledAdd expression | continue
++    found := found.push ⟨producer.pc,atom,expression⟩
++  return found
++
++/-- Only changed operands can produce a forecast. Multiple distinct sites may
++    rely on the same sampled word, so all predictions use the current table. -/
++def guess (opportunities : Array Opportunity) (old current : Table) : Option Guess := Id.run do
++  let mut predicted := current
++  let mut witness := none
++  for site in opportunities do
++    if old[site.atom]? == current[site.atom]? then continue
++    let some prior := predicted[site.producer]? | continue
++    let bound := prior.meet (boundsWith (CooperativeRange.forExprs current [site.expression]) site.expression)
++    if bound != prior then
++      predicted := predicted.insert site.producer bound
++      witness := some site.producer
++  return witness.map fun site => ⟨predicted,site⟩
++
++/-- Both the seed and the one optional future belong to this exact pure analyzer.
++    Its source, control mode, depth limits, profile and full logical budget are
++    captured in the function. No optimizer can exchange results across handles. -/
++structure Prepared {α : Type} (analyze : Table → α) where
++  seed : Table
++  first : α
++  first_eq : first = analyze seed
++  prediction : Option Guess
++  result : Option (Task α)
++  result_eq : result.map Task.get = prediction.map (fun predicted => analyze predicted.input)
++
++/-- Instantiate the task once. A concrete record owns it before the original
++    scheduler is given a callback, so subsequent calls refer to the same Task. -/
++@[noinline] def prepare {α : Type} (analyze : Table → α) (seed : Table)
++    (predict : α → Option Guess) : Prepared analyze :=
++  let first := analyze seed
++  let prediction := predict first
++  let result := prediction.map fun predicted => Task.spawn fun _ => analyze predicted.input
++  ⟨seed,first,rfl,prediction,result,by dsimp only [result]; cases prediction <;> rfl⟩
++
++/-- A hit requires complete table equality including representation and order.
++    The mismatch path calls the same original analyzer on the requested table. -/
++@[noinline] def Prepared.resolve {α : Type} {analyze : Table → α} (prepared : Prepared analyze)
++    (requested : Table) : α :=
++  letI : DecidableEq Table := tableDecEq
++  if requested = prepared.seed then prepared.first else
++  match prepared.prediction, prepared.result with
++  | some predicted, some task =>
++    if requested[predicted.witness]? == predicted.input[predicted.witness]? &&
++        decide (requested = predicted.input) then task.get else analyze requested
++  | _,_ => analyze requested
++
++/-- This is the actual callback passed to the byte domain and its closure
++    fallback. It agrees on *every* requested table even if the forecast is
++    unrelated, its witness collides, or no future was launched. -/
++theorem Prepared.resolve_eq {α : Type} {analyze : Table → α} (prepared : Prepared analyze)
++    (requested : Table) : prepared.resolve requested = analyze requested := by
++  letI : DecidableEq Table := tableDecEq
++  unfold Prepared.resolve
++  split
++  · rename_i same
++    rw [same,prepared.first_eq]
++  · cases prediction : prepared.prediction with
++    | none => rfl
++    | some predicted =>
++      cases task : prepared.result with
++      | none => rfl
++      | some work =>
++        dsimp only
++        split
++        · rename_i hit
++          have exactInput : requested = predicted.input := of_decide_eq_true (Bool.and_eq_true_iff.mp hit).2
++          have checked := prepared.result_eq
++          rw [exactInput]
++          simpa only [prediction,task,Option.map_some,Option.some.injEq] using checked
++        · rfl
++
++end Decompiler.Reading.ByteRoundForecast
+diff --git a/Decompiler/Reading/Cooperative.lean b/Decompiler/Reading/Cooperative.lean
+index 21c4c17..b7cd0aa 100644
+--- a/Decompiler/Reading/Cooperative.lean
++++ b/Decompiler/Reading/Cooperative.lean
+@@ -1,5 +1,6 @@
+ import Decompiler.Analysis.Cooperation
+ import Decompiler.Memory.ByteFlow
++import Decompiler.Reading.ByteRoundForecast
+ import Decompiler.Reading.LayoutFacts
+ import Decompiler.Reading.LayoutRange
+ import Decompiler.Reading.LayoutCache
+@@ -205,9 +206,8 @@ structure Result where
+ /-- Domain fuel is distinct from the byte solver's transfer budget. Exhaustion
+     remains observable and does not publish a falsely closed coupled result.
+     The fallback reuses only the independent conservative source analyses. -/
+-private def solve (input : Input) (budget : Nat)
++private def solveSeeded (input : Input) (budget : Nat) (seed : CooperativeRange.Table)
+     (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
+-  let seed := input.ranges.map (·.resultRanges) |>.getD {}
+   let initial : State Domain Fact Domain := .initial [.ranges,.bytes,.layouts]
+     (fun key => if key == .ranges then some (.ranges seed) else none)
+   let solved := initial.solve (rule input analyzeBytes) budget
+@@ -220,6 +220,38 @@ private def solve (input : Input) (budget : Nat)
+     content,layouts,report,
+     steps := solved.steps, exhausted := solved.exhausted}
+ 
++private def solve (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
++  solveSeeded input budget (input.ranges.map (·.resultRanges) |>.getD {}) analyzeBytes
++
++/-- Forecasts only schedule an extra computation. The original range rule
++    exclusively determines the authoritative table and all domain wakeups. -/
++private def predict (input : Input) (seed : CooperativeRange.Table) (first : FlowPlan) :
++    Option ByteRoundForecast.Guess := do
++  guard (first.complete && first.closed && !first.accessArgs.isEmpty)
++  let opportunities := ByteRoundForecast.opportunities input.lines first
++  guard (!opportunities.isEmpty)
++  let layouts := buildLayouts input.profile seed first {}
++  let current := CooperativeRange.refine (CooperativeRange.refine seed first.scalarBounds) layouts.bounds
++  ByteRoundForecast.guess opportunities seed current
++
++private def solveAhead (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
++  let seed := input.ranges.map (·.resultRanges) |>.getD {}
++  if budget < 8 then solveSeeded input budget seed analyzeBytes else
++    let prepared := ByteRoundForecast.prepare analyzeBytes seed (predict input seed)
++    solveSeeded input budget seed prepared.resolve
++
++private theorem solveAhead_eq (input : Input) (budget : Nat)
++    (analyzeBytes : CooperativeRange.Table → FlowPlan) :
++    solveAhead input budget analyzeBytes = solve input budget analyzeBytes := by
++  unfold solveAhead solve
++  split
++  · rfl
++  · apply congrArg (solveSeeded input budget _)
++    apply funext
++    exact ByteRoundForecast.Prepared.resolve_eq _
++
+ /-- Source certification is performed before constructing the shared handle.
+     The original range certificate is fixed for this invocation; the range
+     domain's later tables remain separate arguments to byte analysis. -/
+@@ -233,7 +265,7 @@ private def checkedInput (input : Input) : Input :=
+ def analyze (input : Input) (budget : Nat := 48) : Result :=
+   let input := checkedInput input
+   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
+-  solve input budget (fun ranges => control.analyze ranges (profile := input.profile))
++  solveAhead input budget (fun ranges => control.analyze ranges (profile := input.profile))
+ 
+ /-- The production cooperative run equals the shared driver with fresh byte
+     analysis on every call, for every source and domain fuel. Equality covers
+@@ -243,6 +275,8 @@ theorem analyze_eq_fresh (input : Input) (budget : Nat) :
+       let input := checkedInput input
+       solve input budget (fun ranges => MemoryBytes.analyze input.tree input.source input.lines
+         input.ranges input.byteBudget ranges (profile := input.profile)) := by
++  unfold analyze
++  rw [solveAhead_eq]
+   exact congrArg (solve (checkedInput input) budget) (funext fun ranges =>
+     MemoryBytes.ControlCache.analyze_eq
+       (MemoryBytes.ControlCache.prepare (checkedInput input).tree (checkedInput input).source

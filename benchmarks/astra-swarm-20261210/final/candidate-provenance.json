@@ -1,0 +1,21 @@
+{
+  "public_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "local_revision": "42552785420d250d0b7e4aeab1a8f1a25e756dc9",
+  "tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a",
+  "freeze_time_utc": "2026-12-10T06:35:47.426527+00:00",
+  "binaries": {
+    "decompile": {
+      "path": "/workspace/scratch/7b0dac3b70f4/evidence/decompile-final-70f0ee4",
+      "sha256": "5f64ab0fc8056d797d6794df4a7072222f1cd57010344982243bff3961330481",
+      "bytes": 126936512
+    },
+    "decompile-web": {
+      "path": "/workspace/scratch/7b0dac3b70f4/evidence/decompile-web-final-70f0ee4",
+      "sha256": "238b184bcabff48d01e4ca20a57a05b34b34c23f938b2cce278089d427c222e3",
+      "bytes": 128529464
+    }
+  },
+  "lean-toolchain_sha256": "302cd63c54178885b89e669f33b38f12f4dd7ae7e5cac537b3203e3768d8fb2b",
+  "lake-manifest.json_sha256": "e54fb174f83d67407293d8c11cbd10ed10c367e8c160a5aee5002ea9672f9b48",
+  "lakefile.toml_sha256": "4ff5d68383669db1eab3fb8ebb58ff9567a849735bfc3b443ed042a2521bd15d"
+}

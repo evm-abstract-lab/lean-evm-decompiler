@@ -1,0 +1,145 @@
+fd2f4350d7b88a07bc1895efa96a724b92107652
+
+Cooperative.c lines 6988-7001
+6988 lean_inc_ref(v_snapshot_1878_);
+6989 v_requested_1879_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_byteRequest(v_snapshot_1878_);
+6990 v___x_1880_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_answerRequest), 2, 1);
+6991 lean_closure_set(v___x_1880_, 0, v_analyze_1873_);
+6992 v_checked_1881_ = lp_lean__evm__decompiler_Decompiler_CertifiedCache_resolve___at___00__private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_evaluateCached_spec__0___redArg(v___x_1880_, v_requested_1879_, v_previous_1875_);
+6993 v_result_1882_ = lean_ctor_get(v_checked_1881_, 1);
+6994 lean_inc(v_result_1882_);
+6995 v___x_1883_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_answeredBytes___boxed), 3, 1);
+6996 lean_closure_set(v___x_1883_, 0, v_result_1882_);
+6997 v___x_1884_ = lp_lean__evm__decompiler_Decompiler_Analysis_Cooperation_Run_evaluate___redArg(v_run_1874_, v___x_1883_);
+6998 v___x_1885_ = lean_alloc_ctor(1, 1, 0);
+6999 lean_ctor_set(v___x_1885_, 0, v_checked_1881_);
+7000 v___x_1886_ = lean_alloc_ctor(0, 2, 0);
+7001 lean_ctor_set(v___x_1886_, 0, v___x_1884_);
+
+Cooperative.c lines 7082-7100
+7082 uint8_t v___x_1907_; lean_object* v___x_1908_; lean_object* v_ranges_1909_; uint8_t v___x_1910_; lean_object* v___x_1911_; lean_object* v_bytes_1912_; uint8_t v___x_1913_; lean_object* v___x_1914_; lean_object* v_layouts_1915_; lean_object* v___x_1916_; lean_object* v___x_1918_; 
+7083 v___x_1907_ = 0;
+7084 v___x_1908_ = lean_box(v___x_1907_);
+7085 lean_inc_ref_n(v_lookup_1903_, 2);
+7086 v_ranges_1909_ = lean_apply_1(v_lookup_1903_, v___x_1908_);
+7087 v___x_1910_ = 1;
+7088 v___x_1911_ = lean_box(v___x_1910_);
+7089 v_bytes_1912_ = lean_apply_1(v_lookup_1903_, v___x_1911_);
+7090 v___x_1913_ = 2;
+7091 v___x_1914_ = lean_box(v___x_1913_);
+7092 v_layouts_1915_ = lean_apply_1(v_lookup_1903_, v___x_1914_);
+7093 v___x_1916_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_lookupCurrent___boxed), 4, 3);
+7094 lean_closure_set(v___x_1916_, 0, v_ranges_1909_);
+7095 lean_closure_set(v___x_1916_, 1, v_bytes_1912_);
+7096 lean_closure_set(v___x_1916_, 2, v_layouts_1915_);
+7097 if (v_isShared_1906_ == 0)
+7098 {
+7099 lean_ctor_set(v___x_1905_, 2, v___x_1916_);
+7100 v___x_1918_ = v___x_1905_;
+
+Cooperative.c lines 8509-8527
+8509 v_snd_2313_ = lean_ctor_get(v_val_2311_, 1);
+8510 lean_inc(v_snd_2313_);
+8511 lean_dec(v_val_2311_);
+8512 lean_inc_ref(v_analyze_2301_);
+8513 lean_inc_ref(v_input_2300_);
+8514 v_evaluation_2314_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_evaluateCached(v_input_2300_, v_analyze_2301_, v_fst_2312_, v_x_2305_);
+8515 v_fst_2315_ = lean_ctor_get(v_evaluation_2314_, 0);
+8516 lean_inc(v_fst_2315_);
+8517 v_snd_2316_ = lean_ctor_get(v_evaluation_2314_, 1);
+8518 lean_inc(v_snd_2316_);
+8519 lean_dec_ref(v_evaluation_2314_);
+8520 v_one_2317_ = lean_unsigned_to_nat(1u);
+8521 v_n_2318_ = lean_nat_sub(v_x_2303_, v_one_2317_);
+8522 v___x_2319_ = lp_lean__evm__decompiler_Decompiler_Analysis_Cooperation_State_commit___at___00__private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_cachedPrefix_spec__1___redArg(v_snd_2313_, v_fst_2315_);
+8523 v_next_2320_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_compactPublication(v___x_2319_);
+8524 v_result_2321_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_cachedPrefix(v_input_2300_, v_analyze_2301_, v_finish_2302_, v_n_2318_, v_next_2320_, v_snd_2316_);
+8525 lean_dec(v_n_2318_);
+8526 v_state_2322_ = lean_ctor_get(v_result_2321_, 0);
+8527 v_steps_2323_ = lean_ctor_get(v_result_2321_, 1);
+
+Cooperative.c lines 9735-9763
+9735 v___x_2806_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_predict(v_input_2800_, v_seed_2801_, v_state_2804_);
+9736 if (lean_obj_tag(v___x_2806_) == 0)
+9737 {
+9738 lean_object* v___x_2807_; 
+9739 v___x_2807_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_cachedRounds(v_input_2800_, v_analyze_2802_, v_fuel_2803_, v_state_2804_, v_previous_2805_);
+9740 return v___x_2807_;
+9741 }
+9742 else
+9743 {
+9744 lean_object* v_val_2808_; lean_object* v_fst_2809_; lean_object* v_snd_2810_; lean_object* v_future_2811_; lean_object* v___x_2812_; lean_object* v___x_2813_; 
+9745 v_val_2808_ = lean_ctor_get(v___x_2806_, 0);
+9746 lean_inc(v_val_2808_);
+9747 lean_dec_ref_known(v___x_2806_, 1);
+9748 v_fst_2809_ = lean_ctor_get(v_val_2808_, 0);
+9749 lean_inc(v_fst_2809_);
+9750 v_snd_2810_ = lean_ctor_get(v_val_2808_, 1);
+9751 lean_inc(v_snd_2810_);
+9752 lean_dec(v_val_2808_);
+9753 lean_inc_ref(v_analyze_2802_);
+9754 v_future_2811_ = lp_lean__evm__decompiler_Decompiler_Reading_ByteRoundForecast_start___redArg(v_analyze_2802_, v_fst_2809_, v_snd_2810_);
+9755 v___x_2812_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler_Decompiler_Reading_ByteRoundForecast_Future_resolve), 5, 3);
+9756 lean_closure_set(v___x_2812_, 0, lean_box(0));
+9757 lean_closure_set(v___x_2812_, 1, v_analyze_2802_);
+9758 lean_closure_set(v___x_2812_, 2, v_future_2811_);
+9759 v___x_2813_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_cachedRounds(v_input_2800_, v___x_2812_, v_fuel_2803_, v_state_2804_, v_previous_2805_);
+9760 return v___x_2813_;
+9761 }
+9762 }
+9763 }
+
+Cooperative.c lines 9787-9802
+9787 v_seed_2831_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_rangeValue(v_value_2830_);
+9788 lean_dec(v_value_2830_);
+9789 v___x_2832_ = lean_unsigned_to_nat(4u);
+9790 v___x_2833_ = lean_nat_sub(v_budget_2821_, v___x_2832_);
+9791 lean_inc_ref(v_analyze_2823_);
+9792 lean_inc_ref(v_input_2822_);
+9793 v___x_2834_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_resume___boxed), 6, 4);
+9794 lean_closure_set(v___x_2834_, 0, v_input_2822_);
+9795 lean_closure_set(v___x_2834_, 1, v_seed_2831_);
+9796 lean_closure_set(v___x_2834_, 2, v_analyze_2823_);
+9797 lean_closure_set(v___x_2834_, 3, v___x_2833_);
+9798 v___x_2835_ = lean_box(0);
+9799 v___x_2836_ = lp_lean__evm__decompiler___private_Decompiler_Reading_Cooperative_0__Decompiler_Reading_Cooperative_cachedPrefix(v_input_2822_, v_analyze_2823_, v___x_2834_, v___x_2832_, v_initial_2824_, v___x_2835_);
+9800 return v___x_2836_;
+9801 }
+9802 }
+
+ByteRoundForecast.c lines 1111-1117
+1111 lean_closure_set(v___f_260_, 1, v_analyze_257_);
+1112 lean_closure_set(v___f_260_, 2, v_hint_259_);
+1113 v___x_261_ = lean_unsigned_to_nat(0u);
+1114 v___x_262_ = lean_task_spawn(v___f_260_, v___x_261_);
+1115 v___x_263_ = lean_alloc_ctor(0, 3, 0);
+1116 lean_ctor_set(v___x_263_, 0, v_predicted_258_);
+1117 lean_ctor_set(v___x_263_, 1, v_hint_259_);
+
+ByteRoundForecast.c lines 1140-1147
+1140 lean_dec_ref(v_future_270_);
+1141 v___x_280_ = lean_alloc_closure((void*)(lp_lean__evm__decompiler_Decompiler_Reading_ByteRoundForecast_instDecidableEqCandidateHint___boxed), 2, 0);
+1142 lean_inc(v_hint_272_);
+1143 v___x_281_ = l_Option_instDecidableEq___redArg(v___x_280_, v_hint_272_, v_hint_274_);
+1144 if (v___x_281_ == 0)
+1145 {
+1146 lean_object* v___x_282_; 
+1147 lean_dec_ref(v_task_275_);
+
+ByteRoundForecast.c lines 1173-1179
+1173 {
+1174 uint8_t v___x_288_; 
+1175 lean_inc_ref(v_requested_271_);
+1176 v___x_288_ = lp_lean__evm__decompiler_Decompiler_MemoryBytes_CooperativeRange_structuralDecEq(v_requested_271_, v_input_283_);
+1177 v___y_277_ = v___x_288_;
+1178 goto v___jp_276_;
+1179 }
+
+ByteRoundForecast.c lines 1193-1199
+1193 lean_dec(v_hint_272_);
+1194 lean_dec_ref(v_requested_271_);
+1195 lean_dec(v_analyze_269_);
+1196 v___x_279_ = lean_task_get_own(v_task_275_);
+1197 return v___x_279_;
+1198 }
+1199 }

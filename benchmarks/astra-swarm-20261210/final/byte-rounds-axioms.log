@@ -1,0 +1,39 @@
+Decompiler.Reading.Cooperative.analyzeCold_eq_fresh depends on axioms: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.cachedPrefix_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.Reading.ByteRoundForecast.Future.resolve_eq depends on axioms: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.compactPublication_eq depends on axioms: [propext,
+ Quot.sound]
+Decompiler.CertifiedCache.resolve_input depends on axioms: []
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.cachedRounds_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateCached_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.CertifiedCache.resolve_result depends on axioms: []
+Decompiler.Reading.Cooperative.analyze_evm64_uses_sequential depends on axioms: [propext, Classical.choice, Quot.sound]
+Decompiler.Reading.Cooperative.analyze_eq_fresh depends on axioms: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveAhead_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateByteAnswer depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.resume_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Memory.CooperativeRangeEquality.0.Decompiler.MemoryBytes.CooperativeRange.sameBucket_iff depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Memory.CooperativeRangeEquality.0.Decompiler.MemoryBytes.CooperativeRange.representation_injective depends on axioms: [propext,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.compactSnapshot_eq depends on axioms: [propext,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.evaluateCached_key depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Reading.Cooperative.0.Decompiler.Reading.Cooperative.solveCached_eq depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]

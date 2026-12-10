@@ -1,0 +1,3 @@
+FORECAST prepared rows=4932 witness=14859 hintSome=true
+FORECAST hint matches range misses requested=4932 rangesChanged=7 removed=0 first=[9082, 9280, 9753, 6228, 14493, 14661, 14859]
+FORECAST FULL PAIR HIT (complete raw range table, full optional candidate hint)

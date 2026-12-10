@@ -1,0 +1,32 @@
+diff --git a/Decompiler/Reading/Cooperative.lean b/Decompiler/Reading/Cooperative.lean
+index 4815b8a..5bf0d08 100644
+--- a/Decompiler/Reading/Cooperative.lean
++++ b/Decompiler/Reading/Cooperative.lean
+@@ -253,8 +253,16 @@ private def evaluateCached (input : Input) (analyze : ByteAnalyzer)
+   match run.task with
+   | .bytes =>
+     let requested := byteRequest run.snapshot
+-    let checked := CertifiedCache.resolve (answerRequest analyze) requested previous
+-    (run.evaluate (answeredBytes checked.result),some checked)
++    let relation := match previous with
++      | none => "first"
++      | some prior =>
++        let sameRanges := decide (prior.input.1 = requested.1)
++        let sameHint := decide (prior.input.2 = requested.2)
++        let sameRequest := decide (prior.input = requested)
++        s!"rangeSame={sameRanges} hintSame={sameHint} fullKeySame={sameRequest}"
++    dbgTrace s!"ACTUAL-WARM-BYTES ticket={run.ticket} version={(run.snapshot.lookup .ranges).version} rows={requested.1.size} currentHint={requested.2.isSome} {relation}" fun _ =>
++      let checked := CertifiedCache.resolve (answerRequest analyze) requested previous
++      (run.evaluate (answeredBytes checked.result),some checked)
+   | task => (run.evaluate (rule input analyze task),previous)
+ 
+ private theorem evaluateCached_eq (input : Input) (analyze : ByteAnalyzer)
+@@ -277,7 +285,7 @@ private theorem evaluateCached_key (input : Input) (analyze : ByteAnalyzer)
+   cases task : run.task with
+   | ranges => simp [evaluateCached,task]
+   | layouts => simp [evaluateCached,task]
+-  | bytes => simp [evaluateCached,task,CertifiedCache.resolve_input]
++  | bytes => simp [evaluateCached,task,dbgTrace,CertifiedCache.resolve_input]
+ 
+ /-- Carry the previous byte request alongside the scheduler. Tickets,
+     read receipts, self-wakeups, commit/retry handling and logical steps

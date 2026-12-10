@@ -1,0 +1,4 @@
+ACTUAL-WARM-BYTES ticket=1 version=0 rows=4932 currentHint=false first
+ACTUAL-WARM-BYTES ticket=4 version=3 rows=4932 currentHint=true rangeSame=false hintSame=false fullKeySame=false
+ACTUAL-WARM-BYTES ticket=7 version=6 rows=4932 currentHint=true rangeSame=false hintSame=false fullKeySame=false
+ACTUAL-WARM-BYTES ticket=10 version=6 rows=4932 currentHint=true rangeSame=true hintSame=true fullKeySame=true

@@ -1,0 +1,33 @@
+{
+  "status": "accepted",
+  "base_revision": "e2417c1ca8b8e23a2db3a2c1cf676533c5259060",
+  "candidate_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "theorems": [
+    "DecompilerBaseAcceptance.all_modes",
+    "DecompilerBaseAcceptance.default_entry",
+    "DecompilerBaseAcceptance.actual_execution"
+  ],
+  "semantic_dependencies": {
+    "lean_evm_ir": {
+      "url": "https://github.com/evm-abstract-lab/lean-evm-ir",
+      "revision": "4a7d17c10486915f75962387745d190f0db76bca"
+    },
+    "evm_semantics": {
+      "url": "https://github.com/evm-abstract-lab/evm-semantics",
+      "revision": "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+    },
+    "batteries": {
+      "url": "https://github.com/leanprover-community/batteries",
+      "revision": "4488d40d070b9700d4d5a6aa342f0d40c31b2a2d"
+    }
+  },
+  "allowed_axioms": [
+    "propext",
+    "Classical.choice",
+    "Quot.sound"
+  ],
+  "acceptance_source_sha256": "b18dbad24dd7b2c7746fc9720b2b0693fa6f89e8f9fc915ca1606586b85d0eef",
+  "proof_auditor_sha256": "61ce6a4c027374086de631e5b60b37f84efebf599104b6c1fdd4db1f243f1949",
+  "scope": "actual Decompiler.decompile output HIR and optimized executor full-state traces; not native CLI/renderer/artifact correctness"
+}

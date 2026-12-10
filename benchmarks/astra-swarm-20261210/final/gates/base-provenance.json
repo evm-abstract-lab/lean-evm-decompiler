@@ -1,0 +1,38 @@
+{
+  "candidate_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "candidate_tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a",
+  "independent_base_revision": "e2417c1ca8b8e23a2db3a2c1cf676533c5259060",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "base_verifier_sha256": "561ac73e0724c542233f4b13838362ed17a3e33cec7b6c0914543f27a7f05b14",
+  "base_rejection_script_sha256": "6746461793db5f00dd839fbee8de56769a9a41955a139fd194433798f0282101",
+  "base_acceptance_source_sha256": "b18dbad24dd7b2c7746fc9720b2b0693fa6f89e8f9fc915ca1606586b85d0eef",
+  "rebuilt_auditor_sha256": "61ce6a4c027374086de631e5b60b37f84efebf599104b6c1fdd4db1f243f1949",
+  "transport": "Fresh Git clones of approved dependency commits through process-local file URL rewrites. The unchanged base verifier rechecked canonical dependency URLs, commit IDs and source snapshots.",
+  "build": "Fresh workspace with base-generated Lake configuration. The independent proof auditor was built before candidate source. No candidate object files, executable or compiled Lean modules were copied.",
+  "process_affinity": [
+    7,
+    8
+  ],
+  "original_base_verifier_exit_code": 0,
+  "fresh_kernel_replay_exit_code": 0,
+  "original_proof_rejections_exit_code": 0,
+  "original_proof_rejection_outcomes": {
+    "positive": "accepted",
+    "extra_false_premise": "rejected as required",
+    "weaker_observer": "rejected as required",
+    "forged_axiom": "rejected as required",
+    "namespace_shadowed_audit": "rejected as required",
+    "candidate_name_equality": "rejected as required",
+    "external_positive": "accepted",
+    "external_wrong_statement": "rejected by standalone auditor as required",
+    "external_wrong_runtime_statement": "rejected by standalone auditor as required",
+    "external_computed_ir_sidecar": "rejected by standalone auditor as required",
+    "external_wrong_output_field": "rejected by standalone auditor as required",
+    "external_suppressed_audit": "rejected by standalone auditor as required"
+  },
+  "raw_artifacts_sha256": {
+    "base-result.json": "47a9c80ab8ba5e0ce58be39fcc6b3c1d72f8018866c67404b2c88efae7cc2422",
+    "base-verification.log": "be21ce6bf7cfca4c307dbbcf383fe46a67c03cde9f7216257db9195119b28e05",
+    "base-and-rejections.log": "cac8d235b9bcd2fa7ce55424a7aac15a8cfc231feeeef00b53b92ab483c8877d"
+  }
+}

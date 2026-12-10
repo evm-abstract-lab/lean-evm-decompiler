@@ -1,0 +1,31 @@
+{
+  "status": "failed",
+  "command": "npm test (node --test viewer.test.mjs)",
+  "exit_code": 1,
+  "candidate_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "candidate_tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a",
+  "native_sha256": {
+    "decompile": "5f64ab0fc8056d797d6794df4a7072222f1cd57010344982243bff3961330481",
+    "decompile-web": "238b184bcabff48d01e4ca20a57a05b34b34c23f938b2cce278089d427c222e3"
+  },
+  "chromium_version": "Chromium 158.0.8127.0",
+  "chromium_sha256": "78af8b346e62fd075f14f898754c867a217302095cac0efb5560f9307aff3121",
+  "playwright_core": "1.65.1",
+  "test_source_sha256": "2d4f29ffdd8bd0597a76b7d85a335d42c474264216f24402edfea623731ad84a",
+  "package_lock_sha256": "b0e107f05038b347ce51dce4e622e00f2789bcb1db134dcc5ea736f4ef358d82",
+  "source_suite": "Unmodified candidate-tracked tests and fixtures",
+  "node_test_timeout_ms": 60000,
+  "node_duration_ms": 41027.787363,
+  "failing_test_duration_ms": 40549.867144,
+  "playwright_wait_timeout_ms": 30000,
+  "failure_location": "Tests/browser/viewer.test.mjs:762",
+  "failure": "Router listing visible, pinned Router address shown, and editor no longer busy did not all become true within 30 seconds.",
+  "first_router_request_ms": 10398,
+  "tests": 2,
+  "passed": 1,
+  "failed": 1,
+  "weth_full_cli_comparisons_completed": 6,
+  "router_full_cli_comparison_completed": false,
+  "exclusive_run": true,
+  "gate_attempts": 1
+}

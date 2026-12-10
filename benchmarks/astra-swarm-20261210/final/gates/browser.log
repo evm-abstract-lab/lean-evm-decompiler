@@ -1,0 +1,85 @@
+{"commit": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24", "tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a", "binaries": {"decompile": "5f64ab0fc8056d797d6794df4a7072222f1cd57010344982243bff3961330481", "decompile-web": "238b184bcabff48d01e4ca20a57a05b34b34c23f938b2cce278089d427c222e3"}, "chromium": "78af8b346e62fd075f14f898754c867a217302095cac0efb5560f9307aff3121"}
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+added 1 package in 459ms
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> test
+> node --test viewer.test.mjs
+
+✔ sample bindings require call snapshots and region phi definitions (5.094801ms)
+browser +321ms: WETH unrestricted request
+browser +321ms: Tests/Fixtures/weth9.hex unrestricted structured CLI starting
+browser +1669ms: Tests/Fixtures/weth9.hex unrestricted structured CLI finished
+browser +2130ms: WETH unrestricted response
+browser +2227ms: Tests/Fixtures/weth9.hex unrestricted structured ready; awaiting complete CLI output
+browser +2228ms: Tests/Fixtures/weth9.hex unrestricted structured full CLI comparison passed
+browser +2230ms: Tests/Fixtures/weth9.hex unrestricted --source-order CLI starting
+browser +2844ms: Tests/Fixtures/weth9.hex unrestricted --source-order CLI finished
+WETH 06fdde03 structured getter: 66/88 body rows in focused view
+WETH 95d89b41 structured getter: 66/88 body rows in focused view
+browser +4504ms: WETH unrestricted structured interactions passed
+browser +4624ms: WETH unrestricted source selected
+browser +4637ms: Tests/Fixtures/weth9.hex unrestricted sourceOrder ready; awaiting complete CLI output
+browser +4637ms: Tests/Fixtures/weth9.hex unrestricted sourceOrder full CLI comparison passed
+browser +4638ms: Tests/Fixtures/weth9.hex unrestricted --ssa CLI starting
+browser +4712ms: Tests/Fixtures/weth9.hex unrestricted --ssa CLI finished
+browser +5391ms: WETH unrestricted source interactions passed
+browser +5510ms: WETH unrestricted SSA selected
+browser +5587ms: Tests/Fixtures/weth9.hex unrestricted ssa ready; awaiting complete CLI output
+browser +5587ms: Tests/Fixtures/weth9.hex unrestricted ssa full CLI comparison passed
+browser +6115ms: Tests/Fixtures/weth9.hex unrestricted structured ready; awaiting complete CLI output
+browser +6115ms: Tests/Fixtures/weth9.hex unrestricted structured full CLI comparison passed
+browser +6115ms: empty-address recovery passed
+browser +6116ms: WETH bounded request
+browser +6116ms: Tests/Fixtures/weth9.hex evm64 structured CLI starting
+browser +9032ms: Tests/Fixtures/weth9.hex evm64 structured CLI finished
+browser +9526ms: WETH bounded response
+browser +9535ms: Tests/Fixtures/weth9.hex evm64 structured ready; awaiting complete CLI output
+browser +9535ms: Tests/Fixtures/weth9.hex evm64 structured full CLI comparison passed
+browser +9538ms: Tests/Fixtures/weth9.hex evm64 --source-order CLI starting
+browser +9623ms: Tests/Fixtures/weth9.hex evm64 sourceOrder ready; awaiting complete CLI output
+browser +10115ms: Tests/Fixtures/weth9.hex evm64 --source-order CLI finished
+browser +10115ms: Tests/Fixtures/weth9.hex evm64 sourceOrder full CLI comparison passed
+browser +10116ms: history back to bounded structured requested
+browser +10120ms: history back to bounded structured navigated
+browser +10145ms: history back to bounded structured matched
+browser +10148ms: history back to unrestricted navigated
+browser +10197ms: history back to unrestricted response
+browser +10224ms: history back to unrestricted matched
+browser +10227ms: history forward to bounded navigated
+browser +10271ms: history forward to bounded response
+browser +10292ms: history forward to bounded matched
+browser +10301ms: WETH unrestricted restoration selected
+browser +10390ms: WETH unrestricted restoration response
+browser +10398ms: WETH unrestricted restoration matched
+browser +10398ms: Router request
+browser +10398ms: Tests/Fixtures/router02.hex unrestricted structured CLI starting
+browser +40548ms: Tests/Fixtures/router02.hex unrestricted structured CLI failed
+✖ query a pinned address, fold highlighted code and recover from an empty address (40549.867144ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41027.787363
+
+✖ failing tests:
+
+test at viewer.test.mjs:411:1
+✖ query a pinned address, fold highlighted code and recover from an empty address (40549.867144ms)
+  page.waitForFunction: Timeout 30000ms exceeded.
+      at TestContext.<anonymous> (/workspace/scratch/7b0dac3b70f4/review-probes/final-browser-70f0ee4/Tests/browser/viewer.test.mjs:762:14) {
+    name: 'TimeoutError',
+    log: []
+  }
+Traceback (most recent call last):
+  File "/workspace/scratch/7b0dac3b70f4/review-probes/browser_gate.py", line 73, in <module>
+    main()
+  File "/workspace/scratch/7b0dac3b70f4/review-probes/browser_gate.py", line 69, in main
+    subprocess.run(["npm", "test"], cwd=browser, env=env, check=True)
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py", line 571, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['npm', 'test']' returned non-zero exit status 1.

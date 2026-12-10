@@ -1,0 +1,18 @@
+{
+  "scope": "Diagnostic CPU stacks only; original final binary, source/evm64 sequential route; concurrent independent proof/tests under SH; no wall performance claim",
+  "public_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "started_at_utc": "2026-12-10T06:40:58.566220+00:00",
+  "complete": true,
+  "sampler_sha256": "ec5feb07d364b7d881a4d986b4f8592998f20f538fd74ec46a9301fd15774bd1",
+  "command": [
+    "/workspace/scratch/7b0dac3b70f4/evidence/decompile-final-70f0ee4",
+    "--reading-context",
+    "evm64",
+    "--source-order",
+    "--file",
+    "Tests/Fixtures/router02.hex"
+  ],
+  "exit_code": 0,
+  "stdout_sha256": "cb5a0350501c0fefb063db925d2b8432cebbf6082ffdae95cce04a8f9bce9109",
+  "finished_at_utc": "2026-12-10T06:42:02.224133+00:00"
+}

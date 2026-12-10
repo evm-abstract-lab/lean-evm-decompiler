@@ -1,0 +1,104 @@
+diff --git a/Decompiler/Memory/ByteGuardPrefix.lean b/Decompiler/Memory/ByteGuardPrefix.lean
+index 331ef79..717909e 100644
+--- a/Decompiler/Memory/ByteGuardPrefix.lean
++++ b/Decompiler/Memory/ByteGuardPrefix.lean
+@@ -149,6 +149,55 @@ private theorem path_atoms (context : Context) (guards : List (Expr × Bool)) :
+ def build (initial : List Fact) (guards : List (Expr × Bool)) : List Fact :=
+   buildAtoms (Context.ofFacts initial) [] (atoms guards)
+ 
++/-- Add the normalized predicate once before deriving its operand bounds.
++    Keep the publication prefix alongside the updated index. Both receive
++    the identical derived facts in their original order. -/
++private def collectAtom (prior : List Fact × Context) (atom : Expr × Bool) : List Fact × Context :=
++  let (expression,taken) := atom.1.predicate atom.2
++  let range := if taken then (⟨1,EvmSemantics.UInt256.size-1⟩ : Range) else .exact 0
++  let truth := (expression,range)
++  let withTruth := prior.2.prepend truth
++  let consequences := derived withTruth.index.bounds expression taken
++  (consequences ++ truth :: prior.1,withTruth.prependAll consequences)
++
++private theorem collectAtom_eq (accumulated : List Fact) (context : Context) (atom : Expr × Bool) :
++    collectAtom (accumulated,context) atom =
++      (extra context atom.1 atom.2 ++ accumulated,context.prependAll (extra context atom.1 atom.2)) := by
++  unfold collectAtom extra
++  cases atom.1.predicate atom.2
++  apply Prod.ext
++  · simp only [List.append_assoc,List.singleton_append]
++  · apply Context.eq_of_facts
++    simp only [Context.prependAll,Context.prepend,List.append_assoc,List.singleton_append]
++
++private theorem collectAtoms_eq (initial : List Fact) (atoms : List (Expr × Bool))
++    (accumulated : List Fact) (context : Context) (published : context.facts = accumulated ++ initial) :
++    atoms.foldl collectAtom (accumulated,context) =
++      (buildAtoms context accumulated atoms,
++        Context.ofFacts (buildAtoms context accumulated atoms ++ initial)) := by
++  induction atoms generalizing accumulated context with
++  | nil =>
++    apply Prod.ext
++    · rfl
++    · exact Context.eq_of_facts _ _ published
++  | cons atom rest ih =>
++    simp only [List.foldl_cons,collectAtom_eq,buildAtoms]
++    apply ih
++    simp only [Context.prependAll,published,List.append_assoc]
++
++/-- Each guard's atoms are consumed immediately. The finished pair contains
++    the prefix itself and the final context; neither is recovered by scanning
++    the other's fact list. -/
++def buildWithContext (initial : List Fact) (guards : List (Expr × Bool)) : List Fact × Context :=
++  guards.foldl (fun prior guard => (BytePredicate.decompose guard.1 guard.2).foldl collectAtom prior)
++    ([],Context.ofFacts initial)
++
++theorem buildWithContext_eq (initial : List Fact) (guards : List (Expr × Bool)) :
++    buildWithContext initial guards =
++      (build initial guards,Context.ofFacts (build initial guards ++ initial)) := by
++  simpa only [buildWithContext,build,atoms,List.foldl_flatMap] using
++    collectAtoms_eq initial (atoms guards) [] (Context.ofFacts initial) rfl
++
+ theorem build_congr (left right : List Fact) (guards : List (Expr × Bool))
+     (agrees : Agrees (guards.flatMap fun guard => nodes guard.1) left right) :
+     build left guards = build right guards := by
+@@ -164,4 +213,8 @@ theorem replay (initial : List Fact) (guards : List (Expr × Bool)) :
+   rw [ofFacts_append,path_atoms]
+   exact (buildAtoms_replay initial [] (atoms guards)).symm
+ 
++theorem buildWithContext_path (initial : List Fact) (guards : List (Expr × Bool)) :
++    (buildWithContext initial guards).2 = (Context.ofFacts initial).path guards := by
++  rw [buildWithContext_eq,← replay,ofFacts_append]
++
+ end Decompiler.MemoryBytes.ByteGuardPrefix
+diff --git a/Decompiler/Memory/ByteGuardQuery.lean b/Decompiler/Memory/ByteGuardQuery.lean
+index 131fb40..d4e2270 100644
+--- a/Decompiler/Memory/ByteGuardQuery.lean
++++ b/Decompiler/Memory/ByteGuardQuery.lean
+@@ -27,12 +27,29 @@ structure Prepared (ranges : CooperativeRange.Table) (guards : List (Expr × Boo
+   base : Context
+   baseFacts : base.facts = added ++ source
+ 
+-def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++def prepareReference (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
+     Prepared ranges guards :=
+   let source := CooperativeRange.forExprs ranges (guards.map Prod.fst)
+   let added := ByteGuardPrefix.build source guards
+   ⟨added,rfl,source,rfl,Context.ofFacts (added ++ source),rfl⟩
+ 
++/-- The guard fold returns both its added prefix and its complete index for
++    subsequent operand extensions. Its proof covers the entire publication. -/
++def prepare (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++    Prepared ranges guards :=
++  let source := CooperativeRange.forExprs ranges (guards.map Prod.fst)
++  let built := ByteGuardPrefix.buildWithContext source guards
++  have same := ByteGuardPrefix.buildWithContext_eq source guards
++  ⟨built.1,congrArg Prod.fst same,source,rfl,built.2,by
++    change (ByteGuardPrefix.buildWithContext source guards).2.facts =
++      (ByteGuardPrefix.buildWithContext source guards).1 ++ source
++    rw [same]
++    rfl⟩
++
++theorem prepare_eq_reference (ranges : CooperativeRange.Table) (guards : List (Expr × Bool)) :
++    prepare ranges guards = prepareReference ranges guards := by
++  simp only [prepare,prepareReference,ByteGuardPrefix.buildWithContext_eq]
++
+ private def rawOperands (ranges : CooperativeRange.Table) (expressions : List Expr) : List Fact :=
+   expressions.foldr (CooperativeRange.factsAcc ranges) []
+ 

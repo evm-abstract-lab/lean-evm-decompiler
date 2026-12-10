@@ -1,0 +1,67 @@
+{
+  "public_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "local_revision": "42552785420d250d0b7e4aeab1a8f1a25e756dc9",
+  "tree": "cf5fdbcbf9ff8d0ee597e638b60d5128c14c8c1a",
+  "executable": "decompile-final-70f0ee4",
+  "binary_sha256": "5f64ab0fc8056d797d6794df4a7072222f1cd57010344982243bff3961330481",
+  "stdout_sha256": "cb5a0350501c0fefb063db925d2b8432cebbf6082ffdae95cce04a8f9bce9109",
+  "arguments": ["--reading-context", "evm64", "--source-order", "--file", "Tests/Fixtures/router02.hex"],
+  "profile": "final-evm64-profile.stacks",
+  "maps": "final-evm64-profile.stacks.maps",
+  "cpu_sampling_hz": 100,
+  "usable_samples": 6024,
+  "samples_at_96_frame_capacity": 173,
+  "observed_wrapper_calls": {
+    "frame": "ControlCache_analyzeWithProposal",
+    "solve_return_pc": "0xebbaa8",
+    "result_pair_release_return_pc": "0xebbb4b",
+    "interpretation": "Chronological blocks of observed solve PCs followed by observed release PCs. The two PCs are disjoint. Values of Lean arguments and unsampled short calls are not observable.",
+    "calls": [
+      {"ordinal": 1, "solve": 1283, "cold_in_solve": 927, "warm_in_solve": 0, "pair_release": 97},
+      {"ordinal": 2, "solve": 1724, "cold_in_solve": 1223, "warm_in_solve": 0, "pair_release": 125},
+      {"ordinal": 3, "solve": 1395, "cold_in_solve": 0, "warm_in_solve": 881, "pair_release": 115}
+    ],
+    "solve_total": 4402,
+    "pair_release_total": 337,
+    "cold_samples_without_wrapper": 4
+  },
+  "inclusive_function_families": {
+    "interpretation": "Any matching named or specialized frame per sample. Families may overlap. The function-family coldCandidates total includes two samples beyond the individual coldCandidates___redArg symbol.",
+    "ControlCache_analyzeWithProposal": 4739,
+    "analyzePrepared": 4409,
+    "coldCandidates": 2154,
+    "tryProposal": 881,
+    "runTransfer": 1950,
+    "closeTransfer": 884,
+    "replayLocally": 2692,
+    "Heap_eraseWithIndex": 723,
+    "Heap_eraseWithIndex_and_replayLocally": 723
+  },
+  "analyze_prepared_and_local_replay": {
+    "interpretation": "Disjoint caller rows. Each replay column is a subset of the prepared column. The two replay routes are disjoint. No coldCandidates sample also contained tryProposal.",
+    "cold_candidates": {"prepared": 2153, "replay_via_runTransfer": 703, "replay_via_closeTransfer": 536},
+    "warm_tryProposal": {"prepared": 875, "replay_via_runTransfer": 284, "replay_via_closeTransfer": 333},
+    "other_prepared": {"prepared": 1381, "replay_via_runTransfer": 836, "replay_via_closeTransfer": 0},
+    "total": {"prepared": 4409, "replay_via_runTransfer": 1823, "replay_via_closeTransfer": 869}
+  },
+  "runner_under_replay": {
+    "interpretation": "Classification within 2692 replayLocally samples by full, core or validation block runner, with a residual category.",
+    "group_miss_runTransfer": {"validation": 817, "core": 980, "full": 6, "other": 20},
+    "deferred_full_closeTransfer": {"validation": 0, "core": 0, "full": 857, "other": 12},
+    "observed_block_runner_total": 2660
+  },
+  "prepared_loops": {
+    "interpretation": "Distinct generated loop frames. Both are subsets of analyzePrepared.",
+    "worklist": {"frame_substring": "analyzePrepared_spec__3___redArg", "samples": 2885, "generated_ByteFlow_c_definition_line": 121212},
+    "final_closure": {"frame_substring": "analyzePrepared_spec__11___redArg", "samples": 1158, "generated_ByteFlow_c_definition_line": 123327},
+    "observed_intersection": 0,
+    "other_prepared": 366
+  },
+  "selected_exclusive_leaf_counts": {
+    "lean_dec_ref_cold": 681,
+    "refineBounds_specialized_fold": 485,
+    "mi_malloc_small": 449,
+    "Expr_decEq": 434
+  },
+  "limits": "One diagnostic CPU sample series with concurrent independent verification. Source order / evm64 takes the sequential byte-cache path. Wall time, allocation bytes, reachability, peak RSS, exact hit counts and other modes are outside this sampling result."
+}

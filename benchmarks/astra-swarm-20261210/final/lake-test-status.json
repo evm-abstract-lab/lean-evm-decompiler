@@ -1,0 +1,10 @@
+{
+  "public_revision": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "command": [
+    "lake",
+    "test"
+  ],
+  "started_at_utc": "2026-12-10T06:37:45.162705+00:00",
+  "exit_code": 0,
+  "finished_at_utc": "2026-12-10T06:41:59.059230+00:00"
+}
