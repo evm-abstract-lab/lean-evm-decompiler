@@ -1729,7 +1729,9 @@ private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List Str
 
 private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs : String) (value : MemoryBytes.Value) : Option String := do
-  let code := byteCode v pc value
+  let code := if (Graph.callOutputIndex? op).isSome then
+    Reading.ByteText.renderCallData (byteContext v pc) pc value
+    else byteCode v pc value
   return code.finish (← byteConsumerWith v pc op args lhs code.value)
 
 private def reusable (start stop : Nat) : Expr → Nat
@@ -1951,6 +1953,20 @@ def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8
     else "revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
       String.intercalate ", " (payloads.map Payload.describe) ++ "], otherwise = original))"
 
+/-- This is still a physical word access. Only recover the address on this
+    occurrence, after normal operand selection. Scalar samples must stay at
+    their original positions when commuting the addressing arithmetic. -/
+private def indexedLocation (v : View) (line : Line) : Option String := do
+  guard (line.instruction.opcode == 0x51 || line.instruction.opcode == 0x52)
+  guard (v.memoryDisplay.memory.contains line.pc)
+  let ref ← line.inputs[0]?
+  let address := boundExpr v (expr v ref)
+  let ⟨access,_⟩ ← Reading.MemoryOperands.indexedAddress? address
+  guard (MemoryBytes.ByteQuery.scalarTotal address && (Reading.Finalize.refs address).all fun
+    | .word producer => !v.inlineSamples.contains producer
+    | .entry .. => true)
+  return "word_array_at(" ++ printExpr v access.base ++ ")[" ++ printExpr v access.index ++ "]"
+
 def instruction (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
@@ -1980,14 +1996,22 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     if let some site := v.memoryDisplay.content.returnDataSizes[l.pc]? then
       return some (lhs ++ s!"uint256(length(returndata{site}))")
   if let some value := v.memoryDisplay.content.loads[l.pc]? then
-    let code := byteCode v l.pc value
-    return some (code.finish (lhs ++ "decode32(" ++ code.value ++ ")"))
+    if let some read := v.memoryDisplay.localWords[l.pc]? then
+      let ctx := byteContext v l.pc
+      return some (lhs ++ read.text (fun e => ctx.scalarText (ctx.prepare e)))
+    let code := Reading.ByteText.renderWord (byteContext v l.pc) l.pc value
+    return some (code.finish (lhs ++ code.value))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
     if let some line := byteConsumer v l.pc op args lhs value then return some line
   if v.memoryDisplay.content.callResults.contains l.pc then
     if let some index := MemoryBytes.consumerIndex op then
       let data := if (v.memoryRule l.pc).call.any (fun call => call.input.size == some 0) then "empty"
-        else "memory[" ++ args[index]?.getD "?" ++ ", length=" ++ args[index+1]?.getD "?" ++ "]"
+        else
+          let raw := "memory[" ++ args[index]?.getD "?" ++ ", length=" ++ args[index+1]?.getD "?" ++ "]"
+          match v.memoryDisplay.callShapes[l.pc]? with
+          | none => raw
+          | some shape => "abi.match_static(" ++ raw ++ ", selector=0x" ++ Hex.bytesToHex shape.selector ++
+              ", words=" ++ toString shape.argumentStores.length ++ ", otherwise=original)"
       if let some line := byteConsumerWith v l.pc op args lhs data then return some line
   if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then
     -- This is the value sampled by the last iteration, not a fresh memory
@@ -2033,6 +2057,9 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
       let ref := if op == 0x51 then v.flow.copies[l.pc]? else (v.flow.byteRefs.getD l.pc [])[idx]?.join
       (ref.map fun r => formatExpr v (expr v r)).getD w.text
   if let some line := specialized then
+    if let some location := indexedLocation v l then
+      if op == 0x51 then return some (lhs ++ location)
+      if op == 0x52 then return some (location ++ " = " ++ args[1]?.getD "?")
     if v.memoryDisplay.memory.contains l.pc then
       if op == 0x52 && v.memoryDisplay.writers.contains l.pc then
         return some (line ++ s!"  // @{l.pc}")
@@ -2107,21 +2134,29 @@ private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) :
   if let some sources := joined then
     sources.map Reading.Finalize.Dependency.capture
   else
-  let plan := byteLayout v pc value
-  let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
   let names := byteNames v pc
-  let words := inputs.exprs.flatMap fun expression =>
+  let scalarInputs := fun (expressions : List Expr) => expressions.flatMap fun expression =>
     let expression := MemoryBytes.ScalarNames.scalar names expression
     let expression := expression.substitute fun ref => some (dependencyExpr v ref)
     (Reading.Finalize.refs (boundExpr v expression)).map Reading.Finalize.Dependency.scalar
-  let sources := inputs.sourceSites.flatMap fun site =>
-    match v.rows[site]? with
-    | some row => if row.instruction.opcode == 0x3c then
-        (row.inputs[0]?).toList.flatMap (referenceDependencies v)
-      else []
-    | none => []
-  words ++ sources ++ inputs.savedSites.map Reading.Finalize.Dependency.capture ++
-    inputs.regionRefs.map Reading.Finalize.Dependency.region
+  if let some r := v.memoryDisplay.localWords[pc]? then
+    if v.memoryDisplay.content.loads[pc]? == some value then
+      scalarInputs r.expressions
+    else ordinary scalarInputs
+  else ordinary scalarInputs
+where
+  ordinary (scalarInputs : List Expr → List ReadingDependency) :=
+    let plan := byteLayout v pc value
+    let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
+    let words := scalarInputs inputs.exprs
+    let sources := inputs.sourceSites.flatMap fun site =>
+      match v.rows[site]? with
+      | some row => if row.instruction.opcode == 0x3c then
+          (row.inputs[0]?).toList.flatMap (referenceDependencies v)
+        else []
+      | none => []
+    words ++ sources ++ inputs.savedSites.map Reading.Finalize.Dependency.capture ++
+      inputs.regionRefs.map Reading.Finalize.Dependency.region
 
 /-- The same edge context and recovered byte layout drive emission and
     dependencies. Region parameters stop scalar expansion: their incoming
@@ -2871,12 +2906,20 @@ theorem View.finalize_republish_sourceOperationInputs (initial : View) (budget :
     ({result with flow := {result.flow with operationInputs := published}} : View).sourceOperationInputs =
       initial.sourceOperationInputs := rfl
 
+/-- Install source operands before formal interface demand is known. The
+    structured renderer finalizes this basis with the requested formals. -/
+def sourceView (tree : Region) (lines : Array Line) (placed : Graph.Hints)
+    (discharged : Std.HashSet Nat) (mode : IR.MemoryMode) (flow : IR.DefUse)
+    (ranges : Option MemoryRangeFlow.Plan) (display : Option (MemoryPresentation.Plan × IR.DefUse))
+    (profile : Reading.Profile) : View :=
+  {buildInitial tree lines placed discharged mode flow ranges display with profile}
+
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
     (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
     (profile : Reading.Profile := .unrestricted) : View :=
-  ({buildInitial tree lines placed discharged mode flow ranges display with profile} : View).finalize
+  (sourceView tree lines placed discharged mode flow ranges display profile).finalize
 
 structure ArgumentResult (prepare : View → View) (emit : View → Array BlockArguments.Fragment) where
   view : View
@@ -2965,5 +3008,45 @@ def View.emitArguments (v : View) (emit : View → Array BlockArguments.Fragment
     (prepare : View → View := fun current => current.finalize) : String :=
   let annotated := {v with trackCopies := true}
   BlockArguments.finish (annotated.closeArguments emit (prepare := prepare)).document
+
+/-- Each request is compiled from the same source view. The selected
+    document therefore has an exact replay witness, independent of the
+    sequence of earlier requests, and its own consumer demands are closed. -/
+private structure InterfaceDocument
+    (compile : Std.HashSet BlockArguments.Parameter → View)
+    (emit : View → Array BlockArguments.Fragment) where
+  request : Std.HashSet BlockArguments.Parameter
+  document : Array BlockArguments.Fragment
+  replay : document = emit (compile request)
+  closed : (compile request).demandArguments (BlockArguments.parameters document) = none
+
+private def compileInterfaces (compile : Std.HashSet BlockArguments.Parameter → View)
+    (emit : View → Array BlockArguments.Fragment) :
+    Nat → Std.HashSet BlockArguments.Parameter → Option (InterfaceDocument compile emit)
+  | 0,_ => none
+  | fuel+1,request => Id.run do
+    let view := compile request
+    let document := emit view
+    if view.readingFallback || view.finalizeReport.status != .closed ||
+        BlockArguments.copyFailed document then return none
+    let needs := BlockArguments.parameters document
+    match checked : view.demandArguments needs with
+    | none => return some ⟨request,document,rfl,checked⟩
+    | some _ =>
+      let more := request.union needs
+      if more.size == request.size then return none
+      return compileInterfaces compile emit fuel more
+
+/-- A canonical source request contains the complete set of discovered
+    interface demands. Replaying an accepted request constructs the same
+    view, pins, finalized dependencies and document. Refusal delegates to
+    the historical incremental solver with the original budget. -/
+def View.emitCanonicalArguments (root : View) (emit : View → Array BlockArguments.Fragment)
+    (prepare : View → View) : String :=
+  let source := {root with trackCopies := true}
+  let compile := fun demand => prepare ((source.demandArguments demand).getD source)
+  match compileInterfaces compile emit (min 65536 (4*source.rows.size+1024)) {} with
+  | some accepted => BlockArguments.finish accepted.document
+  | none => root.emitArguments emit prepare
 
 end Decompiler.Projection

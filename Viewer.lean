@@ -84,8 +84,8 @@ structure Listing where
   deriving ToJson
 
 private def listing (runtime : ByteArray) (profile : Reading.Profile) : Listing :=
-  let program := decompile fullTrace runtime
-  let reading := prepareReading program (profile := profile)
+  let reading := decompileForReading runtime profile
+  let program := reading.program
   ⟨reading.render,reading.renderSourceOrder,renderSSA program,
     "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program,profile.name⟩
 

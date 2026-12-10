@@ -464,6 +464,13 @@ private def checkedInput (input : Input) : Input :=
   {input with ranges := input.ranges.filter fun plan =>
     plan.matchesBody (IR.Body.compile (IR.Code.compile input.source) plan.fork)}
 
+/-- The physical control graph uses the same checked transfers and coupled
+    range/byte/layout worklist. It shares one preparation across rounds. -/
+def analyzePhysical (input : Input) (budget : Nat := 48) : Result :=
+  let input := checkedInput input
+  let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget false
+  solveCached input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
+
 /-- Cold analysis retains the independent candidate order on every round. -/
 def analyzeCold (input : Input) (budget : Nat := 48) : Result :=
   let input := checkedInput input

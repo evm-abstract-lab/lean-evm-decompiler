@@ -9,6 +9,7 @@ import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.ByteCanonicalPadding
 import Decompiler.Reading.BytePresentation
 import Decompiler.Reading.ByteImageView
+import Decompiler.Reading.MemoryOperands
 
 namespace Decompiler.Reading.ByteText
 
@@ -731,11 +732,52 @@ end
 
 /-- Pure rendering entry, also exposed to scope/capture regressions. Names
     are local to this source checkpoint and do not replace producer IDs. -/
-def render (ctx : Context) (site : Nat) (input : Value) : Code :=
-  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+private def renderPlan (ctx : Context) (site : Nat) (plan : LayoutFacts.Plan) : Code :=
   let uses := planUses ctx plan
   let (result,s) := (planValue ctx plan).run {site, uses}
   ⟨s.lines,result⟩
+
+def render (ctx : Context) (site : Nat) (input : Value) : Code :=
+  renderPlan ctx site ((ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input)))
+
+private def fieldText (ctx : Context) (acc : Array String) : MemoryOperands.Fields → Build (Array String)
+  | .scalar e => do return acc.push (← word ctx e)
+  | .capture site => pure (acc.push s!"bytes32(bytes{site})")
+  | .append l r => do fieldText ctx (← fieldText ctx acc l) r
+
+private def frameFields (ctx : Context) : MemoryOperands.CallFrame → Build (Array String)
+  | .selector _ => pure #[]
+  | .append frame fields => do fieldText ctx (← frameFields ctx frame) fields
+
+/-- The selector is obtained from the high four bytes of the actual EVM
+    word. Field order follows the original immutable concatenation tree. -/
+def renderCallData (ctx : Context) (site : Nat) (input : Value) : Code := Id.run do
+  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  if let some bytes := plainValue plan then
+    if let some ⟨frame,_⟩ := MemoryOperands.callFrame? bytes then
+      let bytes := frame.selectorBytes
+      if bytes.data.any (· != 0) then
+        let (fields,s) := (frameFields ctx frame).run {site,uses := planUses ctx plan}
+        let selector := "0x" ++ Hex.bytesToHex bytes
+        return ⟨s.lines,"abi.encodeWithSelector(" ++ String.intercalate ", " (selector :: fields.toList) ++ ")"⟩
+  return renderPlan ctx site plan
+
+/-- Read a whole word directly from a versioned region when the final byte
+    layout selects a single indexed element. Keep both the byte extent and
+    the index in the output, using the same scoped scalar printer. -/
+def renderWord (ctx : Context) (site : Nat) (input : Value) : Code :=
+  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  match MemoryOperands.regionWord? plan with
+  | some ⟨field,_⟩ =>
+    let (result,s) := (do
+      let index ← word ctx field.index
+      let length ← word ctx field.length
+      return "words32(" ++ field.region.text ++ ", byte_length=" ++ length ++ ")[" ++ index ++ "]"
+      : Build String).run {site,uses := planUses ctx plan}
+    ⟨s.lines,result⟩
+  | none =>
+    let result := renderPlan ctx site plan
+    {result with value := "decode32(" ++ result.value ++ ")"}
 
 /-- An existing capture name can itself be the result of every branch; no
     extra bytePart/copy is required before binding bytesN or sourceBytesN. -/

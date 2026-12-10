@@ -10,6 +10,8 @@ import Decompiler.Reading.CaptureDefinitions
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ResidualDemandFacts
 import Decompiler.Memory.ResidualControlFacts
+import Decompiler.Reading.CallData
+import Decompiler.Reading.SampledWords
 
 namespace Decompiler.MemoryPresentation
 open EvmSemantics IR MemoryRange MemoryRangeFlow
@@ -35,6 +37,8 @@ structure Plan where
       In particular, layouts can still mention an omitted capture when a
       forwarded scalar load makes that capture unnecessary at its old site. -/
   captureDefinitions : Std.HashMap Nat MemoryBytes.Value := {}
+  localWords : Std.HashMap Nat Reading.SampledWords.Read := {}
+  callShapes : Std.HashMap Nat Reading.CallData.Shape := {}
   /-- Layout decisions belong to the same analyzed source generation as the
       byte facts. Both final dependency recovery and text generation consume
       these exact structured plans. Inputs prevent reuse for a nested byte
@@ -113,6 +117,18 @@ private def memoryOpcode (op : UInt8) : Bool :=
   [0x20,0x37,0x39,0x3c,0x3e,0x51,0x52,0x53,0x59,0x5e,
    0xa0,0xa1,0xa2,0xa3,0xa4,0xf0,0xf1,0xf2,0xf3,0xf4,0xf5,0xfa,0xfd].contains op
 
+private def demandGraph (ranges : Option MemoryRangeFlow.Plan) : Option ResidualControl.Data :=
+  ranges.bind fun range => (ResidualControl.build range).map (·.toData)
+
+/-- The shared task contains exactly the checked reverse graph for this
+    immutable source range plan. Failed construction is an ordinary miss. -/
+structure DemandGraph (ranges : Option MemoryRangeFlow.Plan) where
+  task : Task (Option ResidualControl.Data)
+  correct : task.get = demandGraph ranges
+
+@[noinline] def prepareDemandGraph (ranges : Option MemoryRangeFlow.Plan) : DemandGraph ranges :=
+  ⟨Task.spawn (fun _ => demandGraph ranges),rfl⟩
+
 /-- Preserve all old pointwise operands, then add captures for validated
     reaching definitions. Only unresolved byte consumers propagate a demand
     backwards through the directed control graph. A complete overwrite cuts
@@ -123,13 +139,22 @@ private def memoryOpcode (op : UInt8) : Bool :=
     the old operands and the independently checked new captures. -/
 def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     (ranges : Option MemoryRangeFlow.Plan := none) (buffers : MemoryBuffer.Plan := {})
-    (content : MemoryBytes.FlowPlan := {}) (residualBudget : Option Nat := none) : Plan := Id.run do
+    (content : MemoryBytes.FlowPlan := {}) (residualBudget : Option Nat := none)
+    (prepared : Option (DemandGraph ranges) := none) : Plan := Id.run do
   -- Standalone source slices keep absolute PCs. They have no whole-program
   -- certificate and must not index a zero-based byte array by those PCs.
   if (lines[0]?.any (·.pc != 0)) || lines.any (·.pc ≥ source.size) then
     return {memory := Std.HashSet.ofList ((lines.toList.filter (fun l => memoryOpcode l.instruction.opcode)).map (·.pc)),
             aligned := false,complete := false}
   let fork := (ranges.map (·.fork)).getD .Osaka
+  let img := Graph.index source (lines.toList.map (·.instruction))
+  let localWords : Std.HashMap Nat Reading.SampledWords.Read := if content.closed && content.complete && img.blocks.flatMap (·.lines) == lines then
+      (Reading.SampledWords.analyze img).filter fun pc _ =>
+        !content.loads.contains pc && (mode.ruleAt pc).word.isNone && !buffers.loads.contains pc
+    else {}
+  let loads := localWords.fold (init := content.loads) fun table pc word =>
+    table.insert pc word.segment.value
+  let content := {content with loads}
   let captureDefinitions := content.captures
   -- Existing executable word/byte rules already have the smallest reading.
   -- The new content domain fills their gaps rather than wrapping every old
@@ -172,7 +197,8 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     r.offset.isSome && !r.sources.isEmpty && r.sources.all fun pc =>
       opcodes[pc]? == some 0x52 && (known[pc]?).any fun w =>
         w.offset == r.offset && w.writes == [⟨Range.exact (r.offset.getD 0),Range.exact 32⟩]
-  let mut plan : Plan := {buffers,content,captureDefinitions}
+  let shapes := Reading.CallData.analyze img certified
+  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,callShapes := shapes}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.
@@ -239,7 +265,10 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     for dst in next do
       if dst < n && !(parents[dst]!).contains pc then parents := parents.modify dst (pc :: ·)
   let budget := residualBudget.getD (max 100000 (min 8000000 (512*lines.size+1024)))
-  let control := certified.bind (fun ranges => (ResidualControl.build ranges).map (·.toData))
+  let control := if certified.isNone then none else
+    match prepared with
+    | some job => job.task.get
+    | none => demandGraph certified
   let residual := match control with
     | some graph => ResidualDemand.analyze accesses outputs graph.parents budget
         (graph.keys.map Prod.fst)

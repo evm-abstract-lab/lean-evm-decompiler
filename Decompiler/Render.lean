@@ -1,3 +1,4 @@
+import Decompiler.Contract
 import Decompiler.Reading.Render
 import Decompiler.Reading.TextLayout
 import Decompiler.Reading.Cooperative
@@ -9,15 +10,23 @@ open EvmSemantics
 /-- Actual executable SSA templates, including the complete destination table. -/
 def renderIR (program : Program) := Reading.executableText program.executable (program.memoryMode.forBody program.executable)
 
-private def readingDisplay (program : Program) (profile : Reading.Profile) : Option (MemoryPresentation.Plan × IR.DefUse) :=
+inductive Reading.MemoryDetail where
+  | adaptive | contextual
+  deriving DecidableEq, Repr, Inhabited
+
+private def readingDisplay (program : Program) (profile : Reading.Profile) (detail : Reading.MemoryDetail) : Option (MemoryPresentation.Plan × IR.DefUse) :=
   if !program.layoutRecovered || !Reading.sourceLayoutApplies program then none
   else
     let source : ByteArray := ⟨(program.sourceSSA.toList.flatMap (·.instruction.encode)).toArray⟩
     let mode := program.memoryMode.forBody program.executable
     let ranges := program.memoryRanges.filter (·.matchesBody program.executable)
+    let control := MemoryPresentation.prepareDemandGraph ranges
     let buffers := MemoryBuffer.analyze program.layout source program.sourceSSA ranges
-    let analysis := Reading.Cooperative.analyze {tree := program.layout,source,lines := program.sourceSSA,ranges,profile}
-    let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers analysis.content
+    let input : Reading.Cooperative.Input := {tree := program.layout,source,lines := program.sourceSSA,ranges,profile}
+    let analysis := if detail == .contextual || ranges.all (fun p => p.states.size ≤ 4096) then
+      Reading.Cooperative.analyze input
+    else Reading.Cooperative.analyzePhysical input
+    let display := MemoryPresentation.build source program.sourceSSA mode ranges buffers analysis.content (prepared := some control)
     let display := {display with
       layoutInputs := analysis.layouts.inputs
       layouts := analysis.layouts.plans
@@ -32,16 +41,19 @@ private def readingDisplay (program : Program) (profile : Reading.Profile) : Opt
 structure Reading.Prepared where
   program : Program
   profile : Reading.Profile
+  detail : Reading.MemoryDetail
+  structureJob : Option (Reading.StructureJob program.layout program.sourceSSA)
   display : Option (MemoryPresentation.Plan × IR.DefUse)
-  checked : display = readingDisplay program profile
+  checked : display = readingDisplay program profile detail
 
 /-- Run reading-only range discovery when a reading view is requested.
     `decompile`, physical SSA/IR views and execution do not pay for this pass.
     A successful source-bound plan may be reused; a failed report alone is
     not a cache key for another body. Keep this value to emit several views
     without repeating either analysis or display preparation. -/
-def prepareReading (program : Program) (rangeBudget : Nat := 200000)
-    (profile : Reading.Profile := .evm64) : Reading.Prepared :=
+private def prepareReadingWith (program : Program) (profile : Reading.Profile) (detail : Reading.MemoryDetail) (structured : Bool)
+    (fresh : Unit → Option MemoryRangeFlow.Plan × MemoryRangeFlow.Report) : Reading.Prepared :=
+  let job := if structured && program.layoutRecovered then some (Reading.prepareStructure program.layout program.sourceSSA) else none
   let applicable := program.layoutRecovered && Reading.sourceLayoutApplies program
   let existing := program.memoryRanges.filter (·.matchesBody program.executable)
   let (ranges,report) :=
@@ -49,15 +61,61 @@ def prepareReading (program : Program) (rangeBudget : Nat := 200000)
       match existing with
       | some plan => (some plan,program.memoryRangeReport)
       | none =>
-        let (plan,report) := MemoryRangeFlow.analyze program.executable rangeBudget
+        let (plan,report) := fresh ()
         (plan,some report)
     else (none,none)
   let program := {program with memoryRanges := ranges,memoryRangeReport := report}
-  ⟨program,profile,readingDisplay program profile,rfl⟩
+  ⟨program,profile,detail,job,readingDisplay program profile detail,rfl⟩
+
+def prepareReading (program : Program) (rangeBudget : Nat := 200000)
+    (profile : Reading.Profile := .evm64) (detail : Reading.MemoryDetail := .adaptive)
+    (structured : Bool := true) : Reading.Prepared :=
+  prepareReadingWith program profile detail structured (fun _ => MemoryRangeFlow.analyze program.executable rangeBudget)
+
+
+private theorem recover_body (runtime : ByteArray) (strategy : Structure.Strategy) :
+    (recoverProgram runtime strategy).executable = IR.Body.ofBytes runtime := by
+  dsimp only [recoverProgram]
+  split <;> rfl
+
+private theorem simplify_body (p : Program) (runtime : ByteArray) :
+    ((Pass.simplifyValues fullTrace).run runtime p).executable = p.executable := by
+  dsimp only [Pass.simplifyValues]
+  split <;> rfl
+
+private theorem default_body (runtime : ByteArray) (strategy : Structure.Strategy)
+    (contexts : Option Nat) :
+    (decompile fullTrace runtime (strategy := strategy) (memoryContexts := contexts)).executable =
+      IR.Body.ofBytes runtime := by
+  simp only [decompile,Pass.pipeline,List.foldl_cons,List.foldl_nil,simplify_body]
+  exact recover_body runtime strategy
+
+/-- The range job is independent of recovery, value propagation and SSA
+    cleanup. The consumer always uses the actual decompiled program. -/
+@[noinline] private def finish (rangeJob : Task (Option MemoryRangeFlow.Plan × MemoryRangeFlow.Report))
+    (runtime : ByteArray) (profile : Reading.Profile) (strategy : Structure.Strategy)
+    (contexts : Option Nat) (detail : Reading.MemoryDetail) (structured : Bool) : Reading.Prepared :=
+  let p := decompile fullTrace runtime (strategy := strategy) (memoryContexts := contexts)
+  prepareReadingWith p profile detail structured (fun _ => rangeJob.get)
+
+def decompileForReading (runtime : ByteArray) (profile : Reading.Profile := .evm64)
+    (strategy : Structure.Strategy := .dispatcher) (contexts : Option Nat := none)
+    (rangeBudget : Nat := 200000) (detail : Reading.MemoryDetail := .adaptive) (structured : Bool := true) : Reading.Prepared :=
+  let job := Task.spawn fun _ => MemoryRangeFlow.analyze (IR.Body.ofBytes runtime) rangeBudget
+  finish job runtime profile strategy contexts detail structured
+
+theorem decompileForReading_eq (runtime : ByteArray) (profile : Reading.Profile)
+    (strategy : Structure.Strategy) (contexts : Option Nat) (rangeBudget : Nat) (detail : Reading.MemoryDetail) (structured : Bool) :
+    decompileForReading runtime profile strategy contexts rangeBudget detail structured =
+      prepareReading (decompile fullTrace runtime (strategy := strategy) (memoryContexts := contexts))
+        rangeBudget profile detail structured := by
+  simp only [decompileForReading,finish,prepareReading,default_body]
+  rfl
+
 
 @[simp] theorem prepareReading_hir (program : Program) (rangeBudget : Nat)
-    (profile : Reading.Profile := .evm64) :
-    (prepareReading program rangeBudget profile).program.toHIR = program.toHIR := rfl
+    (profile : Reading.Profile := .evm64) (detail : Reading.MemoryDetail := .adaptive) (structured : Bool := true) :
+    (prepareReading program rangeBudget profile detail structured).program.toHIR = program.toHIR := rfl
 
 /-- The declared assumption is view metadata, not an executable guard. It is
     attached after dependency collection and is never interpreted as a read. -/
@@ -79,7 +137,7 @@ def Reading.Prepared.render (prepared : Reading.Prepared) : String :=
   if prepared.display.isNone then Reading.TextLayout.render (renderIR program)
   else
     let text := renderRegion program.layout program.sourceSSA (program.memoryMode.forBody program.executable) program.valueFlow
-      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile
+      (program.memoryRanges.filter (·.matchesBody program.executable)) prepared.display prepared.profile prepared.structureJob
     if !program.code.targets.accepts 0 && (text.splitOn "\n").any (fun line => line.trimAscii.toString.startsWith "receive @0(") then
       Reading.TextLayout.render (renderIR program)
     else prepared.annotate <| Reading.TextLayout.render <| Reading.withDestinations text program.code.targets
