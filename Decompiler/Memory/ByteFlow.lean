@@ -10,6 +10,7 @@ import Decompiler.Memory.ByteMembership
 import Decompiler.Memory.ByteImage
 import Decompiler.Memory.ByteNormalize
 import Decompiler.Memory.ByteHeapContextFacts
+import Decompiler.Memory.ByteHeapIndex
 import Decompiler.Memory.ByteScalarNames
 import Decompiler.Memory.ByteAccess
 import Decompiler.Memory.ByteCall
@@ -766,10 +767,33 @@ private theorem passiveOpcode_checks (opcode : UInt8) (checked : passiveOpcode o
     simpa only [UInt8.ofNat_toNat] using specific
   exact converted checked
 
+/-- Both operations receive the exact context already constructed for this
+    memory checkpoint, including any profile-specific resource facts. The
+    reference selects its ordered list and the production path reuses its index. -/
+private structure HeapUpdates where
+  erase : Heap → FactIndex.Context → Expr → Expr → Heap
+  write : Heap → FactIndex.Context → Expr → Expr → Value → Heap
+
+private def HeapUpdates.reference : HeapUpdates :=
+  ⟨fun heap context => heap.eraseUnder context.facts,
+   fun heap context => heap.writeUnder context.facts⟩
+
+private def HeapUpdates.indexed : HeapUpdates :=
+  ⟨fun heap context => heap.eraseWithIndex context.index,
+   fun heap context => heap.writeWithIndex context.index⟩
+
+private theorem HeapUpdates.indexed_eq_reference : HeapUpdates.indexed = HeapUpdates.reference := by
+  simp only [HeapUpdates.indexed,HeapUpdates.reference,HeapUpdates.mk.injEq]
+  constructor
+  · funext heap context position size
+    exact Heap.eraseWithIndex_eq heap context.index position size
+  · funext heap context position size value
+    exact Heap.writeWithIndex_eq heap context.index position size value
+
 /-- The original instruction transfer, retained as one reference body.
     `stepWith_eq` connects the production shortcut to this complete function
     for arbitrary queries, lines, arguments, states and accumulated claims. -/
-private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+@[specialize updates] private def stepWithBodyNames (updates : HeapUpdates) (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr := Id.run do
   let op := line.instruction.opcode
@@ -847,7 +871,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     s := {s with
       heap := BytePreservedRegions.write s.heap
         (ByteIndexedRegion.write regionFacts s.heap
-          (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size))
+          (updates.write s.heap context a size (.saved line.pc size)) a size (.saved line.pc size))
         a (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write regionFacts s.carriedRegions a size (.saved line.pc size)
       cells := if op == 0x52 then ByteCellInvariant.writeWord regionFacts s.cells a b
@@ -871,7 +895,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     s := s.capture line.pc value
     s := {s with
       heap := BytePreservedRegions.write s.heap
-        (s.heap.writeUnder facts dst size (.saved line.pc size)) dst (.saved line.pc size)
+        (updates.write s.heap context dst size (.saved line.pc size)) dst (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write facts s.carriedRegions dst size (.saved line.pc size)
       cells := ByteCellInvariant.erase facts s.cells dst size
       returnedWindows := ByteCall.erase s.returnedWindows facts dst size
@@ -885,7 +909,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     let oldRegions := s.carriedRegions
     let oldHeap := s.heap
     s := {s with
-      heap := s.heap.eraseUnder facts a c
+      heap := updates.erase s.heap context a c
       cells := ByteCellInvariant.erase facts s.cells a c
       image := none
       carriedRegions := []
@@ -895,7 +919,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
       s := s.capture line.pc value
       s := {s with
         heap := BytePreservedRegions.write oldHeap
-          (s.heap.writeUnder facts a c (.saved line.pc c)) a (.saved line.pc c)
+          (updates.write s.heap context a c (.saved line.pc c)) a (.saved line.pc c)
         carriedRegions := ByteLoopRegions.write facts oldRegions a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
@@ -927,7 +951,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
     s := {s with
       heap := BytePreservedRegions.returned s.heap
-        (s.heap.eraseUnder facts (get idx) width) line.pc (get idx) width
+        (updates.erase s.heap context (get idx) width) line.pc (get idx) width
       carriedRegions := ByteLoopRegions.returned s.carriedRegions line.pc (get idx) width
       cells := ByteCellInvariant.erase facts s.cells (get idx) width
       image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
@@ -1003,7 +1027,7 @@ private def stepWithBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
   return (s,p,result)
 
 private abbrev stepWithBody (query : ContextQuery) :=
-  stepWithBodyNames (availableNamesWith query) chooseNamedLoad query
+  stepWithBodyNames .reference (availableNamesWith query) chooseNamedLoad query
 
 private theorem passiveScalar_none (opcode : UInt8) (args : List Expr)
     (unary : (Word.unary opcode).isNone = true)
@@ -1041,7 +1065,7 @@ private def stepWithNames (resolveNames : NameResolver) (chooseLoad : LoadChoice
     (profile : Reading.Profile) (line : Line) (args : List Expr)
     (state : FlowState) (plan : FlowPlan) : FlowState × FlowPlan × Expr :=
   if passiveStep line plan then (state,plan,sampled line)
-  else stepWithBodyNames resolveNames chooseLoad query source ranges profile line args state plan
+  else stepWithBodyNames .indexed resolveNames chooseLoad query source ranges profile line args state plan
 
 private abbrev stepWith (query : ContextQuery) :=
   stepWithNames (availableNamesWith query) chooseNamedLoad query
@@ -1053,7 +1077,7 @@ private theorem stepWith_eq (query : ContextQuery) (source : ByteArray)
       stepWithBody query source ranges profile line args state plan := by
   by_cases checked : passiveStep line plan = true
   · rw [stepWith,stepWithNames,if_pos checked,stepWithBody_passive query source ranges profile line args state plan checked]
-  · simp [stepWith,stepWithNames,checked]
+  · simp [stepWith,stepWithNames,checked,HeapUpdates.indexed_eq_reference]
 
 /-- Fields inspected by the step or updated alongside the state transition. Keeping
     these exact also preserves the metadata trigger for arbitrary repeated source PCs. -/
@@ -1085,7 +1109,7 @@ private structure StepClaims where
 /-- Propagation carries the same heap, sampled word, and source-bound claims as the full
     step. Operand, bound, naming and availability publication never feeds this state
     transition. The projection theorem below checks the unchanged full instruction body. -/
-private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray)
+@[specialize updates] private def stepCoreBodyNames (updates : HeapUpdates) (resolveNames : NameResolver) (chooseLoad : LoadChoice) (query : ContextQuery) (source : ByteArray)
     (profile : Reading.Profile) (line : Line)
     (args : List Expr) (state : FlowState) (plan : StepClaims) : FlowState × StepClaims × Expr := Id.run do
   let op := line.instruction.opcode
@@ -1163,7 +1187,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     s := {s with
       heap := BytePreservedRegions.write s.heap
         (ByteIndexedRegion.write regionFacts s.heap
-          (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size))
+          (updates.write s.heap context a size (.saved line.pc size)) a size (.saved line.pc size))
         a (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write regionFacts s.carriedRegions a size (.saved line.pc size)
       cells := if op == 0x52 then ByteCellInvariant.writeWord regionFacts s.cells a b
@@ -1187,7 +1211,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     s := s.capture line.pc value
     s := {s with
       heap := BytePreservedRegions.write s.heap
-        (s.heap.writeUnder facts dst size (.saved line.pc size)) dst (.saved line.pc size)
+        (updates.write s.heap context dst size (.saved line.pc size)) dst (.saved line.pc size)
       carriedRegions := ByteLoopRegions.write facts s.carriedRegions dst size (.saved line.pc size)
       cells := ByteCellInvariant.erase facts s.cells dst size
       returnedWindows := ByteCall.erase s.returnedWindows facts dst size
@@ -1201,7 +1225,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     let oldRegions := s.carriedRegions
     let oldHeap := s.heap
     s := {s with
-      heap := s.heap.eraseUnder facts a c
+      heap := updates.erase s.heap context a c
       cells := ByteCellInvariant.erase facts s.cells a c
       image := none
       carriedRegions := []
@@ -1211,7 +1235,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
       s := s.capture line.pc value
       s := {s with
         heap := BytePreservedRegions.write oldHeap
-          (s.heap.writeUnder facts a c (.saved line.pc c)) a (.saved line.pc c)
+          (updates.write s.heap context a c (.saved line.pc c)) a (.saved line.pc c)
         carriedRegions := ByteLoopRegions.write facts oldRegions a c (.saved line.pc c)
         image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
   else if op == 0x54 then
@@ -1243,7 +1267,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
     let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
     s := {s with
       heap := BytePreservedRegions.returned s.heap
-        (s.heap.eraseUnder facts (get idx) width) line.pc (get idx) width
+        (updates.erase s.heap context (get idx) width) line.pc (get idx) width
       carriedRegions := ByteLoopRegions.returned s.carriedRegions line.pc (get idx) width
       cells := ByteCellInvariant.erase facts s.cells (get idx) width
       image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
@@ -1296,7 +1320,7 @@ private def stepCoreBodyNames (resolveNames : NameResolver) (chooseLoad : LoadCh
   return (s,p,result)
 
 private abbrev stepCoreBody (query : ContextQuery) :=
-  stepCoreBodyNames (availableNamesWith query) chooseNamedLoad query
+  stepCoreBodyNames .reference (availableNamesWith query) chooseNamedLoad query
 
 /-- The remaining opcodes have only the scalar/PUSH cases in the transfer. Classify
     using the actual byte consumer, source, access, and call predicates so a future
@@ -1444,7 +1468,7 @@ private theorem passiveStep_core (line : Line) (plan : FlowPlan) :
   if claims.passive line then (state,claims,sampled line)
   else if 0x5f ≤ line.instruction.opcode ∧ line.instruction.opcode ≤ 0x7f then
     pushCore line state claims
-  else stepCoreBodyNames resolveNames chooseLoad query source profile line args state claims
+  else stepCoreBodyNames .indexed resolveNames chooseLoad query source profile line args state claims
 
 private abbrev stepCoreWith (query : ContextQuery) :=
   stepCoreWithNames (availableNamesWith query) chooseNamedLoad query
@@ -1456,7 +1480,7 @@ private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
       let (next,claims,word) := stepWith query source ranges profile line args state plan
       (next,StepClaims.read claims,word) := by
   unfold stepCoreWith stepWith stepCoreWithNames stepWithNames
-  rw [passiveStep_core]
+  simp only [HeapUpdates.indexed_eq_reference,passiveStep_core]
   split
   · rfl
   · split
@@ -1543,7 +1567,7 @@ private def instantiate (header : Nat) (stack : List Expr) (e : Expr) : Expr :=
     byte placement. Destination word starts may wrap for a pretest loop; the
     total image models those placements rather than treating them as one
     unwrapped interval. -/
-private def summarize (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+@[specialize updates] private def summarizeUsing (updates : HeapUpdates) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (summary : MemoryByteLoops.Summary) (state : FlowState) :
     Option (FlowState × FlowPlan) := do
   let context := stateIndex ranges state state.stack
@@ -1583,7 +1607,7 @@ private def summarize (ranges : CooperativeRange.Table) (profile : Reading.Profi
   let saved := Value.saved summary.header span
   let fits := ByteCellInvariant.wordWindowFits facts dst span
   let heap := if fits then
-    state.heap.writeUnder facts dst span saved else {}
+    updates.write state.heap context dst span saved else {}
   let after := (state.capture summary.header value)
   let after := {after with
     heap
@@ -1621,6 +1645,13 @@ private def summarize (ranges : CooperativeRange.Table) (profile : Reading.Profi
     loops := ({} : Std.HashMap Nat MemoryByteLoops.Summary).insert summary.header summary
     writes := ({} : Std.HashSet Nat).insert summary.writePC}
   return (after,plan)
+
+private abbrev summarize := summarizeUsing .indexed
+
+/-- The copy macro keeps the complete historical admission, refusal and
+    outgoing plan for every source summary and input state. -/
+private theorem summarize_eq_reference : summarize = summarizeUsing .reference :=
+  congrArg summarizeUsing HeapUpdates.indexed_eq_reference
 
 def retainCaptures (plan : FlowPlan) : FlowPlan := Id.run do
   let mut needed : Std.HashSet Nat := {}
