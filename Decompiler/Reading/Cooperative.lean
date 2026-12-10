@@ -1,5 +1,7 @@
 import Decompiler.Analysis.Cooperation
 import Decompiler.Memory.ByteFlow
+import Decompiler.CertifiedCache
+import Decompiler.Memory.CooperativeRangeEquality
 import Decompiler.Reading.LayoutFacts
 import Decompiler.Reading.LayoutRange
 import Decompiler.Reading.LayoutCache
@@ -166,6 +168,13 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
         bounds := result.bounds.insert pc (LayoutRange.wordBounds facts plan)}
   return result
 
+/-- Both the independent rule and the answer replay use the same write
+    suppression and local completion test on the current byte publication. -/
+private def byteOutcome (present : Bool) (previous next : FlowPlan) :
+    List (Domain × Fact) × LocalStatus :=
+  let writes := if present && sameBytes previous next then [] else [(.bytes,.bytes next)]
+  (writes,if next.closed && next.complete && !next.normalizationLimited then .stable else .limited)
+
 /-- Range reduction reads the closed byte result, and byte transfer reads the
     reduced range table. A byte-derived interval can refine a later branch,
     address, copy extent, and the next byte result. The original range CFG
@@ -184,9 +193,7 @@ private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → Opti
     let ranges := rangeValue (← Query.require .ranges)
     let old ← Query.discover .bytes
     let previous := byteValue old
-    let next := analyzeBytes ranges previous.candidateHint?
-    let writes := if old.isSome && sameBytes previous next then [] else [(.bytes,.bytes next)]
-    return (writes,if next.closed && next.complete && !next.normalizationLimited then .stable else .limited)
+    return byteOutcome old.isSome previous (analyzeBytes ranges previous.candidateHint?)
   | .layouts =>
     let ranges := rangeValue (← Query.require .ranges)
     let bytes := byteValue (← Query.require .bytes)
@@ -194,6 +201,114 @@ private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → Opti
     let next := buildLayouts input.profile ranges bytes (layoutValue old)
     let writes := if old.isSome && sameLayouts (layoutValue old) next then [] else [(.layouts,.layouts next)]
     return (writes,if bytes.closed && !next.limited then .stable else .limited)
+
+private abbrev DomainState := State Domain Fact Domain
+private abbrev DomainRun := Run Domain Fact Domain
+private abbrev DomainDelta := Delta Domain Fact Domain
+private abbrev DomainSolution := SolveResult Domain Fact Domain
+local instance : DecidableEq CooperativeRange.Table := CooperativeRange.structuralDecEq
+
+deriving instance DecidableEq for CandidateHint
+
+private abbrev ByteAnalyzer := CooperativeRange.Table → Option CandidateHint → FlowPlan
+private abbrev ByteRequest := CooperativeRange.Table × Option CandidateHint
+
+/-- The warm byte solver consumes both values. A prior outcome cannot be
+    replayed under another candidate declaration, even if the ranges agree. -/
+private def byteRequest (snapshot : Snapshot Domain Fact) : ByteRequest :=
+  (rangeValue (snapshot.lookup .ranges).value,
+    (byteValue (snapshot.lookup .bytes).value).candidateHint?)
+
+private def answerRequest (analyze : ByteAnalyzer) (requested : ByteRequest) : FlowPlan :=
+  analyze requested.1 requested.2
+
+private abbrev PreviousBytes (analyze : ByteAnalyzer) :=
+  Option (CertifiedCache.Entry (answerRequest analyze))
+
+/-- The answer already belongs to the ticket’s exact range and hint.
+    Re-read the same cells through Query to install both receipts, without
+    constructing the previous candidate declaration a second time. -/
+private def answeredBytes (answer : FlowPlan) :
+    Query Domain Fact (List (Domain × Fact) × LocalStatus) := do
+  let _ ← Query.require .ranges
+  let old ← Query.discover .bytes
+  return byteOutcome old.isSome (byteValue old) answer
+
+/-- The byte rule requires the ranges and discovers the old byte result in
+    the same ticket. Substituting the answer for that exact range/hint pair
+    preserves its complete delta and all self-dependency receipts. -/
+private theorem evaluateByteAnswer (input : Input) (analyze : ByteAnalyzer)
+    (run : DomainRun) (answer : FlowPlan)
+    (correct : answer = answerRequest analyze (byteRequest run.snapshot)) :
+    run.evaluate (answeredBytes answer) =
+      run.evaluate (rule input analyze .bytes) := by
+  subst answer
+  rfl
+
+/-- The cache retains the last actual byte analysis, including a refusal or
+    limited result, even if the rule emitted no write. Other domains run in
+    their original snapshot and do not replace the previous byte request. -/
+private def evaluateCached (input : Input) (analyze : ByteAnalyzer)
+    (run : DomainRun) (previous : PreviousBytes analyze) : DomainDelta × PreviousBytes analyze :=
+  match run.task with
+  | .bytes =>
+    let requested := byteRequest run.snapshot
+    let checked := CertifiedCache.resolve (answerRequest analyze) requested previous
+    (run.evaluate (answeredBytes checked.result),some checked)
+  | task => (run.evaluate (rule input analyze task),previous)
+
+private theorem evaluateCached_eq (input : Input) (analyze : ByteAnalyzer)
+    (run : DomainRun) (previous : PreviousBytes analyze) :
+    (evaluateCached input analyze run previous).1 = run.evaluate (rule input analyze run.task) := by
+  cases task : run.task with
+  | ranges => simp only [evaluateCached,task]
+  | layouts => simp only [evaluateCached,task]
+  | bytes =>
+    simp only [evaluateCached,task]
+    exact evaluateByteAnswer input analyze run _ (CertifiedCache.resolve_result _ _ _)
+
+/-- Recording an actual request does not depend on whether the job wrote a
+    new fact. Intervening range/layout jobs keep the previous request. -/
+private theorem evaluateCached_key (input : Input) (analyze : ByteAnalyzer)
+    (run : DomainRun) (previous : PreviousBytes analyze) :
+    (evaluateCached input analyze run previous).2.map (·.input) =
+      if run.task = .bytes then some (byteRequest run.snapshot)
+      else previous.map (·.input) := by
+  cases task : run.task with
+  | ranges => simp [evaluateCached,task]
+  | layouts => simp [evaluateCached,task]
+  | bytes => simp [evaluateCached,task,CertifiedCache.resolve_input]
+
+/-- Carry the previous byte request alongside the scheduler. Tickets,
+    read receipts, self-wakeups, commit/retry handling and logical steps
+    still use the original start/evaluate/commit operations. -/
+private def cachedRounds (input : Input) (analyze : ByteAnalyzer) :
+    Nat → DomainState → PreviousBytes analyze → DomainSolution
+  | 0,state,_ => {state,steps := 0,exhausted := state.jobs.any Job.isReady}
+  | fuel+1,state,previous =>
+    match state.start? with
+    | none => {state,steps := 0,exhausted := false}
+    | some (run,active) =>
+      let evaluation := evaluateCached input analyze run previous
+      let next := (active.commit evaluation.1).state
+      let result := cachedRounds input analyze fuel next evaluation.2
+      {result with steps := result.steps+1}
+
+/-- Equality covers complete snapshots, jobs, versions, dependency receipts,
+    remaining work and exhaustion, for arbitrary starting scheduler states,
+    fuel and certified cache contents. No freshness or closure premise is
+    needed to share one complete pure computation. -/
+private theorem cachedRounds_eq (input : Input) (analyze : ByteAnalyzer)
+    (fuel : Nat) (state : DomainState) (previous : PreviousBytes analyze) :
+    cachedRounds input analyze fuel state previous = state.solve (rule input analyze) fuel := by
+  induction fuel generalizing state previous with
+  | zero => rfl
+  | succ fuel ih =>
+    cases started : state.start? with
+    | none => simp only [cachedRounds,State.solve,started]
+    | some pair =>
+      rcases pair with ⟨run,active⟩
+      simp only [cachedRounds,State.solve,started,ih,evaluateCached_eq]
 
 structure Result where
   ranges : CooperativeRange.Table
@@ -206,12 +321,12 @@ structure Result where
 /-- Domain fuel is distinct from the byte solver's transfer budget. Exhaustion
     remains observable and does not publish a falsely closed coupled result.
     The fallback reuses only the independent conservative source analyses. -/
-private def solve (input : Input) (budget : Nat)
-    (analyzeBytes : CooperativeRange.Table → Option CandidateHint → FlowPlan) : Result :=
+private def solveUsing (input : Input) (analyzeBytes : ByteAnalyzer)
+    (run : DomainState → DomainSolution) : Result :=
   let seed := input.ranges.map (·.resultRanges) |>.getD {}
-  let initial : State Domain Fact Domain := .initial [.ranges,.bytes,.layouts]
+  let initial : DomainState := .initial [.ranges,.bytes,.layouts]
     (fun key => if key == .ranges then some (.ranges seed) else none)
-  let solved := initial.solve (rule input analyzeBytes) budget
+  let solved := run initial
   let report := solved.state.report
   let closed := report.closure == .closed
   let content := if closed then byteValue ((solved.state.snapshot.lookup .bytes).value)
@@ -220,6 +335,21 @@ private def solve (input : Input) (budget : Nat)
   {ranges := if closed then rangeValue ((solved.state.snapshot.lookup .ranges).value) else seed,
     content,layouts,report,
     steps := solved.steps, exhausted := solved.exhausted}
+
+private def solve (input : Input) (budget : Nat)
+    (analyzeBytes : ByteAnalyzer) : Result :=
+  solveUsing input analyzeBytes (fun initial => initial.solve (rule input analyzeBytes) budget)
+
+private def solveCached (input : Input) (budget : Nat)
+    (analyzeBytes : ByteAnalyzer) : Result :=
+  solveUsing input analyzeBytes (fun initial => cachedRounds input analyzeBytes budget initial none)
+
+private theorem solveCached_eq (input : Input) (budget : Nat)
+    (analyzeBytes : ByteAnalyzer) :
+    solveCached input budget analyzeBytes = solve input budget analyzeBytes := by
+  apply congrArg (solveUsing input analyzeBytes)
+  funext initial
+  exact cachedRounds_eq input analyzeBytes budget initial none
 
 /-- Source certification is performed before constructing the shared handle.
     The original range certificate is fixed for this invocation; the range
@@ -232,7 +362,7 @@ private def checkedInput (input : Input) : Input :=
 def analyzeCold (input : Input) (budget : Nat := 48) : Result :=
   let input := checkedInput input
   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
-  solve input budget (fun ranges _ => control.analyze ranges (profile := input.profile))
+  solveCached input budget (fun ranges _ => control.analyze ranges (profile := input.profile))
 
 /-- Cold control preparation can be shared or recreated on every rule firing,
     with equality of the complete result even when the domain fuel is exhausted. -/
@@ -241,6 +371,8 @@ theorem analyzeCold_eq_fresh (input : Input) (budget : Nat) :
       let input := checkedInput input
       solve input budget (fun ranges _ => MemoryBytes.analyze input.tree input.source input.lines
         input.ranges input.byteBudget ranges (profile := input.profile)) := by
+  unfold analyzeCold
+  rw [solveCached_eq]
   exact congrArg (solve (checkedInput input) budget) (funext fun ranges => funext fun _ =>
     MemoryBytes.ControlCache.analyze_eq
       (MemoryBytes.ControlCache.prepare (checkedInput input).tree (checkedInput input).source
@@ -253,7 +385,7 @@ theorem analyzeCold_eq_fresh (input : Input) (budget : Nat) :
 def analyze (input : Input) (budget : Nat := 48) : Result :=
   let input := checkedInput input
   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
-  solve input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
+  solveCached input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
 
 /-- Hoisting the immutable preparation also preserves the full result for the
     proposal-driven schedule, including its separate attempt diagnostics. -/
@@ -262,6 +394,8 @@ theorem analyze_eq_fresh (input : Input) (budget : Nat) :
       let input := checkedInput input
       solve input budget (fun ranges hint =>
         (MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true).analyzeWithProposal
-          hint ranges (profile := input.profile)) := rfl
+          hint ranges (profile := input.profile)) := by
+  unfold analyze
+  rw [solveCached_eq]
 
 end Decompiler.Reading.Cooperative
