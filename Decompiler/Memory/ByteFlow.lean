@@ -1164,6 +1164,41 @@ private theorem stepCoreBody_eq (query : ContextQuery) (source : ByteArray)
         simp only [shape,↓reduceIte,pure,Bind.bind] <;>
         repeat' first | rfl | (split <;> try simp_all only)
 
+/-- PUSH has a literal word independent of the range query. Even an artificial output
+    must perform both dynamic-name retirements and replace its sampled-PC entry. -/
+@[inline] private def pushCore (line : Line) (state : FlowState) (claims : StepClaims) :
+    FlowState × StepClaims × Expr :=
+  let next := if line.output.isSome then
+    {state with
+      accesses := CompletedStore.retire line.pc state.accesses
+      returnedWindows := ByteCall.retire state.returnedWindows line.pc
+      samples := (line.pc :: state.samples.filter (· != line.pc)).take 256}
+    else state
+  (next,claims,numeral line.instruction.pushedValue)
+
+set_option maxRecDepth 8192 in
+private theorem pushIsPlain (code : UInt8) (push : 0x5f ≤ code ∧ code ≤ 0x7f) :
+    PlainStepOpcode code := by
+  apply plainStepOpcode
+  have checked : ∀ n : Fin 256, 0x5f ≤ UInt8.ofNat n.val ∧ UInt8.ofNat n.val ≤ 0x7f →
+      UInt8.ofNat n.val ∉ specialStepOpcodes := by
+    unfold specialStepOpcodes
+    decide
+  have one := checked ⟨code.toNat,UInt8.toNat_lt code⟩
+  exact (by simpa only [UInt8.ofNat_toNat] using one :
+    0x5f ≤ code ∧ code ≤ 0x7f → code ∉ specialStepOpcodes) push
+
+private theorem pushCore_eq (query : ContextQuery) (source : ByteArray)
+    (profile : Reading.Profile) (line : Line) (args : List Expr)
+    (state : FlowState) (claims : StepClaims)
+    (push : 0x5f ≤ line.instruction.opcode ∧ line.instruction.opcode ≤ 0x7f) :
+    pushCore line state claims = stepCoreBody query source profile line args state claims := by
+  obtain ⟨consumer,memory,sourceNone,noCall,noLoad,noStore,noByte,noCopy,noSload,
+    noSstore,noCreate,noCreate2,noReturnSize,noCodeSize⟩ := pushIsPlain _ push
+  cases out : line.output <;>
+    simp [pushCore,stepCoreBody,consumer,sourceNone,noCall,noLoad,noStore,noByte,
+      noCopy,noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize,push,out]
+
 @[inline] private def StepClaims.passive (claims : StepClaims) (line : Line) : Bool :=
   line.output.isNone && passiveOpcode line.instruction.opcode &&
     !claims.captures.contains line.pc && !claims.consumers.contains line.pc &&
@@ -1180,8 +1215,9 @@ private theorem passiveStep_core (line : Line) (plan : FlowPlan) :
     (line : Line) (args : List Expr) (state : FlowState) (claims : StepClaims) :
     FlowState × StepClaims × Expr :=
   if claims.passive line then (state,claims,sampled line)
-  else
-    stepCoreBody query source profile line args state claims
+  else if 0x5f ≤ line.instruction.opcode ∧ line.instruction.opcode ≤ 0x7f then
+    pushCore line state claims
+  else stepCoreBody query source profile line args state claims
 
 private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -1193,7 +1229,11 @@ private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
   rw [passiveStep_core]
   split
   · rfl
-  · exact stepCoreBody_eq query source ranges profile line args state plan
+  · split
+    · rename_i push
+      rw [pushCore_eq query source profile line args state _ push]
+      exact stepCoreBody_eq query source ranges profile line args state plan
+    · exact stepCoreBody_eq query source ranges profile line args state plan
 
 private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
