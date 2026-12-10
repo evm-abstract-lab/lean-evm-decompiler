@@ -2241,18 +2241,8 @@ private def projectTransfer {α β : Type} (project : α → β)
     (result : TransferOutput α) : TransferOutput β :=
   (result.1,project result.2.1,result.2.2)
 
-/-- The original transfer loop is shared by eager and deferred publications.
-    Only the publication value is parameterized: local instruction transfer,
-    macro rejection, mandatory merge refusal and outgoing states stay here. -/
-private def transferWithUsing {Publication : Type} (empty : Publication)
-    (merge : List (List PathGuard × FlowPlan) → Option Publication)
-    (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
-    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
-    (block : Graph.Block)
-    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
-    TransferOutput Publication := Id.run do
-  if states.isEmpty then return ([],empty,[])
-  let unknownExit := states.map fun state =>
+private def refusedOutputs (states : List FlowState) : List FlowState :=
+  states.map fun state =>
     {state with
       heap := {}
       carriedRegions := []
@@ -2271,6 +2261,19 @@ private def transferWithUsing {Publication : Type} (empty : Publication)
       branch := none
       jump := none
       unknownExit := true}
+
+/-- The original transfer loop is shared by eager and deferred publications.
+    Only the publication value is parameterized: local instruction transfer,
+    macro rejection, mandatory merge refusal and outgoing states stay here. -/
+private def transferWithUsing {Publication : Type} (empty : Publication)
+    (merge : List (List PathGuard × FlowPlan) → Option Publication)
+    (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block)
+    (summary : Option MemoryByteLoops.Summary) (states : List FlowState) :
+    TransferOutput Publication := Id.run do
+  if states.isEmpty then return ([],empty,[])
+  let unknownExit := refusedOutputs states
   let mut results : List (FlowState × FlowPlan) := []
   for state in states do
     if let some summary := summary then
@@ -2328,25 +2331,7 @@ private theorem transferWithUsing_project {α β : Type} (empty : α) (otherEmpt
   split
   · simp only [projectTransfer,Id.run,pure,emptySame]
   · simp only [Id.run,pure,Bind.bind]
-    let unknownExit := states.map fun state =>
-      {state with
-        heap := {}
-        carriedRegions := []
-        boundRegions := []
-        entryScopes := []
-        image := none
-        storage := []
-        scalarNames := []
-        readNames := []
-        cells := []
-        provenFacts := []
-        saved := []
-        reads := []
-        samples := []
-        accesses := []
-        branch := none
-        jump := none
-        unknownExit := true}
+    let unknownExit := refusedOutputs states
     let emptyParts := states.map fun state => (state.guards,({} : FlowPlan))
     let bodyLeft : FlowState → (Option (TransferOutput α) × List (FlowState × FlowPlan)) →
         Id (ForInStep (Option (TransferOutput α) × List (FlowState × FlowPlan))) :=
@@ -2397,6 +2382,132 @@ private theorem deferredMerge_force (plans : List (List PathGuard × FlowPlan)) 
     (deferredMerge plans).map Thunk.get = mergePlans plans := by
   rw [deferredMerge,mandatoryMergeCheck_eq]
   cases found : mergePlans plans <;> rfl
+
+private theorem ordinaryTransferLoop {Publication : Type} (states : List FlowState)
+    (localTransfer : FlowState → FlowState × FlowPlan) (initial : List (FlowState × FlowPlan)) :
+    forIn (m := Id) states ((none : Option (TransferOutput Publication)),initial)
+        (fun state current => .yield (none,current.2 ++ [localTransfer state])) =
+      (none,initial ++ states.map localTransfer) := by
+  induction states generalizing initial with
+  | nil => simp [pure]
+  | cons first rest ih =>
+    rw [List.forIn_cons]
+    simpa [Bind.bind,List.append_assoc] using ih (initial ++ [localTransfer first])
+
+private def ordinaryOutputs (localTransfer : FlowState → FlowState × FlowPlan)
+    (states : List FlowState) : List FlowState :=
+  if states.isEmpty then [] else
+    let results := states.map localTransfer
+    let guarded := states.zip results |>.map fun result => (result.1.guards,result.2.2)
+    if mandatoryMergeCheck guarded then results.map Prod.fst else refusedOutputs states
+
+/-- For an ordinary block, the transfer loop cannot exit during the local
+    instruction stage. The mandatory definition check still decides whether
+    the original unknown exits are needed. -/
+private theorem ordinaryOutputs_eq (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (states : List FlowState) :
+    ordinaryOutputs (localTransfer block) states =
+      (transferWithUsing (Thunk.pure {}) deferredMerge localTransfer
+        ranges profile block none states).1 := by
+  unfold ordinaryOutputs transferWithUsing
+  split
+  · rfl
+  · simp only [Id.run,pure,Bind.bind]
+    rw [ordinaryTransferLoop (Publication := Thunk FlowPlan) states (localTransfer block) []]
+    simp only [List.nil_append,deferredMerge]
+    split <;> rfl
+
+private theorem zipCore (states : List FlowState) (results : List (FlowState × FlowPlan)) :
+    (states.zip (results.map fun result => (result.1,result.2.transferCore)) |>.map
+      (fun result => (result.1.guards,result.2.2))) =
+      (states.zip results |>.map (fun result => (result.1.guards,result.2.2))).map guardedTransferCore := by
+  induction states generalizing results with
+  | nil => simp
+  | cons state rest ih =>
+    cases results with
+    | nil => simp
+    | cons result more =>
+      simp only [List.map_cons,List.zip_cons_cons,guardedTransferCore,List.cons.injEq,true_and]
+      exact ih more
+
+/-- Dropping optional per-PC publications commutes with the outgoing-state
+    projection for every input list, including mandatory merge refusals. -/
+private theorem ordinaryOutputs_core (light full : FlowState → FlowState × FlowPlan)
+    (same : ∀ state, light state = ((full state).1,(full state).2.transferCore))
+    (states : List FlowState) : ordinaryOutputs light states = ordinaryOutputs full states := by
+  have mapped : states.map light = (states.map full).map (fun result => (result.1,result.2.transferCore)) := by
+    simp only [List.map_map,Function.comp_def]
+    exact List.map_congr_left fun state _ => same state
+  unfold ordinaryOutputs
+  dsimp only
+  rw [mapped,zipCore,mandatoryMergeCheck_transferCore]
+  simp only [List.map_map,Function.comp_def]
+
+
+private def ordinaryLocal (localTransfer : FlowState → FlowState × FlowPlan)
+    (states : List FlowState) : List FlowState × List (List PathGuard × FlowPlan) :=
+  if states.isEmpty then ([],[]) else
+    let results := states.map localTransfer
+    let guarded := states.zip results |>.map fun result => (result.1.guards,result.2.2)
+    if mandatoryMergeCheck guarded then (results.map Prod.fst,guarded)
+    else (refusedOutputs states,states.map fun state => (state.guards,{}))
+
+private theorem ordinaryLocal_after (run : FlowState → FlowState × FlowPlan) (states : List FlowState) :
+    (ordinaryLocal run states).1 = ordinaryOutputs run states := by
+  unfold ordinaryLocal ordinaryOutputs
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
+private theorem ordinaryLocal_parts_eq (run : Graph.Block → FlowState → FlowState × FlowPlan)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile) (block : Graph.Block)
+    (states : List FlowState) :
+    (ordinaryLocal (run block) states).2 =
+      (transferWithUsing (Thunk.pure {}) deferredMerge run ranges profile block none states).2.2 := by
+  unfold ordinaryLocal transferWithUsing
+  split
+  · rfl
+  · simp only [Id.run,pure,Bind.bind]
+    rw [ordinaryTransferLoop (Publication := Thunk FlowPlan) states (run block) []]
+    simp only [List.nil_append,deferredMerge]
+    split <;> rfl
+
+private theorem ordinaryLocal_coreParts (light full : FlowState → FlowState × FlowPlan)
+    (same : ∀ state, light state = ((full state).1,(full state).2.transferCore))
+    (states : List FlowState) :
+    (ordinaryLocal light states).2 = (ordinaryLocal full states).2.map guardedTransferCore := by
+  have mapped : states.map light = (states.map full).map (fun result => (result.1,result.2.transferCore)) := by
+    simp only [List.map_map,Function.comp_def]
+    exact List.map_congr_left fun state _ => same state
+  unfold ordinaryLocal
+  split
+  · rfl
+  · dsimp only
+    rw [mapped,zipCore,mandatoryMergeCheck_transferCore]
+    split
+    · rfl
+    · simp only [List.map_map,Function.comp_def,guardedTransferCore]
+      rfl
+
+/-- A rejected candidate still checks each physical block's mandatory
+    publications, in its original order. The projection commutes with appending
+    all contexts for repeated physical PCs, and preserves the budget charge. -/
+private theorem guardedCore_append (left right : List (List PathGuard × FlowPlan)) :
+    left.map guardedTransferCore ++ right.map guardedTransferCore =
+      (left ++ right).map guardedTransferCore :=
+  (List.map_append ..).symm
+
+private def physicalPublication (discard : Bool) (parts : List (List PathGuard × FlowPlan)) :
+    Option FlowPlan :=
+  if discard then if mandatoryMergeCheck parts then some {} else none else mergePlans parts
+
+private theorem physicalPublication_discard (parts : List (List PathGuard × FlowPlan)) :
+    (physicalPublication true (parts.map guardedTransferCore)).isSome = (mergePlans parts).isSome := by
+  rw [physicalPublication,if_pos rfl,mandatoryMergeCheck_transferCore,mandatoryMergeCheck_eq]
+  cases mergePlans parts <;> rfl
+
 
 private def transferDeferred (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (block : Graph.Block)
@@ -2518,9 +2629,18 @@ private def findTransferVersion {Result : TransferRequest → Type} (request : T
     if same : version.1 = request then some (same ▸ version.2)
     else findTransferVersion request older
 
-private abbrev TransferReplay (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (request : TransferRequest) :=
-  { result // result = request.run source ranges profile }
+/-- A speculative transfer carries the exact propagation result and a suspended
+    complete result for closure. Both equalities refer to this specific
+    request and to the same source, refinement table, and reading profile. -/
+private structure TransferReplay (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest) where
+  after : List FlowState
+  coreParts : Thunk (List (List PathGuard × FlowPlan))
+  full : Thunk (TransferOutput (Thunk FlowPlan))
+  after_eq : after = (request.run source ranges profile).1
+  coreParts_eq : coreParts.get = (request.run source ranges profile).2.2.map guardedTransferCore
+  full_eq : full.get = request.run source ranges profile
+
 
 /-- The compute type fixes the source, complete scalar range table and reading
     profile for one analyze invocation. A later domain round or profile starts
@@ -2529,6 +2649,7 @@ private structure TransferMemo (source : ByteArray) (ranges : CooperativeRange.T
     (profile : Reading.Profile) where
   blocks : Std.HashMap Nat (List ((key : TransferRequest) × TransferReplay source ranges profile key)) := {}
   guards : GuardMemo ranges := {}
+  sawPhysicalRejection : Bool := false
   arrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (OrdinaryArrival.run ranges)) := {}
 
 /-- Select the prefix only for the input state's own ordered path predicates.
@@ -2560,11 +2681,56 @@ private theorem TransferRequest.runCached_eq (source : ByteArray) (ranges : Coop
   rw [TransferRequest.runCached,transferBlockCached_eq]
   rfl
 
+private def transferBlockCoreCached (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (memo : GuardMemo ranges) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan :=
+  let entry := match memo.get? input.guards with
+    | some found => found
+    | none => GuardEvaluation.prepare ranges input.guards
+  transferBlockCoreWith (preparedQuery ranges input.guards entry.prepared) source ranges profile block input
+
+private theorem transferBlockCoreCached_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (memo : GuardMemo ranges) (block : Graph.Block) (input : FlowState) :
+    transferBlockCoreCached source ranges profile memo block input =
+      let full := transferBlockCached source ranges profile memo block input
+      (full.1,full.2.transferCore) :=
+  transferBlockCoreWith_eq _ source ranges profile block input
+
+private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (guards : GuardMemo ranges) (speculative : Bool)
+    (request : TransferRequest) : TransferReplay source ranges profile request :=
+  if ordinary : speculative && request.summary.isNone then
+    let computed := ordinaryLocal (transferBlockCoreCached source ranges profile guards request.block) request.states
+    -- Closing a previously speculative entry recomputes its *full* local parts.
+    -- Capturing the request alone avoids retaining prior versions of the guard table.
+    {after := computed.1,coreParts := Thunk.pure computed.2,full := ⟨fun _ => request.run source ranges profile⟩,full_eq := rfl,
+     coreParts_eq := by
+      have absent : request.summary = none := Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp ordinary).2
+      change (ordinaryLocal _ _).2 = _
+      rw [ordinaryLocal_coreParts _ _ (transferBlockCoreCached_eq source ranges profile guards request.block),
+        ordinaryLocal_parts_eq _ ranges profile request.block request.states,
+        ← request.runCached_eq source ranges profile guards]
+      simp only [TransferRequest.runCached,absent],
+     after_eq := by
+      have absent : request.summary = none := Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp ordinary).2
+      change (ordinaryLocal _ _).1 = _
+      rw [ordinaryLocal_after]
+      rw [ordinaryOutputs_core _ _ (transferBlockCoreCached_eq source ranges profile guards request.block),
+        ordinaryOutputs_eq _ ranges profile request.block request.states,← request.runCached_eq source ranges profile guards]
+      simp only [TransferRequest.runCached,absent]}
+  else
+    let full := request.runCached source ranges profile guards
+    let same := request.runCached_eq source ranges profile guards
+    {after := full.1,coreParts := ⟨fun _ => full.2.2.map guardedTransferCore⟩,full := Thunk.pure full,
+      after_eq := congrArg Prod.fst same,
+      coreParts_eq := congrArg (fun answer => answer.2.2.map guardedTransferCore) same,
+      full_eq := same}
+
 /-- Revisited loop headers can overwrite an earlier request that a later
     retry needs again. Bound each node to six distinct versions, retaining
     the original comparison and the full equality certificate for every hit. -/
 private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (request : TransferRequest) :
+    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest) :
     StateM (TransferMemo source ranges profile) (TransferReplay source ranges profile request) :=
   modifyGet fun (memo : TransferMemo source ranges profile) =>
     let versions := memo.blocks.getD request.node []
@@ -2574,14 +2740,23 @@ private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
       let guards := if request.summary.isSome then memo.guards else
         request.states.foldl (fun acc state => (resolveGuard ranges state.guards acc).2) memo.guards
       let result : TransferReplay source ranges profile request :=
-        ⟨request.runCached source ranges profile guards,request.runCached_eq source ranges profile guards⟩
+        request.replay source ranges profile guards speculative
       let versions := ⟨request,result⟩ :: versions.take 5
       (result,{memo with blocks := memo.blocks.insert request.node versions,guards})
 
-private theorem runTransfer_result (source : ByteArray) (ranges : CooperativeRange.Table)
-    (profile : Reading.Profile) (request : TransferRequest) (memo : TransferMemo source ranges profile) :
-    ((runTransfer source ranges profile request).run memo).1.val = request.run source ranges profile :=
-  ((runTransfer source ranges profile request).run memo).1.property
+private theorem runTransfer_after (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest)
+    (memo : TransferMemo source ranges profile) :
+    ((runTransfer source ranges profile speculative request).run memo).1.after =
+      (request.run source ranges profile).1 :=
+  ((runTransfer source ranges profile speculative request).run memo).1.after_eq
+
+private theorem runTransfer_full (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (speculative : Bool) (request : TransferRequest)
+    (memo : TransferMemo source ranges profile) :
+    ((runTransfer source ranges profile speculative request).run memo).1.full.get =
+      request.run source ranges profile :=
+  ((runTransfer source ranges profile speculative request).run memo).1.full_eq
 
 private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
@@ -2982,6 +3157,9 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
   preparation.run fun control => do
   let img := control.image
   let byHeader := control.summaries
+  -- Choose representation only. Both transfer paths return the same outgoing
+  -- states and the same checked guarded publications for every exact request.
+  let speculative := !cellSeeds.isEmpty || (!regionSlots.isEmpty && !(← get).sawPhysicalRejection)
   let contextual := control.contextual
   let blocks := control.blocks
   let graph := control.graph
@@ -3014,10 +3192,10 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     -- itself. Only the current complete request can select a local result;
     -- all queue updates and final edge checks below still run unchanged.
     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
-    let executed ← runTransfer source refinements profile request
+    let executed ← runTransfer source refinements profile speculative request
     -- Mandatory definition refusals have already run. Optional merged
     -- publication metadata is not needed to propagate these exact states.
-    let (after,_,_) := executed.val
+    let after := executed.after
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
@@ -3049,14 +3227,20 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     processed,contextualControl := contextual.isSome
     controlNodes := blocks.size,controlEdges := graph.edges
     controlFallback := useContexts && ranges.isSome && contextual.isNone }
+  -- The region decision reads the converged outputs, never publication tables.
+  -- A rejection can therefore postpone optional tables while all earlier
+  -- closure, physical-merge and budget refusals retain their original priority.
+  let regionDecision := if regionSlots.isEmpty && cellSeeds.isEmpty then none else
+    some (publishRegionPhis refinements regionSlots blocks graph outputs byHeader profile cellSeeds)
+  let discard := regionDecision.any fun answer => !answer.isOk
   let mut grouped : Std.HashMap Nat (List (List PathGuard × FlowPlan)) := {}
   for (block,id) in blocks.toList.zipIdx do
     let some states := inputs[id]?.join | continue
     spent := spent+block.lines.size*states.length+states.length+1
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
-    let executed ← runTransfer source refinements profile request
-    let (after,claims,parts) := executed.val
+    let executed ← runTransfer source refinements profile speculative request
+    let after := executed.after
     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
@@ -3076,8 +3260,9 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     if contextual.isSome then
       -- The physical merge consumes the original guarded parts directly.
       -- Forcing a discarded local merged plan here would repeat that work.
+      let parts := if discard then executed.coreParts.get else executed.full.get.2.2
       grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
-    else plan := appendPlan plan claims.get
+    else if !discard then plan := appendPlan plan executed.full.get.2.1.get
   -- A source instruction still has one published reading contract. Merge
   -- the actual guarded claims already validated by closure, without a third
   -- transfer pass. Every mandatory definition must be publishable across all
@@ -3089,11 +3274,12 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
       let some parts := grouped[block.pc]? | continue
       spent := spent+block.lines.size*parts.length+1
       if spent > budget then return {complete := false,processed,analysisCost := spent, failure := some "physical publication budget"}
-      let some claims := mergePlans parts | return {
+      let some claims := physicalPublication discard parts | return {
         complete := false,processed,analysisCost := spent
         failure := some s!"unmergeable mandatory definition at physical block {block.pc}"}
-      plan := appendPlan plan claims
-  if regionSlots.isEmpty && cellSeeds.isEmpty then
+      if !discard then plan := appendPlan plan claims
+  match regionDecision with
+  | none =>
     let (candidates,cellCandidates) := discoverRegionSlots source.size refinements blocks graph cuts components frames outputs profile
     let headers := candidates.map (·.reference.header) ++ cellCandidates.map (·.header)
     let mut depths : Std.HashMap Nat (List Nat) := {}
@@ -3105,12 +3291,12 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
           if value == Expr.ref (.entry block.pc depth) then
             depths := depths.insert block.pc ((depth :: depths.getD block.pc []).eraseDups.mergeSort)
     plan := {plan with regionCandidates := candidates,cellCandidates,regionEntryDepths := depths}
-  else
-    match publishRegionPhis refinements regionSlots blocks graph outputs byHeader profile cellSeeds with
-    | .ok phis => plan := {plan with regionPhis := phis,cellInvariants := cellSeeds}
-    | .error rejected => return {
-        complete := false,processed,analysisCost := spent
-        regionRejected := rejected,failure := some "unmergeable physical region edge arguments"}
+  | some (.ok phis) => plan := {plan with regionPhis := phis,cellInvariants := cellSeeds}
+  | some (.error rejected) =>
+    modify fun memo => {memo with sawPhysicalRejection := true}
+    return {
+      complete := false,processed,analysisCost := spent
+      regionRejected := rejected,failure := some "unmergeable physical region edge arguments"}
   -- Merging path alternatives can expose another identity choice or complete
   -- slice. The cleanup uses structured byte expressions and is followed by
   -- capture liveness, so removed dependencies cannot leave redundant names.
