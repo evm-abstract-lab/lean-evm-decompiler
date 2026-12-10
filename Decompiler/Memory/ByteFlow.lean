@@ -478,23 +478,31 @@ private theorem omitOwnName_eq (names : ScalarNames.Names) (site : Nat) :
   next kept => exact (List.filter_eq_self.mpr (List.all_eq_true.mp kept)).symm
   next => rfl
 
-/-- Refine names once on the first matching instruction in this block. Each
-    later site still removes all its own entries, in the original order. -/
-private def preparedNames (query : ContextQuery) (names : ScalarNames.Names)
-    (facts : List Fact) (guards : List PathGuard) : NameResolver :=
-  let prepared : Thunk ScalarNames.Names := ⟨fun _ => prepareNames query names facts guards⟩
+/-- The thunk is a field of a concrete block object. Passing the snapshot to the
+    block runner keeps one allocated thunk alive across all its instruction calls. -/
+private structure NameSnapshot (query : ContextQuery) where
+  names : ScalarNames.Names
+  facts : List Fact
+  guards : List PathGuard
+  values : Thunk ScalarNames.Names
+  values_eq : values.get = prepareNames query names facts guards
+
+@[noinline] private def captureNames (query : ContextQuery) (names : ScalarNames.Names)
+    (facts : List Fact) (guards : List PathGuard) : NameSnapshot query :=
+  ⟨names,facts,guards,⟨fun _ => prepareNames query names facts guards⟩,rfl⟩
+
+private def NameSnapshot.resolve {query : ContextQuery} (snapshot : NameSnapshot query) : NameResolver :=
   fun state site =>
     if state.scalarNames.isEmpty then [] else
-    if sameSharedField state.scalarNames names && sameSharedField state.provenFacts facts &&
-        sameSharedField state.guards guards then
-      omitOwnName prepared.get site
+    if sameSharedField state.scalarNames snapshot.names && sameSharedField state.provenFacts snapshot.facts &&
+        sameSharedField state.guards snapshot.guards then
+      omitOwnName snapshot.values.get site
     else availableNamesWith query state site
 
-private theorem preparedNames_eq (query : ContextQuery) (names : ScalarNames.Names)
-    (facts : List Fact) (guards : List PathGuard) :
-    preparedNames query names facts guards = availableNamesWith query := by
+private theorem NameSnapshot.resolve_eq {query : ContextQuery} (snapshot : NameSnapshot query) :
+    snapshot.resolve = availableNamesWith query := by
   funext state site
-  unfold preparedNames
+  unfold NameSnapshot.resolve
   split
   next empty =>
     have emptyNames := List.isEmpty_iff.mp empty
@@ -503,15 +511,29 @@ private theorem preparedNames_eq (query : ContextQuery) (names : ScalarNames.Nam
     split
     next hit =>
       simp only [Bool.and_eq_true,sameSharedField_iff] at hit
-      simp only [omitOwnName_eq,Thunk.get,← hit.1.1,← hit.1.2,← hit.2,prepareNames_eq]
+      simp only [omitOwnName_eq,snapshot.values_eq,← hit.1.1,← hit.1.2,← hit.2,prepareNames_eq]
     next => rfl
 
-private def blockNames (query : ContextQuery) (input : FlowState) : NameResolver :=
-  preparedNames query input.scalarNames input.provenFacts input.guards
+private abbrev CheckedNames (query : ContextQuery) :=
+  {resolve : NameResolver // resolve = availableNamesWith query}
 
-private theorem blockNames_eq (query : ContextQuery) (input : FlowState) :
-    blockNames query input = availableNamesWith query :=
-  preparedNames_eq query input.scalarNames input.provenFacts input.guards
+/-- This boundary consumes the snapshot itself before invoking the block loop.
+    A partially applied state/site function would allow the compiler to push
+    snapshot creation inside every call to that function. -/
+@[noinline] private def withNameSnapshot {α : Type} {query : ContextQuery} (snapshot : NameSnapshot query)
+    (run : CheckedNames query → α) : α :=
+  run ⟨snapshot.resolve,snapshot.resolve_eq⟩
+
+private def withBlockNames {α : Type} (query : ContextQuery) (input : FlowState)
+    (run : CheckedNames query → α) : α :=
+  withNameSnapshot (captureNames query input.scalarNames input.provenFacts input.guards) run
+
+private theorem withBlockNames_eq {α : Type} (query : ContextQuery) (input : FlowState)
+    (run : CheckedNames query → α) :
+    withBlockNames query input run = run ⟨availableNamesWith query,rfl⟩ := by
+  unfold withBlockNames withNameSnapshot
+  apply congrArg run
+  exact Subtype.ext (NameSnapshot.resolve_eq _)
 
 private def onlyLiteral : Expr → Option Expr
   | .lit value => some (.lit value)
@@ -2297,16 +2319,18 @@ private theorem transferBlockFold_eq (runStep : StepRunner FlowPlan)
 private def transferBlockWith (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
-  transferBlockUsing (stepWithNames (blockNames query input) chooseLiteralLoad query source ranges profile) query block input
+  withBlockNames query input fun names =>
+    transferBlockUsing (stepWithNames names.val chooseLiteralLoad query source ranges profile) query block input
 
 /-- Propagation keeps mandatory definitions and presence information, but does not
     populate the optional per-PC operand, bound, availability, or scalar-name tables. -/
 private def transferBlockCoreWith (query : ContextQuery) (source : ByteArray)
     (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
-  let (state,claims) := transferBlockFold (StepClaims.read {})
-    (stepCoreWithNames (blockNames query input) chooseLiteralLoad query source profile) query block input
-  (state,claims.install {})
+  withBlockNames query input fun names =>
+    let (state,claims) := transferBlockFold (StepClaims.read {})
+      (stepCoreWithNames names.val chooseLiteralLoad query source profile) query block input
+    (state,claims.install {})
 
 private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -2315,7 +2339,7 @@ private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteAr
       let full := transferBlockWith query source ranges profile block input
       (full.1,full.2.transferCore) := by
   unfold transferBlockCoreWith transferBlockWith
-  simp only [blockNames_eq,chooseLiteralLoad_eq]
+  simp only [withBlockNames_eq,chooseLiteralLoad_eq]
   rw [transferBlockFold_read StepClaims.read _ _ (stepCoreWith_eq query source ranges profile)]
   rw [transferBlockFold_eq]
   rfl
@@ -2325,9 +2349,10 @@ private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteAr
 private def transferBlockValidationWith (query : ContextQuery) (source : ByteArray)
     (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
-  let (state,c) := transferBlockFold (readValidationClaims {})
-    (stepValidationWithNames (blockNames query input) chooseLiteralLoad query source profile) query block input
-  (state,{c.1.install {} with scalarNames := c.2})
+  withBlockNames query input fun names =>
+    let (state,c) := transferBlockFold (readValidationClaims {})
+      (stepValidationWithNames names.val chooseLiteralLoad query source profile) query block input
+    (state,{c.1.install {} with scalarNames := c.2})
 
 private theorem transferBlockValidationWith_eq (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
@@ -2336,7 +2361,7 @@ private theorem transferBlockValidationWith_eq (query : ContextQuery) (source : 
       let full := transferBlockWith query source ranges profile block input
       (full.1,full.2.validationCore) := by
   unfold transferBlockValidationWith transferBlockWith
-  simp only [blockNames_eq,chooseLiteralLoad_eq]
+  simp only [withBlockNames_eq,chooseLiteralLoad_eq]
   rw [transferBlockFold_read readValidationClaims _ _ (stepValidationWith_eq query source ranges profile)]
   rw [transferBlockFold_eq]
   rfl
@@ -2374,7 +2399,7 @@ private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange
     transferBlock source ranges profile block input =
       transferBlockReference source ranges profile block input := by
   dsimp only [transferBlock,transferBlockWith]
-  rw [blockNames_eq,chooseLiteralLoad_eq,preparedQuery_eq]
+  rw [withBlockNames_eq,chooseLiteralLoad_eq,preparedQuery_eq]
   have sameStep : stepWith (contextualIndex ranges) source ranges profile =
       stepWithBody (contextualIndex ranges) source ranges profile := by
     funext line args state plan
