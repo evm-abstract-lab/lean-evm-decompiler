@@ -411,8 +411,8 @@ private def simplify (facts : List Fact) : Expr → Expr
 private theorem indexedSimplify_eq (facts : List Fact) (index : FactIndex.Index facts) (expression : Expr) :
     index.simplify expression = simplify facts expression := by
   induction expression <;>
-    simp_all only [FactIndex.Index.simplify,simplify,FactIndex.Index.exact,
-      exactUnder,FactIndex.Index.bounds_eq,FactIndex.Index.mask_eq]
+    simp_all only [FactIndex.Index.simplify,simplify,FactIndex.Index.exact_eq,
+      FactIndex.exactReference,exactUnder,FactIndex.Index.mask_eq]
 
 /-- Arithmetic/address/length formulas can benefit from a source name.
     Predicates keep their expression spelling, even when their operands are

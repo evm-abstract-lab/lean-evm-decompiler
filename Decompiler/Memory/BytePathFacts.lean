@@ -114,9 +114,15 @@ theorem Context.path_facts (context : Context) (guards : List (Expr × Bool)) :
     rw [← Context.path,ih,Context.assume_facts]
     rfl
 
+/-- A literal already names its only possible exact word. Even contradictory
+    facts cannot produce a different singleton, so avoid hashing and looking up
+    the expression before returning the same word. -/
 def Index.exact {facts : List Fact} (index : Index facts) (expression : Expr) : Expr :=
-  let range := index.bounds expression
-  if range.lo == range.hi then numeral range.lo else expression
+  match expression with
+  | .lit _ => expression
+  | _ =>
+    let range := index.bounds expression
+    if range.lo == range.hi then numeral range.lo else expression
 
 def Index.boundedMask {facts : List Fact} (index : Index facts) (value mask : Expr) : Bool :=
   match mask with
@@ -139,6 +145,43 @@ theorem Index.mask_eq {facts : List Fact} (index : Index facts) (left right : Ex
 def exactReference (facts : List Fact) (expression : Expr) : Expr :=
   let range := boundsWith facts expression
   if range.lo == range.hi then numeral range.lo else expression
+
+/-- Intersecting any sequence of facts can only raise the starting lower
+    endpoint and lower its upper endpoint, even when the result is empty. -/
+private theorem refineBounds_tightens (facts : List Fact) (e : Expr) (start : Range) :
+    start.lo ≤ (refineBounds facts e start).lo ∧ (refineBounds facts e start).hi ≤ start.hi := by
+  induction facts generalizing start with
+  | nil => exact ⟨Nat.le_refl _,Nat.le_refl _⟩
+  | cons fact rest ih =>
+    simp only [refineBounds,List.foldl_cons]
+    split
+    next =>
+      have tighter := ih (start.meet fact.2)
+      exact ⟨Nat.le_trans (Nat.le_max_left _ _) tighter.1,
+        Nat.le_trans tighter.2 (Nat.min_le_left _ _)⟩
+    next => exact ih start
+
+/-- A refined literal can be empty, but it can only be a singleton at its
+    original word. The reference returns the original expression in both cases. -/
+private theorem exactReference_literal (facts : List Fact) (word : UInt256) :
+    exactReference facts (.lit word) = .lit word := by
+  unfold exactReference
+  rw [boundsWith]
+  dsimp only
+  split
+  next same =>
+    have endpoints := refineBounds_tightens facts (.lit word) (Range.exact word.toNat)
+    simp only [beq_iff_eq] at same
+    have low : (refineBounds facts (.lit word) (Range.exact word.toNat)).lo = word.toNat := by
+      apply Nat.le_antisymm _ endpoints.1
+      rw [same]
+      exact endpoints.2
+    rw [low]
+    unfold numeral
+    congr 1
+    rcases word with ⟨n,h⟩
+    simp [UInt256.ofNat,UInt256.toNat,Fin.ofNat,Nat.mod_eq_of_lt h]
+  next => rfl
 
 def simplifyReference (facts : List Fact) : Expr → Expr
   | e@(.ref _) | e@(.lit _) | e@(.sampledHash _) | e@(.sampledUnary _ _ _) => exactReference facts e
@@ -179,7 +222,8 @@ def Index.simplify {facts : List Fact} (index : Index facts) : Expr → Expr
 
 theorem Index.exact_eq {facts : List Fact} (index : Index facts) (expression : Expr) :
     index.exact expression = exactReference facts expression := by
-  simp only [Index.exact,exactReference,Index.bounds_eq]
+  cases expression <;> try exact (exactReference_literal facts _).symm
+  all_goals simp only [Index.exact,exactReference,Index.bounds_eq]
 
 theorem Index.simplify_eq {facts : List Fact} (index : Index facts) (expression : Expr) :
     index.simplify expression = simplifyReference facts expression := by
