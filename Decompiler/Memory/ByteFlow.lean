@@ -2993,6 +2993,35 @@ private structure TransferReplay (source : ByteArray) (ranges : CooperativeRange
   full_eq : full.get = request.run source ranges profile
 
 
+private inductive LocalView where
+  | full | core | validation
+  deriving DecidableEq, Hashable
+
+private def LocalView.apply (view : LocalView) (result : FlowState × FlowPlan) : FlowState × FlowPlan :=
+  match view with
+  | .full => result
+  | .core => (result.1,result.2.transferCore)
+  | .validation => (result.1,result.2.validationCore)
+
+private structure LocalRequest where
+  view : LocalView
+  block : Graph.Block
+  input : FlowState
+  deriving DecidableEq
+
+private def LocalRequest.run (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : LocalRequest) : FlowState × FlowPlan :=
+  request.view.apply (transferBlock source ranges profile request.block request.input)
+
+/-- The signature is inexpensive and only selects a bucket. Exact block,
+    complete state and requested projection are compared before every hit. -/
+private def LocalRequest.bucket (request : LocalRequest) : UInt64 :=
+  hash (request.block.pc,request.view,request.input.guards,request.input.stack.head?)
+
+private abbrev LocalCache (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile) :=
+  Std.HashMap UInt64 (List (CertifiedCache.Entry (LocalRequest.run source ranges profile)))
+
+
 /-- The compute type fixes the source, complete scalar range table and reading
     profile for one analyze invocation. A later domain round or profile starts
     from an empty memo; it cannot reuse a result under different premises. -/
@@ -3000,6 +3029,7 @@ private structure TransferMemo (source : ByteArray) (ranges : CooperativeRange.T
     (profile : Reading.Profile) where
   blocks : Std.HashMap Nat (List ((key : TransferRequest) × TransferReplay source ranges profile key)) := {}
   guards : GuardMemo ranges := {}
+  locals : LocalCache source ranges profile := {}
   sawPhysicalRejection : Bool := false
   arrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (OrdinaryArrival.run ranges)) := {}
 
@@ -3061,6 +3091,84 @@ private theorem transferBlockValidationCached_eq (source : ByteArray) (ranges : 
       let full := transferBlockCached source ranges profile memo block input
       (full.1,full.2.validationCore) :=
   transferBlockValidationWith_eq _ source ranges profile block input
+
+private def findLocal (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (request : LocalRequest) : List (CertifiedCache.Entry (LocalRequest.run source ranges profile)) →
+      Option { result // result = request.run source ranges profile }
+  | [] => none
+  | entry :: rest =>
+    if same : entry.input = request then
+      some ⟨entry.result,entry.correct.trans (congrArg _ same)⟩
+    else findLocal source ranges profile request rest
+
+private def runLocal (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (guards : GuardMemo ranges) (request : LocalRequest) :
+    { result // result = request.run source ranges profile } :=
+  let block := request.block
+  let state := request.input
+  have same := congrFun (congrFun (transferBlockCached_eq source ranges profile guards) block) state
+  match view : request.view with
+  | .full => ⟨transferBlockCached source ranges profile guards block state,by
+      simpa only [LocalRequest.run,view,LocalView.apply] using same⟩
+  | .core => ⟨transferBlockCoreCached source ranges profile guards block state,by
+      simp only [LocalRequest.run,view,LocalView.apply,transferBlockCoreCached_eq,same,block,state]⟩
+  | .validation => ⟨transferBlockValidationCached source ranges profile guards block state,by
+      simp only [LocalRequest.run,view,LocalView.apply,transferBlockValidationCached_eq,same,block,state]⟩
+
+private def resolveLocal (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (guards : GuardMemo ranges) (request : LocalRequest) (cache : LocalCache source ranges profile) :
+    { result // result = request.run source ranges profile } × LocalCache source ranges profile :=
+  let bucket := request.bucket
+  let previous := cache.getD bucket []
+  match findLocal source ranges profile request previous with
+  | some found => (found,cache)
+  | none =>
+    let result := runLocal source ranges profile guards request
+    let entry : CertifiedCache.Entry (LocalRequest.run source ranges profile) :=
+      ⟨request,result.val,result.property⟩
+    (result,cache.insert bucket (entry :: previous.take 15))
+
+/-- Resolve alternatives independently, then restore their original input
+    order. In particular a previously seen alternative from another context
+    cannot replace any differently guarded state in the group merge. -/
+private def resolveLocalList (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (guards : GuardMemo ranges) (view : LocalView) (block : Graph.Block) :
+    (inputs : List FlowState) → LocalCache source ranges profile →
+      { results // results = inputs.map fun input => (LocalRequest.mk view block input).run source ranges profile } ×
+        LocalCache source ranges profile
+  | [],cache => (⟨[],rfl⟩,cache)
+  | head :: tail,cache =>
+    let one := resolveLocal source ranges profile guards ⟨view,block,head⟩ cache
+    let more := resolveLocalList source ranges profile guards view block tail one.2
+    (⟨one.1.val :: more.1.val,by rw [one.1.property,more.1.property,List.map_cons]⟩,more.2)
+
+private def collectedLocal (states : List FlowState) (results : List (FlowState × FlowPlan)) :
+    List FlowState × List (List PathGuard × FlowPlan) :=
+  if states.isEmpty then ([],[]) else
+    let guarded := states.zip results |>.map fun result => (result.1.guards,result.2.2)
+    if mandatoryMergeCheck guarded then (results.map Prod.fst,guarded)
+    else (refusedOutputs states,states.map fun state => (state.guards,{}))
+
+private def collectedFull (states : List FlowState) (results : List (FlowState × FlowPlan)) :
+    TransferOutput (Thunk FlowPlan) := Id.run do
+  if states.isEmpty then return ([],Thunk.pure {},[])
+  let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
+  let some plan := deferredMerge guarded | return (refusedOutputs states,Thunk.pure {},states.map fun state => (state.guards,{}))
+  return (results.map (·.1),plan,guarded)
+
+private theorem collectedFull_eq (run : Graph.Block → FlowState → FlowState × FlowPlan)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile) (block : Graph.Block) (states : List FlowState) :
+    collectedFull states (states.map (run block)) =
+      transferWithUsing (Thunk.pure {}) deferredMerge run ranges profile block none states := by
+  unfold collectedFull transferWithUsing
+  split
+  · rfl
+  · simp only [Id.run,pure,Bind.bind]
+    rw [ordinaryTransferLoop (Publication := Thunk FlowPlan) states (run block) []]
+    simp only [List.nil_append]
+    let guarded := (states.zip (states.map (run block))).map fun (input,(_,claims)) => (input.guards,claims)
+    cases deferredMerge guarded <;> rfl
+
 
 private def TransferRequest.validated (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (guards : GuardMemo ranges) (request : TransferRequest)
@@ -3124,6 +3232,96 @@ private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRan
       coreParts_eq := congrArg (fun answer => answer.2.2.map guardedTransferCore) same,
       full_eq := same}
 
+private def guardLocalView : LocalView → (List PathGuard × FlowPlan) → (List PathGuard × FlowPlan)
+  | .full => id
+  | .core => guardedTransferCore
+  | .validation => guardedValidationCore
+
+private theorem collectProjection (view : LocalView) (run : FlowState → FlowState × FlowPlan)
+    (states : List FlowState) :
+    collectedLocal states (states.map fun input => view.apply (run input)) =
+      let original := ordinaryLocal run states
+      (original.1,original.2.map (guardLocalView view)) := by
+  cases view with
+  | full =>
+    simp only [LocalView.apply,guardLocalView,List.map_id_fun,id_eq]
+    rfl
+  | core =>
+    let light := fun state => ((run state).1,(run state).2.transferCore)
+    change ordinaryLocal light states = (_, _)
+    apply Prod.ext
+    · change (ordinaryLocal light states).1 = (ordinaryLocal run states).1
+      rw [ordinaryLocal_after,ordinaryLocal_after]
+      exact ordinaryOutputs_core light run (fun _ => rfl) states
+    · exact ordinaryLocal_coreParts light run (fun _ => rfl) states
+  | validation =>
+    exact ordinaryLocal_validation _ run (fun _ => rfl) states
+
+private def TransferRequest.fromLocal (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest) (ordinary : request.summary = none) (view : LocalView)
+    (results : { rows // rows = request.states.map fun input =>
+      (LocalRequest.mk view request.block input).run source ranges profile }) :
+    TransferReplay source ranges profile request :=
+  let inputs := request.states
+  let block := request.block
+  let groupRows := collectedLocal inputs results.val
+  let reference := transferBlock source ranges profile
+  have grouped : groupRows = ((ordinaryLocal (reference block) inputs).1,
+        (ordinaryLocal (reference block) inputs).2.map (guardLocalView view)) := by
+    change collectedLocal _ _ = _
+    rw [results.property]
+    exact collectProjection view (reference block) inputs
+  have after : groupRows.1 = (request.run source ranges profile).1 := by
+    rw [grouped]
+    change (ordinaryLocal _ _).1 = _
+    rw [ordinaryLocal_after,ordinaryOutputs_eq _ ranges profile block inputs]
+    simp only [TransferRequest.run,transferDeferred,ordinary,reference,block,inputs]
+  have raw : groupRows.2 = (request.run source ranges profile).2.2.map (guardLocalView view) := by
+    rw [grouped]
+    change (ordinaryLocal _ _).2.map _ = _
+    rw [ordinaryLocal_parts_eq _ ranges profile block inputs]
+    simp only [TransferRequest.run,transferDeferred,ordinary,reference,block,inputs]
+  match exactView : view with
+  | .full =>
+    let assembled := collectedFull inputs results.val
+    have same : assembled = request.run source ranges profile := by
+      change collectedFull _ _ = _
+      rw [results.property]
+      simp only [LocalRequest.run,LocalView.apply]
+      rw [collectedFull_eq (transferBlock source ranges profile) ranges profile block inputs]
+      simp only [TransferRequest.run,transferDeferred,ordinary,block,inputs]
+    {deferredFull := false,after := assembled.1,coreParts := ⟨fun _ => assembled.2.2.map guardedTransferCore⟩,
+     validationParts := ⟨fun _ => assembled.2.2.map guardedValidationCore⟩,full := Thunk.pure assembled,
+     after_eq := congrArg Prod.fst same,full_eq := same,
+     coreParts_eq := congrArg (fun answer => answer.2.2.map guardedTransferCore) same,
+     validationParts_eq := congrArg (fun answer => answer.2.2.map guardedValidationCore) same}
+  | .core =>
+    {deferredFull := true,after := groupRows.1,coreParts := Thunk.pure groupRows.2,
+     validationParts := ⟨fun _ => (request.run source ranges profile).2.2.map guardedValidationCore⟩,
+     full := ⟨fun _ => request.run source ranges profile⟩,after_eq := after,
+     coreParts_eq := by
+       change groupRows.2 = _
+       simpa only [exactView,guardLocalView] using raw,
+     validationParts_eq := rfl,full_eq := rfl}
+  | .validation =>
+    have same : groupRows.2 = (request.run source ranges profile).2.2.map guardedValidationCore := by
+      simpa only [exactView,guardLocalView] using raw
+    {deferredFull := true,after := groupRows.1,coreParts := ⟨fun _ => groupRows.2.map guardedTransferCore⟩,
+     validationParts := Thunk.pure groupRows.2,full := ⟨fun _ => request.run source ranges profile⟩,
+     after_eq := after,coreParts_eq := (congrArg (List.map guardedTransferCore) same).trans (validationParts_transferCore _),
+     validationParts_eq := same,full_eq := rfl}
+
+private def replayLocally (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (guards : GuardMemo ranges) (speculative validate : Bool) (request : TransferRequest)
+    (cache : LocalCache source ranges profile) :
+    TransferReplay source ranges profile request × LocalCache source ranges profile :=
+  if ordinary : request.summary = none then
+    let view := if validate then LocalView.validation else if speculative then .core else .full
+    let resolved := resolveLocalList source ranges profile guards view request.block request.states cache
+    (request.fromLocal source ranges profile ordinary view resolved.1,resolved.2)
+  else (request.replay source ranges profile guards speculative validate,cache)
+
+
 /-- Revisited loop headers can overwrite an earlier request that a later
     retry needs again. Bound each node to six distinct versions, retaining
     the original comparison and the full equality certificate for every hit. -/
@@ -3137,10 +3335,9 @@ private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
     | none =>
       let guards := if request.summary.isSome then memo.guards else
         request.states.foldl (fun acc state => (resolveGuard ranges state.guards acc).2) memo.guards
-      let result : TransferReplay source ranges profile request :=
-        request.replay source ranges profile guards speculative validate
-      let versions := ⟨request,result⟩ :: versions.take 5
-      (result,{memo with blocks := memo.blocks.insert request.node versions,guards})
+      let resolved := replayLocally source ranges profile guards speculative validate request memo.locals
+      let versions := ⟨request,resolved.1⟩ :: versions.take 5
+      (resolved.1,{memo with blocks := memo.blocks.insert request.node versions,guards,locals := resolved.2})
 
 private theorem runTransfer_after (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (speculative validate : Bool) (request : TransferRequest)
@@ -3174,10 +3371,11 @@ private def closeTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
     StateM (TransferMemo source ranges profile) { result // result = request.run source ranges profile } :=
   if entry.deferredFull then
     modifyGet fun (memo : TransferMemo source ranges profile) =>
-      let full := request.replay source ranges profile memo.guards false false
+      let resolved := replayLocally source ranges profile memo.guards false false request memo.locals
+      let full := resolved.1
       let old := memo.blocks.getD request.node []
       let versions := replaceTransferVersion request full old
-      (⟨full.full.get,full.full_eq⟩,{memo with blocks := memo.blocks.insert request.node versions})
+      (⟨full.full.get,full.full_eq⟩,{memo with blocks := memo.blocks.insert request.node versions,locals := resolved.2})
   else pure ⟨entry.full.get,entry.full_eq⟩
 
 private theorem closeTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
