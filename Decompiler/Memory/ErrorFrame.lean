@@ -259,7 +259,8 @@ private structure Scan where
 
 private def asLiteral : Term → Option UInt256 | .literal x => some x | _ => none
 
-private def pureTerm (op : UInt8) (args : List Term) : Option Term := do
+/-- Fold the modular word coordinates used by cursor-based memory builders. -/
+def Term.fold? (op : UInt8) (args : List Term) : Option Term := do
   match op,args with
   | 1,[a,b] => return (← plus a b).val
   | 3,[a,b] => return (← minus a b).val
@@ -309,7 +310,7 @@ private def scan (source : ByteArray) (block : Graph.Block) : Option Frame := do
       return ⟨encoding.val,first,reread,slot,block.pc,row.pc,s.writes.toList,width.toNat,encoding.property⟩
     else
       let r ← row.output
-      let v ← pureTerm op (← row.inputs.mapM (s.terms[·]?))
+      let v ← Term.fold? op (← row.inputs.mapM (s.terms[·]?))
       s := {s with terms := s.terms.insert r v}
   none
 

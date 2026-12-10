@@ -567,6 +567,13 @@ theorem Plan.closed (p : Plan) {k : Key} {s : State}
 def Plan.rows (p : Plan) : Array Row := p.summary.1
 def Plan.edges (p : Plan) : Array (List Nat) := p.summary.2
 
+/-- Source-bound produced range before joining different contexts. This
+    uses the same transfer result as the public joined range table. -/
+def resultRangeAt (body : Body) (pc : Nat) (state : State) : Option Range := do
+  let instruction := body.atPC (UInt256.ofNat pc)
+  guard (instruction.produced == 1 && state.stack.length ≥ instruction.required)
+  return (result body pc state instruction).range
+
 /-- Export bounds for actual produced words. Equality-class `origin` numbers
     are deliberately not exported: normalization renames them at control
     entries. Joining every admitted context makes a source result bound usable

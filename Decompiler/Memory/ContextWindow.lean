@@ -31,8 +31,8 @@ theorem Table.covered (t : Table) {graph : ResidualControl.Data}
   simpa only [Bool.and_eq_true,List.contains_iff_mem,List.all_eq_true] using entry
 
 def ofGraph (source : ByteArray) (graph : ResidualControl.Data)
-    (messages : Std.HashMap Nat (Std.HashMap Nat String)) (ranges : Std.HashMap Nat (Std.HashMap Nat (Nat × Nat))) : Option { t : Table // t.covers graph = true ∧ t.pcs = graph.keys.map Prod.fst } := Id.run do
-  if messages.isEmpty && ranges.isEmpty then return none
+    (messages : Std.HashMap Nat (Std.HashMap Nat String)) (ranges : Std.HashMap Nat (Std.HashMap Nat (Nat × Nat))) (trackWords := false) : Option { t : Table // t.covers graph = true ∧ t.pcs = graph.keys.map Prod.fst } := Id.run do
+  if messages.isEmpty && ranges.isEmpty && !trackWords then return none
   let mut atPC := {}
   let mut children := Array.replicate graph.keys.size ([] : List Nat)
   for (key,index) in graph.keys.toList.zipIdx do

@@ -91,6 +91,19 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
   ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
   ("constantWindows",.arr ((plan.constantWindows.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,data) =>
     Json.mkObj [("pc",toJson pc),("bytes",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex data))])),
+  ("packedHashInputs",.arr ((plan.packedHashes.packets.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
+    let fixed := plan.packedHashes.fixedBases.getD f.anchor {}
+    let counts := fixed.fold (init := ({} : Std.HashMap Nat Nat)) fun acc _ base =>
+      acc.insert base (acc.getD base 0+1)
+    Json.mkObj [("pc",toJson f.hash),("block",toJson f.owner),("cursorSample",toJson f.anchor),
+      ("cursorSlot",toJson f.slot),("headOffset",toJson f.headOffset),("endOffset",toJson f.endOffset),
+      ("width",toJson f.width),("reload",toJson f.reload),("headerStore",toJson f.headerStore),
+      ("cursorStore",toJson f.cursorStore),("lengthLoad",toJson f.lengthLoad),
+      ("fields",.arr (f.fields.toArray.map fun fld => Json.mkObj [("store",toJson fld.site),
+        ("offset",toJson fld.offset),("width",toJson fld.width),("operands",.arr (fld.operand.refs.toArray.map reference))])),
+      ("contexts",toJson (plan.contextWindows.map (fun t => (t.atPC.getD f.anchor []).length))),
+      ("fixedBases",.arr ((counts.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (base,n) =>
+        Json.mkObj [("base",toJson base),("instances",toJson n),("exactPacked",toJson (f.normal? (EvmSemantics.UInt256.ofNat base)).isSome)]))])),
   ("errorFrames",.arr ((plan.errorFrames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
     let paths := plan.contextWindows
     let fixed := (paths.bind (fun t => t.ranges[f.halt]?)).getD {}

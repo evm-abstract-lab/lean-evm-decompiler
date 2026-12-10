@@ -70,7 +70,10 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         else if incomingView.assigned == some p.pc then incomingView
         else incomingView.atOrigins p.pc from_
       let path := if p.binder.isSome || l.labels.contains id then none else incomingView.memoryPath
-      let v := {v with regionSources := l.evidence.interior.getD id {},memoryPath := path}
+      let v := {v with
+        regionSources := l.evidence.interior.getD id {}
+        memoryPath := path
+        memoryEntry := some (p.pc,l.evidence.entries.getD id #[])}
       let v := v.withSources p.pc (l.evidence.entries.getD id #[])
       let outgoing := match s.body with
         | .single .. | .diamond .. => v.afterMoves s.endPC (normalOrigins s.pc s.body)

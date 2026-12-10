@@ -13,6 +13,7 @@ import Decompiler.Memory.ResidualControlFacts
 import Decompiler.Memory.ConstantWindow
 import Decompiler.Memory.ContextWindow
 import Decompiler.Memory.ErrorFrame
+import Decompiler.Memory.PackedHashScan
 import Decompiler.Reading.CallData
 import Decompiler.Reading.SampledWords
 
@@ -43,6 +44,7 @@ structure Plan where
   constantWindows : Std.HashMap Nat ByteArray := {}
   contextWindows : Option ContextWindow.Table := none
   errorFrames : Std.HashMap Nat ErrorFrame.Frame := {}
+  packedHashes : PackedHash.Plan := {}
   terminalBytes : Std.HashMap Nat ByteArray := {}
   localWords : Std.HashMap Nat Reading.SampledWords.Read := {}
   callShapes : Std.HashMap Nat Reading.CallData.Shape := {}
@@ -177,6 +179,24 @@ private def staticFrames (content : MemoryBytes.FlowPlan) (shapes : Std.HashMap 
     result := {result with consumers := result.consumers.insert pc shape.packet}
   return result
 
+/-- A surviving legacy forward/preimage can refer to a dynamic word@PC
+    snapshot from the packed writer. Its source binding still has to exist
+    even though the allocation now performs the underlying memory effect. -/
+private def exportedPackedWords (plan : Plan) (mode : MemoryMode) (lines : Array SSA.Line) : Std.HashSet Nat := Id.run do
+  if plan.packedHashes.packets.isEmpty then return {}
+  let mut needed := {}
+  for row in lines do
+    let pc := row.pc
+    if plan.memory.contains pc || plan.packedHashes.sites.contains pc || plan.loads.contains pc ||
+        plan.buffers.loads.contains pc || plan.content.loads.contains pc || plan.content.consumers.contains pc ||
+        plan.content.callResults.contains pc then continue
+    let rule := mode.ruleAt pc
+    if rule.word.isSome || rule.bytes.isSome || rule.call.any (fun w => w.input.size == some 0) then continue
+    let use := mode.useAt pc
+    for writer in use.first ++ use.second ++ (use.pieces :: use.alternatives).flatMap (fun xs => xs.map (·.site)) do
+      if plan.packedHashes.sites.contains writer then needed := needed.insert writer
+  return needed
+
 /-- Preserve all old pointwise operands, then add captures for validated
     reaching definitions. Only unresolved byte consumers propagate a demand
     backwards through the directed control graph. A complete overwrite cuts
@@ -291,7 +311,13 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
     let r ← extra
     let c ← control
     (ContextWindow.ofGraph source c.graph.toData r.partialErrors r.terminalRanges).map (·.val)
-  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,errorFrames := frames,callShapes := shapes}
+  let packedHashes := if aligned then PackedHash.analyze img else {}
+  let packedHashes := (control.map (fun c => packedHashes.withRanges c.ranges c.graph)).getD packedHashes
+  let contextWindows := contextWindows <|> do
+    guard (!packedHashes.fixedBases.isEmpty)
+    let c ← control
+    (ContextWindow.ofGraph source c.graph.toData {} {} true).map (·.val)
+  let mut plan : Plan := {buffers,content,captureDefinitions,localWords,constantWindows,contextWindows,terminalBytes,packedHashes,errorFrames := frames,callShapes := shapes}
   -- Old .argument operands also need real assignments, even if the same
   -- store is needed by a raw byte consumer. A visible mstore alone does not
   -- define the printed scalar name.
@@ -376,7 +402,8 @@ def build (source : ByteArray) (lines : Array SSA.Line) (mode : MemoryMode)
   let content := MemoryBytes.retainCaptures {plan.content with
     loads := Std.HashMap.ofList (plan.content.loads.toList.filter fun (pc,_) =>
       !plan.loads.contains pc && !plan.buffers.loads.contains pc)}
-  return {plan with content}
+  plan := {plan with content}
+  return {plan with packedHashes := {plan.packedHashes with exportedWords := exportedPackedWords plan mode lines}}
 
 /-- A historical MLOAD layout may still need a store snapshot after ordinary
     scalar forwarding made its original byte binding dead. Keep that exact

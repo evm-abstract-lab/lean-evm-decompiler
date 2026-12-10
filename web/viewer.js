@@ -65,7 +65,7 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:(?:v|mem|bytes|returndata)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem|bytes|returndata|packed)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
@@ -116,6 +116,9 @@ const primitiveHelp = {
   word_array_at: "把物理地址表示成长度头之后第 i 个 32 字节元素。地址按 EVM 字运算计算，读写仍作用于原内存。",
   words32: "在不可变区域的字节长度内按 32 字节取一个元素，保留边界补零与原索引计算。",
   word_after_stores: "从先前的字值开始，按发生顺序合并各次写入的覆盖字节，重建这一读点的值。",
+  "abi.encodePacked": "按字段的实际字节宽度顺序拼接；address 取低 20 字节，bytes32 保留整字。",
+  "memory.allocatePacked": "此处已验证哈希输入等于打包值。操作保留长度头、游标更新和最后一次 MSTORE 写到尾端以后的字节。",
+  "memory.packWords": "按真实字写入、重新读取游标和长度。字段可能与游标槽相交，data 给出这种情况下的实际哈希输入。",
   "abi.errorFrame": "从入口内存和编码器的相对写入计算真实回滚字节。游标可能被覆盖，未写的填充保留原值。",
   "abi.match_static": "按实际输入的选择器及精确长度识别静态 ABI 字段，匹配失败保留完整原始输入。",
   "abi.encodeWithSelector": "按顺序编码四字节选择器和已恢复的完整 ABI 字。",
@@ -174,6 +177,8 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
+  const packed = /^packed(\d+)$/.exec(word);
+  if (packed) return "PC " + packed[1] + " 的打包分配结果，data 为实际哈希输入，next 为写回的游标。";
   if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节捕获值。取值见当前路径最近一次显式赋值；使用此变量不读取内存，仍需保留的内存写入另由 mstore 等操作表示。";
   const returned = /^returndata(\d+)$/.exec(word);
   if (returned) return "PC " + returned[1] + " 的 CALL 返回到调用方时绑定的完整返回数据快照，与同一元组的成功标志对应。失败也可能包含 REVERT 数据；它不是 output_size 指定的写回窗口，后续调用不会改变此快照。";
@@ -213,11 +218,13 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata|abi)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata|abi|memory)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {
-    const kind = tokenClass(m[0]);
+    const cast = /^(?:bytes(?:[1-9]|[12]\d|3[0-2])|address|uint\d+)$/.test(m[0]) &&
+      /^\s*\(/.test(line.slice(tokens.lastIndex));
+    const kind = cast ? "prim" : tokenClass(m[0]);
     if (!kind) continue;
     if (node && pos < m.index) node.append(line.slice(pos, m.index));
     span(node, m[0], kind);
