@@ -478,7 +478,17 @@ function showListing() {
   batch();
 }
 
-function showAnalysis(report) {
+function readingMemoryCounts(source) {
+  let loads = 0, stores = 0;
+  const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|\b(mload|mstore)\s*\(/g;
+  for (const match of source.matchAll(tokens)) {
+    if (match[1] === "mload") loads++;
+    if (match[1] === "mstore") stores++;
+  }
+  return {loads, stores};
+}
+
+function showAnalysis(report, sourceOrder) {
   const fmt = (n) => numberFormat.format(n);
   const status = report?.status;
   const complete = status === "complete";
@@ -486,7 +496,7 @@ function showAnalysis(report) {
   let detail;
   if (complete) {
     detail = "已处理 " + fmt(report.processed) + " 个入口上下文。" +
-      (report.loads ? fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
+      (report.loads ? "执行 IR 的 " + fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
   } else if (status && status !== "not_run") {
     const pc = "PC " + report.pc;
     let reason;
@@ -505,7 +515,9 @@ function showAnalysis(report) {
     detail = "";
   }
   $("analysis-status").textContent = "反编译已完成 · " + title;
-  $("analysis-detail").textContent = detail;
+  const remaining = readingMemoryCounts(sourceOrder);
+  $("analysis-detail").textContent = detail + " 源顺序视图保留 " + fmt(remaining.loads) + " 个普通 mload、" +
+    fmt(remaining.stores) + " 个普通 mstore。";
   $("analysis").dataset.status = complete ? "complete" : "incomplete";
   $("analysis").hidden = false;
 }
@@ -552,7 +564,7 @@ async function lookup(raw, targetView, nav) {
     $("block-hash").textContent = result.blockHash;
     $("code-hash").textContent = result.listing.codeHash;
     $("provenance").hidden = false;
-    showAnalysis(result.listing.memoryAnalysis);
+    showAnalysis(result.listing.memoryAnalysis, result.listing.sourceOrder);
     showListing();
   } catch (err) {
     if (controller !== request || request.signal.aborted) return;

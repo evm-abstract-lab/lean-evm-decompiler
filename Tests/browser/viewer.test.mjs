@@ -821,7 +821,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     document.querySelector("#editor").getAttribute("aria-busy") === "false");
   stage("Router response rendered");
   assert.equal(await page.locator("#analysis-status").textContent(), "反编译已完成 · 内存值分析已完成");
-  assert.match(await page.locator("#analysis-detail").textContent(), /347 个 MLOAD 中，64 个可直接取值/);
+  assert.match(await page.locator("#analysis-detail").textContent(), /执行 IR 的 347 个 MLOAD 中，64 个可直接取值/);
+  assert.match(await page.locator("#analysis-detail").textContent(), /源顺序视图保留 22 个普通 mload、1 个普通 mstore/);
   const routerOutput = await expectListing("structured", [], "Tests/Fixtures/router02.hex");
   prefetchListing(["--source-order"], "unrestricted", "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerOutput, "Router structured");

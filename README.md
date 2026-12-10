@@ -101,6 +101,8 @@ WETH9 的 PC 774、783 能关联回 PC 2914，并实际显示为该写入处捕�
 
 默认阅读模式会按范围证书的规模选择字节分析，并对具体读点补做有界的上下文查询。数组元素、按序 ABI 字段和完整错误字符串直接显示在伪代码和源顺序中。需要追踪跨循环的完整区域版本时，可在网页选择「完整调用上下文」，或使用 `decompile --contextual-memory`。两种分析都支持 `evm64` 和 `unrestricted`。[算法、表示含义和冷进程实测](MemoryObjects.md) · [Router 回滚缓冲区、未写填充与剩余内存操作](MemoryFrames.md) · [两个打包哈希、游标重叠与分配效果](PackedMemory.md)
 
+Router02 的 calldata 数组、跨块调用帧、短返回与循环输出带有逐 PC 诊断、参考执行和双版本冷启动测量。详见 [Router02 内存恢复](RouterMemoryRecovery.md)。
+
 ## 运行
 
 要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)

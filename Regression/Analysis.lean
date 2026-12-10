@@ -268,7 +268,8 @@ def corpus : IO Unit := do
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)
     let prepared := prepareReading p
     let listing := prepared.render
-    let sourceListing := listingCounts prepared.renderSourceOrder
+    let sourceText := prepared.renderSourceOrder
+    let sourceListing := listingCounts sourceText
     let visible := listingCounts listing
     -- A completed soundness check does not establish reading precision.
     -- Router's old 1298 be32 occurrences included 1296 conditional preimage
@@ -306,8 +307,15 @@ def corpus : IO Unit := do
         11037,11085,11216,11290,11336,11357,11637,11726,11865,11958,12024,
         12094,12215,12287,12304,12376,12699,15142,15181,15270,19659,19731,
         19760,19832,20755,20827,20880,20952]
+      -- The source-order interface still carries the cursor. In this
+      -- structured scope both consumers use the same guarded CALL snapshot.
+      let returnPair := !words.contains 12094 && published.loads[12094]? == some 64 &&
+        (capturedMemoryReads sourceText).contains 12094 && [12112,12118].all published.content.loads.contains &&
+        listing.contains "return_data_slice(returndata12070, 0, 0x20)" &&
+        listing.contains "return_data_slice(returndata12070, 0x20, 0x20)" &&
+        listing.contains "require(uint256(length(returndata12070)) >= 0x40, failure_data = empty)"
       let missing := (oldCaptures ++ newLiveCaptures).filter (fun pc =>
-        !recoveredObjects.contains pc && !preservedMemoryRead displayView captures words pc)
+        !(pc == 12094 && returnPair) && !recoveredObjects.contains pc && !preservedMemoryRead displayView captures words pc)
       check s!"Router lost read-point substitutions at {missing}" missing.isEmpty
       check "Router retained the unconsumed read at 11937 after final dependency cleanup"
         (!captures.contains 11937 && !listing.contains "v11937")
