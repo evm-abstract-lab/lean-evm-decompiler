@@ -47,7 +47,10 @@ function checkSampleBindings(text, view) {
   // proof. In particular it catches old block interfaces referring to words
   // whose definitions were removed after byte-valued memory replacement.
   const code = text.replace(/"(?:\\.|[^"\\])*"|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
-  const names = value => value.match(/\b(?:(?:v|local|bytes|storageHead|length|wordCount|paddedLength|returndata)\d+|region\d+_\d+_\d+)\b/g) || [];
+  // A bytesN cast is syntax. A bytesN variable outside call position
+  // still needs a producing source checkpoint.
+  const names = value => value.replace(/\bbytes(?:[1-9]|[12]\d|3[0-2])(?=\s*\()/g, "")
+    .match(/\b(?:(?:v|local|bytes|storageHead|length|wordCount|paddedLength|returndata|packed)\d+|region\d+_\d+_\d+)\b/g) || [];
   const frozen = name => /^(?:returndata\d+|region\d+_\d+_\d+)$/.test(name);
   const defined = new Set();
   for (const match of code.matchAll(/^\s*(\w+|\(\s*\w+(?:\s*,\s*\w+)*\s*\))\s*=(?!=)/gm)) {
@@ -812,6 +815,14 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
+  const packedPair = routerOutput.match(/packed16682 = memory\.allocatePacked\(at=0x80, data=abi\.encodePacked\(address\(value120\), address\(value119\)\), cursor_slot=0x40,\s*trailing_bytes=12\)/);
+  assert.ok(packedPair, "the reported Router branch should pack exactly two addresses at the known base");
+  assert.match(routerOutput, /packed16808 = memory\.allocatePacked\(at=0xc8, data=abi\.encodePacked\(bytes1\(0xff\), address\(0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f\),\s*bytes32\(v16682\),/);
+  assert.match(routerOutput, /mem64 = packed16808\.next\s+v16808 = keccak256\(packed16808\.data\)/);
+  assert.match(routerOutput, /packed16682 = memory\.packWords\(base=v16601, header_offset=0, cursor_slot=0x40,/);
+  assert.doesNotMatch(routerOutput, /bytePart16662_|byteScalar16650_|byteScalar16660_/);
+  const allocation = page.locator(".line .prim").filter({hasText: /^memory\.allocatePacked$/}).first();
+  assert.match(await allocation.getAttribute("title"), /长度头.*游标/);
   checkRouterReadBindings(routerOutput);
   assert.match(routerOutput, /require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail \{\s*revert Error\("UniswapV2Library: IDENTICAL_ADDRESSES"\)\s*\}\)/);
   assert.match(routerOutput, /abi\.errorFrame\("UniswapV2Library: IDENTICAL_ADDRESSES", cursor_slot=0x40, body=copy, padding=preserve\(27\),/);

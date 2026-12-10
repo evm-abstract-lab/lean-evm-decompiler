@@ -33,6 +33,12 @@ class ReadingMetrics(unittest.TestCase):
         self.assertEqual((metrics["symbolic_error_frames"], metrics["matched_revert_windows"],
                           metrics["decoded_revert_strings"], metrics["mstore"]), (1, 1, 1, 0))
 
+    def test_packed_allocation_counts_distinguish_proved_and_alias_aware_inputs(self):
+        metrics = bench.visible_metrics("packed1 = memory.allocatePacked(at=128, data=abi.encodePacked(x))\n"
+                                       "packed2 = memory.packWords(base=p, fields=[x])\nv3 = keccak256(packed2.data)")
+        self.assertEqual((metrics["packed_allocations"], metrics["packed_word_allocations"],
+                          metrics["packed_hash_inputs"], metrics["raw_hash"]), (1, 1, 1, 0))
+
     def test_raw_call_input_notation_is_comparable(self):
         old = bench.visible_metrics("""
             ok = evm.call(gas=g, target=t, value=0,

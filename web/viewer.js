@@ -116,7 +116,7 @@ const primitiveHelp = {
   word_array_at: "把物理地址表示成长度头之后第 i 个 32 字节元素。地址按 EVM 字运算计算，读写仍作用于原内存。",
   words32: "在不可变区域的字节长度内按 32 字节取一个元素，保留边界补零与原索引计算。",
   word_after_stores: "从先前的字值开始，按发生顺序合并各次写入的覆盖字节，重建这一读点的值。",
-  "abi.encodePacked": "按字段的实际字节宽度顺序拼接；address 取低 20 字节，bytes32 保留整字。",
+  "abi.encodePacked": "按字段的实际宽度顺序拼接字节。address 取低 20 字节，bytes32 保留整字。",
   "memory.allocatePacked": "此处已验证哈希输入等于打包值。操作保留长度头、游标更新和最后一次 MSTORE 写到尾端以后的字节。",
   "memory.packWords": "按真实字写入、重新读取游标和长度。字段可能与游标槽相交，data 给出这种情况下的实际哈希输入。",
   "abi.errorFrame": "从入口内存和编码器的相对写入计算真实回滚字节。游标可能被覆盖，未写的填充保留原值。",

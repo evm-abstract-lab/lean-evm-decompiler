@@ -2,6 +2,7 @@ import Decompiler
 import Decompiler.Proof.Debug
 import Regression.Memory
 import Regression.MemoryObjectReading
+import Regression.PackedHashReading
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -254,6 +255,7 @@ def corpus : IO Unit := do
       let some (published,_) := prepared.display | throw (IO.userError "missing adaptive Router display")
       Regression.MemoryObjectReading.router p published
       Regression.MemoryObjectReading.routerIdentical p published
+      Regression.PackedHashReading.router p published.packedHashes
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
       let words := printedWords listing

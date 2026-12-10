@@ -958,6 +958,7 @@ private def testGenerated : IO Unit := do
 def main : IO Unit := do
   Regression.Corpus.run
   testRevertBuffers
+  Regression.PackedHashReading.boundaries
   testNumericTransfer
   testGenerated
   Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
