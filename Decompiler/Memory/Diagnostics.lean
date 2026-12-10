@@ -55,7 +55,7 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
   ("contextualDemand",toJson plan.residual.contextual),
   ("demandControlNodes",toJson plan.residual.controlNodes),
   ("budgetFallback",toJson plan.residual.budgetFallback),
-  ("content",Json.mkObj [("complete",toJson plan.content.complete),
+  ("content",Json.mkObj ([("complete",toJson plan.content.complete),
     ("closed",toJson plan.content.closed),("processed",toJson plan.content.processed),
     ("contextualControl",toJson plan.content.contextualControl),
     ("controlNodes",toJson plan.content.controlNodes),("controlEdges",toJson plan.content.controlEdges),
@@ -82,7 +82,12 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("sources",numbers (phi.incoming.map (·.source)).toArray)])),
     ("normalizationLimited",toJson plan.content.normalizationLimited),
     ("loads",toJson plan.content.loads.size),("consumers",toJson plan.content.consumers.size),
-    ("captures",toJson plan.content.captures.size),("loops",toJson plan.content.loops.size)]),
+    ("captures",toJson plan.content.captures.size),("loops",toJson plan.content.loops.size)] ++
+    plan.content.proposalAttempt.toList.map fun attempt => ("proposalAttempt",Json.mkObj [
+      ("withCells",toJson attempt.withCells),("accepted",toJson attempt.accepted),
+      ("cost",toJson attempt.cost),("failure",toJson attempt.failure),
+      ("regionsRejected",.arr (attempt.regionsRejected.toArray.map regionReference)),
+      ("cellsRejected",.arr (attempt.cellsRejected.toArray.map cell))]))),
   ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
   ("retainedWriterPCs",numbers (plan.residual.writers.toArray.qsort (· < ·))),
   ("readers",.arr (plan.residual.readers.map (reader plan.memory)))]

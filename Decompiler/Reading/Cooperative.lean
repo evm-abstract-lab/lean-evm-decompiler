@@ -170,7 +170,7 @@ private def buildLayouts (profile : Profile) (ranges : CooperativeRange.Table) (
     reduced range table. A byte-derived interval can refine a later branch,
     address, copy extent, and the next byte result. The original range CFG
     certificate remains an independently checked conservative starting graph. -/
-private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → FlowPlan) (domain : Domain) :
+private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → Option CandidateHint → FlowPlan) (domain : Domain) :
     Query Domain Fact (List (Domain × Fact) × LocalStatus) := do
   match domain with
   | .ranges =>
@@ -183,8 +183,9 @@ private def rule (input : Input) (analyzeBytes : CooperativeRange.Table → Flow
   | .bytes =>
     let ranges := rangeValue (← Query.require .ranges)
     let old ← Query.discover .bytes
-    let next := analyzeBytes ranges
-    let writes := if old.isSome && sameBytes (byteValue old) next then [] else [(.bytes,.bytes next)]
+    let previous := byteValue old
+    let next := analyzeBytes ranges previous.candidateHint?
+    let writes := if old.isSome && sameBytes previous next then [] else [(.bytes,.bytes next)]
     return (writes,if next.closed && next.complete && !next.normalizationLimited then .stable else .limited)
   | .layouts =>
     let ranges := rangeValue (← Query.require .ranges)
@@ -206,7 +207,7 @@ structure Result where
     remains observable and does not publish a falsely closed coupled result.
     The fallback reuses only the independent conservative source analyses. -/
 private def solve (input : Input) (budget : Nat)
-    (analyzeBytes : CooperativeRange.Table → FlowPlan) : Result :=
+    (analyzeBytes : CooperativeRange.Table → Option CandidateHint → FlowPlan) : Result :=
   let seed := input.ranges.map (·.resultRanges) |>.getD {}
   let initial : State Domain Fact Domain := .initial [.ranges,.bytes,.layouts]
     (fun key => if key == .ranges then some (.ranges seed) else none)
@@ -214,7 +215,7 @@ private def solve (input : Input) (budget : Nat)
   let report := solved.state.report
   let closed := report.closure == .closed
   let content := if closed then byteValue ((solved.state.snapshot.lookup .bytes).value)
-    else analyzeBytes {}
+    else analyzeBytes {} none
   let layouts := if closed then layoutValue ((solved.state.snapshot.lookup .layouts).value) else {}
   {ranges := if closed then rangeValue ((solved.state.snapshot.lookup .ranges).value) else seed,
     content,layouts,report,
@@ -227,26 +228,40 @@ private def checkedInput (input : Input) : Input :=
   {input with ranges := input.ranges.filter fun plan =>
     plan.matchesBody (IR.Body.compile (IR.Code.compile input.source) plan.fork)}
 
-/-- All byte-domain rounds, including the original closure fallback, reuse
-    one exact control preparation. Their scalar tables, byte states, candidate
-    retries and logical budgets are still computed independently. -/
-def analyze (input : Input) (budget : Nat := 48) : Result :=
+/-- Cold analysis retains the independent candidate order on every round. -/
+def analyzeCold (input : Input) (budget : Nat := 48) : Result :=
   let input := checkedInput input
   let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
-  solve input budget (fun ranges => control.analyze ranges (profile := input.profile))
+  solve input budget (fun ranges _ => control.analyze ranges (profile := input.profile))
 
-/-- The production cooperative run equals the shared driver with fresh byte
-    analysis on every call, for every source and domain fuel. Equality covers
-    the entire result/report, including exhausted and fallback executions. -/
-theorem analyze_eq_fresh (input : Input) (budget : Nat) :
-    analyze input budget =
+/-- Cold control preparation can be shared or recreated on every rule firing,
+    with equality of the complete result even when the domain fuel is exhausted. -/
+theorem analyzeCold_eq_fresh (input : Input) (budget : Nat) :
+    analyzeCold input budget =
       let input := checkedInput input
-      solve input budget (fun ranges => MemoryBytes.analyze input.tree input.source input.lines
+      solve input budget (fun ranges _ => MemoryBytes.analyze input.tree input.source input.lines
         input.ranges input.byteBudget ranges (profile := input.profile)) := by
-  exact congrArg (solve (checkedInput input) budget) (funext fun ranges =>
+  exact congrArg (solve (checkedInput input) budget) (funext fun ranges => funext fun _ =>
     MemoryBytes.ControlCache.analyze_eq
       (MemoryBytes.ControlCache.prepare (checkedInput input).tree (checkedInput input).source
         (checkedInput input).lines (checkedInput input).ranges (checkedInput input).byteBudget true)
       ranges true (checkedInput input).profile)
+
+/-- Only the previous declaration proposal crosses a scalar-domain round.
+    Every attempted byte solution uses the current table and the original
+    closed-edge and publication checks. Exhaustion requests a fresh cold solve. -/
+def analyze (input : Input) (budget : Nat := 48) : Result :=
+  let input := checkedInput input
+  let control := MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true
+  solve input budget (fun ranges hint => control.analyzeWithProposal hint ranges (profile := input.profile))
+
+/-- Hoisting the immutable preparation also preserves the full result for the
+    proposal-driven schedule, including its separate attempt diagnostics. -/
+theorem analyze_eq_fresh (input : Input) (budget : Nat) :
+    analyze input budget =
+      let input := checkedInput input
+      solve input budget (fun ranges hint =>
+        (MemoryBytes.ControlCache.prepare input.tree input.source input.lines input.ranges input.byteBudget true).analyzeWithProposal
+          hint ranges (profile := input.profile)) := rfl
 
 end Decompiler.Reading.Cooperative
