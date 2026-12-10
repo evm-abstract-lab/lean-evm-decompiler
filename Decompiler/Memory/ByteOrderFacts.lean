@@ -11,7 +11,7 @@ theorem core_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (checked : core facts left right = true)
     (ha : left.eval env = some a) (hb : right.eval env = some b) :
     a.toNat ≤ b.toNat := by
-  simp only [core,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at checked
+  simp only [core,BoundsQuery.core,Bool.or_eq_true,beq_iff_eq,decide_eq_true_eq] at checked
   rcases checked with (same | interval) | offset
   · have equal : a = b := Option.some.inj (ha.symm.trans (same ▸ hb))
     simp [equal]
@@ -48,7 +48,7 @@ theorem through_sound {env : SSA.Ref → UInt256} {facts : List Fact}
   | binary opcode left right =>
       by_cases less : opcode = 0x10
       · subst opcode
-        simp only [through,Bool.and_eq_true,beq_iff_eq] at checked
+        simp only [through,BoundsQuery.through,Bool.and_eq_true,beq_iff_eq] at checked
         obtain ⟨⟨⟨⟨zero,totalLeft⟩,totalRight⟩,beginning⟩,ending⟩ := checked
         obtain ⟨x,hx⟩ := ByteQuery.scalarTotal_sound env left totalLeft
         obtain ⟨y,hy⟩ := ByteQuery.scalarTotal_sound env right totalRight
@@ -63,15 +63,15 @@ theorem through_sound {env : SSA.Ref → UInt256} {facts : List Fact}
         have before := core_sound valid beginning ha hy
         have after := core_sound valid ending hx hb
         omega
-      · simp [through,less] at checked
-  | _ => simp [through] at checked
+      · simp [through,BoundsQuery.through,less] at checked
+  | _ => simp [through,BoundsQuery.through] at checked
 
 theorem atMost_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (valid : FactsHold env facts) {left right : Expr} {a b : UInt256}
     (checked : atMost facts left right = true)
     (ha : left.eval env = some a) (hb : right.eval env = some b) :
     a.toNat ≤ b.toNat := by
-  simp only [atMost,Bool.or_eq_true,List.any_eq_true] at checked
+  simp only [atMost,BoundsQuery.atMost,Bool.or_eq_true,List.any_eq_true] at checked
   rcases checked with direct | ⟨fact,member,through⟩
   · exact core_sound valid direct ha hb
   · exact through_sound valid member through ha hb
@@ -81,7 +81,7 @@ theorem before_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (checked : before facts start size next = true)
     (hp : start.eval env = some p) (hn : size.eval env = some n)
     (hq : next.eval env = some q) : p.toNat+n.toNat ≤ q.toNat := by
-  simp only [before,Bool.and_eq_true,decide_eq_true_eq] at checked
+  simp only [before,BoundsQuery.before,Bool.and_eq_true,decide_eq_true_eq] at checked
   have point := boundsWith_sound env facts start valid hp
   have width := boundsWith_sound env facts size valid hn
   change _ ≤ p.toNat ∧ p.toNat ≤ _ at point
@@ -99,7 +99,7 @@ theorem disjoint_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     (hp : p.eval env = some pv) (hn : n.eval env = some nv)
     (hq : q.eval env = some qv) (hm : m.eval env = some mv) :
     pv.toNat+nv.toNat ≤ qv.toNat ∨ qv.toNat+mv.toNat ≤ pv.toNat := by
-  simp only [disjoint,Bool.or_eq_true] at checked
+  simp only [disjoint_eq_reference,Bool.or_eq_true] at checked
   rcases checked with forward | backward
   · exact Or.inl (before_sound valid forward hp hn hq)
   · exact Or.inr (before_sound valid backward hq hm hp)
