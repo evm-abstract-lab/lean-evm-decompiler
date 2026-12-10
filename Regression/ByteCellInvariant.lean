@@ -150,23 +150,36 @@ private def exercise (entry : Invocation) : IO Unit := do
   let f := fixture false
   let program := decompile fullTrace f.code
   let (ranges,_) := MemoryRangeFlow.analyze program.executable
-  let analyze (profile : Reading.Profile) := (Reading.Cooperative.analyze {
-    tree := program.layout,source := program.source,lines := program.sourceSSA,ranges,profile }).content
-  let plan := analyze .evm64
+  let analyze (profile : Reading.Profile) := Reading.Cooperative.analyze {
+    tree := program.layout,source := program.source,lines := program.sourceSSA,ranges,profile }
+  let solved := analyze .evm64
+  let plan := solved.content
   let header := f.sites.getD "loop" 0
   let element := f.sites.getD "element" 0
   let result := f.sites.getD "result" 0
   let isAllocator (seed : MemoryBytes.ByteCellInvariant.Seed) :=
     seed.header == header && seed.cell.address == numeral 64 &&
       match seed.cell.predicate with | .between .. => true | _ => false
-  check (plan.complete && plan.closed && plan.cellInvariants.any isAllocator &&
+  let allocator := plan.cellInvariants.find? isAllocator
+  check (plan.complete && plan.closed && allocator.isSome &&
     plan.regionPhis.any (·.slot.reference.header == header) &&
     (plan.loads[element]?).any (fun value => !value.regionRefs.isEmpty) && plan.consumers.contains result)
     s!"metadata/allocator closure did not recover the actual array element: complete={plan.complete}, closed={plan.closed}, failure={repr plan.failure}, cells={repr plan.cellInvariants}, rejected={repr plan.cellRejected}, candidates={repr plan.cellCandidates}, phis={repr (plan.regionPhis.map (·.slot))}, value={repr plan.loads[element]?}, facts={repr plan.commonFacts[element]?}"
-  check (plan.cellRejected.any (fun seed => seed.header == header && seed.cell.address == numeral 64 &&
-    match seed.cell.predicate with | .equal .. => true | _ => false))
-    "an advancing allocator retained its initial exact pointer as a loop invariant"
-  let unrestricted := analyze .unrestricted
+  -- The entry pointer is the lower endpoint of the surviving interval. The
+  -- pointer advances, so equality to that same expression must be excluded.
+  let isInitialPointer (seed : MemoryBytes.ByteCellInvariant.Seed) :=
+    seed.header == header && seed.cell.address == numeral 64 &&
+      allocator.any (fun bound => seed.cell.predicate == .equal bound.cell.predicate.expression)
+  check (plan.cellCandidates.any isInitialPointer && !plan.cellInvariants.any isInitialPointer)
+    "the initial allocator pointer must be proposed and excluded from the published invariants"
+  -- A checked proposal can omit this declaration from its trial entirely.
+  -- Starting cold on the same final table exercises its actual rejection.
+  let cold := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
+    (refinements := solved.ranges) (profile := .evm64)
+  check (cold.complete && cold.closed && cold.cellRejected.any isInitialPointer &&
+    !cold.cellInvariants.any isInitialPointer)
+    "the cold cell trial failed to reject the advancing allocator's initial pointer"
+  let unrestricted := (analyze .unrestricted).content
   check (unrestricted.complete && unrestricted.closed &&
     !unrestricted.cellCandidates.any (fun seed => match seed.cell.predicate with | .between .. => true | _ => false))
     "unrestricted analysis imported a resource upper bound from the bounded profile"
@@ -224,13 +237,23 @@ private def aliasing (entry : Invocation) : IO Unit := do
   let f := fixture true
   let program := decompile fullTrace f.code
   let (ranges,_) := MemoryRangeFlow.analyze program.executable
-  let plan := (Reading.Cooperative.analyze {
-    tree := program.layout,source := program.source,lines := program.sourceSSA,ranges,profile := .evm64 }).content
+  let solved := Reading.Cooperative.analyze {
+    tree := program.layout,source := program.source,lines := program.sourceSSA,ranges,profile := .evm64 }
+  let plan := solved.content
   let header := f.sites.getD "loop" 0
+  let metadata := plan.cellCandidates.filter (fun seed =>
+    seed.header == header && seed.cell.address == numeral 128)
   check (plan.complete && plan.closed &&
-    !(plan.cellInvariants.any (·.header == header)) &&
-    plan.cellRejected.any (fun seed => seed.header == header && seed.cell.address == numeral 128))
+    metadata.any (fun seed => match seed.cell.predicate with | .equal .. => true | _ => false) &&
+    !(plan.cellInvariants.any (·.header == header)))
     "an unknown CALL output retained a loop cell that its short prefix may overwrite"
+  -- The cold trial sees the same external destination and must explicitly
+  -- reject each discovered metadata declaration before it can close.
+  let cold := MemoryBytes.analyze program.layout program.source program.sourceSSA ranges
+    (refinements := solved.ranges) (profile := .evm64)
+  check (cold.complete && cold.closed && !(cold.cellInvariants.any (·.header == header)) &&
+    metadata.all cold.cellRejected.contains)
+    "the cold cell trial failed to reject metadata exposed to an aliasing CALL"
   for rawCount in [0,3] do
     let count := rawCount+2
     let initial := ((List.range count).map (fun i => IR.be32 (UInt256.ofNat (17+i)))).foldl (· ++ ·) .empty
