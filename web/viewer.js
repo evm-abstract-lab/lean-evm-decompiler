@@ -9,6 +9,7 @@ const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
 let readingContext = "evm64";
+let memoryDetail = "adaptive";
 let address = firstAddress;
 let data = null;
 let controller;
@@ -26,6 +27,8 @@ function setUrl(mode) {
   else url.searchParams.set("view", view);
   if (readingContext === "evm64") url.searchParams.delete("context");
   else url.searchParams.set("context", readingContext);
+  if (memoryDetail === "adaptive") url.searchParams.delete("detail");
+  else url.searchParams.set("detail", memoryDetail);
   if (url.href !== location.href) history[mode](null, "", url);
 }
 
@@ -54,7 +57,7 @@ function state(message) {
   $("notice").hidden = false;
   $("provenance").hidden = true;
   $("analysis").hidden = true;
-  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail"]) $(id).textContent = "";
+  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail", "analysis-time"]) $(id).textContent = "";
 }
 
 function tokenClass(word) {
@@ -69,7 +72,7 @@ function tokenClass(word) {
        "pad_slice","pad_right_32","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
        "return_data_slice","check_return_data_range","overlay_slice","overlay_image","patch_window","linear","word_starts_wrap",
-       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
+       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame","word_array_at","words32","word_after_stores"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -110,6 +113,11 @@ const primitiveHelp = {
   abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
   pad_right_32: "保留原字节序列，在右侧追加最少的零字节，使总长度成为 32 的倍数。空序列和长度已经对齐的序列保持原样；只使用已捕获的字节值。",
   overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
+  word_array_at: "把物理地址表示成长度头之后第 i 个 32 字节元素。地址按 EVM 字运算计算，读写仍作用于原内存。",
+  words32: "在不可变区域的字节长度内按 32 字节取一个元素，保留边界补零与原索引计算。",
+  word_after_stores: "从先前的字值开始，按发生顺序合并各次写入的覆盖字节，重建这一读点的值。",
+  "abi.match_static": "按实际输入的选择器及精确长度识别静态 ABI 字段，匹配失败保留完整原始输入。",
+  "abi.encodeWithSelector": "按顺序编码四字节选择器和已恢复的完整 ABI 字。",
   overlay_image: "在不可变 background 上按从旧到新顺序覆盖 writes，得到新的完整字节图像。长度保留原图像与各写入终点的最大值，空片段也可能扩展长度；不会重新读取 EVM 内存。",
   patch_window: "把 before 从 base 开始放置，再从 at 覆盖 data，最后取 base 开始、length 长的补零切片。使用自然数地址，保留未被覆盖的旧字节；只计算已捕获的值，不读取或写入 EVM 内存。",
   phi_bytes: "按实际到达的前驱选择 lazy 分支，先用进入本块之前的旧版本计算全部 yield 字节值，再同时绑定左侧区域元组。未选择的分支不求值；它本身不读取或写入 EVM 内存。",
@@ -497,7 +505,7 @@ async function lookup(raw, targetView, nav) {
   $("editor").setAttribute("aria-busy", "true");
   try {
     const response = await fetch("/api/decompile?address=" + encodeURIComponent(address) +
-      "&context=" + encodeURIComponent(readingContext), {signal: request.signal});
+      "&context=" + encodeURIComponent(readingContext) + "&detail=" + encodeURIComponent(memoryDetail), {signal: request.signal});
     const result = await response.json();
     if (controller !== request) return;
     if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
@@ -506,6 +514,8 @@ async function lookup(raw, targetView, nav) {
       " · " + numberFormat.format(result.runtimeBytes) + " 字节";
     const short = result.address.slice(0, 8) + "…" + result.address.slice(-6);
     $("source-id").textContent = (names.get(result.address) || short) + " · " + result.model;
+    const elapsed = result.analysisMs < 1000 ? result.analysisMs + " 毫秒" : (result.analysisMs / 1000).toFixed(2) + " 秒";
+    $("analysis-time").textContent = "分析耗时 " + elapsed + (result.cacheHit ? "（缓存结果）" : "");
     $("meta-address").textContent = result.address;
     $("block-hash").textContent = result.blockHash;
     $("code-hash").textContent = result.listing.codeHash;
@@ -531,6 +541,10 @@ $("lookup").addEventListener("submit", (e) => {
 });
 $("reading-context").addEventListener("change", () => {
   readingContext = $("reading-context").value;
+  lookup(input.value, view, "pushState");
+});
+$("memory-detail").addEventListener("change", () => {
+  memoryDetail = $("memory-detail").value;
   lookup(input.value, view, "pushState");
 });
 for (const example of examples) {
@@ -590,7 +604,10 @@ function fromLocation() {
   const targetView = params.get("view");
   readingContext = params.get("context") === "unrestricted" ? "unrestricted" : "evm64";
   $("reading-context").value = readingContext;
-  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext) {
+  memoryDetail = params.get("detail") === "contextual" ? "contextual" : "adaptive";
+  $("memory-detail").value = memoryDetail;
+  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext &&
+      data.listing.memoryDetail === memoryDetail) {
     input.value = requested;
     view = views.has(targetView) ? targetView : "structured";
     showListing();

@@ -31,6 +31,11 @@
           <option value="evm64">入口 gas &lt; 2^64</option>
           <option value="unrestricted">不限制入口 gas</option>
         </select>
+        <label for="memory-detail">内存分析</label>
+        <select id="memory-detail" name="detail">
+          <option value="adaptive">自适应</option>
+          <option value="contextual">完整调用上下文</option>
+        </select>
       </div>
       <p id="address-error" class="input-error" hidden></p>
       <div class="examples"><span>示例</span>
@@ -47,6 +52,7 @@
       <div id="analysis" class="analysis" role="status" hidden>
         <strong id="analysis-status"></strong>
         <span id="analysis-detail"></span>
+        <span id="analysis-time"></span>
       </div>
       <div class="editor" id="editor" aria-busy="false">
         <div class="toolbar">

@@ -93,6 +93,33 @@ function checkSampleBindings(text, view) {
     `${view} references a word, byte sample, snapshot, region, or local with no producing definition`);
 }
 
+function checkRouterReadBindings(routerOutput, recoveredErrors = new Set()) {
+  const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
+  // Regression.corpus checks all 48 original PCs against the actual byte
+  // claims and final projection. Contextual output keeps its historical
+  // captures. In adaptive output four of them feed two fully reconstructed
+  // EVM error payloads and have no remaining scalar consumers.
+  const retainedReads = [9284, 11785, 14863, 17622, 17665, 18490, 21289,
+    10055, 10098, 11865, 11958, 12024, 12215, 12287, 12304, 12376, 15142, 15181, 15270];
+  for (const pc of retainedReads) {
+    if (recoveredErrors.has(pc)) {
+      assert.doesNotMatch(routerOutput, new RegExp(`\\bv${pc}\\b`));
+      continue;
+    }
+    assert.ok(capturedSites.has(String(pc)),
+    `Router lost the live scalar-field capture at ${pc}`);
+  }
+  const eliminatedReads = [5119, 6447, 10956, 12613, 3572, 3661, 5205, 6533,
+    9905, 9994, 10199, 11037, 11085, 11216, 11290, 11336, 11357, 11637, 11726,
+    12094, 12699, 19659, 19731, 19760, 19832, 20755, 20827, 20880, 20952];
+  for (const pc of eliminatedReads) assert.doesNotMatch(routerOutput, new RegExp(`\\bv${pc}\\b`),
+    `Router restored a constant or dead source-word temporary at ${pc}`);
+  // The next live read after the formerly unconsumed 11937 still captures
+  // mem64 before its memory-writing consumer.
+  assert.doesNotMatch(routerOutput, /^\s*v11937 =/m);
+  assert.match(routerOutput, /v11958 = mem64\n\s+mstore\(v11958,/);
+}
+
 function checkRouterCallSnapshots(text) {
   const lines = text.split("\n");
   const calls = lines.flatMap((line, index) =>
@@ -104,8 +131,10 @@ function checkRouterCallSnapshots(text) {
     assert.ok(end > start, "Router STATICCALL 20373 has no closing argument list");
     assert.equal(lines[start + 1].trim(), "gas=evm.gas(),",
       "the GAS sample must remain adjacent to its own CALL");
-    assert.ok(lines.slice(start + 1, end).some(line => /^input_data=bytePart20373_\d+,?$/.test(line.trim())),
-      "Router STATICCALL 20373 lost its sampled input bytes");
+    const inputs = lines.slice(start + 1, end).map(line => line.trim());
+    assert.ok(inputs.some(line => /^input_data=bytePart20373_\d+,?$/.test(line)) ||
+      inputs.includes("input_data=abi.encodeWithSelector(0xe6a43905, decode32(bytes20278), decode32(bytes20286)),"),
+      "Router STATICCALL 20373 lost its sampled selector or ordered input words");
     // Check every printed occurrence and its immediately following success
     // and length guards. A guard elsewhere, or on a different call's buffer,
     // cannot justify decoding these returned bytes.
@@ -408,12 +437,7 @@ async function checkFolding(page, fullText) {
   assert.equal(await arm.getAttribute("data-n"), lineNumber);
 }
 
-test("query a pinned address, fold highlighted code and recover from an empty address", {timeout: 60000}, async (t) => {
-  const started = performance.now();
-  const stage = name => console.log(`browser +${Math.round(performance.now() - started)}ms: ${name}`);
-  const code = (await readFile(root + fixture, "utf8")).trim();
-  const routerCode = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
-  let codeReads = 0;
+async function startWorkbench(t, lookupCode) {
   const rpc = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -426,11 +450,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
         if (params[1]?.blockHash !== header || params[1]?.requireCanonical !== true) {
           res.writeHead(400).end(); return;
         }
-        codeReads++;
-        result = params[0] === weth ? "0x" + code : params[0] === router ? "0x" + routerCode :
-          params[0] === indirect ? "0x5f3556" + "5b".repeat(129) :
-          params[0] === joined ? "0x" + joinedCode :
-          params[0] === dynamicBytes ? "0x" + dynamicCode : "0x";
+        result = lookupCode(params[0]);
         break;
       default: res.writeHead(400).end(); return;
     }
@@ -451,7 +471,22 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
     once(server, "exit").then(([code]) => { throw new Error("server exited: " + code); })
   ]);
   output.close();
-  const port = /127\.0\.0\.1:(\d+)/.exec(ready)[1];
+  return /127\.0\.0\.1:(\d+)/.exec(ready)[1];
+}
+
+test("query a pinned address, fold highlighted code and recover from an empty address", {timeout: 60000}, async (t) => {
+  const started = performance.now();
+  const stage = name => console.log(`browser +${Math.round(performance.now() - started)}ms: ${name}`);
+  const code = (await readFile(root + fixture, "utf8")).trim();
+  const routerCode = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
+  let codeReads = 0;
+  const port = await startWorkbench(t, (account) => {
+    codeReads++;
+    return account === weth ? "0x" + code : account === router ? "0x" + routerCode :
+          account === indirect ? "0x5f3556" + "5b".repeat(129) :
+          account === joined ? "0x" + joinedCode :
+          account === dynamicBytes ? "0x" + dynamicCode : "0x";
+  });
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined});
   t.after(() => browser.close());
   const page = await browser.newPage({viewport: {width: 390, height: 844}});
@@ -549,8 +584,13 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const metadata = await (await firstResult).json();
   stage("WETH unrestricted response");
   assert.equal(metadata.listing.readingContext, "unrestricted");
+  assert.ok(Number.isInteger(metadata.analysisMs) && metadata.analysisMs >= 0);
+  assert.equal(typeof metadata.cacheHit, "boolean");
+
   assert.equal(await page.locator("#reading-context").inputValue(), "unrestricted");
   const fullText = await expectListing("structured", []);
+  const duration = metadata.analysisMs < 1000 ? metadata.analysisMs + " 毫秒" : (metadata.analysisMs / 1000).toFixed(2) + " 秒";
+  assert.equal(await page.locator("#analysis-time").textContent(), "分析耗时 " + duration + (metadata.cacheHit ? "（缓存结果）" : ""));
   prefetchListing(["--source-order"], "unrestricted");
   checkReadingWidth(fullText, "WETH structured");
   checkSampleBindings(fullText, "WETH structured");
@@ -771,25 +811,10 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   checkSampleBindings(routerOutput, "Router structured");
   assert.ok((routerOutput.match(/return_bytes\(be32\(/g) || []).length >= 2,
     "residual memory erased the existing Router constant returns");
-  const capturedSites = new Set([...routerOutput.matchAll(/^\s*v(\d+) = mem\d+\b/gm)].map(match => match[1]));
-  // Regression.corpus checks all 48 original PCs against the actual byte
-  // claims and final projection: 19 captures, four literal aliases and 25
-  // recovered address reads made dead by byte-valued consumers. Check those
-  // same rendering outcomes here, rather than requiring dead temporaries to
-  // reappear or letting an unrelated capture satisfy a count threshold.
-  const retainedReads = [9284, 11785, 14863, 17622, 17665, 18490, 21289,
-    10055, 10098, 11865, 11958, 12024, 12215, 12287, 12304, 12376, 15142, 15181, 15270];
-  for (const pc of retainedReads) assert.ok(capturedSites.has(String(pc)),
-    `Router lost the live scalar-field capture at ${pc}`);
-  const eliminatedReads = [5119, 6447, 10956, 12613, 3572, 3661, 5205, 6533,
-    9905, 9994, 10199, 11037, 11085, 11216, 11290, 11336, 11357, 11637, 11726,
-    12094, 12699, 19659, 19731, 19760, 19832, 20755, 20827, 20880, 20952];
-  for (const pc of eliminatedReads) assert.doesNotMatch(routerOutput, new RegExp(`\\bv${pc}\\b`),
-    `Router restored a constant or dead source-word temporary at ${pc}`);
-  // The next live read after the formerly unconsumed 11937 still captures
-  // mem64 before its memory-writing consumer.
-  assert.doesNotMatch(routerOutput, /^\s*v11937 =/m);
-  assert.match(routerOutput, /v11958 = mem64\n\s+mstore\(v11958,/);
+  const errorReads = new Set([12215, 12287, 12304, 12376]);
+  checkRouterReadBindings(routerOutput, errorReads);
+  assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_A_AMOUNT"\)/);
+  assert.match(routerOutput, /revert Error\("UniswapV2Router: INSUFFICIENT_B_AMOUNT"\)/);
   const largeBlock = page.locator(".line").filter({hasText: "if 0x8803dbee > v18 {"}).getByRole("button");
   await largeBlock.click();
   assert.ok(await page.locator(".line[hidden]").count() > 768);
@@ -807,8 +832,12 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await routerCall.scrollIntoViewIfNeeded();
   await routerCall.locator(".reg", {hasText: /^returndata20373$/}).click();
   assert.match(await page.locator("#symbol-help").textContent(), /PC 20373.*完整返回数据快照.*同一元组/);
-  await checkRegionHelp(page, routerOutput);
-  await checkCompactImageHelp(page, routerOutput);
+  for (const [name, hint] of [["word_array_at", "长度头"], ["word_after_stores", "覆盖字节"]]) {
+    const row = page.locator(".line").filter({hasText: name + "("}).first();
+    await row.scrollIntoViewIfNeeded();
+    await row.locator(".prim", {hasText: new RegExp("^" + name + "$")}).first().click();
+    assert.ok((await page.locator("#symbol-help").textContent()).includes(hint));
+  }
   assert.doesNotMatch(routerOutput, /^\s*v(?:20273|20281|20372|20398) =/m);
   assert.match(routerOutput, /v535 = \(0xffffffffffffffffffffffffffffffffffffffff & evm\.calldataload\(4\)\)/);
   // A required block interface may copy these already sampled arguments
@@ -832,7 +861,8 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const routerSource = await expectListing("sourceOrder", ["--source-order"], "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerSource, "Router source order");
   checkSampleBindings(routerSource, "Router source order");
-  await checkRegionHelp(page, routerSource);
+  assert.match(routerSource, /v16531 = word_array_at\(/);
+  assert.match(routerSource, /v18252 = word_array_at\(/);
   await page.locator("#tab-structured").click();
   stage("Router interactions passed; joined scalar fixture requested");
   // A complete scalar region has visible producing assignments. Keep its
@@ -963,4 +993,33 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   await page.unroute(route);
   assert.deepEqual(errors, []);
   stage("all browser assertions passed");
+});
+
+test("inspect the complete contextual Router listing and its original analysis duration", {timeout: 180000}, async (t) => {
+  const code = (await readFile(root + "Tests/Fixtures/router02.hex", "utf8")).trim();
+  const port = await startWorkbench(t, (account) => account === router ? "0x" + code : "0x");
+  const origin = "http://127.0.0.1:" + port;
+  const query = "?address=" + router + "&context=unrestricted&detail=contextual";
+  const reply = await fetch(origin + "/api/decompile" + query);
+  assert.equal(reply.status, 200);
+  const cold = await reply.json();
+  assert.equal(cold.cacheHit, false);
+  assert.ok(cold.analysisMs > 0);
+  assert.equal(cold.listing.memoryDetail, "contextual");
+  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 390, height: 844}});
+  await page.goto(origin + "/decompiler" + query);
+  await page.waitForFunction(() => !document.querySelector("#listing").hidden &&
+    document.querySelector("#editor").getAttribute("aria-busy") === "false");
+  const text = cold.listing.structured;
+  assert.equal(await page.locator("#memory-detail").inputValue(), "contextual");
+  assert.match(await page.locator("#analysis-time").textContent(), /缓存结果/);
+  checkSampleBindings(text, "contextual Router");
+  checkRouterReadBindings(text);
+  checkRouterCallSnapshots(text);
+  await checkRegionHelp(page, text);
+  await checkCompactImageHelp(page, text);
+  await page.locator("#tab-sourceOrder").click();
+  await checkRegionHelp(page, cold.listing.sourceOrder);
 });

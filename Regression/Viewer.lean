@@ -30,6 +30,9 @@ def viewer : IO Unit := do
   let some first ← service.lookup addr | throw (IO.userError "missing STOP listing")
   checkWeb (first.getObjValD "blockNumber" == "16" && first.getObjValD "blockHash" == toJson hash)
     "response lost the block"
+  let .ok elapsed := (first.getObjValD "analysisMs").getNat? | throw (IO.userError "missing server analysis time")
+  checkWeb (first.getObjValD "cacheHit" == toJson false &&
+    (first.getObjValD "listing").getObjValD "memoryDetail" == "adaptive") "fresh analysis cache metadata"
   let boundedStop := "// " ++ (Reading.Profile.evm64.assumptionsText.getD "") ++ "\nstop"
   checkWeb ((first.getObjValD "listing").getObjValD "structured" == toJson boundedStop) "incorrect STOP listing"
   -- This checks the actual service cache and transport boundary: identical
@@ -43,6 +46,11 @@ def viewer : IO Unit := do
     throw (IO.userError "missing bounded STOP listing")
   checkWeb ((boundedAgain.getObjValD "listing").getObjValD "structured" == toJson boundedStop)
     "unrestricted lookup replaced the bounded cache entry"
+  checkWeb (boundedAgain.getObjValD "cacheHit" == toJson true &&
+    boundedAgain.getObjValD "analysisMs" == toJson elapsed) "cached result lost its original analysis duration"
+  let some deep ← service.lookup addr .evm64 .contextual | throw (IO.userError "missing contextual listing")
+  checkWeb (deep.getObjValD "cacheHit" == toJson false &&
+    (deep.getObjValD "listing").getObjValD "memoryDetail" == "contextual") "memory analysis modes shared a cache entry"
   -- Same address can have different bytes at a later query.
   let weth ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
   runtime.set ("0x" ++ weth.trimAscii.toString)
