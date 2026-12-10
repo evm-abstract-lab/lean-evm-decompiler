@@ -3264,19 +3264,19 @@ private def TransferRequest.fromLocal (source : ByteArray) (ranges : Cooperative
     TransferReplay source ranges profile request :=
   let inputs := request.states
   let block := request.block
-  let groupRows := collectedLocal inputs results.val
+  let groupRows := fun _ : Unit => collectedLocal inputs results.val
   let reference := transferBlock source ranges profile
-  have grouped : groupRows = ((ordinaryLocal (reference block) inputs).1,
+  have grouped : groupRows () = ((ordinaryLocal (reference block) inputs).1,
         (ordinaryLocal (reference block) inputs).2.map (guardLocalView view)) := by
     change collectedLocal _ _ = _
     rw [results.property]
     exact collectProjection view (reference block) inputs
-  have after : groupRows.1 = (request.run source ranges profile).1 := by
+  have after : (groupRows ()).1 = (request.run source ranges profile).1 := by
     rw [grouped]
     change (ordinaryLocal _ _).1 = _
     rw [ordinaryLocal_after,ordinaryOutputs_eq _ ranges profile block inputs]
     simp only [TransferRequest.run,transferDeferred,ordinary,reference,block,inputs]
-  have raw : groupRows.2 = (request.run source ranges profile).2.2.map (guardLocalView view) := by
+  have raw : (groupRows ()).2 = (request.run source ranges profile).2.2.map (guardLocalView view) := by
     rw [grouped]
     change (ordinaryLocal _ _).2.map _ = _
     rw [ordinaryLocal_parts_eq _ ranges profile block inputs]
@@ -3296,18 +3296,20 @@ private def TransferRequest.fromLocal (source : ByteArray) (ranges : Cooperative
      coreParts_eq := congrArg (fun answer => answer.2.2.map guardedTransferCore) same,
      validationParts_eq := congrArg (fun answer => answer.2.2.map guardedValidationCore) same}
   | .core =>
-    {deferredFull := true,after := groupRows.1,coreParts := Thunk.pure groupRows.2,
+    let rows := groupRows ()
+    {deferredFull := true,after := rows.1,coreParts := Thunk.pure rows.2,
      validationParts := ⟨fun _ => (request.run source ranges profile).2.2.map guardedValidationCore⟩,
      full := ⟨fun _ => request.run source ranges profile⟩,after_eq := after,
      coreParts_eq := by
-       change groupRows.2 = _
+       change rows.2 = _
        simpa only [exactView,guardLocalView] using raw,
      validationParts_eq := rfl,full_eq := rfl}
   | .validation =>
-    have same : groupRows.2 = (request.run source ranges profile).2.2.map guardedValidationCore := by
+    let rows := groupRows ()
+    have same : rows.2 = (request.run source ranges profile).2.2.map guardedValidationCore := by
       simpa only [exactView,guardLocalView] using raw
-    {deferredFull := true,after := groupRows.1,coreParts := ⟨fun _ => groupRows.2.map guardedTransferCore⟩,
-     validationParts := Thunk.pure groupRows.2,full := ⟨fun _ => request.run source ranges profile⟩,
+    {deferredFull := true,after := rows.1,coreParts := ⟨fun _ => rows.2.map guardedTransferCore⟩,
+     validationParts := Thunk.pure rows.2,full := ⟨fun _ => request.run source ranges profile⟩,
      after_eq := after,coreParts_eq := (congrArg (List.map guardedTransferCore) same).trans (validationParts_transferCore _),
      validationParts_eq := same,full_eq := rfl}
 
