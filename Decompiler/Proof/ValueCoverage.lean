@@ -113,7 +113,7 @@ theorem all_paths {b : Body} {rows : Array Rule} (cert : Certified b rows) (pres
     permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {}) = true := by
   obtain empty | ⟨states,valid⟩ := cert
   · contradiction
-  simp only [validates,Bool.and_eq_true,List.all_eq_true] at valid
+  simp only [validates,validateWith,Bool.and_eq_true,List.all_eq_true] at valid
   obtain ⟨start,path,inside⟩ := visits_exact.mp path
   have member : start ∈ states := by
     clear inside

@@ -1,3 +1,4 @@
+import Decompiler.Analysis.ParallelAll
 import Decompiler.Memory.ValueSummary
 import Decompiler.IR.MemorySources
 
@@ -159,12 +160,19 @@ def permits (i : Instruction) (s : Shape) (published : Rule) : Bool := Id.run do
 
 /-- Independently validate the entry, every successor (including unknown
     jumps), and each operand that the consumer publishes without a residual. -/
-def validates (b : Body) (rows : Array Rule) (states : Std.HashSet Point) : Bool :=
-  (rows.size == b.statements.size && validStoreUses b rows) && states.contains (0,{}) && states.toList.all fun entry =>
+def validateWith (check : List Point → (Point → Bool) → Bool)
+    (b : Body) (rows : Array Rule) (states : Std.HashSet Point) : Bool :=
+  (rows.size == b.statements.size && validStoreUses b rows) && states.contains (0,{}) && check states.toList fun entry =>
     let span := walk b entry spanFuel
     (span.points.all fun q => q.1 < rows.size &&
       permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})) &&
     (outgoing b span.last).all states.contains
+
+def validates := validateWith List.all
+
+private theorem parallel_validates (b : Body) (rows : Array Rule) (states : Std.HashSet Point) :
+    validateWith Decompiler.Analysis.ParallelAll.all b rows states = validates b rows states := by
+  simp [validateWith,validates]
 
 def Certified (b : Body) (rows : Array Rule) : Prop :=
   rows = #[] ∨ ∃ states, validates b rows states = true
@@ -264,7 +272,8 @@ def analyze (b : Body) (budget : Nat) : Analysis b := Id.run do
   match presentation b parents claims with
   | .error remaining => return noRules b {report with status := .argumentLimit remaining}
   | .ok rows =>
-    if checked : validates b rows seen then return ⟨⟨rows,Or.inr ⟨seen,checked⟩⟩,report⟩
+    if checked : validateWith Decompiler.Analysis.ParallelAll.all b rows seen then
+      return ⟨⟨rows,Or.inr ⟨seen,(parallel_validates b rows seen).symm.trans checked⟩⟩,report⟩
     return noRules b {report with status := .certificateRejected}
 
 def compile (b : Body) (fuel : Nat) : {rows : Array Rule // Certified b rows} :=
