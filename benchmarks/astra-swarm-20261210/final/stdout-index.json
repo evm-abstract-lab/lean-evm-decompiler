@@ -1,0 +1,102 @@
+[
+  {
+    "view": "source",
+    "profile": "unrestricted",
+    "archive_entry": "stdout/router02-source-unrestricted.txt",
+    "bytes": 332870,
+    "sha256": "a69e92e8a83d4d4d171c66b0e7bd7d02c7e34f84faac9dff6d4210f88448919d",
+    "matched_samples": [
+      {
+        "version": "baseline",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 1
+      },
+      {
+        "version": "baseline",
+        "repetition": 1
+      }
+    ]
+  },
+  {
+    "view": "source",
+    "profile": "evm64",
+    "archive_entry": "stdout/router02-source-evm64.txt",
+    "bytes": 308295,
+    "sha256": "cb5a0350501c0fefb063db925d2b8432cebbf6082ffdae95cce04a8f9bce9109",
+    "matched_samples": [
+      {
+        "version": "baseline",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 1
+      },
+      {
+        "version": "baseline",
+        "repetition": 1
+      }
+    ]
+  },
+  {
+    "view": "structured",
+    "profile": "unrestricted",
+    "archive_entry": "stdout/router02-structured-unrestricted.txt",
+    "bytes": 1343401,
+    "sha256": "5d84163478d6e796e0a3275cbade3c24a8addf30b1684576030ae205d74bd91b",
+    "matched_samples": [
+      {
+        "version": "baseline",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 1
+      },
+      {
+        "version": "baseline",
+        "repetition": 1
+      }
+    ]
+  },
+  {
+    "view": "structured",
+    "profile": "evm64",
+    "archive_entry": "stdout/router02-structured-evm64.txt",
+    "bytes": 1283746,
+    "sha256": "6f8d105969cd012183977faf5b172babf4c1bd2ecd247b5be8af62667ea60062",
+    "matched_samples": [
+      {
+        "version": "baseline",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 0
+      },
+      {
+        "version": "candidate",
+        "repetition": 1
+      },
+      {
+        "version": "baseline",
+        "repetition": 1
+      }
+    ]
+  }
+]

@@ -1,0 +1,16 @@
+{
+  "observed_at_utc": "2026-12-10T07:03:13.015516+00:00",
+  "observation": "exec session handle unknown; no own matrix/sampler/candidate process remained; common exclusive lock was free; original report incomplete with13 completed samples and no reported error",
+  "cause": "No confirmed information",
+  "retained_samples": 12,
+  "excluded_completed_samples": [
+    {
+      "view": "structured",
+      "profile": "evm64",
+      "version": "baseline",
+      "repetition": 0,
+      "reason": "Incomplete paired configuration; all four samples will be repeated"
+    }
+  ],
+  "original_report_sha256": "184d3f7d5a467f9b1abb91d22bf861b15ecc32c407a1612053ee061e2d8ee2d5"
+}

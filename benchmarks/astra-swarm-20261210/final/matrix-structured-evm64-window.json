@@ -1,0 +1,47 @@
+{
+  "public_candidate": "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+  "public_baseline": "eb33f5a099f8b61a55e27ced3afa16bd791f1652",
+  "events": [
+    {
+      "time_utc": "2026-12-10T07:03:14.161371+00:00",
+      "state": "waiting_for_exclusive_lock"
+    },
+    {
+      "time_utc": "2026-12-10T07:03:14.161666+00:00",
+      "state": "exclusive_lock_acquired"
+    },
+    {
+      "time_utc": "2026-12-10T07:08:59.848556+00:00",
+      "state": "matrix_finished"
+    }
+  ],
+  "complete": true,
+  "LEAN_NUM_THREADS": null,
+  "command": [
+    "python",
+    "-B",
+    "-u",
+    "Tests/bench_memory_reading.py",
+    "--baseline",
+    "/workspace/scratch/7b0dac3b70f4/evidence/decompile-baseline-warm-eb33f5a",
+    "--candidate",
+    "/workspace/scratch/7b0dac3b70f4/evidence/decompile-final-70f0ee4",
+    "--baseline-revision",
+    "eb33f5a099f8b61a55e27ced3afa16bd791f1652",
+    "--candidate-revision",
+    "70f0ee403da5604eb12fb642a3d53eff2d5c4c24",
+    "--fixtures",
+    "Tests/Fixtures/router02.hex",
+    "--views",
+    "structured",
+    "--profiles",
+    "evm64",
+    "--rounds",
+    "2",
+    "--save-outputs",
+    "/workspace/scratch/7b0dac3b70f4/evidence/matrix-structured-evm64-outputs",
+    "--output",
+    "/workspace/scratch/7b0dac3b70f4/evidence/matrix-structured-evm64.json"
+  ],
+  "exit_code": 0
+}
