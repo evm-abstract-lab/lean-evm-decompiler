@@ -84,15 +84,30 @@ structure Listing where
   memoryDetail : String
   deriving ToJson
 
-@[noinline] private def finishListing (sourceOrder : Task String) (reading : Reading.Prepared) : Listing :=
-  let program := reading.program
-  ⟨reading.render,sourceOrder.get,renderSSA program,
-    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash program.source),memoryAnalysis program,
-    reading.profile.name,reading.detail.name⟩
+/-- SSA, code identity and the materialized analysis counters share the same
+    program. They can be produced while the two reading views are rendering. -/
+private def physicalListing (p : Program) : String × String × Json :=
+  ⟨renderSSA p,"0x" ++ Hex.bytesToHex (Crypto.Keccak.hash p.source),memoryAnalysis p⟩
+
+@[noinline] private def finishListing (sourceOrder : Task String) (physical : Task (String × String × Json))
+    (reading : Reading.Prepared) : Listing :=
+  let structured := reading.render
+  let (ssa,digest,analysis) := physical.get
+  ⟨structured,sourceOrder.get,ssa,digest,analysis,reading.profile.name,reading.detail.name⟩
 
 private def listing (runtime : ByteArray) (profile : Reading.Profile) (detail : Reading.MemoryDetail) : Listing :=
   let reading := decompileForReading runtime profile (detail := detail)
-  finishListing (Task.spawn fun _ => reading.renderSourceOrder) reading
+  finishListing (Task.spawn fun _ => reading.renderSourceOrder)
+    (Task.spawn fun _ => physicalListing reading.program) reading
+
+/-- Scheduling the independent products preserves all three complete views
+    and the report for the very same decompiled program. -/
+private theorem listing_fields (runtime : ByteArray) (profile : Reading.Profile) (detail : Reading.MemoryDetail) :
+    let r := decompileForReading runtime profile (detail := detail)
+    listing runtime profile detail = ⟨r.render,r.renderSourceOrder,renderSSA r.program,
+      "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash r.program.source),memoryAnalysis r.program,
+      profile.name,detail.name⟩ := by
+  rfl
 
 private structure Measured where
   output : Listing
