@@ -1499,30 +1499,63 @@ private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange
   rw [sameStep]
   rfl
 
+/-- Most incoming site histories lose no producer at the new block. Return
+    that complete list directly when every entry passes the lifetime check. -/
+@[inline] private def retainSites (outside : Nat → Bool) (sites : List Nat) : List Nat :=
+  if sites.all outside then sites else sites.filter outside
+
+private theorem retainSites_eq (outside : Nat → Bool) (sites : List Nat) :
+    retainSites outside sites = sites.filter outside := by
+  unfold retainSites
+  split
+  next holds => exact (List.filter_eq_self.mpr (List.all_eq_true.mp holds)).symm
+  next => rfl
+
+private def retireStackReference (pc : Nat) (stable : Expr → Bool) (stack : List Expr) : List Expr :=
+  stack.zipIdx.map fun (value,depth) => if stable value then value else .ref (.entry pc depth)
+
+/-- A stable stack is shared intact. When a binding expires, the index-aware
+    traversal uses its actual depth without allocating a list of depth pairs. -/
+private def retireStack (pc : Nat) (stable : Expr → Bool) (stack : List Expr) : List Expr :=
+  if stack.all stable then stack else
+    stack.mapIdx fun depth value => if stable value then value else .ref (.entry pc depth)
+
+private theorem retireStack_eq (pc : Nat) (stable : Expr → Bool) (stack : List Expr) :
+    retireStack pc stable stack = retireStackReference pc stable stack := by
+  unfold retireStack retireStackReference
+  rw [← List.mapIdx_eq_zipIdx_map (l := stack)
+    (f := fun depth value => if stable value then value else Expr.ref (.entry pc depth))]
+  split
+  next holds =>
+    apply List.ext_getElem
+    · simp
+    · intro i h _
+      simp [List.all_eq_true.mp holds _ (List.getElem_mem h)]
+  next => rfl
+
+private def blockBindingFrame (sourceSize : Nat) (block : Graph.Block) : ByteFrame.Frame :=
+  {sourceSize, rebound := Std.HashSet.ofList (block.lines.toList.map (·.pc)), writes := some []}
+
 /-- A shared source block can execute again in a different control context
     even when the expanded context graph is acyclic. Retire its old dynamic
     bindings before publishing any new ones. Memory itself has not changed:
     only facts that still name stable outside samples are retained. The frame
     evaluator laws cover all word, entry, byte-source and saved-value spaces. -/
-private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
-    (state : FlowState) : FlowState := Id.run do
-  let frame : ByteFrame.Frame := {
-    sourceSize
-    rebound := Std.HashSet.ofList (block.lines.toList.map (·.pc))
-    writes := some [] }
+@[inline] private def retireBindingsWith (stackAt : Nat → (Expr → Bool) → List Expr → List Expr)
+    (filterSites : (Nat → Bool) → List Nat → List Nat) (frame : ByteFrame.Frame)
+    (pc : Nat) (state : FlowState) : FlowState := Id.run do
   let stable := ByteFrame.stableExpr frame.rebinds
   let outside := fun site => !frame.rebinds site
   return {state with
     heap := frame.projectHeap [] state.heap
     carriedRegions := state.carriedRegions.filter (ByteLoopRegions.stable frame)
-    entryScopes := block.pc :: state.entryScopes.filter (· != block.pc)
+    entryScopes := pc :: state.entryScopes.filter (· != pc)
     image := frame.projectImage state.image
     returnData := state.returnData.filter outside
     returnedWindows := (state.returnedWindows.filter fun window =>
       outside window.site && stable window.start && stable window.capacity).map fun window =>
         {window with lengths := window.lengths.filter stable}
-    stack := state.stack.zipIdx.map fun (expression,depth) =>
-      if stable expression then expression else .ref (.entry block.pc depth)
+    stack := stackAt pc stable state.stack
     storage := state.storage.filter fun (key,value) => stable key && stable value
     scalarNames := state.scalarNames.filter fun (value,site) => outside site && stable value
     readNames := ByteCoordinates.stable frame state.readNames
@@ -1530,18 +1563,37 @@ private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
     provenFacts := ByteCellInvariant.retireFacts frame.rebinds state.provenFacts
     saved := state.saved.filter fun (site,value) =>
       outside site && ByteFrame.stableValue frame.rebinds value
-    reads := state.reads.filter outside
-    samples := state.samples.filter outside
+    reads := filterSites outside state.reads
+    samples := filterSites outside state.samples
     accesses := state.accesses.filter fun observation =>
       outside observation.site && stable observation.address
     guards := state.guards.filter fun guard => outside guard.site && stable guard.condition }
+
+private def retireBlockBindings (sourceSize : Nat) (block : Graph.Block)
+    (state : FlowState) : FlowState :=
+  retireBindingsWith retireStack retainSites (blockBindingFrame sourceSize block) block.pc state
+
+private theorem retireBlockBindings_eq (sourceSize : Nat) (block : Graph.Block) (state : FlowState) :
+    retireBlockBindings sourceSize block state = retireBindingsWith retireStackReference
+      (fun outside sites => sites.filter outside) (blockBindingFrame sourceSize block) block.pc state := by
+  simp only [retireBlockBindings, retireBindingsWith, retireStack_eq, retainSites_eq]
 
 /-- Normalize binding lifetime at the actual destination, before input
     equality and queue scheduling. Different retired histories must not keep
     re-enqueuing the same semantic input to a shared block. -/
 private def bindArrivals (sourceSize : Nat) (block : Graph.Block)
     (arrived : List FlowState) : List FlowState :=
-  (arrived.map (retireBlockBindings sourceSize block)).eraseDups
+  match arrived with
+  | [] => []
+  | _ :: _ =>
+    let frame := blockBindingFrame sourceSize block
+    (arrived.map (retireBindingsWith retireStack retainSites frame block.pc)).eraseDups
+
+/-- Every arrival uses the exact original frame and the same duplicate policy,
+    including an empty batch. Its rebound set is shared for the whole batch. -/
+private theorem bindArrivals_eq (sourceSize : Nat) (block : Graph.Block) (arrived : List FlowState) :
+    bindArrivals sourceSize block arrived = (arrived.map (retireBlockBindings sourceSize block)).eraseDups := by
+  cases arrived <;> rfl
 
 private def regionHeap (state : FlowState) : Heap :=
   ⟨state.heap.segments ++ (ByteLoopRegions.currentHeap state.carriedRegions).segments⟩
