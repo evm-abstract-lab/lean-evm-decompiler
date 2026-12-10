@@ -433,17 +433,218 @@ private theorem initialInvariant (graph : Graph Key) :
     exact List.mem_map.mpr ⟨⟨key,none⟩,List.mem_map.mpr ⟨key,root,rfl⟩,rfl⟩
   · simp
 
-def close (graph : Graph Key) : Option (Certificate graph) :=
+/-- List-based traversal and independent checker, including the exact witness
+    and parent chosen when several roots or edges reach the same key. -/
+def closeReference (graph : Graph Key) : Option (Certificate graph) :=
   let trace := visit graph (graph.roots.map fun key => Witness.mk key none) graph.universe []
   if checked : check graph trace = true then
     some ⟨trace,checked,Std.HashSet.ofList (trace.map (·.key)),rfl⟩
   else none
 
+/-- Accumulate from the last edge to the first. Prepending each input list
+    preserves the physical edge order and keeps duplicates, even when the same
+    destination occurs in several tuple fields. No hash-table iteration
+    supplies the order of the visitor's pending work. -/
+private def inputTable (edges : List (Key × List Key)) : Std.HashMap Key (List Key) :=
+  edges.foldr (fun (target,inputs) table =>
+    table.insert target (inputs ++ table.getD target [])) {}
+
+private theorem inputTable_lookup (edges : List (Key × List Key)) (key : Key) :
+    (inputTable edges).getD key [] =
+      edges.flatMap (fun (target,inputs) => if target = key then inputs else []) := by
+  induction edges with
+  | nil => simp [inputTable]
+  | cons edge rest ih =>
+    obtain ⟨target,inputs⟩ := edge
+    change ((inputTable rest).insert target (inputs ++ (inputTable rest).getD target [])).getD key [] = _
+    rw [Std.HashMap.getD_eq_getD_getElem?,Std.HashMap.getElem?_insert]
+    by_cases equal : target = key
+    · subst target
+      simp [ih]
+    · simpa [equal,Std.HashMap.getD_eq_getD_getElem?] using ih
+
+private def edgePairs (edges : List (Key × List Key)) : List (Key × Key) :=
+  edges.flatMap fun (target,inputs) => inputs.map (target,·)
+
+private theorem edgePairs_contains (graph : Graph Key) (parent key : Key) :
+    (Std.HashSet.ofList (edgePairs graph.edges)).contains (parent,key) =
+      (graph.inputs parent).contains key := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [edgePairs,Std.HashSet.contains_ofList,List.contains_iff_mem,Graph.inputs]
+  constructor
+  · intro found
+    obtain ⟨⟨target,inputs⟩,edge,inside⟩ := List.mem_flatMap.mp found
+    obtain ⟨input,member,equal⟩ := List.mem_map.mp inside
+    cases equal
+    exact List.mem_flatMap.mpr ⟨(target,inputs),edge,by simpa using member⟩
+  · intro found
+    obtain ⟨⟨target,inputs⟩,edge,inside⟩ := List.mem_flatMap.mp found
+    by_cases equal : target = parent
+    · subst target
+      have member : key ∈ inputs := by simpa using inside
+      exact List.mem_flatMap.mpr ⟨(parent,inputs),edge,
+        List.mem_map.mpr ⟨key,member,rfl⟩⟩
+    · simp [equal] at inside
+
+/-- The visitor needs ordered neighbors. The independent checker also asks
+    for membership in the roots and in a parent's neighbors. Index all three
+    queries directly from the original graph, never from the visitor's trace. -/
+private structure GraphIndex (graph : Graph Key) where
+  neighbors : Key → List Key
+  root : Key → Bool
+  edge : Key → Key → Bool
+  neighbors_eq : ∀ key, neighbors key = graph.inputs key
+  root_eq : ∀ key, root key = graph.roots.contains key
+  edge_eq : ∀ parent key, edge parent key = (graph.inputs parent).contains key
+
+private def GraphIndex.prepare (graph : Graph Key) : GraphIndex graph :=
+  let adjacent := inputTable graph.edges
+  let roots := Std.HashSet.ofList graph.roots
+  let pairs := Std.HashSet.ofList (edgePairs graph.edges)
+  { neighbors := fun key => adjacent.getD key []
+    root := roots.contains
+    edge := fun parent key => pairs.contains (parent,key)
+    neighbors_eq := inputTable_lookup graph.edges
+    root_eq := fun _ => Std.HashSet.contains_ofList
+    edge_eq := edgePairs_contains graph }
+
+/-- Use set removal for the termination measure. The pending list, the
+    order of the children and the parent recorded by a visit are unchanged. -/
+private def visitIndexed (neighbors : Key → List Key) (pending : List (Witness Key))
+    (remaining : Std.HashSet Key) (trace : List (Witness Key)) : List (Witness Key) :=
+  match pending with
+  | [] => trace.reverse
+  | witness :: rest =>
+    if _fresh : witness.key ∈ remaining then
+      let children := (neighbors witness.key).map fun key => Witness.mk key (some witness.key)
+      visitIndexed neighbors (children ++ rest) (remaining.erase witness.key) (witness :: trace)
+    else visitIndexed neighbors rest remaining trace
+termination_by (remaining.size,pending.length)
+decreasing_by
+  · apply Prod.Lex.left
+    rw [Std.HashSet.size_erase,if_pos _fresh]
+    have present := Std.HashSet.mem_toList.mpr _fresh
+    have positive := List.length_pos_iff.mpr (List.ne_nil_of_mem present)
+    rw [Std.HashSet.length_toList] at positive
+    omega
+  · exact Prod.Lex.right _ (Nat.lt_succ_self _)
+
+omit [Hashable Key] in
+private theorem nodup_universe (graph : Graph Key) : graph.universe.Nodup := by
+  let rec dedup (items : List Key) : items.eraseDups.Nodup := by
+    cases items with
+    | nil => simp
+    | cons first rest =>
+      rw [List.eraseDups_cons,List.nodup_cons]
+      refine ⟨?_,dedup _⟩
+      intro member
+      have selected := (List.mem_filter.mp (List.mem_eraseDups.mp member)).2
+      simp at selected
+  termination_by items.length
+  decreasing_by simpa using Nat.lt_succ_of_le (List.length_filter_le _ _)
+  exact dedup _
+
+private theorem visitIndexed_eq (graph : Graph Key) (index : GraphIndex graph)
+    (pending trace : List (Witness Key)) (remaining : List Key) (indexed : Std.HashSet Key)
+    (unique : remaining.Nodup) (members : ∀ key, key ∈ indexed ↔ key ∈ remaining) :
+    visitIndexed index.neighbors pending indexed trace = visit graph pending remaining trace := by
+  cases pending with
+  | nil => rw [visitIndexed,visit]
+  | cons first rest =>
+    by_cases fresh : first.key ∈ remaining
+    · have present := (members _).mpr fresh
+      rw [visitIndexed,visit,dif_pos present,dif_pos fresh,index.neighbors_eq]
+      apply visitIndexed_eq graph index _ _ _ _ (unique.erase _)
+      intro key
+      rw [Std.HashSet.mem_erase,unique.mem_erase_iff,members]
+      constructor
+      · rintro ⟨different,member⟩
+        exact ⟨Ne.symm (beq_eq_false_iff_ne.mp different),member⟩
+      · rintro ⟨different,member⟩
+        exact ⟨beq_eq_false_iff_ne.mpr different.symm,member⟩
+    · have absent := fun h => fresh ((members _).mp h)
+      rw [visitIndexed,visit,dif_neg absent,dif_neg fresh]
+      exact visitIndexed_eq graph index _ _ _ _ unique members
+termination_by (remaining.length,pending.length)
+decreasing_by
+  all_goals simp_wf
+  all_goals first
+    | apply Prod.Lex.left
+      rw [List.length_erase_of_mem ‹first.key ∈ remaining›]
+      have positive := List.length_pos_iff.mpr (List.ne_nil_of_mem ‹first.key ∈ remaining›)
+      omega
+    | exact Prod.Lex.right _ (Nat.lt_succ_self _)
+
+private def GraphIndex.witnessesValid {graph : Graph Key} (index : GraphIndex graph) :
+    Std.HashSet Key → List (Witness Key) → Bool
+  | _,[] => true
+  | known,witness :: rest =>
+    let valid := match witness.parent with
+      | none => index.root witness.key
+      | some parent => known.contains parent && index.edge parent witness.key
+    valid && index.witnessesValid (known.insert witness.key) rest
+
+private theorem GraphIndex.witnessed_eq {graph : Graph Key} (index : GraphIndex graph)
+    (known : Std.HashSet Key) (trace : List (Witness Key)) :
+    index.witnessesValid known trace = witnessed graph known trace := by
+  induction trace generalizing known with
+  | nil => rfl
+  | cons first rest ih =>
+    cases parent : first.parent <;>
+      simp only [GraphIndex.witnessesValid,witnessed,Witness.valid,parent,index.root_eq,index.edge_eq,ih]
+
+private def GraphIndex.checkTrace {graph : Graph Key} (index : GraphIndex graph)
+    (trace : List (Witness Key)) (live : List Key) (members : Std.HashSet Key) : Bool :=
+  index.witnessesValid {} trace &&
+    (graph.roots.all members.contains && live.all fun key => (index.neighbors key).all members.contains)
+
+private theorem GraphIndex.check_eq {graph : Graph Key} (index : GraphIndex graph)
+    (trace : List (Witness Key)) :
+    index.checkTrace trace (trace.map (·.key)) (Std.HashSet.ofList (trace.map (·.key))) =
+      check graph trace := by
+  simp only [GraphIndex.checkTrace,GraphIndex.witnessed_eq,index.neighbors_eq,check,Graph.closed]
+
+private def GraphIndex.certify {graph : Graph Key} (index : GraphIndex graph)
+    (trace : List (Witness Key)) : Option (Certificate graph) :=
+  let live := trace.map (·.key)
+  let members := Std.HashSet.ofList live
+  if checked : index.checkTrace trace live members = true then
+    some ⟨trace,(index.check_eq trace).symm.trans checked,members,rfl⟩
+  else none
+
+private theorem GraphIndex.certify_eq {graph : Graph Key} (index : GraphIndex graph)
+    (trace : List (Witness Key)) :
+    index.certify trace =
+      if checked : check graph trace = true then
+        some ⟨trace,checked,Std.HashSet.ofList (trace.map (·.key)),rfl⟩
+      else none := by
+  by_cases checked : check graph trace = true <;> simp [GraphIndex.certify,index.check_eq,checked]
+
+def close (graph : Graph Key) : Option (Certificate graph) :=
+  let index := GraphIndex.prepare graph
+  -- Only membership matters for this set. The ordered worklist starts at
+  -- the original roots and always expands the original ordered neighbors.
+  let keys := graph.roots ++ graph.edges.flatMap (fun (target,inputs) => target :: inputs)
+  let trace := visitIndexed index.neighbors (graph.roots.map fun key => Witness.mk key none)
+    (Std.HashSet.ofList keys) []
+  index.certify trace
+
+/-- Equality of the entire production result, including trace order, parent
+    choices, membership representation and rejection by the independent
+    check. Repeated edges, duplicate roots and isolated cycles are allowed. -/
+theorem close_eq_reference (graph : Graph Key) : close graph = closeReference graph := by
+  dsimp only [close,closeReference]
+  rw [visitIndexed_eq graph (GraphIndex.prepare graph) _ _ graph.universe _ (nodup_universe graph)]
+  · exact GraphIndex.certify_eq _ _
+  · intro key
+    simp [Graph.universe]
+
 /-- The production visitor always passes the independent checker on a finite
     graph. A rejected or exhausted approximation is never accepted as closure. -/
 theorem close_succeeds (graph : Graph Key) : ∃ certificate, close graph = some certificate := by
   have accepted := visit_checked graph _ _ _ (initialInvariant graph)
-  unfold close
+  rw [close_eq_reference]
+  unfold closeReference
   simp only [accepted,↓reduceDIte]
   exact ⟨_,rfl⟩
 
