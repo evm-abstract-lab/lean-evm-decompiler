@@ -867,6 +867,334 @@ private theorem stepWith_eq (query : ContextQuery) (source : ByteArray)
   · rw [stepWith,if_pos checked,stepWithBody_passive query source ranges profile line args state plan checked]
   · simp [stepWith,checked]
 
+/-- Fields inspected by the step or updated alongside the state transition. Keeping
+    these exact also preserves the metadata trigger for arbitrary repeated source PCs. -/
+private structure StepClaims where
+  consumers : Std.HashMap Nat Value
+  loads : Std.HashMap Nat Value
+  captures : Std.HashMap Nat Value
+  callResults : Std.HashMap Nat CallResultPlan
+  returnDataSizes : Std.HashMap Nat Nat
+  scalarAliases : Std.HashMap Nat Expr
+  writes : Std.HashSet Nat
+  loops : Std.HashMap Nat MemoryByteLoops.Summary
+  normalizationLimited : Bool
+
+@[inline] private def StepClaims.read (p : FlowPlan) : StepClaims :=
+  ⟨p.consumers,p.loads,p.captures,p.callResults,p.returnDataSizes,p.scalarAliases,
+   p.writes,p.loops,p.normalizationLimited⟩
+
+@[inline] private def StepClaims.install (c : StepClaims) (p : FlowPlan) : FlowPlan :=
+  {p with
+    consumers := c.consumers, loads := c.loads, captures := c.captures,
+    callResults := c.callResults, returnDataSizes := c.returnDataSizes,
+    scalarAliases := c.scalarAliases, writes := c.writes, loops := c.loops,
+    normalizationLimited := c.normalizationLimited}
+
+@[inline] private def FlowPlan.transferCore (p : FlowPlan) : FlowPlan :=
+  (StepClaims.read p).install {}
+
+/-- Propagation carries the same heap, sampled word, and source-bound claims as the full
+    step. Operand, bound, naming and availability publication never feeds this state
+    transition. The projection theorem below checks the unchanged full instruction body. -/
+private def stepCoreBody (query : ContextQuery) (source : ByteArray)
+    (profile : Reading.Profile) (line : Line)
+    (args : List Expr) (state : FlowState) (plan : StepClaims) : FlowState × StepClaims × Expr := Id.run do
+  let op := line.instruction.opcode
+  let context := stateIndexWith query state
+    (args ++ state.heap.segments.flatMap fun segment => [segment.start,segment.size])
+  -- Resource bounds belong to this reached memory checkpoint. Pure scalar
+  -- operations keep their independent range context, and the current store
+  -- is added only to the outgoing state at the end of this transfer.
+  let context := if memoryAccessOpcode op then
+    ResourceFacts.extend profile context state.accesses else context
+  let facts := context.facts
+  let get (k : Nat) := context.index.simplify (args[k]?.getD (.ref (.entry line.pc k)))
+  -- A capture is defined at this physical operation using its actual SSA
+  -- operands. Path-local simplifications are analysis facts; they must not
+  -- turn a shared capture into a definition valid on only one incoming arm.
+  let actual (k : Nat) := Expr.ref (line.inputs[k]?.getD (.entry line.pc k))
+  let a := get 0
+  let b := get 1
+  let c := get 2
+  -- A physical PC may be sampled again. Retire observations depending on
+  -- its old result before exposing this checkpoint to later consumers.
+  let accesses := if line.output.isSome then CompletedStore.retire line.pc state.accesses
+    else state.accesses
+  let returnedWindows := if line.output.isSome then ByteCall.retire state.returnedWindows line.pc
+    else state.returnedWindows
+  let mut s := {state with accesses,returnedWindows}
+  let mut p := plan
+  let mut result := sampled line
+  if let some idx := consumerIndex op then
+    let resolution := resolveReportWith query s (get idx) (get (idx+1)) profile
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    if let some value := accept (resolution.map (·.1)) then
+      p := {p with consumers := p.consumers.insert line.pc value}
+  if op == 0x51 then
+    let resolution := resolveReportWith query s a (numeral 32) profile
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    if let some value := accept (resolution.map (·.1)) then
+      p := {p with loads := p.loads.insert line.pc value}
+      if let some e := scalarValue s.saved 8 value then
+        result := context.index.simplify e
+        if result != sampled line && !(result matches .lit _) then
+          s := {s with readNames := ByteCoordinates.remember s.readNames line.pc result}
+        -- Publish the identity already used by byte propagation, so reading
+        -- consumers do not recreate a live MLOAD -> memN -> be32 alias chain.
+        -- Only a literal is exported globally here. Reference aliases need
+        -- the reading projector's consumer/lifetime check; source-PC sample
+        -- availability alone does not identify every later dynamic visit.
+        let named := ScalarNames.scalar (availableNamesWith query state line.pc) result
+        match named with
+        | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc named}
+        | _ => pure ()
+      else
+        -- The bytes may already be exact while decoding their word needs a
+        -- real scalar result (for example a short CALL prefix or an overlay).
+        -- Keep this load's original byte expression, but let continuations
+        -- reuse its sampled word. Otherwise two unchanged reads acquire
+        -- unrelated scalars and a length guard cannot constrain the latter.
+        s := {s with heap := ByteObservedWord.remember s.heap a (sampled line)}
+    else
+      -- A successful raw read itself observes all 32 bytes, including EVM
+      -- zero padding. Record its actual scalar sample only after querying
+      -- the old heap: the producer must remain a physical MLOAD, while later
+      -- reads can reuse this immutable observation until a write or sample
+      -- rebinding invalidates it. This is a read, so overlapping known
+      -- regions remain valid and must not be erased as if it were a store.
+      s := {s with heap := ByteObservedWord.remember s.heap a (sampled line)}
+  else if op == 0x52 || op == 0x53 then
+    let size := numeral (if op == 0x52 then 32 else 1)
+    let value := if op == 0x52 then Value.word b else .byte b
+    let capture := if op == 0x52 then Value.word (actual 1) else .byte (actual 1)
+    p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
+    s := s.capture line.pc value
+    let regionContext := stateIndexWith query s
+      (args ++ (s.heap.segments ++ (ByteLoopRegions.currentHeap s.carriedRegions).segments).flatMap
+        (fun segment => [segment.start,segment.size]))
+    let regionFacts := (ResourceFacts.extend profile regionContext s.accesses).facts
+    s := {s with
+      heap := BytePreservedRegions.write s.heap
+        (ByteIndexedRegion.write regionFacts s.heap
+          (s.heap.writeUnder facts a size (.saved line.pc size)) a size (.saved line.pc size))
+        a (.saved line.pc size)
+      carriedRegions := ByteLoopRegions.write regionFacts s.carriedRegions a size (.saved line.pc size)
+      cells := if op == 0x52 then ByteCellInvariant.writeWord regionFacts s.cells a b
+        else ByteCellInvariant.erase regionFacts s.cells a size
+      returnedWindows := ByteCall.erase s.returnedWindows facts a size
+      image := s.image.bind (fun image => ByteImage.write image a size (.saved line.pc size))}
+  else if let some kind := sourceKind op then
+    let offset := if op == 0x3c then c else b
+    let size := if op == 0x3c then get 3 else c
+    let dst := if op == 0x3c then b else a
+    let site := if kind == .returndata then s.returnData.getD line.pc else line.pc
+    let value := Value.source kind site offset size
+    -- The public capture belongs to this actual copy checkpoint, including
+    -- when different call contexts reach one shared helper. Internally the
+    -- latest completed call remains a useful immutable source equation.
+    -- `Value.returndata_copy_snapshot` states the byte/operand agreement
+    -- needed to relate those two names without weakening the bounds check.
+    let capture := Value.source kind line.pc (actual (if op == 0x3c then 2 else 1))
+      (actual (if op == 0x3c then 3 else 2))
+    p := {p with captures := p.captures.insert line.pc capture, writes := p.writes.insert line.pc}
+    s := s.capture line.pc value
+    s := {s with
+      heap := BytePreservedRegions.write s.heap
+        (s.heap.writeUnder facts dst size (.saved line.pc size)) dst (.saved line.pc size)
+      carriedRegions := ByteLoopRegions.write facts s.carriedRegions dst size (.saved line.pc size)
+      cells := ByteCellInvariant.erase facts s.cells dst size
+      returnedWindows := ByteCall.erase s.returnedWindows facts dst size
+      image := s.image.bind (fun image => ByteImage.write image dst size (.saved line.pc size))}
+  else if op == 0x5e then
+    -- Read the entire MCOPY input before replacing any destination bytes.
+    let resolution := resolveReportWith query s b c profile
+    p := {p with normalizationLimited := p.normalizationLimited || resolution.any (!·.2)}
+    let copied := accept (resolution.map (·.1))
+    let oldImage := s.image
+    let oldRegions := s.carriedRegions
+    let oldHeap := s.heap
+    s := {s with
+      heap := s.heap.eraseUnder facts a c
+      cells := ByteCellInvariant.erase facts s.cells a c
+      image := none
+      carriedRegions := []
+      returnedWindows := ByteCall.erase s.returnedWindows facts a c}
+    if let some value := copied then
+      p := {p with captures := p.captures.insert line.pc value, writes := p.writes.insert line.pc}
+      s := s.capture line.pc value
+      s := {s with
+        heap := BytePreservedRegions.write oldHeap
+          (s.heap.writeUnder facts a c (.saved line.pc c)) a (.saved line.pc c)
+        carriedRegions := ByteLoopRegions.write facts oldRegions a c (.saved line.pc c)
+        image := oldImage.bind (fun image => ByteImage.write image a c (.saved line.pc c))}
+  else if op == 0x54 then
+    if let some (_,v) := s.storage.find? (fun (key,_) => key == a) then
+      result := v
+      -- Publish only identities with an explicit earlier sample (or a
+      -- literal). Arbitrary expressions and loop-entry parameters remain
+      -- internal facts; they do not establish a reading-scope definition.
+      match v with
+      | .ref (.word producer) =>
+        if producer < line.pc then
+          p := {p with scalarAliases := p.scalarAliases.insert line.pc v}
+      | .lit _ => p := {p with scalarAliases := p.scalarAliases.insert line.pc v}
+      | _ => pure ()
+    else s := {s with storage := ((a,result) :: s.storage).take 32}
+  else if op == 0x55 then
+    let kept := s.storage.filter fun (key,_) =>
+      match constant key,constant a with
+      | some x,some y => x != y
+      | _,_ => false
+    s := {s with storage := ((a,b) :: kept).take 32}
+  else if let some idx := Graph.callOutputIndex? op then
+    let width := get (idx+1)
+    -- Input resolution above uses the entire pre-call memory, including when
+    -- input and output overlap. Only now bind the post-call return buffer.
+    p := {p with callResults := p.callResults.insert line.pc {
+      outputOffset := actual idx,outputCapacity := actual (idx+1)}}
+    s := s.retireReturn line.pc
+    let surviving := ByteCall.erase s.returnedWindows facts (get idx) width
+    s := {s with
+      heap := BytePreservedRegions.returned s.heap
+        (s.heap.eraseUnder facts (get idx) width) line.pc (get idx) width
+      carriedRegions := ByteLoopRegions.returned s.carriedRegions line.pc (get idx) width
+      cells := ByteCellInvariant.erase facts s.cells (get idx) width
+      image := s.image.bind (fun image => ByteImage.returned image line.pc (get idx) width)
+      returnData := some line.pc
+      returnedWindows := if width == numeral 0 then surviving else
+        (⟨line.pc,get idx,width,[]⟩ :: surviving).take 32
+      storage := if op == 0xfa then s.storage else []}
+  else if op == 0xf0 || op == 0xf5 then
+    s := {s with storage := [],returnData := none}
+  else if op == 0x3d then
+    if let some site := s.returnData then
+      p := {p with returnDataSizes := p.returnDataSizes.insert line.pc site}
+      s := {s with returnedWindows := ByteCall.observeLength s.returnedWindows site (sampled line)}
+  else if op == 0x38 then
+    result := numeral source.size
+  else if 0x5f ≤ op && op ≤ 0x7f then
+    result := numeral line.instruction.pushedValue
+  else if let some value := scalar op args then
+    result := boundedExpr result (context.index.simplify value)
+    if namingShape result && 5 ≤ exprNodes 24 result then
+      -- The ordinary scalar projection is built in physical source order,
+      -- unlike byte consumers. Keep its alias rule limited to earlier PCs;
+      -- the byte-name relation below supports backward helper calls too.
+      if let some producer := ScalarNames.lookup
+          ((availableNamesWith query state line.pc).filter fun (_,pc) => pc < line.pc) result then
+        -- Keep the expanded abstract result. Replacing it in state.stack or
+        -- the heap would hide arithmetic bounds from later byte queries.
+        p := {p with scalarAliases := p.scalarAliases.insert line.pc (.ref (.word producer))}
+      else
+        s := {s with scalarNames := ((result,line.pc) :: s.scalarNames).take 32}
+  -- Only this completed read can bind these current-cell predicates to its
+  -- actual output. Its own pre-instruction query never sees the new facts.
+  let learned := if op == 0x51 then ByteCellInvariant.readFacts state.cells a result else []
+  if !learned.isEmpty then
+    s := {s with provenFacts := (learned ++ s.provenFacts.filter (!learned.contains ·)).take 128}
+  -- The current query cannot use its own successful access: an exceptional
+  -- instruction has no continuation. Only outgoing states receive this fact.
+  if op == 0x52 then
+    -- Keep the actual SSA operand as well as its path-refined spelling. The
+    -- same dynamic store can have different refined addresses in incoming
+    -- length cases; its SSA operand still survives their common intersection.
+    let raw : CompletedStore := ⟨line.pc,actual 0⟩
+    let refined : CompletedStore := ⟨line.pc,a⟩
+    let fresh := if raw == refined then [raw] else [raw,refined]
+    s := {s with accesses := (fresh ++ s.accesses.filter (!fresh.contains ·)).take 64}
+  if line.output.isSome then
+    s := {s with samples := (line.pc :: s.samples.filter (· != line.pc)).take 256}
+  if op == 0x51 then
+    s := {s with reads := (line.pc :: s.reads.filter (· != line.pc)).take 128}
+  return (s,p,result)
+
+/-- The remaining opcodes have only the scalar/PUSH cases in the transfer. Classify
+    using the actual byte consumer, source, access, and call predicates so a future
+    opcode change invalidates this proof instead of silently skipping a new effect. -/
+private def specialStepOpcodes : List UInt8 :=
+  [0x20,0xf3,0xfd,0xa0,0xa1,0xa2,0xa3,0xa4,0xf1,0xf2,0xf4,0xfa,0xf0,0xf5,
+   0x37,0x39,0x3e,0x3c,0x5e,0x51,0x52,0x53,0x59,0x54,0x55,0x3d,0x38]
+
+private def PlainStepOpcode (op : UInt8) : Prop :=
+  consumerIndex op = none ∧ memoryAccessOpcode op = false ∧ sourceKind op = none ∧
+  Graph.callOutputIndex? op = none ∧ op ≠ 0x51 ∧ op ≠ 0x52 ∧ op ≠ 0x53 ∧
+  op ≠ 0x5e ∧ op ≠ 0x54 ∧ op ≠ 0x55 ∧ op ≠ 0xf0 ∧ op ≠ 0xf5 ∧ op ≠ 0x3d ∧ op ≠ 0x38
+
+set_option maxRecDepth 8192 in
+private theorem plainStepOpcode (op : UInt8) (ordinary : op ∉ specialStepOpcodes) :
+    PlainStepOpcode op := by
+  have all : ∀ n : Fin 256, UInt8.ofNat n.val ∉ specialStepOpcodes →
+      PlainStepOpcode (UInt8.ofNat n.val) := by
+    unfold specialStepOpcodes PlainStepOpcode
+    decide
+  have specific := all ⟨op.toNat,UInt8.toNat_lt op⟩
+  exact (by simpa only [UInt8.ofNat_toNat] using specific : op ∉ specialStepOpcodes → PlainStepOpcode op) ordinary
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 9000000 in
+/-- Compare directly to the pre-staging instruction body, with arbitrary prior claims,
+    block-local PC reuse, malformed operands and optional outputs. Both sides retain
+    the same returned word in addition to the state and propagation claims. -/
+private theorem stepCoreBody_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    stepCoreBody query source profile line args state (StepClaims.read plan) =
+      let (next,claims,word) := stepWithBody query source ranges profile line args state plan
+      (next,StepClaims.read claims,word) := by
+  rcases line with ⟨pc,⟨code,immediate⟩,inputs,output⟩
+  by_cases special : code ∈ specialStepOpcodes
+  · simp only [specialStepOpcodes,List.mem_cons,List.not_mem_nil,or_false] at special
+    rcases special with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals
+      cases output <;>
+        simp [stepCoreBody,stepWithBody,StepClaims.read,consumerIndex,memoryAccessOpcode,
+          copyOpcode,sourceKind,Graph.callOutputIndex?] <;>
+        repeat' first | rfl | (split <;> try simp_all)
+  · obtain ⟨consumer,memory,sourceNone,noCall,noLoad,noStore,noByte,noCopy,noSload,
+      noSstore,noCreate,noCreate2,noReturnSize,noCodeSize⟩ := plainStepOpcode code special
+    cases output <;>
+      simp [stepCoreBody,stepWithBody,StepClaims.read,consumer,memory,sourceNone,noCall,
+        noLoad,noStore,noByte,noCopy,noSload,noSstore,noCreate,noCreate2,noReturnSize,noCodeSize] <;>
+      repeat' first | rfl | (split <;> try simp_all)
+    all_goals
+      rw [memory]
+      generalize named : boundedExpr _ _ = word
+      by_cases shape : namingShape word = true ∧ 5 ≤ exprNodes 24 word <;>
+        simp only [shape,↓reduceIte,pure,Bind.bind] <;>
+        repeat' first | rfl | (split <;> try simp_all only)
+
+@[inline] private def StepClaims.passive (claims : StepClaims) (line : Line) : Bool :=
+  line.output.isNone && passiveOpcode line.instruction.opcode &&
+    !claims.captures.contains line.pc && !claims.consumers.contains line.pc &&
+    !claims.loads.contains line.pc && !claims.callResults.contains line.pc &&
+    !claims.returnDataSizes.contains line.pc
+
+/-- The five presence tests may observe a claim from an earlier visit to the same PC.
+    They inspect only fields preserved by the projection. -/
+private theorem passiveStep_core (line : Line) (plan : FlowPlan) :
+    (StepClaims.read plan).passive line = passiveStep line plan := rfl
+
+@[inline] private def stepCoreWith (query : ContextQuery) (source : ByteArray)
+    (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (claims : StepClaims) :
+    FlowState × StepClaims × Expr :=
+  if claims.passive line then (state,claims,sampled line)
+  else
+    stepCoreBody query source profile line args state claims
+
+private theorem stepCoreWith_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
+    stepCoreWith query source profile line args state (.read plan) =
+      let (next,claims,word) := stepWith query source ranges profile line args state plan
+      (next,StepClaims.read claims,word) := by
+  unfold stepCoreWith stepWith
+  rw [passiveStep_core]
+  split
+  · rfl
+  · exact stepCoreBody_eq query source ranges profile line args state plan
+
 private def step (source : ByteArray) (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (line : Line) (args : List Expr) (state : FlowState) (plan : FlowPlan) :
     FlowState × FlowPlan × Expr :=
@@ -1431,6 +1759,115 @@ private theorem mandatoryMergeCheck_eq (plans : List (List PathGuard × FlowPlan
   unfold mandatoryMergeCheck mergePlans
   exact (mandatoryGuards_isSome _ _ _ _).symm
 
+private def guardedTransferCore (item : List PathGuard × FlowPlan) : List PathGuard × FlowPlan :=
+  (item.1,item.2.transferCore)
+
+private theorem mergeCaptures_transferCore (plans : List (List PathGuard × FlowPlan)) :
+    mergeValues (plans.map guardedTransferCore) (·.captures) = mergeValues plans (·.captures) := by
+  cases plans with
+  | nil => rfl
+  | cons first rest =>
+    simp only [mergeValues,List.map_cons,List.head?_cons,List.mapM_cons,List.mapM_map,
+      guardedTransferCore,Function.comp_def,FlowPlan.transferCore,StepClaims.read,StepClaims.install]
+
+/-- Local propagation accepts exactly the same mandatory capture, call, and loop
+    definitions when the guarded plans carry only the per-step core. This includes
+    empty inputs and failures to construct a conditional capture. -/
+private theorem mandatoryMergeCheck_transferCore (plans : List (List PathGuard × FlowPlan)) :
+    mandatoryMergeCheck (plans.map guardedTransferCore) = mandatoryMergeCheck plans := by
+  unfold mandatoryMergeCheck
+  rw [mergeCaptures_transferCore]
+  simp only [List.head?_map,Option.map_map,List.all_map,guardedTransferCore,Function.comp_def,
+    FlowPlan.transferCore,StepClaims.read,StepClaims.install]
+
+private abbrev StepRunner (α : Type) := Line → List Expr → FlowState → α → FlowState × α × Expr
+private abbrev BlockProgress (α : Type) := FlowState × α × Std.HashMap Ref Expr
+
+@[inline] private def blockLookup (pc : Nat) (entries : Array Expr)
+    (defs : Std.HashMap Ref Expr) (ref : Ref) : Expr :=
+  match ref with
+  | .entry owner depth => if owner == pc then entries[depth]?.getD (.ref ref) else .ref ref
+  | _ => defs.getD ref (.ref ref)
+
+@[inline] private def blockRoute (query : ContextQuery) (line : Line) (args : List Expr)
+    (next : FlowState) : FlowState := Id.run do
+  let mut state := next
+  if line.instruction.opcode == 0x56 then
+    let jump := args[0]?.bind (constant ∘ (stateIndexWith query state args).index.simplify)
+    state := {state with jump}
+  else if line.instruction.opcode == 0x57 then
+    if let some target := args[0]?.bind
+        (constant ∘ (stateIndexWith query state args).index.simplify) then
+      state := {state with branch := some ⟨line.pc,args[1]?.getD (numeral 0),target,line.pc+line.instruction.size⟩}
+  return state
+
+/-- One physical line updates the definition table before the following line executes.
+    Branch and jump routing use the post-instruction state and pre-instruction operands. -/
+@[inline] private def blockInstruction {α : Type} (runStep : StepRunner α)
+    (query : ContextQuery) (pc : Nat) (entries : Array Expr)
+    (current : BlockProgress α) (line : Line) : BlockProgress α := Id.run do
+  let (state,plan,defs) := current
+  let args := line.inputs.map (blockLookup pc entries defs)
+  let (next,claims,value) := runStep line args state plan
+  let defs := match line.output with
+    | some output => defs.insert output value
+    | none => defs
+  return (blockRoute query line args next,claims,defs)
+
+@[inline] private def finishBlock {α : Type} (block : Graph.Block) (entries : List Expr)
+    (entryValues : Array Expr) (progress : BlockProgress α) : FlowState × α :=
+  let (state,plan,defs) := progress
+  let exit := block.exitStack
+  let words := (exit.words.take 96).map (blockLookup block.pc entryValues defs)
+  let remaining := 96-words.length
+  let inherited := if exit.block == block.pc then (entries.drop exit.skipped).take remaining else []
+  let missing := (List.range (remaining-inherited.length)).map fun depth =>
+    Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
+  ({state with stack := words ++ inherited ++ missing},plan)
+
+/-- The full and core runners use the same array fold, definition table, branch routing,
+    and final stack construction. Only the type of per-line claims differs. -/
+@[inline] private def transferBlockFold {α : Type} (empty : α) (runStep : StepRunner α)
+    (query : ContextQuery) (block : Graph.Block) (input : FlowState) : FlowState × α :=
+  let entries := input.stack.toArray
+  finishBlock block input.stack entries (block.lines.foldl
+    (blockInstruction runStep query block.pc entries) (input,empty,{}))
+
+private def readBlockProgress (c : BlockProgress FlowPlan) : BlockProgress StepClaims :=
+  (c.1,StepClaims.read c.2.1,c.2.2)
+
+private theorem blockInstruction_read (full : StepRunner FlowPlan) (core : StepRunner StepClaims)
+    (same : ∀ line args state plan, core line args state (.read plan) =
+      let (next,claims,word) := full line args state plan
+      (next,StepClaims.read claims,word))
+    (query : ContextQuery) (pc : Nat) (entries : Array Expr)
+    (c : BlockProgress FlowPlan) (line : Line) :
+    blockInstruction core query pc entries (readBlockProgress c) line =
+      readBlockProgress (blockInstruction full query pc entries c line) := by
+  rcases c with ⟨state,plan,defs⟩
+  simp only [blockInstruction,readBlockProgress,same]
+  generalize full line _ state plan = step
+  rcases step with ⟨next,claims,word⟩
+  rfl
+
+private theorem transferBlockFold_read (full : StepRunner FlowPlan) (core : StepRunner StepClaims)
+    (same : ∀ line args state plan, core line args state (.read plan) =
+      let (next,claims,word) := full line args state plan
+      (next,StepClaims.read claims,word))
+    (query : ContextQuery) (block : Graph.Block) (input : FlowState) :
+    transferBlockFold (.read {}) core query block input =
+      let (state,plan) := transferBlockFold {} full query block input
+      (state,StepClaims.read plan) := by
+  dsimp only [transferBlockFold]
+  rw [show (input,StepClaims.read {},({} : Std.HashMap Ref Expr)) =
+    readBlockProgress (input,{},({} : Std.HashMap Ref Expr)) from rfl]
+  rw [Array.foldl_hom readBlockProgress (xs := block.lines)
+    (init := (input,{},({} : Std.HashMap Ref Expr)))
+    (blockInstruction_read full core same query block.pc input.stack.toArray)]
+  generalize block.lines.foldl _ _ = progress
+  rcases progress with ⟨state,claims,defs⟩
+  rfl
+
 /-- One block loop serves both the original and optimized instruction
     transfer. The runner parameter makes the complete equivalence a direct
     consequence of the all-input step theorem, without a second loop model. -/
@@ -1467,10 +1904,63 @@ private theorem mandatoryMergeCheck_eq (plans : List (List PathGuard × FlowPlan
     Expr.ref (.entry exit.block (exit.skipped+inherited.length+depth))
   return ({state with stack := words ++ inherited ++ missing},plan)
 
+private theorem foldl_eq_forIn {α β : Type} (items : Array α) (init : β)
+    (advance : β → α → β) (other : α → β → Id (ForInStep β))
+    (same : ∀ item acc, other item acc = .yield (advance acc item)) :
+    items.foldl advance init = forIn (m := Id) items init other := by
+  have body : other = fun item acc => pure (.yield (advance acc item)) := funext fun item => funext (same item)
+  rw [body,Array.forIn_pure_yield_eq_foldl]
+  rfl
+
+/-- Relate the propagation fold to the original full block loop without changing the
+    latter. Each iteration still performs the same lookup, output rebinding and routing;
+    an arbitrary PC can therefore occur any number of times in the instruction array. -/
+private theorem transferBlockFold_eq (runStep : StepRunner FlowPlan)
+    (query : ContextQuery) (block : Graph.Block) (input : FlowState) :
+    transferBlockFold {} runStep query block input = transferBlockUsing runStep query block input := by
+  unfold transferBlockFold transferBlockUsing
+  change finishBlock block input.stack input.stack.toArray _ =
+    finishBlock block input.stack input.stack.toArray (forIn (m := Id) block.lines _ _)
+  apply congrArg (finishBlock block input.stack input.stack.toArray)
+  apply foldl_eq_forIn
+  intro line current
+  rcases current with ⟨state,plan,defs⟩
+  cases out : line.output <;>
+    simp only [blockInstruction,blockRoute,out,Id.run,pure]
+  all_goals
+    generalize raw : line.inputs.map (fun ref => match ref with
+      | .entry pc depth => if pc == block.pc then input.stack.toArray[depth]?.getD (.ref ref) else .ref ref
+      | _ => defs.getD ref (.ref ref)) = args
+    have shared : line.inputs.map (blockLookup block.pc input.stack.toArray defs) = args := raw
+    rw [shared]
+    generalize runStep line args state plan = step
+    rcases step with ⟨next,claims,word⟩
+    repeat' first | rfl | (split <;> try simp_all only)
+
 private def transferBlockWith (query : ContextQuery) (source : ByteArray)
     (ranges : CooperativeRange.Table) (profile : Reading.Profile)
     (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
   transferBlockUsing (stepWith query source ranges profile) query block input
+
+/-- Propagation keeps mandatory definitions and presence information, but does not
+    populate the optional per-PC operand, bound, availability, or scalar-name tables. -/
+private def transferBlockCoreWith (query : ContextQuery) (source : ByteArray)
+    (_ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (input : FlowState) : FlowState × FlowPlan :=
+  let (state,claims) := transferBlockFold (StepClaims.read {})
+    (stepCoreWith query source profile) query block input
+  (state,claims.install {})
+
+private theorem transferBlockCoreWith_eq (query : ContextQuery) (source : ByteArray)
+    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
+    (block : Graph.Block) (input : FlowState) :
+    transferBlockCoreWith query source ranges profile block input =
+      let full := transferBlockWith query source ranges profile block input
+      (full.1,full.2.transferCore) := by
+  unfold transferBlockCoreWith transferBlockWith
+  rw [transferBlockFold_read _ _ (stepCoreWith_eq query source ranges profile)]
+  rw [transferBlockFold_eq]
+  rfl
 
 /-- The reference fixes the original query and the complete original step.
     Neither optimization is smuggled into its reference definition. -/
@@ -1485,6 +1975,20 @@ private def transferBlock (source : ByteArray) (ranges : CooperativeRange.Table)
   let prepared := ByteGuardQuery.prepare ranges
     (input.guards.map fun guard => (guard.condition,guard.taken))
   transferBlockWith (preparedQuery ranges input.guards prepared) source ranges profile block input
+
+private def transferBlockCore (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
+    FlowState × FlowPlan :=
+  let prepared := ByteGuardQuery.prepare ranges
+    (input.guards.map fun guard => (guard.condition,guard.taken))
+  transferBlockCoreWith (preparedQuery ranges input.guards prepared) source ranges profile block input
+
+private theorem transferBlockCore_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
+    transferBlockCore source ranges profile block input =
+      let full := transferBlock source ranges profile block input
+      (full.1,full.2.transferCore) :=
+  transferBlockCoreWith_eq _ source ranges profile block input
 
 private theorem transferBlock_eq (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (block : Graph.Block) (input : FlowState) :
