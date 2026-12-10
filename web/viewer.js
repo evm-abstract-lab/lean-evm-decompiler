@@ -213,7 +213,7 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata|abi)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {

@@ -2,7 +2,8 @@
   "method": "Every paired process runs a fresh actual HTTP service under user systemd, fetches Router02 code through the local Ethereum RPC and materializes all three views. Baseline is the earlier web schedule in this PR. RPC, HTTP and encoding are outside analysisMs. Eight additional cold process samples exercised the earlier schedule and different worker/CPU choices.",
   "binary_sha256": {
     "baseline": "a903c2a62b26d3ca8e2f011fd5a0388adb1c03d99e0857889d458c5c9c93c12a",
-    "candidate": "3eda35e8cfdc69188067e1cd994697929a63b5eeed11f213b66cefd5e38c73d3"
+    "candidate": "3eda35e8cfdc69188067e1cd994697929a63b5eeed11f213b66cefd5e38c73d3",
+    "release_with_abi_highlighting": "6b50a73dde6c2edf6d4b5d391408e4716ef92b0bc77a4fd6f72dd85ad957c558"
   },
   "output_sha256": {
     "structured": "f085449fbdd96a73d3440f1b81dd0d3fa75343153e6f0fb93a5393d49eab9fe1",
@@ -232,6 +233,46 @@
         "block": "26600116",
         "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
       }
+    ],
+    "lan_release": [
+      {
+        "case": "router",
+        "analysisMs": 8827,
+        "httpSeconds": 9.106,
+        "cacheHit": false,
+        "runtimeBytes": 21943,
+        "block": "26600157",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 8827,
+        "httpSeconds": 0.303,
+        "cacheHit": true,
+        "runtimeBytes": 21943,
+        "block": "26600157",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 2904,
+        "httpSeconds": 3.171,
+        "cacheHit": false,
+        "runtimeBytes": 3124,
+        "block": "26600157",
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
+      }
     ]
+  },
+  "release_browser": {
+    "elapsed": "分析耗时 8.83 秒（缓存结果）",
+    "analysisMs": 8827,
+    "cacheHit": true,
+    "branch": [
+      "require(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail {",
+      "revert Error(\"UniswapV2Library: IDENTICAL_ADDRESSES\")",
+      "})"
+    ],
+    "help": "从入口内存和编码器的相对写入计算真实回滚字节。游标可能被覆盖，未写的填充保留原值。"
   }
 }
