@@ -2878,6 +2878,7 @@ private def findTransferVersion {Result : TransferRequest → Type} (request : T
     request and to the same source, refinement table, and reading profile. -/
 private structure TransferReplay (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (request : TransferRequest) where
+  deferredFull : Bool
   after : List FlowState
   coreParts : Thunk (List (List PathGuard × FlowPlan))
   validationParts : Thunk (List (List PathGuard × FlowPlan))
@@ -2977,7 +2978,7 @@ private def TransferRequest.validated (source : ByteArray) (ranges : Cooperative
     rw [ordinaryLocal_parts_eq _ ranges profile block request.states,
       ← request.runCached_eq source ranges profile guards]
     simp only [TransferRequest.runCached,ordinary,block]
-  {after := calculated.1,coreParts := ⟨fun _ => calculated.2.map guardedTransferCore⟩,
+  {deferredFull := true,after := calculated.1,coreParts := ⟨fun _ => calculated.2.map guardedTransferCore⟩,
    validationParts := Thunk.pure calculated.2,full := ⟨fun _ => request.run source ranges profile⟩,
    after_eq := after,coreParts_eq := (congrArg (List.map guardedTransferCore) valid).trans (validationParts_transferCore _),
    validationParts_eq := valid,full_eq := rfl}
@@ -2992,7 +2993,7 @@ private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRan
     let computed := ordinaryLocal (transferBlockCoreCached source ranges profile guards request.block) request.states
     -- Closing a previously speculative entry recomputes its *full* local parts.
     -- Capturing the request alone avoids retaining prior versions of the guard table.
-    {after := computed.1,coreParts := Thunk.pure computed.2,
+    {deferredFull := true,after := computed.1,coreParts := Thunk.pure computed.2,
      validationParts := ⟨fun _ => (request.run source ranges profile).2.2.map guardedValidationCore⟩,
      validationParts_eq := rfl,full := ⟨fun _ => request.run source ranges profile⟩,full_eq := rfl,
      coreParts_eq := by
@@ -3012,7 +3013,7 @@ private def TransferRequest.replay (source : ByteArray) (ranges : CooperativeRan
   else
     let full := request.runCached source ranges profile guards
     let same := request.runCached_eq source ranges profile guards
-    {after := full.1,coreParts := ⟨fun _ => full.2.2.map guardedTransferCore⟩,
+    {deferredFull := false,after := full.1,coreParts := ⟨fun _ => full.2.2.map guardedTransferCore⟩,
       validationParts := ⟨fun _ => full.2.2.map guardedValidationCore⟩,
       validationParts_eq := congrArg (fun answer => answer.2.2.map guardedValidationCore) same,full := Thunk.pure full,
       after_eq := congrArg Prod.fst same,
@@ -3050,6 +3051,37 @@ private theorem runTransfer_full (source : ByteArray) (ranges : CooperativeRange
     ((runTransfer source ranges profile speculative validate request).run memo).1.full.get =
       request.run source ranges profile :=
   ((runTransfer source ranges profile speculative validate request).run memo).1.full_eq
+
+private def replaceTransferVersion {Result : TransferRequest → Type} (request : TransferRequest)
+    (result : Result request) :
+    List ((key : TransferRequest) × Result key) → List ((key : TransferRequest) × Result key)
+  | [] => []
+  | first :: rest =>
+    if first.1 = request then ⟨request,result⟩ :: rest
+    else first :: replaceTransferVersion request result rest
+
+/-- A transfer kept for speculative propagation is materialized only if a
+    closing block actually needs its optional publications. Use the current
+    guard memo here, then replace the exact version so a later closure reuses
+    that full result without storing old guard-table snapshots. -/
+private def closeTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest)
+    (entry : TransferReplay source ranges profile request) :
+    StateM (TransferMemo source ranges profile) { result // result = request.run source ranges profile } :=
+  if entry.deferredFull then
+    modifyGet fun (memo : TransferMemo source ranges profile) =>
+      let full := request.replay source ranges profile memo.guards false false
+      let old := memo.blocks.getD request.node []
+      let versions := replaceTransferVersion request full old
+      (⟨full.full.get,full.full_eq⟩,{memo with blocks := memo.blocks.insert request.node versions})
+  else pure ⟨entry.full.get,entry.full_eq⟩
+
+private theorem closeTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest)
+    (entry : TransferReplay source ranges profile request) (memo : TransferMemo source ranges profile) :
+    ((closeTransfer source ranges profile request entry).run memo).1.val = request.run source ranges profile :=
+  ((closeTransfer source ranges profile request entry).run memo).1.property
+
 
 private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
@@ -3745,10 +3777,14 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     if contextual.isSome then
       -- The physical merge consumes the original guarded parts directly.
       -- Forcing a discarded local merged plan here would repeat that work.
-      let parts := if validationOnly then executed.validationParts.get else
-        if discard then executed.coreParts.get else executed.full.get.2.2
+      let parts ← if validationOnly then pure executed.validationParts.get else
+        if discard then pure executed.coreParts.get else do
+          let closed ← closeTransfer source refinements profile request executed
+          pure closed.val.2.2
       grouped := grouped.insert block.pc ((grouped.getD block.pc []) ++ parts)
-    else if !discard then plan := appendPlan plan executed.full.get.2.1.get
+    else if !discard then
+      let closed ← closeTransfer source refinements profile request executed
+      plan := appendPlan plan closed.val.2.1.get
   -- A source instruction still has one published reading contract. Merge
   -- the actual guarded claims already validated by closure, without a third
   -- transfer pass. Every mandatory definition must be publishable across all
