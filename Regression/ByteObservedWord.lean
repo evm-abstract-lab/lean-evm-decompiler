@@ -64,26 +64,36 @@ private def output (length : Nat) : ByteArray :=
   ⟨((List.range length).map fun i => if i < 32 then 0xab else 0xcd).toArray⟩
 
 private inductive Mutation where
-  | none | disjoint | unknownAlias
+  | none | disjoint | unknownAlias | unknownByteAlias
   deriving DecidableEq
 
 /-- The CALL's output length is deliberately unobserved. Its first 32-byte
     load therefore needs a real scalar sample even when the child happens to
-    return a complete word. A possible intervening alias must invalidate that
-    observation; a disjoint store must preserve it. -/
+    return a complete word. A store at an unknown address may overwrite any
+    part of the sample. The next read must apply that actual write to the
+    old bytes. A disjoint store preserves the original scalar identity. -/
 private def repeatedFixture (mutation : Mutation) : Fixture :=
   let write := match mutation with
     | .none => []
     | .disjoint => [.push 7,.push 512,.op 0x52]
-    | .unknownAlias => [.push 7,.push 0,.op 0x35,.op 0x52]
+    | .unknownAlias | .unknownByteAlias =>
+      [.push (if mutation == .unknownByteAlias then 0x107 else 7),.push 0,
+       .site "destination" 0x35,.site "store" (if mutation == .unknownByteAlias then 0x53 else 0x52)]
   assemble <| sparseEntry ++ invoke ++ [
     .push 128,.site "first" 0x51,.op 0x50] ++ write ++ [
     .push 128,.site "second" 0x51,.op 0x50,
     .push 128,.site "third" 0x51,.op 0x50,
     .push 32,.push 128,.site "result" 0xf3]
 
+/-- The first read covers [128, 160). Reconstruct exactly that window by
+    applying the captured store at its actual runtime destination. -/
+private def patchedWord (fixture : Fixture) (first width : Nat) : Value :=
+  ByteRegionPatch.value (.word (.ref (.word first))) (numeral 128) (numeral 32)
+    (.ref (.word (fixture.sites.getD "destination" 0)))
+    (.saved (fixture.sites.getD "store" 0) (numeral width))
+
 private def repeated (entry : Invocation) : IO Unit := do
-  for mutation in [Mutation.none,.disjoint,.unknownAlias] do
+  for mutation in [Mutation.none,.disjoint,.unknownAlias,.unknownByteAlias] do
     let f := repeatedFixture mutation
     let (program,plan) := planned f
     let first := f.sites.getD "first" 0
@@ -93,19 +103,31 @@ private def repeated (entry : Invocation) : IO Unit := do
     check (plan.complete && plan.closed && !plan.loads.contains first &&
       !plan.captures.contains first && !plan.writes.contains first)
       s!"raw producer {first}: complete={plan.complete}, closed={plan.closed}, load={repr plan.loads[first]?}, capture={plan.captures.contains first}, write={plan.writes.contains first}"
-    let observed := if mutation == .unknownAlias then second else first
-    check ((plan.loads[second]?).isSome == (mutation != .unknownAlias) &&
-      plan.loads[third]? == some (.word (.ref (.word observed))) &&
-      plan.consumers[result]? == some (.word (.ref (.word observed))))
-      "repeated loads failed to preserve, invalidate, or reuse the actual observation"
-    if mutation != .unknownAlias then
-      check (plan.loads[second]? == some (.word (.ref (.word first))))
+    let alias := mutation == .unknownAlias || mutation == .unknownByteAlias
+    let old : Value := .word (.ref (.word first))
+    if alias then
+      let store := f.sites.getD "store" 0
+      let width := if mutation == .unknownByteAlias then 1 else 32
+      -- The old scalar alone is stale when the address overlaps. The exact
+      -- replacement combines it with the bytes captured at the physical store.
+      check (plan.writes.contains store && plan.captures.contains store &&
+        plan.loads[second]? == some (patchedWord f first width))
+        s!"read {second} lost its {width}-byte write at {store}: {repr plan.loads[second]?}"
+    else
+      check (plan.loads[second]? == some old)
         "a later recovered load hid the earlier exact scalar identity"
+    let observed := if alias then second else first
+    check (plan.loads[third]? == some (.word (.ref (.word observed))) &&
+      plan.consumers[result]? == some (.word (.ref (.word observed))))
+      "the later read or return failed to reuse the current sampled word"
     for returned in [0,1,31,32,48] do
-      for point in (if mutation == .unknownAlias then [0,128,129,512] else [512]) do
+      -- A word write at 127 straddles the left edge, while a write at 159
+      -- can change only the last sampled byte. Also cover exact and disjoint writes.
+      for point in (if alias then [0,127,128,129,159,512] else [512]) do
         let memory := EVM.State.writeReturn .empty (output returned) 128 32
+        let written := if mutation == .unknownByteAlias then ByteArray.mk #[7] else IR.be32 7
         let memory := if mutation == .none then memory else
-          MachineState.writeBytes memory (IR.be32 7) point
+          MachineState.writeBytes memory written point
         let expected := MachineState.readPadded memory 128 32
         let input := {entry with
           gas := 1000000
@@ -116,49 +138,58 @@ private def repeated (entry : Invocation) : IO Unit := do
           if pc == second || pc == third || pc == result then
             check (bytes == expected) "observed word differed from the concrete post-write bytes"
             seen.modify (pc :: ·)
-        check ((← seen.get).contains third && (← seen.get).contains result)
-          "the repeated-read observations were never exercised"
+        check ((← seen.get) == [result,third,second])
+          "the recovered read, subsequent read, and return did not all execute"
         let final ← Regression.MemorySSA.execute program input
         check (final.halt == .Returned && final.world.hReturn == expected)
           "observed-word presentation disagreed with the reference EVM return"
 
 /-- The child changes storage on every invocation and returns the new value.
-    Both MLOAD PCs are revisited. Only the second load may use this iteration's
-    first observation; a source PC alone cannot freeze last iteration's word. -/
-private def revisitedFixture : Fixture := assemble <| [
-  .op 0x34,.push 3,.op 0x16,.push 0,
-  .label "loop",.op 0x81,.op 0x81,.op 0x10,.op 0x15,.target "exit",.op 0x57] ++
-  invoke ++ [
-  .push 128,.site "first" 0x51,.op 0x50,
-  .push 128,.site "second" 0x51,.op 0x50,
-  .push 1,.op 0x01,.target "loop",.op 0x56,
-  .label "exit",.op 0x50,.op 0x50,.op 0x00]
+    The optional byte store writes the current loop counter. Revisiting the
+    same PCs must refresh both the sampled child output and the store capture. -/
+private def revisitedFixture (writeByte : Bool) : Fixture :=
+  let write : List Item := if writeByte then
+    [.op 0x80,.push 0,.site "destination" 0x35,.site "store" 0x53] else []
+  assemble <| [
+    .op 0x34,.push 3,.op 0x16,.push 0,
+    .label "loop",.op 0x81,.op 0x81,.op 0x10,.op 0x15,.target "exit",.op 0x57] ++
+    invoke ++ [.push 128,.site "first" 0x51,.op 0x50] ++ write ++ [
+    .push 128,.site "second" 0x51,.op 0x50,
+    .push 1,.op 0x01,.target "loop",.op 0x56,
+    .label "exit",.op 0x50,.op 0x50,.op 0x00]
 
 private def revisited (entry : Invocation) : IO Unit := do
-  let f := revisitedFixture
-  let (program,plan) := planned f
-  let first := f.sites.getD "first" 0
-  let second := f.sites.getD "second" 0
-  check (plan.complete && plan.closed && !plan.loads.contains first &&
-    plan.loads[second]? == some (.word (.ref (.word first))))
-    "revisited raw loads reused an old producer or lost their current observation"
   let counterChild := Hex.hexToBytes "5f54600101805f555f5260205ff3"
-  for trips in [0,1,3] do
-    let input := {entry with
-      gas := 1000000
-      accounts := entry.accounts.set 0x4321 {Account.empty with code := counterChild}
-      environment := {entry.environment with weiValue := UInt256.ofNat trips}}
-    let seen ← IO.mkRef 0
-    let _ ← ByteContent.inspect program plan input fun pc _ _ bytes => do
-      if pc == second then
-        let visit := (← seen.get)+1
-        check (bytes == IR.be32 (UInt256.ofNat visit))
-          "one MLOAD PC named bytes sampled in a different loop iteration"
-        seen.set visit
-    check ((← seen.get) == trips) "the dynamic observation revisit was not exercised"
-    let final ← Regression.MemorySSA.execute program input
-    check ((final.world.accountMap 0x4321).storage 0 == UInt256.ofNat trips)
-      "the reference execution did not perform each changing child call"
+  for writeByte in [false,true] do
+    let f := revisitedFixture writeByte
+    let (program,plan) := planned f
+    let first := f.sites.getD "first" 0
+    let second := f.sites.getD "second" 0
+    let read := if writeByte then patchedWord f first 1 else .word (.ref (.word first))
+    check (plan.complete && plan.closed && !plan.loads.contains first && plan.loads[second]? == some read)
+      "revisited raw loads reused an old producer or lost their current observation"
+    let calldata := if writeByte then IR.be32 128 else entry.environment.calldata
+    for trips in [0,1,3] do
+      let input := {entry with
+        gas := 1000000
+        accounts := entry.accounts.set 0x4321 {Account.empty with code := counterChild}
+        environment := {entry.environment with weiValue := UInt256.ofNat trips,calldata}
+      }
+      let seen ← IO.mkRef 0
+      let _ ← ByteContent.inspect program plan input fun pc _ _ bytes => do
+        if pc == second then
+          let visit := (← seen.get)+1
+          let sampled := IR.be32 (UInt256.ofNat visit)
+          -- The child puts its fresh value in the last byte. The current
+          -- iteration writes its zero-based counter to the first byte.
+          let expected := if writeByte then
+            MachineState.writeBytes sampled (ByteArray.mk #[UInt8.ofNat (visit-1)]) 0 else sampled
+          check (bytes == expected) "one MLOAD PC used bytes captured in a different loop iteration"
+          seen.set visit
+      check ((← seen.get) == trips) "the dynamic observation revisit was not exercised"
+      let final ← Regression.MemorySSA.execute program input
+      check ((final.world.accountMap 0x4321).storage 0 == UInt256.ofNat trips)
+        "the reference execution did not perform each changing child call"
 
 /-- Reads beyond allocation still sample a complete zero-padded word and
     preserve that fact when a later read grows the active memory watermark. -/
