@@ -103,7 +103,7 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("sourceWrites",.arr (f.sourceWrites.toArray.map fun w => Json.mkObj [("pc",toJson w.pc),
         ("opcode",toJson w.opcode.toNat),("offset",toJson w.patch.offset),("width",toJson w.patch.bytes.size)])),
       ("absoluteBytes",toJson (plan.terminalBytes[f.halt]?.map EvmSemantics.Hex.bytesToHex)),
-      ("fixedWindows",.arr ((counts.toList.mergeSort (fun a b => decide (a.1 ≤ b.1))).toArray.map fun ((start,width),n) =>
+      ("fixedWindows",.arr ((counts.toList.mergeSort (fun a b => a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 ≤ b.1.2))).toArray.map fun ((start,width),n) =>
         Json.mkObj [("start",toJson start),("width",toJson width),("instances",toJson n)])),
       ("contextInstances",toJson (paths.map (fun t => (t.atPC.getD f.halt []).length))),
       ("individualCanonicalInstances",toJson (paths.bind fun t => t.messages[f.halt]?.map (·.size)))])),
