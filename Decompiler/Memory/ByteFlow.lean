@@ -2004,12 +2004,26 @@ private theorem bindRegions_ordinary (sourceSize : Nat) (ranges : CooperativeRan
   simp [bindRegions,noRegions,noCells,pure,Except.pure]
 
 
+/-- Histories are indexed by node for routing. Every returned value is indexed
+    again by the complete requested block, optional summary and input states.
+    Failure to match a retained version always runs the original transfer. -/
+private def findTransferVersion {Result : TransferRequest → Type} (request : TransferRequest) :
+    List ((key : TransferRequest) × Result key) → Option (Result request)
+  | [] => none
+  | version :: older =>
+    if same : version.1 = request then some (same ▸ version.2)
+    else findTransferVersion request older
+
+private abbrev TransferReplay (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest) :=
+  { result // result = request.run source ranges profile }
+
 /-- The compute type fixes the source, complete scalar range table and reading
     profile for one analyze invocation. A later domain round or profile starts
     from an empty memo; it cannot reuse a result under different premises. -/
 private structure TransferMemo (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) where
-  blocks : Std.HashMap Nat (CertifiedCache.Entry (TransferRequest.run source ranges profile)) := {}
+  blocks : Std.HashMap Nat (List ((key : TransferRequest) × TransferReplay source ranges profile key)) := {}
   guards : GuardMemo ranges := {}
   arrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (OrdinaryArrival.run ranges)) := {}
 
@@ -2042,26 +2056,28 @@ private theorem TransferRequest.runCached_eq (source : ByteArray) (ranges : Coop
   rw [TransferRequest.runCached,transferBlockCached_eq]
   rfl
 
-/-- A hit retains the complete transfer request check. On a miss, share
-    guard preparation between independent blocks, edges, closure passes and
-    retries on this same scalar table. No block outputs cross that boundary. -/
+/-- Revisited loop headers can overwrite an earlier request that a later
+    retry needs again. Bound each node to six distinct versions, retaining
+    the original comparison and the full equality certificate for every hit. -/
 private def runTransfer (source : ByteArray) (ranges : CooperativeRange.Table)
     (profile : Reading.Profile) (request : TransferRequest) :
-    StateM (TransferMemo source ranges profile) (CertifiedCache.Entry (TransferRequest.run source ranges profile)) :=
-  modifyGet fun memo =>
-    let miss := fun _ : Unit =>
+    StateM (TransferMemo source ranges profile) (TransferReplay source ranges profile request) :=
+  modifyGet fun (memo : TransferMemo source ranges profile) =>
+    let versions := memo.blocks.getD request.node []
+    match findTransferVersion request versions with
+    | some result => (result,memo)
+    | none =>
       let guards := if request.summary.isSome then memo.guards else
         request.states.foldl (fun acc state => (resolveGuard ranges state.guards acc).2) memo.guards
-      let entry : CertifiedCache.Entry (TransferRequest.run source ranges profile) :=
-        ⟨request,request.runCached source ranges profile guards,request.runCached_eq source ranges profile guards⟩
-      (entry,{memo with blocks := memo.blocks.insert request.node entry,guards})
-    match memo.blocks[request.node]? with
-    | some previous =>
-      if same : previous.input = request then
-        let entry := {previous with input := request,correct := previous.correct.trans (congrArg _ same)}
-        (entry,{memo with blocks := memo.blocks.insert request.node entry})
-      else miss ()
-    | none => miss ()
+      let result : TransferReplay source ranges profile request :=
+        ⟨request.runCached source ranges profile guards,request.runCached_eq source ranges profile guards⟩
+      let versions := ⟨request,result⟩ :: versions.take 5
+      (result,{memo with blocks := memo.blocks.insert request.node versions,guards})
+
+private theorem runTransfer_result (source : ByteArray) (ranges : CooperativeRange.Table)
+    (profile : Reading.Profile) (request : TransferRequest) (memo : TransferMemo source ranges profile) :
+    ((runTransfer source ranges profile request).run memo).1.val = request.run source ranges profile :=
+  ((runTransfer source ranges profile request).run memo).1.property
 
 private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Table)
     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
@@ -2497,7 +2513,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     let executed ← runTransfer source refinements profile request
     -- Mandatory definition refusals have already run. Optional merged
     -- publication metadata is not needed to propagate these exact states.
-    let (after,_,_) := executed.result
+    let (after,_,_) := executed.val
     outputs := outputs.set! id (some after)
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
@@ -2536,7 +2552,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
     if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
     let executed ← runTransfer source refinements profile request
-    let (after,claims,parts) := executed.result
+    let (after,claims,parts) := executed.val
     if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
     for target in graph.successors[id]?.getD [] do
       spent := spent+after.length+1
