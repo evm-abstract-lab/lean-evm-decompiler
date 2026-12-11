@@ -43,7 +43,6 @@ import Regression.ResourceReading
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
-import Regression.Viewer
 import Regression.Corpus
 
 open Decompiler EvmSemantics EvmSemantics.EVM
@@ -292,8 +291,7 @@ private def testFrameHalts : IO Unit := do
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
         -- Check the terminator's exact syntax in the unrestricted profile.
-        -- Bounded reading adds its explicit assumptions header, whose public
-        -- rendering and cache behavior are checked by Regression.Viewer.
+        -- Bounded reading adds an explicit assumptions header.
         assertThat "invalid instruction was not a standalone terminator"
           (render stmt .unrestricted == expected && renderSourceOrder stmt .unrestricted == expected &&
            render (decompile fullTrace image) .unrestricted == expected)
@@ -1014,7 +1012,6 @@ def main : IO Unit := do
   Regression.MemorySSA.run (Regression.Stackless.invocation (initial .empty))
   Regression.Stackless.regressions (Regression.Stackless.invocation (initial .empty))
   Regression.analysis
-  Regression.viewer
   Regression.Reading.rejects
   testGraphExecution
   testBranches

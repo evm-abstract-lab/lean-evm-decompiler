@@ -1,11 +1,12 @@
 # 固定语言、契约与实现验收
 
-## 四个仓库的职责
+## 语言、模型与实现的职责
 
 | 仓库 | 职责 |
 | --- | --- |
 | [evm-semantics](https://github.com/evm-abstract-lab/evm-semantics) | 外部 EVM 参考模型的组织内 fork，保留上游来源和已验证提交 |
 | [lean-evm-ir](https://github.com/evm-abstract-lab/lean-evm-ir) | 既有高级 IR 的语法、结构化区域、入口及参考执行语义 |
+| [lean-evm-lang](https://github.com/evm-abstract-lab/lean-evm-lang) | 正式文本的独立语法、执行语义、解析、打印及往返证明 |
 | [lean-evm-decompiler-base](https://github.com/evm-abstract-lab/lean-evm-decompiler-base) | EVM 适配、完整状态观察、正确性契约和独立验收 |
 | 本仓库 | 抽象解释、结构恢复、优化、优化执行器及这些实现的证明 |
 
@@ -14,7 +15,7 @@
 等 EVM 功能，不替代 IR 的可执行内容。
 
 普通算法修改不得自动升级已批准的语言、base、Lean 工具链、参考模型或验收政策。
-三个规范部分的精确版本共同决定正确性的含义；只冻结顶层定理文字并不足够。
+语义依赖的精确版本共同决定正确性的含义；只冻结顶层定理文字并不足够。
 
 ## 实际输出与实现元数据
 
@@ -45,11 +46,11 @@ structure Program extends toHIR : HIR.Program where
 `prepareReading` 在阅读视图需要时调用同一分析。它不修改实际 `.toHIR`、
 执行内存证书或值流计划，`prepare` 的结果也保持不变。
 范围原语的算术证明及 `MemoryRangeFlow.Plan.entry/closed` 的抽象固定点闭合证明，
-不等同于整项分析到 EVM 的具体化证明。后者和最终文本的语义证明仍未完成，
+不等同于整项分析到 EVM 的具体化证明。后者和旧阅读视图的整体语义证明仍未完成，
 不能把新阅读分析的捕获值替换称为原有已验证执行优化的扩展。
 回归同时检查实际捕获值的使用、原有字节表达式不退化、别名反例、显式内存效果和实际逐检查点执行。
 
-CLI、批量 worker 和网页继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
+CLI、批量 worker 和独立阅读器继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
 及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。
 
 ## 固定契约
@@ -106,6 +107,18 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 并检查初始观察及每个有限轨迹前缀。`certifiedDecompiler` 封装的是这个同一输出 HIR 的
 正确性证明；实际优化执行器另受上述强制验收目标约束。
 
+## 正式输出的额外契约
+
+在保留上述全部 HIR 义务的基础上，`Decompiler.Formal.generate_correct` 对实际生产入口的
+每个成功结果使用 base 的 `Formal.decompile_sound`。固定检查器结合源字节、版本、每步费用
+和正式全文重建有限证明。可接受片段的 `ExactRun` 排除隐藏的世界交互，固定执行轨迹也
+覆盖 gas 不足的失败前缀。不能证明的操作返回带 PC 的诊断和同一份 HIR，不给旧阅读视图
+附加高级认证。源码绑定、来源重放和高级语义保证是不同的核验项。
+
+在 [生产接口](Decompiler/Formal/Artifact.lean) 上，`artifact_correct` 绑定 JSON 值中的源、状态、v1 文本或拒绝信息。恢复器可以合并内存写入、保留纯计算，或在无法简洁表示时生成已求值的字节。候选表达式经固定的 `checkExpression` 重新解析、求值和验证后才允许输出。独立的 `expression_wire_correct` 约束可选 `expressionText` 字段，`expressionText_sound` 将完整文本关联到所有调用输入的 `ExactRun`。这些证明不要求解析器访问 HIR、来源表或原始代码来执行高级文本。
+
+同一份输出的 HIR 仍满足 `fullTrace`。高级语言的 `ExactRun` 使用自己的观察，检查交互、资源检查点、退出与结果，不能从中推导文本保留了每个内部栈和内存快照。直接指令覆盖由 Base 的 `check_located` 给出；值的辅助依赖、JSON 到字节的原生序列化、终端和网页显示需要分别验证。只核对下载的原文时可使用 [具体文档证明脚本](scripts/replay_formal.py)。
+
 ## 验证与发布
 
 修改实现或证明后运行：
@@ -117,7 +130,7 @@ lake test
 
 普通构建继续审计公理依赖，并覆盖新的语言迁移、准入和实际执行证明。
 允许的公理只有 `propext`、`Classical.choice` 和 `Quot.sound`。
-浏览器回归在本地执行，命令见 [README](README.md#在浏览器按地址反编译)。
+浏览器回归由独立的 [lean-evm-decompiler-web](https://github.com/evm-abstract-lab/lean-evm-decompiler-web) 运行。
 精度、可读性和性能仍需单独评估。
 
 正式接受候选版本时，维护者独立选择已批准的 base 提交。该 base 固定 HIR 和 EVM

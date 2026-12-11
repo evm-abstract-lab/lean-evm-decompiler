@@ -18,7 +18,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile --artifact (HEX | --file PATH | --stdin)\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile --artifact (HEX | --file PATH | --stdin)\ndecompile --formal|--expression (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
@@ -52,6 +52,20 @@ private def options (o : Options) : List String → Except String (Options × Li
 
 def main (args : List String) : IO UInt32 := do
   if args == ["batch-worker"] then return ← BatchWorker.run
+  if let "verify-text"::rest := args then
+    let [path,"--source",bytes] := rest | IO.eprintln usage; return 2
+    let .ok source := parseHex bytes | IO.eprintln "invalid expected bytecode"; return 2
+    try
+      let document ← IO.FS.readFile path
+      let valid := if document.startsWith EvmLang.Pure.header then
+          DecompilerBase.Formal.checkExpression source document
+        else Formal.verifyText source document
+      unless valid do
+        IO.eprintln "rejected: document differs from the certified output or the source is unsupported"
+        return 1
+      IO.println "verified: complete formal text matches the supplied source"
+      return 0
+    catch err => IO.eprintln (toString err); return 1
   if let "verify"::rest := args then
     let (path,source) ← match rest with
       | [path] => pure (path,none)
@@ -65,7 +79,9 @@ def main (args : List String) : IO UInt32 := do
       | .ok (ok,report) => IO.println report.compress; return (if ok then 0 else 1)
       | .error err => IO.eprintln err; return 1
     catch err => IO.eprintln (toString err); return 1
-  let formal := args.head? == some "--artifact"
+  let textOnly := args.head? == some "--formal"
+  let expressionOnly := args.head? == some "--expression"
+  let formal := args.head? == some "--artifact" || textOnly || expressionOnly
   let .ok (o,input) := options {} (if formal then args.drop 1 else args) | IO.eprintln usage; return 2
   let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0
@@ -77,7 +93,22 @@ def main (args : List String) : IO UInt32 := do
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
     if formal then
-      unless input == args.drop 1 do IO.eprintln "artifact uses fixed unrestricted settings"; return 2
+      unless input == args.drop 1 do IO.eprintln "formal output uses fixed unrestricted settings"; return 2
+      if expressionOnly then
+        let some document := Formal.expressionText runtime | do
+          IO.eprintln "No certified expression document. Use --artifact for the complete report."
+          return 1
+        (← IO.getStdout).putStr document
+        return 0
+      if textOnly then
+        match Formal.formalText runtime with
+        | .ok document =>
+          -- The parser consumes the complete file; adding a newline changes it.
+          (← IO.getStdout).putStr document
+          return 0
+        | .error err =>
+          IO.eprintln s!"HIR only at PC {err.pc}: {err.reason}. Use --artifact for the complete report."
+          return 1
       IO.println (Formal.artifact runtime).compress
       return 0
     let physical := fun _ : Unit => decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)

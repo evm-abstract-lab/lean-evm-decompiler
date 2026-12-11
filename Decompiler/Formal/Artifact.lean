@@ -1,4 +1,5 @@
-import Decompiler.Formal
+import Decompiler.Formal.Recovery
+import DecompilerBase.Formal.Expression
 import Decompiler.Opcode
 import Lean.Data.Json
 
@@ -19,7 +20,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version := Json.mkObj [
   ("schema","evm-decompiler-artifact/1"),("producer","lean-evm-decompiler/formal-v1"),
-  ("language","f36ef8b68d069d7ca01c98efa38f3c37ed0b9464"),("base","404b549d41e681eca6306a7222c1c8d7394ce7ca"),
+  ("language","b0d93de23a171abc01b84c7cdd09622e49b6a72f"),("base","027ef0b3fffee966433277b32da07878f82b5f37"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
 
@@ -55,43 +56,7 @@ private def disassembly (source : ByteArray) : Array Json := Id.run do
     pc := pc+op.size
   return rows
 
-private structure Origin where
-  pc : Nat
-  first : Nat
-  past : Nat
-  kind : String
-  deriving BEq
-
-private def siteOrigin (row : Row) (kind : String) : Origin := ⟨row.pc,row.pc,row.pc+1,kind⟩
-
-private structure Operand where
-  value : Nat
-  origin : Origin
-
-/-- Replay constant stack producers and last writers only on the fixed
-    checker's accepted fragment. Unwritten bytes have no source instruction. -/
-private def resultOrigins (src : ByteArray) (rows : List Row) : List Origin := Id.run do
-  let mut stack : List Operand := []
-  let mut written : Std.HashMap Nat (List Origin) := {}
-  for r in rows do
-    if 0x5f ≤ r.opcode && r.opcode ≤ 0x7f then
-      let first := if r.width > 1 then r.pc+1 else r.pc
-      let origins : Origin := ⟨r.pc,first,r.pc+r.width,if r.width > 1 then "immediate" else "zero"⟩
-      stack := ⟨readBE (src.extract (r.pc+1) (r.pc+r.width)).data.toList,origins⟩ :: stack
-    else if r.opcode == 0x50 then stack := stack.drop 1
-    else if r.opcode == 0x52 || r.opcode == 0x53 then
-      let p::v::xs := stack | return []
-      for i in [: (if r.opcode == 0x52 then 32 else 1)] do
-        written := written.insert (p.value+i) [siteOrigin r "memory-writer",p.origin,v.origin]
-      stack := xs
-    else if r.opcode == 0xf3 || r.opcode == 0xfd then
-      let p::n::_ := stack | return []
-      let mut origins := [p.origin,n.origin]
-      for i in [:n.value] do
-        for o in (written[p.value+i]?.getD []) do
-          unless origins.contains o do origins := o::origins
-      return origins.reverse.eraseDups
-  return []
+open Provenance
 
 private def mapping (src : ByteArray) (rows : List Row) (p : EvmLang.Program) : Json := Id.run do
   let sites := rows.toArray
@@ -100,12 +65,40 @@ private def mapping (src : ByteArray) (rows : List Row) (p : EvmLang.Program) : 
   for loc in (EvmLang.printLocated p).occurrences do
     let some r := sites[loc.step]? | continue
     let direct := siteOrigin r (if loc.role == .resource then "gas-checkpoint" else "operation")
-    let origins := if loc.role == .value then direct::values else [direct]
+    let origins := if loc.role == .value then direct::values.getD [] else [direct]
+    let precision := if loc.role != .value then "direct"
+                     else if values.isSome then "conservative" else "unavailable"
     result := result.push (Json.mkObj [("id",toJson s!"{loc.step}.{loc.role.name}"),("step",toJson loc.step),
-      ("role",toJson loc.role.name),("start",toJson loc.first),("end",toJson loc.past),
+      ("role",toJson loc.role.name),("precision",toJson precision),("start",toJson loc.first),("end",toJson loc.past),
       ("origins",toJson (origins.map fun o => Json.mkObj [("hirIndex",toJson o.pc),("pc",toJson o.pc),
         ("start",toJson o.first),("end",toJson o.past),("kind",toJson o.kind)]))])
   return toJson result
+
+/-- Recovery is deliberately untrusted. Reparse and validate the candidate
+    before exposing the exact document over either public interface. -/
+def expressionText (src : ByteArray) : Option String := do
+  let out ← (generate src).high.toOption
+  let text ← recoverExpression src out
+  if DecompilerBase.Formal.checkExpression src text then some text else none
+
+theorem expression_accepted {src text} (ok : expressionText src = some text) :
+    DecompilerBase.Formal.checkExpression src text = true := by
+  unfold expressionText at ok
+  cases h : (generate src).high.toOption with
+  | none => simp [h] at ok
+  | some out =>
+    cases r : recoverExpression src out with
+    | none => simp [h,r] at ok
+    | some candidate =>
+      by_cases valid : DecompilerBase.Formal.checkExpression src candidate = true
+      · simp [h,r,valid] at ok
+        subst text
+        exact valid
+      · simp [h,r,valid] at ok
+
+theorem expressionText_sound {src text} (ok : expressionText src = some text) :
+    DecompilerBase.Formal.ExpressionTextCorrect src text :=
+  DecompilerBase.Formal.checkExpression_sound (expression_accepted ok)
 
 /-- All public wire views project the same typed delivery. Timing lives in
     the transport envelope so an exported artifact is deterministic offline. -/
@@ -118,10 +111,29 @@ def artifact (source : ByteArray) : Json := Id.run do
       | none => (Json.mkObj [("status","invalid-canonical-text")],Json.arr #[])
   return Json.mkObj [("versions",version),("source",toJson (rawHex source)),
     ("sourceKeccak256",toJson (rawHex (Crypto.Keccak.hash source))),("formal",high),
+    ("expressionText", toJson (expressionText source)),
     ("hir",hirImage result.hir),("disassembly",toJson (disassembly result.hir.source)),("mapping",locations)]
 
-/-- Bind the actual bytes exported to CLI and HTTP to the fixed semantic
-    theorem, including their exact JSON field path. -/
+theorem expression_wire_correct :
+    DecompilerBase.Formal.ExpressionWireCorrect expressionText artifact := by
+  intro src
+  exact ⟨rfl,fun _ ok => ⟨expression_accepted ok,expressionText_sound ok⟩⟩
+
+theorem artifact_correct : DecompilerBase.Formal.WireCorrect generate artifact := by
+  intro src
+  dsimp only
+  cases h : (generate src).high with
+  | error err =>
+    simp only [artifact,Id.run,h]
+    exact ⟨rfl,rfl,rfl,rfl⟩
+  | ok out =>
+    have sound := ((generate_correct src).2.2.2 out h).2
+    obtain ⟨p,parsed,_⟩ := sound
+    simp only [artifact,Id.run,h,parsed]
+    exact ⟨rfl,rfl,rfl,((generate_correct src).2.2.2 out h).2⟩
+
+/-- Bind the production JSON field to the fixed semantic theorem. Native
+    JSON serialization, transport and display are separate integration boundaries. -/
 theorem artifact_text {src out} (accepted : (generate src).high = .ok out) :
     ((artifact src).getObjValD "formal").getObjValD "text" = .str out.text ∧
     DecompilerBase.Formal.FinalTextCorrect src out.text := by
@@ -153,10 +165,16 @@ def verifyArtifact (input : Json) (expectedSource : Option ByteArray := none) : 
   let decoded := if certified then (wireOutput high).toOption else none
   let parsed := decoded.any (fun out => (EvmLang.parseWhole out.text).isSome)
   let checked := decoded.any (DecompilerBase.Formal.check raw)
-  let behavior := identity && (!certified || (parsed && checked)) && same "formal"
+  let expression := input.getObjValD "expressionText"
+  let checkedExpression := match expression with
+    | .str text => DecompilerBase.Formal.checkExpression raw text
+    | .null => true
+    | _ => false
+  let behavior := identity && (!certified || (parsed && checked)) && same "formal" &&
+    same "expressionText" && checkedExpression
   let origins := hir && behavior && same "disassembly" && same "mapping"
   let ok := origins && input == original
-  let mismatches := (["versions","source","sourceKeccak256","hir","formal","disassembly","mapping"] : List String).filter (fun k => !same k)
+  let mismatches := (["versions","source","sourceKeccak256","hir","formal","expressionText","disassembly","mapping"] : List String).filter (fun k => !same k)
   let detail := if ok then mismatches else if !identity && mismatches.isEmpty then ["expected source"]
                 else if mismatches.isEmpty then ["envelope"] else mismatches
   return (ok,Json.mkObj [("ok",toJson ok),("identity",toJson identity),("hir",toJson hir),
