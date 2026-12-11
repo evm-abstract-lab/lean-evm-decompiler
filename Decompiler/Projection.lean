@@ -13,6 +13,7 @@ import Decompiler.Payload
 import Decompiler.Reading.WordSources
 import Decompiler.BlockArguments
 import Decompiler.Reading.Destinations
+import Decompiler.Reading.ConstantBytes
 import Decompiler.Reading.ByteText
 import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.Finalize
@@ -1734,12 +1735,23 @@ private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List Str
       | none => ["output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)])
   return callResultLhs v pc lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
 
+private def literalRevert (data : ByteArray) : String :=
+  match MemoryPresentation.ConstantWindow.errorString? data with
+  | some message => "revert Error(" ++ reprStr message ++ ")"
+  | none => "revert_bytes(" ++ Payload.describe data.toList ++ ")"
+
 private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs : String) (value : MemoryBytes.Value) : Option String := do
-  let code := if (Graph.callOutputIndex? op).isSome then
-    Reading.ByteText.renderCallData (byteContext v pc) pc value
-    else byteCode v pc value
-  return code.finish (← byteConsumerWith v pc op args lhs code.value)
+  let ctx := byteContext v pc
+  let finish := fun (code : Reading.ByteText.Code) => do
+    return code.finish (← byteConsumerWith v pc op args lhs code.value)
+  if op == 0xfd then
+    if let some data := v.memoryDisplay.constantWindows[pc]? then return literalRevert data
+    let plan := ctx.planFor value
+    if let some bytes := Reading.ConstantBytes.materialize? plan then return literalRevert bytes.val
+    return ← finish (Reading.ByteText.renderPlan ctx pc plan)
+  if (Graph.callOutputIndex? op).isSome then return ← finish (Reading.ByteText.renderCallData ctx pc value)
+  return ← finish (Reading.ByteText.render ctx pc value)
 
 private def reusable (start stop : Nat) : Expr → Nat
   | .ref (.entry b _) => if start == b then 100 else 1
@@ -2278,9 +2290,6 @@ private def instructionCore (v : View) (l : Line) : Option String := Id.run do
     let code := Reading.ByteText.renderWord (byteContext v l.pc) l.pc value
     return some (code.finish (lhs ++ code.value))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
-    if op == 0xfd then
-      if let some message := v.memoryDisplay.constantWindows[l.pc]?.bind MemoryPresentation.ConstantWindow.errorString? then
-        return some ("revert Error(" ++ reprStr message ++ ")")
     if let some line := byteConsumer v l.pc op args lhs value then return some line
   if v.memoryDisplay.content.callResults.contains l.pc then
     if let some index := MemoryBytes.consumerIndex op then
@@ -2429,10 +2438,7 @@ private def pureExpression (row : Line) (argument : Ref → Expr) : Expr :=
     value at the same PC may use a different plan, so cache lookup checks the
     corresponding analyzed input rather than only the producer address. -/
 def byteLayout (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.LayoutFacts.Plan :=
-  let ctx := byteContext v pc
-  match ctx.layout value with
-  | some plan => plan
-  | none => Reading.LayoutFacts.recover ctx.facts (ctx.analyze value)
+  (byteContext v pc).planFor value
 
 private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) : List ReadingDependency :=
   -- This identity-copy join is no longer an evaluated saved-width query.
@@ -2461,6 +2467,9 @@ private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) :
 where
   ordinary (scalarInputs : List Expr → List ReadingDependency) :=
     let plan := byteLayout v pc value
+    if (v.rows[pc]?).any (·.instruction.opcode == 0xfd) &&
+        v.memoryDisplay.content.consumers[pc]? == some value && (Reading.ConstantBytes.bounded? plan).isSome then []
+    else
     let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
     let words := scalarInputs inputs.exprs
     let sources := inputs.sourceSites.flatMap fun site =>

@@ -867,6 +867,17 @@ where
       (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains "return_bytes(be32(local1))" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
+  -- Exercise admission and the materialization bound. Even an empty
+  -- RETURNDATACOPY can fail when its source offset exceeds the buffer.
+  let large : Reading.LayoutFacts.Plan := .value (.zero (.lit (UInt256.ofNat (UInt256.size-1))))
+  let short : Reading.LayoutFacts.Plan := .slice large (.lit 32) (.lit 4)
+  let live : Reading.LayoutFacts.Plan := .value (.source .returndata 7 (.lit 1) (.lit 0))
+  let bytesOf := fun plan => (Reading.ConstantBytes.materialize? plan).map Subtype.val
+  assertThat "closed byte fold materialized a huge result" (bytesOf large).isNone
+  assertThat "short selected window lost its zero bytes"
+    (bytesOf (.select (.lit 0) live short) == some (bytes "00000000"))
+  assertThat "runtime return-data access or sampled condition became a constant"
+    ((bytesOf live).isNone && (bytesOf (.select (.sampledHash 8) short live)).isNone)
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
       ("router-codecopy-liquidity-guard","UniswapV2Library: INSUFFICIENT_LIQUIDITY",0),
       ("router-codecopy-liquidity-dirty","UniswapV2Library: INSUFFICIENT_LIQUIDITY",255)] do

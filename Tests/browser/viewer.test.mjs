@@ -96,6 +96,13 @@ function checkSampleBindings(text, view) {
     `${view} references a word, byte sample, snapshot, region, or local with no producing definition`);
 }
 
+function checkRouterInvalidPaths(listing) {
+  const guard = /require\(v(\d+) >= 2, on_fail \{\s*revert Error\("UniswapV2Library: INVALID_PATH"\)\s*\}\)/g;
+  const lengths = new Set([...listing.matchAll(guard)].map(match => match[1]));
+  assert.ok(lengths.has("16230") && lengths.has("17934"), "both dynamic path-length guards must retain their exact error");
+  assert.doesNotMatch(listing, /\bbytePart(?:16338|18042)_/);
+}
+
 function checkRouterReadBindings(routerOutput) {
   const recoveredErrors = new Set([12215, 12287, 12304, 12376]);
   const frames = new Map([[10098, 10175], [11865, 11913], [12024, 12070]]);
@@ -841,6 +848,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const allocation = page.locator(".line .prim").filter({hasText: /^memory\.allocatePacked$/}).first();
   assert.match(await allocation.getAttribute("title"), /长度头.*游标/);
   checkRouterReadBindings(routerOutput);
+  checkRouterInvalidPaths(routerOutput);
   assert.match(routerOutput, /require\(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail \{\s*revert Error\("UniswapV2Library: IDENTICAL_ADDRESSES"\)\s*\}\)/);
   assert.match(routerOutput, /abi\.errorFrame\("UniswapV2Library: IDENTICAL_ADDRESSES", cursor_slot=0x40, body=copy, padding=preserve\(27\),/);
   const frameOperator = page.locator(".line .prim").filter({hasText: /^abi\.errorFrame$/}).first();
@@ -894,6 +902,7 @@ test("query a pinned address, fold highlighted code and recover from an empty ad
   const routerSource = await expectListing("sourceOrder", ["--source-order"], "Tests/Fixtures/router02.hex");
   checkReadingWidth(routerSource, "Router source order");
   checkSampleBindings(routerSource, "Router source order");
+  checkRouterInvalidPaths(routerSource);
   assert.match(routerSource, /v16531 = word_array_at\(/);
   assert.match(routerSource, /v18252 = word_array_at\(/);
   await page.locator("#tab-structured").click();

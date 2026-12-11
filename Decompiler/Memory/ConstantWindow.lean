@@ -152,21 +152,27 @@ private def consensus (get : Nat → Option ByteArray) : (ids : List Nat) →
           · exact of_decide_eq_true (List.all_eq_true.mp agree _ later)⟩
       else none
 
-/-- Display a Solidity Error(string) only if re-encoding its UTF-8 payload,
-    offset, length and padding reproduces all the original bytes. -/
-def errorString? (data : ByteArray) : Option String := do
-  guard (data.size ≥ 68)
-  let selector : ByteArray := ⟨#[8,195,121,160]⟩
-  guard (data.extract 0 4 == selector)
+private def errorSelector : ByteArray := ⟨#[8,195,121,160]⟩
+
+def encodeError (message : String) : ByteArray :=
+  let bytes := message.toUTF8
+  errorSelector ++ IR.be32 32 ++ IR.be32 (UInt256.ofNat bytes.size) ++ bytes ++
+    (⟨Array.replicate ((32-bytes.size%32)%32) 0⟩ : ByteArray)
+
+private def errorMessage? (data : ByteArray) : Option String := do
+  guard (data.size ≥ 68 && data.extract 0 4 == errorSelector)
   let n := EvmSemantics.Data.Bytes.bytesToBigEndianNat (data.extract 36 68)
   guard (n ≤ data.size-68)
-  let body := data.extract 68 (68+n)
-  let text ← String.fromUTF8? body
-  let canonical := selector ++ IR.be32 32 ++ IR.be32 (UInt256.ofNat n) ++ text.toUTF8 ++
-    (⟨Array.replicate ((32-n%32)%32) 0⟩ : ByteArray)
-  guard (canonical == data)
-  return text
+  String.fromUTF8? (data.extract 68 (68+n))
 
+/-- Accept the ABI spelling only when it preserves the entire buffer,
+    including the offset word, UTF-8 byte count and every padding byte. -/
+def errorString? (data : ByteArray) : Option String :=
+  (errorMessage? data).filter (fun message => decide (encodeError message = data))
+
+theorem errorString?_exact {data : ByteArray} {message : String}
+    (selected : errorString? data = some message) : encodeError message = data :=
+  of_decide_eq_true (Option.filter_eq_some_iff.mp selected).2
 
 structure Results where
   absolute : Std.HashMap Nat ByteArray := {}

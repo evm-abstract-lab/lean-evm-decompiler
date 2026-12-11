@@ -30,6 +30,7 @@ run_cmd do
       ``MemoryRange.Range.refineLt_sound, ``MemoryRange.Range.refineLe_sound,
       ``MemoryRange.Range.disjoint_sound, ``MemoryRange.Range.widen_contains,
       ``MemoryRange.allocation32_value, ``MemoryRange.allocation32_header_disjoint,
+      ``Reading.ConstantBytes.materialize?, ``MemoryPresentation.ConstantWindow.errorString?_exact,
       ``MemoryObjects.Copy.apply_source,
       ``MemoryObjects.WordFrame.apply_source,
       ``MemoryObjects.WordFrame.ordinary_data,
@@ -291,7 +292,7 @@ def corpus : IO Unit := do
     if name == "router02" then
       let some (published,_) := prepared.display | throw (IO.userError "missing adaptive Router display")
       Regression.MemoryObjectReading.routerBuffers p published
-      Regression.MemoryObjectReading.router p published
+      Regression.MemoryObjectReading.router p displayView
       Regression.MemoryObjectReading.routerIdentical p published
       Regression.PackedHashReading.router p published.packedHashes
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]

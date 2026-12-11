@@ -70,7 +70,8 @@ def routerBuffers (p : Program) (plan : MemoryPresentation.Plan) : IO Unit := do
 
 /-- The two branches admit multiple concrete buffer bases. Check the exact
     source REVERT PCs against the reference EVM on separate real executions. -/
-def router (program : Program) (display : MemoryPresentation.Plan) : IO Unit := do
+def router (program : Program) (view : Projection.View) : IO Unit := do
+  let display := view.memoryDisplay
   let environment : ExecutionEnv := {
     address := 0x1234, origin := 0x80, caller := 0x80, weiValue := 0,
     calldata := .empty, code := .empty, codeAddr := 0x1234, gasPrice := 0,
@@ -87,6 +88,27 @@ def router (program : Program) (display : MemoryPresentation.Plan) : IO Unit := 
     let checked ← Regression.ByteContent.inspect program {consumers := ({} : Std.HashMap Nat Value).insert pc value} input
       (fun site _ _ actual => check (site == pc && actual == bytes) s!"incorrect recovered source bytes at {site}")
     check (checked == 1) s!"did not reach the expected physical REVERT at {pc}"
+
+  -- Both ABI entry points reach the same error string through distinct
+  -- source stores. Compare the selected layout with the actual REVERT
+  -- operands and with the externally visible bytes after execution.
+  for (selector,pc) in [("d06ca61f",16338),("1f00ca74",18042)] do
+    let data := [1,64,1,1].foldl (fun bs n => bs ++ IR.be32 (UInt256.ofNat n)) (Hex.hexToBytes selector)
+    let some value := display.content.consumers[pc]? | throw (IO.userError s!"missing byte operand at {pc}")
+    let some folded := Reading.ConstantBytes.materialize? (Projection.byteLayout view pc value) |
+      throw (IO.userError s!"final layout did not fold at {pc}")
+    check (folded.val.size == 100 && ConstantWindow.errorString? folded.val == some "UniswapV2Library: INVALID_PATH")
+      s!"incorrect ABI error at {pc}"
+    let hit ← IO.mkRef false
+    let input : Invocation := ⟨{environment with calldata := data},default,Substate.empty,1000000⟩
+    let final ← Regression.MemorySSA.execute program input 4096 fun a => do
+      let st := a.observe
+      if !st.isRunning || !a.callers.isEmpty || st.pc.toNat != pc then return
+      let at_ :: n :: _ := st.stack | throw (IO.userError s!"missing REVERT operands at {pc}")
+      check (MachineState.readPadded st.memory at_.toNat n.toNat == folded.val) s!"source window disagrees at {pc}"
+      hit.set true
+    check ((← hit.get) && final.observe.halt == .Reverted && final.observe.hReturn == folded.val)
+      s!"wrong final revert for selector {selector} at {pc}"
 
 /-- A projection is checked at the original first load and terminal REVERT,
     with the concrete execution's original memory, cursor and byte length. -/

@@ -732,13 +732,20 @@ end
 
 /-- Pure rendering entry, also exposed to scope/capture regressions. Names
     are local to this source checkpoint and do not replace producer IDs. -/
-private def renderPlan (ctx : Context) (site : Nat) (plan : LayoutFacts.Plan) : Code :=
+def renderPlan (ctx : Context) (site : Nat) (plan : LayoutFacts.Plan) : Code :=
   let uses := planUses ctx plan
   let (result,s) := (planValue ctx plan).run {site, uses}
   ⟨s.lines,result⟩
 
+/-- Emission and dependency closure use the same analysis of this operand.
+    A cached plan belongs only to the input accepted by the layout callback. -/
+def Context.planFor (ctx : Context) (input : Value) : LayoutFacts.Plan :=
+  match ctx.layout input with
+  | some plan => plan
+  | none => LayoutFacts.recover ctx.facts (ctx.analyze input)
+
 def render (ctx : Context) (site : Nat) (input : Value) : Code :=
-  renderPlan ctx site ((ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input)))
+  renderPlan ctx site (ctx.planFor input)
 
 private def fieldText (ctx : Context) (acc : Array String) : MemoryOperands.Fields → Build (Array String)
   | .scalar e => do return acc.push (← word ctx e)
@@ -752,7 +759,7 @@ private def frameFields (ctx : Context) : MemoryOperands.CallFrame → Build (Ar
 /-- The selector is obtained from the high four bytes of the actual EVM
     word. Field order follows the original immutable concatenation tree. -/
 def renderCallData (ctx : Context) (site : Nat) (input : Value) : Code := Id.run do
-  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  let plan := ctx.planFor input
   if let some bytes := plainValue plan then
     if let some ⟨frame,_⟩ := MemoryOperands.callFrame? bytes then
       let bytes := frame.selectorBytes
@@ -766,7 +773,7 @@ def renderCallData (ctx : Context) (site : Nat) (input : Value) : Code := Id.run
     layout selects a single indexed element. Keep both the byte extent and
     the index in the output, using the same scoped scalar printer. -/
 def renderWord (ctx : Context) (site : Nat) (input : Value) : Code :=
-  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  let plan := ctx.planFor input
   match MemoryOperands.regionWord? plan with
   | some ⟨field,_⟩ =>
     let (result,s) := (do
@@ -782,7 +789,7 @@ def renderWord (ctx : Context) (site : Nat) (input : Value) : Code :=
 /-- An existing capture name can itself be the result of every branch; no
     extra bytePart/copy is required before binding bytesN or sourceBytesN. -/
 def renderAssignment (ctx : Context) (site : Nat) (input : Value) (target : String) : String :=
-  let plan := (ctx.layout input).getD (LayoutFacts.recover ctx.facts (ctx.analyze input))
+  let plan := ctx.planFor input
   let uses := planUses ctx plan
   let (_,s) := (assignPlan ctx target plan).run {site, uses}
   String.intercalate "\n" s.lines.toList
