@@ -92,14 +92,14 @@ theorem nativeStep {d : Document} {src s env ks name args hi vals es} (ready : R
   rw [enters,List.reverse_reverse,evaluation]
   simp [afterNative,top,machine]
 
-def applyRule {src pc shape} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
+def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
     (arity : args.length = op.op.popArity)
     (cap : (args++rest).length+op.op.pushArity ≤ 1024+op.op.popArity)
-    (n : Nat) (free : Fresh n rest) (tail : Region src (pc+1) (shape.slots n rest)) :
-    Region src pc (args++rest) where
+    (n : Nat) (free : Fresh n rest) (tail : Region src (pc+1) (shape.slots n rest) port) :
+    Region src pc (args++rest) port where
   body := shape.bind n (.apply op.name [] (args.map Arg.expr)) tail.body
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     have original := vals
     rw [arguments_append] at vals
     cases av : arguments env args with
@@ -120,7 +120,7 @@ def applyRule {src pc shape} (op : Rule shape) (site : Valid src pc op.op none) 
         have low := lowStep r (instruction r site (argLength original ▸ cap))
         rw [instructionEvents r site,events] at low
         rcases endState with done | ⟨v,rfl,arrived,r'⟩
-        · exact Linked.join ⟨0,Steps.one low⟩ (scopes enter start) (Linked.done done.1 done.2)
+        · exact Open.join ⟨0,Steps.one low⟩ (scopes enter start) (Open.done done.1 done.2)
         · have bind : d.step (machine hi env (cut::ks) (.values (shape.values v))) =
               some (machine hi (shape.locals n v env) (shape.saved ks) (.eval tail.body),[]) := by
             apply liveStep r'; cases shape <;> rfl
@@ -128,9 +128,13 @@ def applyRule {src pc shape} (op : Rule shape) (site : Valid src pc op.op none) 
             cases shape with
             | word => exact pushLocal free rv
             | unit => exact rv
+          have extended : sc.valid (shape.locals n v env) (shape.saved ks) := by
+            cases shape with
+            | word => exact sc.extend [(n,.uint v)] env ks inside
+            | unit => exact inside
           rw [arrived] at low
-          exact Linked.join ⟨0,Steps.one low⟩ (scopes enter start)
-            (Linked.before (r'.raw (pc+1) _).live bind (tail.closes d hi _ (shape.saved ks) _ r' keep))
+          exact Open.join ⟨0,Steps.one low⟩ (scopes enter start)
+            (Open.before (r'.raw (pc+1) _).live bind (tail.closes d hi _ (shape.saved ks) _ r' keep sc extended))
 
 
 end Decompiler.High.Flow

@@ -188,13 +188,13 @@ private def flagExpr (id : Nat) : Expr := .branch (.var id) (.literal (.uint 1))
 private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
   (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
 
-private theorem resumeCode {src pc rest n} (tail : Region src pc (.local n::rest)) (d : Document)
+private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n::rest) port) (d : Document)
     (s : State) (env : Locals) (ks : List Kont) (remaining : List UInt256) (r : Ready src s)
     (h : arguments env rest = some remaining) (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest)
-    (v : UInt256) (flag : v = 0 ∨ v = 1) :
+    (v : UInt256) (flag : v = 0 ∨ v = 1) (sc : Scope src port d) (inside : sc.valid env ks) :
     let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
     let save := Kont.bind [some (n+1),none] convert
-    Linked d (raw s pc (v::remaining)) (machine s env (save::ks) (.values (resultValues s v))) := by
+    Open d sc.cut (raw s pc (v::remaining)) (machine s env (save::ks) (.values (resultValues s v))) := by
   let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
   let save := Kont.bind [some (n+1),none] convert
   let b := v.toNat != 0
@@ -223,10 +223,10 @@ private theorem resumeCode {src pc rest n} (tail : Region src pc (.local n::rest
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
   have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
-    (pushLocal fresh kept (v := v))
+    (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] _ _ (sc.extend [(n+1,.boolean b)] env ks inside))
   have live := (r.raw pc (v::remaining)).live
-  exact Linked.before live a (Linked.before live b1 (Linked.before live c (Linked.before live e
-    (Linked.before live f (Linked.before live g (Linked.before live bind linked))))))
+  exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live e
+    (Open.before live f (Open.before live g (Open.before live bind linked))))))
 
 private def resultState (s : State) (pc : UInt256) (xs rest : List UInt256) :
     Except ExecutionException IR.SystemResult → State
@@ -260,15 +260,15 @@ private theorem afterResult (m : Machine) (name : String) (s : State) (values : 
     afterNative m name (some (s,values,es)) =
       some ({m with evm := s,control := if s.callStack.isEmpty then .values values else .child name},es) := rfl
 
-def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
+def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
     (n : Nat) (free : Fresh n rest) (flagFree : Fresh (n+1) rest)
-    (tail : Region src (pc+1) (.local n::rest)) : Region src pc (args++rest) where
+    (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
   body := .bind false [some (n+1),none] (.apply k.name [] (args.map Arg.expr))
     (.bind false [some n] (flagExpr (n+1)) tail.body)
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     have original := vals
     rw [arguments_append] at vals
     cases inputsOK : arguments env args <;> simp [inputsOK] at vals
@@ -304,7 +304,7 @@ def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (a
         (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
       rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
     have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
-      resumeCode tail d st env ks remaining valid restOK free flagFree v flag
+      resumeCode tail d st env ks remaining valid restOK free flagFree v flag sc inside
     cases out : kernel k s xs with
     | error e =>
       have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]
@@ -318,7 +318,7 @@ def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (a
         simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
       have doneX : x.isDone = true := by rw [lx]; simp [lo,raw,State.isDone,State.isHalted,State.isRunning,r.top]
       have doneY : y.isDone = true := by simp [State.isDone,State.isHalted,off,ytop]
-      exact Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Linked.done doneX doneY)
+      exact Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Open.done doneX doneY)
     | ok result =>
       have allowed := k.allowed len out
       cases result with
@@ -341,7 +341,7 @@ def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (a
         have step : d.step hiArgs = some (machine st env (save::ks) (.values (resultValues st 0)),ev) := by
           change d.step hiArgs = some (machine {y with stack := []} env (save::ks) (.values (resultValues y 0)),ev)
           simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
-        apply Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+        apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
         have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
         rw [eq]; exact resume st ready 0 (.inl rfl)
       | invoke w req =>
@@ -361,7 +361,7 @@ def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (a
         rw [pending] at high
         have step : d.step hiArgs = some (machine y env (save::ks) (.child k.name),ev) := by
           simpa only [afterResult,openY,Bool.false_eq_true,if_false] using high
-        apply Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+        apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
         rw [lx,hy]
         apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c
         intro st caller running top v flag

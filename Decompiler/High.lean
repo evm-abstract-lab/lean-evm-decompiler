@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.Publication
 import Decompiler.Soundness
 import Decompiler.High.Recovery
 import DecompilerBase.Formal.Contract
@@ -43,22 +44,23 @@ def producer : Producer := fun src =>
       ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
 
 def generate (src : ByteArray) : Delivery :=
-  ⟨(Decompiler.decompile fullTrace src).toHIR, DecompilerBase.Structured.decompile producer src⟩
+  ⟨(Decompiler.decompile fullTrace src).toHIR, Publication.output producer src⟩
 
 theorem generate_correct : GeneratorCorrect generate
-    (fun src => (Decompiler.decompile fullTrace src).toHIR) :=
-  generator_sound producer _ (fun src => decompile_hir_sound fullTrace src)
+    (fun src => (Decompiler.decompile fullTrace src).toHIR) := by
+  refine ⟨producer, fun src => ⟨rfl, decompile_hir_sound fullTrace src, Publication.output_eq .., ?_⟩⟩
+  exact fun _ ok => actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
 
 theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src out :=
-  actual_output_sound producer (fun s => (generate s).high) (fun _ => rfl) ok
+  actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
 
 /-- Avoid running the layout analysis just to print the checked document.
     The equality below binds both choices to the actual public delivery. -/
 def command (full : Bool) (src : ByteArray) : Except Diagnostic String :=
-  (DecompilerBase.Structured.decompile producer src).map
-    (fun out => if full then out.text else out.reading)
+  Publication.text full producer src
 
-theorem high_command_correct : CommandCorrect generate command := fun _ _ => rfl
+theorem high_command_correct : CommandCorrect generate command :=
+  fun full src => Publication.text_eq full producer src
 
 theorem command_sound {src text} (ok : command true src = .ok text) :
     FinalTextCorrect src text := by

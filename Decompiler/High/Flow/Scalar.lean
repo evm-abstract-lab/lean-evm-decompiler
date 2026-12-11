@@ -56,13 +56,13 @@ def Operator.metered (o : Operator) : Metered where
     · simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),if_neg (show ¬ Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
       rfl
 
-def calculation {src pc} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
+def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest)) : Region src pc (args++rest) where
+    (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
   body := .meter [o.fee args] (.bind false [some n] (o.expr args) tail.body)
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     have original := vals
     rw [arguments_append] at vals
     cases inh : arguments env args <;> simp [inh] at vals
@@ -92,15 +92,15 @@ def calculation {src pc} (o : Metered) (site : Valid src pc o.op none) (args res
       have computed := o.high d s' env (k::ks) args input live inh ((argLength inh).trans arity)
       have bind : d.step (machine s' env (k::ks) (.values [.uint v])) =
           some (machine s' ((n,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
-      exact Linked.join ⟨0,Steps.one first⟩
+      exact Open.join ⟨0,Steps.one first⟩
         (scopes high (scopes (afterFee live) (scopes enter (computed.finish ⟨0,Steps.one bind⟩))))
-        (tail.closes d s' _ (.pop 1::ks) _ live (pushLocal fresh kept (v := v)))
+        (tail.closes d s' _ (.pop 1::ks) _ live (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] env ks inside))
     · have low : Osaka.next lo = fault lo := by
         simpa only [if_neg enough] using srcStep
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet] at first
       rw [if_neg enough] at high
-      exact Linked.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Linked.done (r.raw pc _).faultDone r.faultDone)
+      exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
 def conditionWord (test : Expr) : Expr := .branch test (.literal (.uint 1)) (.literal (.uint 0))
 
@@ -136,11 +136,11 @@ theorem constants_read {xs vs} (static : constants xs = some vs) (env : Locals) 
         have eq : n::rest = vs := by simpa [constants,tail] using static
         rw [arguments_cons,ih tail,← eq]; rfl
 
-def constantCalculation {src pc static} (o : Operator) (site : Valid src pc o.op none)
+def constantCalculation {src pc static port} (o : Operator) (site : Valid src pc o.op none)
     (args rest : List Arg) (fixed : constants args = some static)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (tail : Region src (pc+1) (.literal (o.value static)::rest)) : Region src pc (args++rest) :=
+    (tail : Region src (pc+1) (.literal (o.value static)::rest) port) : Region src pc (args++rest) port :=
   wiring site cap o.quiet (fun s env vs r vals p => by
     have inputs := constants_read fixed env
     rw [arguments_append,inputs] at vals

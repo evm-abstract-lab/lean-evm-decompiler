@@ -47,21 +47,21 @@ private theorem childStep {d : Document} {s env ks name result}
 /-- Match any nested execution one physical transition at a time. A child
     can call back into the parent, fail, exhaust gas, or run indefinitely.
     The continuation receives its success bit and exact immutable return data. -/
-theorem Message.child (k : Message) (d : Document) (f : Frame) (loPC hiPC : UInt256)
+theorem Message.child {cut} (k : Message) (d : Document) (f : Frame) (loPC hiPC : UInt256)
     (rest : List UInt256) (env : Locals) (ks : List Kont) (call : f.createAddr = none)
     (resume : ∀ s : State, s.executionEnv = f.executionEnv → s.halt = .Running → s.callStack = [] →
       ∀ v : UInt256, (v = 0 ∨ v = 1) →
-        Linked d (raw s loPC (v::rest)) (machine s env ks (.values (resultValues s v))))
+        Open d cut (raw s loPC (v::rest)) (machine s env ks (.values (resultValues s v))))
     (initial : State) :
-    Linked d (appendFrames initial [parent f loPC rest])
+    Open d cut (appendFrames initial [parent f loPC rest])
       (machine (appendFrames initial [parent f hiPC []]) env ks (.child k.name)) := by
   let left := parent f loPC rest
   let right := parent f hiPC []
   let rel := fun (x : State) (y : Machine) =>
-    Linked d x y ∨ ∃ c, x = appendFrames c [left] ∧ y = machine (appendFrames c [right]) env ks (.child k.name)
+    Open d cut x y ∨ ∃ c, x = appendFrames c [left] ∧ y = machine (appendFrames c [right]) env ks (.child k.name)
   refine ⟨rel,?_,.inr ⟨initial,rfl,rfl⟩⟩
   rintro x y (known|⟨c,rfl,rfl⟩)
-  · rcases Linked.aligned d x y known with done|⟨es,u,v,l,h,t⟩
+  · rcases Open.aligned x y known with done|⟨es,u,v,l,h,t⟩
     · exact .inl done
     · exact .inr ⟨es,u,v,l,h,.inl t⟩
   have lowLive := appendedLive c left
@@ -87,9 +87,9 @@ theorem Message.child (k : Message) (d : Document) (f : Frame) (loPC hiPC : UInt
       simp [afterNative,appendFrames]
     refine .inr ⟨ev,_,_,⟨0,Steps.one low⟩,⟨0,Steps.one upper⟩,.inr ⟨n,l,rfl⟩⟩
   · have ended : c.isDone = true := by cases t : c.isDone <;> simp_all
-    have cut : c.isRunning = false ∧ c.callStack = [] := by
+    have finished : c.isRunning = false ∧ c.callStack = [] := by
       simpa [State.isDone,State.isHalted] using ended
-    obtain ⟨v,flag,l,words,_,environment,running,top,events⟩ := resume_parent c f loPC hiPC rest cut.1 cut.2 call
+    obtain ⟨v,flag,l,words,_,environment,running,top,events⟩ := resume_parent c f loPC hiPC rest finished.1 finished.2 call
     let t := Osaka.next hi
     let res := {t with stack := []}
     have upper : d.step (machine hi env ks (.child k.name)) =
@@ -102,7 +102,7 @@ theorem Message.child (k : Message) (d : Document) (f : Frame) (loPC hiPC : UInt
       simp [afterNative,res,show t.callStack = [] from top,resultValues]
     have linked := resume res environment running top v flag
     refine .inr ⟨ev,_,_,⟨0,Steps.one low⟩,⟨0,Steps.one upper⟩,.inl ?_⟩
-    change Linked d (Osaka.next (appendFrames c [parent f loPC rest])) _
+    change Open d cut (Osaka.next (appendFrames c [parent f loPC rest])) _
     rw [l]
     exact linked
 

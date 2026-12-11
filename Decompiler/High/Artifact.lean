@@ -21,7 +21,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","ad1dd43b254c9755c50a92fa3affc2311d4f3455"),("base","f315d5a22cc3f2ffa6ee0d882ceb4df426f73176"),
+  ("language","07ac3cee6deeeb81d920f1bb8c20c004f2288347"),("base","47c496d48bae2865ace10d3c6a41938b882ce5b6"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
 
@@ -124,34 +124,53 @@ private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
       links := links.push loc
   return ("guard",rows ++ yes ++ no,links)
 
-/-- Visit the producer's actual syntax tree. A branch lists both sets of
-    static occurrences, including separate copies of a shared suffix. -/
-private def flowSites (out : Output) (path : List Nat) (rows : Array Row) (links : Array Json) :
+/-- Both projections traverse the same marked paths in the same order. -/
+private abbrev SpanIndex := Std.HashMap EvmLang.High.Path (EvmLang.High.Span × EvmLang.High.Span)
+
+private def spanIndex (out : Output) : SpanIndex := Id.run do
+  let mut index := {}
+  for a in out.formalSpans, b in out.readingSpans do
+    index := index.insert a.path (a,b)
+  return index
+
+private def mappedNode (index : SpanIndex) (path : List Nat) (step : Nat) (role precision : String)
+    (origins : List Origin) : Option Json := do
+  let (a,b) ← index[path]?
+  return location step role precision a.first a.past b.first b.past origins
+
+private def flowSites (index : SpanIndex) (path : List Nat) (rows : Array Row) (links : Array Json) :
     Flow.Sites → Array Row × Array Json
+  | .returnedWords => (rows,links)
+  | .shared first tail =>
+    let (rows,links) := flowSites index (path++[0]) rows links first
+    flowSites index (path++[1]) rows links tail
+  | .loop noArgs r tail =>
+    let headerPath := if noArgs then path else path++[1]
+    let header := mappedNode index headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
+    flowSites index (headerPath++[0,0,0]) (rows.push r) (header.elim links links.push) tail
   | .terminal r =>
-    let direct := node out path rows.size "statement" "direct" [siteOrigin r "operation"]
+    let direct := mappedNode index path rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
   | .wire r tail =>
     let link : Option Json := do
-      let f ← out.formalSpans.find? (·.path == path)
-      let v ← out.readingSpans.find? (·.path == path)
+      let (f,v) ← index[path]?
       let first := f.first+5
       return location rows.size "resource" "direct" first (first+r.cost.repr.utf8ByteSize) v.first v.past
         [siteOrigin r "gas-checkpoint"]
-    flowSites out (path++[0]) (rows.push r) (link.elim links links.push) tail
+    flowSites index (path++[0]) (rows.push r) (link.elim links links.push) tail
   | .bind r tail =>
-    let direct := node out (path++[0]) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites out (path++[1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path++[0]) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1]) (rows.push r) (direct.elim links links.push) tail
   | .calculate r tail =>
-    let direct := node out (path++[0,0]) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites out (path++[0,1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path++[0,0]) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[0,1]) (rows.push r) (direct.elim links links.push) tail
   | .message r tail =>
-    let direct := node out (path++[0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites out (path++[1,1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path++[0]) rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1,1]) (rows.push r) (direct.elim links links.push) tail
   | .branch r yes no =>
-    let condition := node out (path++[0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    let (rows,links) := flowSites out (path++[0,1]) (rows.push r) (condition.elim links links.push) yes
-    flowSites out (path++[0,2]) rows links no
+    let condition := mappedNode index (path++[0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
+    let (rows,links) := flowSites index (path++[0,1]) (rows.push r) (condition.elim links links.push) yes
+    flowSites index (path++[0,2]) rows links no
 
 private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json :=
   match DecompilerBase.Formal.analyze src with
@@ -165,7 +184,7 @@ private def traceData (src : ByteArray) (out : Output) : String × List Row × A
       | none =>
         match Flow.compile src with
         | some plan =>
-          let (rows,links) := flowSites out [0] #[] #[] plan.sites
+          let (rows,links) := flowSites (spanIndex out) [0] #[] #[] plan.sites
           ("structured",rows.toList,links)
         | none => ("unavailable",[],#[])
 

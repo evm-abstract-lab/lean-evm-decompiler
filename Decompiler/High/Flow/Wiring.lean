@@ -34,7 +34,7 @@ private theorem rawFault {s pc vs} :
 
 /-- Wiring is paid at the source checkpoint even when its only visible
     effect is an alias or a statically resolved control transfer. -/
-def wiring {src pc slots next after op imm}
+def wiring {src pc slots next after op imm port}
     (site : Valid src pc op imm)
     (cap : slots.length+op.pushArity ≤ 1024+op.popArity)
     (quiet : ∀ x y, operationEvents op x y = [])
@@ -43,10 +43,10 @@ def wiring {src pc slots next after op imm}
         arguments env after = some ws ∧
         callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
           .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
-    (tail : Region src next after) : Region src pc slots where
+    (tail : Region src next after port) : Region src pc slots port where
   body := .meter [.fixed (Gas.baseCost .Osaka op)] tail.body
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     let cost := Gas.baseCost .Osaka op
     let lo := raw s pc vs
     have fits : vs.length+op.pushArity ≤ 1024+op.popArity := argLength vals ▸ cap
@@ -64,8 +64,8 @@ def wiring {src pc slots next after op imm}
       simp only [instructionEvents r site,quiet,observeLive (live.raw next ws)] at head
       dsimp only at high
       rw [if_pos enough,observeLive (r.deduct cost)] at high
-      exact Linked.join ⟨0,Steps.one head⟩ (scopes high ⟨0,Steps.one (afterFee live)⟩)
-        (tail.closes d s' env ks ws live eq)
+      exact Open.join ⟨0,Steps.one head⟩ (scopes high ⟨0,Steps.one (afterFee live)⟩)
+        (tail.closes d s' env ks ws live eq sc inside)
     · have low : Osaka.next lo = fault lo := by
         apply srcStep.trans
         simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from enough)]
@@ -73,7 +73,7 @@ def wiring {src pc slots next after op imm}
       have head := lowStep r low
       rw [instructionEvents r site,quiet,List.nil_append,rawFault] at head
       rw [if_neg enough] at high
-      exact Linked.join ⟨0,Steps.one head⟩ ⟨0,Steps.one high⟩ (Linked.done (r.raw pc vs).faultDone r.faultDone)
+      exact Open.join ⟨0,Steps.one head⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc vs).faultDone r.faultDone)
 
 inductive Halt where | stop | invalid
 
@@ -84,11 +84,11 @@ private def Halt.state (s : State) : Halt → State
   | .stop => {s with halt := .Success,hReturn := .empty}
   | .invalid => {s with halt := .Exception .InvalidInstruction}
 
-def halt {src pc} (how : Halt) (slots : List Arg) (site : Valid src pc how.op none)
-    (cap : slots.length+how.op.pushArity ≤ 1024+how.op.popArity) : Region src pc slots where
+def halt {src pc port} (how : Halt) (slots : List Arg) (site : Valid src pc how.op none)
+    (cap : slots.length+how.op.pushArity ≤ 1024+how.op.popArity) : Region src pc slots port where
   body := .apply how.name [] []
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     let lo := raw s pc vs
     let endLo := how.state lo
     let endHi := how.state s
@@ -116,7 +116,7 @@ def halt {src pc} (how : Halt) (slots : List Arg) (site : Valid src pc how.op no
     have done : endHi.isDone = true := by
       cases how <;> simp [endHi,Halt.state,State.isDone,State.isHalted,State.isRunning,r.top]
     have loDone : endLo.isDone = true := by cases how <;> exact done
-    exact Linked.join (show Segment reference _ (observeExit endHi) endLo from ⟨0,Steps.one step⟩)
-      (scopes enter ⟨0,Steps.one finish⟩) (Linked.done loDone done)
+    exact Open.join (show Segment reference _ (observeExit endHi) endLo from ⟨0,Steps.one step⟩)
+      (scopes enter ⟨0,Steps.one finish⟩) (Open.done loDone done)
 
 end Decompiler.High.Flow

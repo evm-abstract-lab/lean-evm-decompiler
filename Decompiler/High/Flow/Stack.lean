@@ -39,11 +39,11 @@ private theorem liftSub {env slots vs picked} (vals : arguments env slots = some
     arguments env picked = some (picked.map (readWord env)) :=
   bound_iff.mpr ⟨fun a m => (bound_iff.mp vals).1 a (uses a m),rfl⟩
 
-def push {src pc slots} (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm)
+def push {src pc slots port} (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm)
     (site : Valid src pc (.Push p) imm) (cap : slots.length+1 ≤ 1024)
     (v : UInt256) (width : Nat) (encoding : if p.width.val = 0 then v = 0 ∧ width = 1
       else ∃ n, imm = some (v,n) ∧ width = n+1)
-    (tail : Region src (pc + UInt256.ofNat width) (.literal v :: slots)) : Region src pc slots :=
+    (tail : Region src (pc + UInt256.ofNat width) (.literal v :: slots) port) : Region src pc slots port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
     refine ⟨v::vs,?_,?_⟩
     · rw [arguments_cons,vals]; rfl
@@ -57,8 +57,8 @@ def push {src pc slots} (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm)
         obtain ⟨n,rfl,rfl⟩ := encoding
         simp only [callOperation,stepF.push,size]; rfl) tail
 
-def pop {src pc x slots} (site : Valid src pc .POP none) (cap : (x::slots).length ≤ 1024+1)
-    (tail : Region src (pc+1) slots) : Region src pc (x::slots) :=
+def pop {src pc x slots port} (site : Valid src pc .POP none) (cap : (x::slots).length ≤ 1024+1)
+    (tail : Region src (pc+1) slots port) : Region src pc (x::slots) port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs _ vals _ => by
     rw [arguments_cons] at vals
     cases xv : x.word env <;> simp [xv] at vals
@@ -66,10 +66,10 @@ def pop {src pc x slots} (site : Valid src pc .POP none) (cap : (x::slots).lengt
     subst vs
     exact ⟨_,rfl,rfl⟩) tail
 
-def dup {src pc slots} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]? = some x)
+def dup {src pc slots port} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]? = some x)
     (site : Valid src pc (.Dup d) none)
     (cap : slots.length+(.Dup d : Operation).pushArity ≤ 1024+(.Dup d : Operation).popArity)
-    (tail : Region src (pc+1) (x::slots)) : Region src pc slots :=
+    (tail : Region src (pc+1) (x::slots) port) : Region src pc slots port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
     obtain ⟨all,rfl⟩ := bound_iff.mp vals
     have mem : x ∈ slots := List.mem_of_getElem? found
@@ -79,10 +79,10 @@ def dup {src pc slots} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]
     · simp only [callOperation,stepF.dup,raw,List.getElem?_map,found,Option.map_some]
       rfl) tail
 
-def swap {src pc slots after} (d : Operation.SwapOp) (found : slots.exchange 0 (d.idx.val+1) = some after)
+def swap {src pc slots after port} (d : Operation.SwapOp) (found : slots.exchange 0 (d.idx.val+1) = some after)
     (site : Valid src pc (.Swap d) none)
     (cap : slots.length+(.Swap d : Operation).pushArity ≤ 1024+(.Swap d : Operation).popArity)
-    (tail : Region src (pc+1) after) : Region src pc slots :=
+    (tail : Region src (pc+1) after port) : Region src pc slots port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
     obtain ⟨all,rfl⟩ := bound_iff.mp vals
     have uses : ∀ a ∈ after, a ∈ slots := by
@@ -102,12 +102,12 @@ def swap {src pc slots after} (d : Operation.SwapOp) (found : slots.exchange 0 (
     simp only [callOperation,stepF.swap,raw,← same,Option.map_some]
     rfl) tail
 
-def destination {src pc slots} (site : Valid src pc .JUMPDEST none) (cap : slots.length ≤ 1024)
-    (tail : Region src (pc+1) slots) : Region src pc slots :=
+def destination {src pc slots port} (site : Valid src pc .JUMPDEST none) (cap : slots.length ≤ 1024)
+    (tail : Region src (pc+1) slots port) : Region src pc slots port :=
   wiring site cap (fun _ _ => rfl) (fun _ _ vs _ vals _ => ⟨vs,vals,rfl⟩) tail
 
-def sourcePC {src pc slots} (site : Valid src pc .PC none) (cap : slots.length+1 ≤ 1024)
-    (tail : Region src (pc+1) (.literal pc::slots)) : Region src pc slots :=
+def sourcePC {src pc slots port} (site : Valid src pc .PC none) (cap : slots.length+1 ≤ 1024)
+    (tail : Region src (pc+1) (.literal pc::slots) port) : Region src pc slots port :=
   wiring site cap (fun _ _ => rfl) (fun _ env vs _ vals _ => by
     refine ⟨pc::vs,?_,rfl⟩
     rw [arguments_cons,vals]; rfl) tail

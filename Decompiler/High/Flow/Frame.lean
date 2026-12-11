@@ -141,17 +141,111 @@ theorem Linked.before {d : Document} {x : State} {y z : Machine} (live : x.isDon
     simp_all
   · exact join l ⟨n+1,Steps.cons step t⟩ next
 
+/-- A structured region may return explicit loop-carried words. At an open
+    cut only a finite sequence of silent lexical transfers can remain. The
+    final certificate discharges every such cut with a positive source and
+    language transition or a common message exit. -/
+def Frontier (d : Document) (cut : State → Machine → Prop) (x : State) (y : Machine) : Prop :=
+  ∃ n z, Steps (language d) n y [] z ∧ cut x z
+
+def OpenAligned (d : Document) (cut rel : State → Machine → Prop) : Prop :=
+  ∀ x y, rel x y →
+    (Frontier d cut x y ∨ (x.isDone = true ∧ y.done = true)) ∨
+    ∃ es x' y', Segment reference x es x' ∧ Segment (language d) y es y' ∧ rel x' y'
+
+def Open (d : Document) (cut : State → Machine → Prop) (x : State) (y : Machine) : Prop :=
+  ∃ rel, OpenAligned d cut rel ∧ rel x y
+
+theorem Open.aligned {d cut} : OpenAligned d cut (Open d cut) := by
+  rintro x y ⟨rel,step,h⟩
+  rcases step x y h with endAt|⟨es,u,v,l,r,next⟩
+  · exact .inl endAt
+  · exact .inr ⟨es,u,v,l,r,rel,step,next⟩
+
+theorem Open.ofClosed {d cut x y} (h : Linked d x y) : Open d cut x y := by
+  obtain ⟨rel,step,root⟩ := h
+  refine ⟨rel,?_,root⟩
+  intro a b related
+  rcases step a b related with exit|advance
+  · exact .inl (.inr exit)
+  · exact .inr advance
+
+theorem Open.done {d cut} {x : State} {y : Machine} (l : x.isDone = true) (r : y.done = true) :
+    Open d cut x y := ⟨fun a b => a.isDone = true ∧ b.done = true,fun _ _ h => .inl (.inr h),l,r⟩
+
+theorem Open.boundary {d cut x y} (endAt : Frontier d cut x y) : Open d cut x y :=
+  ⟨Frontier d cut,fun _ _ h => .inl (.inl h),endAt⟩
+
+theorem Open.join {d cut x y u v es} (low : Segment reference x es u) (high : Segment (language d) y es v)
+    (tail : Open d cut u v) : Open d cut x y := by
+  refine ⟨fun a b => (a = x ∧ b = y) ∨ Open d cut a b,?_,.inl ⟨rfl,rfl⟩⟩
+  rintro a b (⟨rfl,rfl⟩|old)
+  · exact .inr ⟨es,u,v,low,high,.inr tail⟩
+  · rcases aligned a b old with halted|⟨xs,k,m,l,r,linked⟩
+    · exact .inl halted
+    · exact .inr ⟨xs,k,m,l,r,.inr linked⟩
+
+theorem Open.before {d : Document} {cut} {x : State} {y z : Machine}
+    (live : x.isDone = false) (step : d.step y = some (z,[])) (tail : Open d cut x z) : Open d cut x y := by
+  rcases aligned x z tail with (⟨n,last,t,port⟩|done)|⟨es,a,b,l,⟨n,t⟩,next⟩
+  · exact boundary ⟨n+1,last,Steps.cons (a := []) step t,port⟩
+  · simp_all
+  · exact join l ⟨n+1,Steps.cons step t⟩ next
+
+/-- Close an iteration without a bound on its execution count. Both sides
+    make progress after returning to a header, including OOG at its JUMPDEST. -/
+theorem Open.discharge {d cut} (back : ∀ x y, cut x y →
+    ∃ es u v, Segment reference x es u ∧ Segment (language d) y es v ∧ Open d cut u v) :
+    Aligned reference (language d) (Open d cut) := by
+  intro x y pair
+  rcases aligned x y pair with (⟨n,last,admin,arrived⟩|done)|more
+  · obtain ⟨es,u,v,lo,⟨m,hi⟩,along⟩ := back x last arrived
+    exact .inr ⟨es,u,v,lo,⟨m+n,by simpa only [List.nil_append,Nat.succ_add] using admin.append hi⟩,along⟩
+  · exact .inl done
+  · exact .inr more
+
+/-- A port preserves literal return addresses and passes all remaining
+    source words as values. It carries no instruction selector. -/
+structure Port where
+  pc : UInt256
+  fixed : List (Option UInt256)
+  deriving Repr, DecidableEq
+
+def Port.accepts : List (Option UInt256) → List UInt256 → Prop
+  | [],[] => True
+  | none::fs,_::xs => accepts fs xs
+  | some v::fs,x::xs => v=x ∧ accepts fs xs
+  | _,_ => False
+
+def yieldExpr : List Arg → Expr
+  | [] => .literal .unit
+  | args => .tuple (args.map Arg.expr)
+
+structure Scope (src : ByteArray) (port : Option Port) (d : Document) where
+  cut : State → Machine → Prop
+  valid : Locals → List Kont → Prop
+  extend : ∀ added env ks, valid env ks → valid (added++env) (.pop added.length::ks)
+  back : ∀ (p : Port), port = some p → ∀ s env ks args xs,
+    Ready src s → arguments env args = some xs → Port.accepts p.fixed xs → valid env ks →
+    Open d cut (raw s p.pc xs) ⟨s,.eval (yieldExpr args),env,ks⟩
+
+def rootScope (src : ByteArray) (d : Document) : Scope src none d where
+  cut _ _ := False
+  valid _ _ := True
+  extend _ _ _ _ := True.intro
+  back _ impossible := by contradiction
+
 /-- Every invocation of a suffix accounts for all of its actual events,
     including a gas failure inside the suffix. Lexical cleanup frames below a
     terminal expression are irrelevant to the message exit. -/
-def Closes (src : ByteArray) (pc : UInt256) (slots : List Arg) (body : Expr) : Prop :=
+def Closes (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port) (body : Expr) : Prop :=
   ∀ (d : Document) (s : State) (env : Locals) (ks : List Kont) (vs : List UInt256),
     Ready src s → arguments env slots = some vs →
-    Linked d (raw s pc vs) ⟨s,.eval body,env,ks⟩
+    ∀ scope : Scope src port d, scope.valid env ks → Open d scope.cut (raw s pc vs) ⟨s,.eval body,env,ks⟩
 
-structure Region (src : ByteArray) (pc : UInt256) (slots : List Arg) where
+structure Region (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   body : Expr
-  closes : Closes src pc slots body
+  closes : Closes src pc slots port body
 
 theorem scopes {d : Document} {a b z : Machine} {es : List Event}
     (step : d.step a = some (b,[])) (tail : Segment (language d) b es z) :
@@ -163,12 +257,13 @@ def startRegion {src} (a : Region src 0 []) :
     let d : Document := ⟨[],a.body,src.data.toList⟩
     Certificate src d := by
   let d : Document := ⟨[],a.body,src.data.toList⟩
-  refine ⟨Linked d,?_,Linked.aligned d⟩
+  let sc := rootScope src d
+  refine ⟨Open d sc.cut,?_,Open.discharge (fun _ _ impossible => False.elim impossible)⟩
   intro i
   cases active : precompileActive (i.start src) with
   | true =>
     obtain ⟨_,_,_,l,h,lo,hi⟩ := Dispatcher.precompileEntry src d i active
-    exact Linked.join l h (Linked.done lo hi)
+    exact Open.join l h (Open.done lo hi)
   | false =>
     have init : (input i).start d.code = i.start src := by cases src; simp [d,input,Input.start,Invocation.start]
     let s := i.start src
@@ -181,6 +276,6 @@ def startRegion {src} (a : Region src 0 []) :
         (show (Machine.mk s (.start d.body) [] []).done = false from rfl))]
       simp only [transition,show precompileActive s = false from active,Bool.false_eq_true,if_false]
       rfl
-    exact Linked.before r.live start (a.closes d s [] [] [] r rfl)
+    exact Open.before r.live start (a.closes d s [] [] [] r rfl sc True.intro)
 
 end Decompiler.High.Flow

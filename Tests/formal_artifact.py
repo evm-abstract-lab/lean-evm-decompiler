@@ -276,18 +276,25 @@ def check_dispatcher(path):
     stops[0]["origins"], stops[1]["origins"] = stops[1]["origins"], stops[0]["origins"]
     assert verify(path, data, 1, source)["mapping"] == "rejected"
 
-    # One uncovered arm is enough to withhold a document. WETH also has
-    # a recognizable guard, with a wider destination and unresolved arms.
+    # Replacing a reachable one-byte operation preserves WETH's selector
+    # table and gives the diagnostic test a specifically unsupported arm.
     weth = (Path(__file__).parent / "Fixtures/weth9.hex").read_text().strip()
+    assert weth[1089*2:1090*2] == "34"
+    changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
+    real = artifact(weth)
+    assert real["formal"]["status"] == "certified"
+    assert "loop" in real["formal"]["reading"] and "evm.sstore" in real["formal"]["reading"]
+    assert real["formal"]["text"] == cli("--formal", weth).decode()
+    verify_text(path.with_suffix(".evm"), weth, real["formal"]["text"])
     for src, short, long in [(prefix + "f15b00", 13, 12), (prefix + "005bf1", 13, 12),
-                             (weth, 175, 13)]:
+                             (changed_weth, 175, 13)]:
         partial = artifact(src)
         diag = partial["formal"]
         assert diag["status"] == "hir-only" and isinstance(diag["pc"], int), diag
         guard = diag["guard"].copy()
         selectors = guard.pop("selectors")
         assert guard == {"limit": 4, "free": "0x60", "short": short, "long": long}
-        if src == weth:
+        if src == changed_weth:
             assert len(selectors) == 11
             assert selectors[0] == {"pc": 54, "selector": "0x06fdde03", "target": 185}
             assert selectors[-1] == {"pc": 164, "selector": "0xdd62ed3e", "target": 980}
@@ -296,8 +303,8 @@ def check_dispatcher(path):
             assert verify(path, changed, 1, src)["behavior"] == "rejected"
         else:
             assert selectors is None
-        if src == weth:
-            assert "budget" in diag["reason"] or "backedge" in diag["reason"], diag
+        if src == changed_weth:
+            assert diag["pc"] == 1089 and "CREATE" in diag["reason"], diag
         else:
             assert diag["pc"] == (12 if src == prefix + "f15b00" else 14) and "underflow" in diag["reason"], diag
         assert {"reading", "text", "certificate"}.isdisjoint(diag) and not partial["mapping"]
@@ -317,6 +324,8 @@ def structured_contracts(temp):
 
     proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
     for source, uses in [
+        ("5b5f56", ["loop", "continue"]),
+        ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "evm.return.memory"]),
         ("5f5400", ["evm.sload(0)", "stop"]),
         ("345f555f545f5260205ff3", ["evm.callvalue()", "evm.sstore(", "evm.sload(", "evm.mstore(", "evm.return.memory("]),
         ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "evm.return.memory("]),

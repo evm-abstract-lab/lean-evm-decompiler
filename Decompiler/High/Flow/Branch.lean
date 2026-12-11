@@ -4,10 +4,10 @@ namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Dispatcher (Valid)
 
-def jump {src pc addr rest} (site : Valid src pc .JUMP none)
+def jump {src pc addr rest port} (site : Valid src pc .JUMP none)
     (cap : (.literal addr::rest : List Arg).length ≤ 1024+1)
     (target : Decode.isValidJumpDest src addr.toNat = true)
-    (tail : Region src addr rest) : Region src pc (.literal addr::rest) :=
+    (tail : Region src addr rest port) : Region src pc (.literal addr::rest) port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs r vals _ => by
     rw [arguments_cons] at vals
     cases h : arguments env rest <;> simp [h,Arg.word] at vals
@@ -17,11 +17,11 @@ def jump {src pc addr rest} (site : Valid src pc .JUMP none)
 
 /-- A zero condition never validates its destination on the EVM. This
     matters when disassembly contains an otherwise invalid taken edge. -/
-def knownIf {src pc addr cond rest} (site : Valid src pc .JUMPI none)
+def knownIf {src pc addr cond rest port} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::.literal cond::rest : List Arg).length ≤ 1024+2)
     (target : cond.toNat = 0 ∨ Decode.isValidJumpDest src addr.toNat = true)
-    (tail : Region src (if cond.toNat = 0 then pc+1 else addr) rest) :
-    Region src pc (.literal addr::.literal cond::rest) :=
+    (tail : Region src (if cond.toNat = 0 then pc+1 else addr) rest port) :
+    Region src pc (.literal addr::.literal cond::rest) port :=
   wiring site cap (fun _ _ => rfl) (fun s env vs r vals _ => by
     rw [arguments_cons,arguments_cons] at vals
     cases h : arguments env rest <;> simp [h,Arg.word] at vals
@@ -56,14 +56,14 @@ private theorem chooses {d : Document} {src s env ks c v} (r : Ready src s) (h :
   exact (Silent.one enter).then ((primArgs (d := d) (ks := k::ks) r "!=" args).then
     ((Silent.one eval).then (Silent.one finish)))
 
-def jumpIf {src pc addr c rest} (site : Valid src pc .JUMPI none)
+def jumpIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
     (target : Decode.isValidJumpDest src addr.toNat = true)
-    (yes : Region src addr rest) (no : Region src (pc+1) rest) :
-    Region src pc (.literal addr::c::rest) where
+    (yes : Region src addr rest port) (no : Region src (pc+1) rest port) :
+    Region src pc (.literal addr::c::rest) port where
   body := .meter [.fixed 10] (.branch (test c) yes.body no.body)
   closes := by
-    intro d s env ks vs r vals
+    intro d s env ks vs r vals sc inside
     have fits : vs.length + Operation.JUMPI.pushArity ≤ 1024+Operation.JUMPI.popArity := argLength vals ▸ cap
     rw [arguments_cons,arguments_cons] at vals
     simp only [show (Arg.literal addr).word env = some addr from rfl] at vals
@@ -98,9 +98,9 @@ def jumpIf {src pc addr c rest} (site : Valid src pc .JUMPI none)
       have segment := (show Segment (language d) _ [] _ from ⟨k,Steps.cons (a := []) high steps⟩)
       by_cases z : cond.toNat = 0
       · rw [if_pos z] at first segment
-        exact Linked.join ⟨0,Steps.one first⟩ segment (no.closes d s' env ks tail live rv)
+        exact Open.join ⟨0,Steps.one first⟩ segment (no.closes d s' env ks tail live rv sc inside)
       · rw [if_neg z] at first segment
-        exact Linked.join ⟨0,Steps.one first⟩ segment (yes.closes d s' env ks tail live rv)
+        exact Open.join ⟨0,Steps.one first⟩ segment (yes.closes d s' env ks tail live rv sc inside)
     · have low : Osaka.next lo = fault lo := by
         apply srcStep.trans
         change runOp .JUMPI lo none = _
@@ -110,6 +110,6 @@ def jumpIf {src pc addr c rest} (site : Valid src pc .JUMPI none)
       have first := lowStep r low
       rw [instructionEvents r site] at first
       rw [if_neg paid] at high
-      exact Linked.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Linked.done (r.raw pc _).faultDone r.faultDone)
+      exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
 end Decompiler.High.Flow

@@ -70,11 +70,11 @@ private theorem Exit.high (a : Exit) {src s} (r : Ready src s) (p n : UInt256) :
 private theorem Exit.enters (a : Exit) : EntersPrimitive a.name := by
   intro d s env ks rev; cases a <;> rfl
 
-def window {src pc} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)
-    (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) : Region src pc (p::n::rest) where
+def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)
+    (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) : Region src pc (p::n::rest) port where
   body := .apply a.name [] [p.expr,n.expr]
   closes := by
-    intro d s env ks vs r contents
+    intro d s env ks vs r contents sc inside
     have all := contents
     rw [arguments_cons,arguments_cons] at contents
     cases wp : p.word env <;> simp [wp] at contents
@@ -104,8 +104,8 @@ def window {src pc} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src p
     have high := nativeStep (d := d) (env := env) (ks := ks) r a.enters (a.high r pval nval) top
     change reference.step lo = some (x,observe lo x) at step
     rw [exactEvents] at step
-    exact Linked.join ⟨0,Steps.one step⟩
+    exact Open.join ⟨0,Steps.one step⟩
       ((primArgs (d := d) (ks := ks) r a.name inputs).finish ⟨0,Steps.one high⟩)
-      (Linked.done (done lo rem r.top) (done hi [] r.top))
+      (Open.done (done lo rem r.top) (done hi [] r.top))
 
 end Decompiler.High.Flow
