@@ -217,8 +217,7 @@ def visible_metrics(text):
 
 def sample(binary, fixture, cwd, version, repetition, view, profile, save_outputs):
     command = [str(binary), "--reading-context", profile]
-    if view == "source":
-        command.append("--source-order")
+    command.append("--source-order" if view == "source" else "--reading")
     command += ["--file", str(fixture)]
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         start = time.perf_counter()

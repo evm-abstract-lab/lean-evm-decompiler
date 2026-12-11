@@ -80,7 +80,7 @@ try:
         errors = directory/(name+'.stderr')
         diagnostics = directory/(name+'.diagnostics.json')
         command = [str(binary), '--reading-context', args.profile]
-        if args.view == 'source': command.append('--source-order')
+        command.append("--source-order" if args.view == "source" else "--reading")
         command += ['--memory-diagnostics',str(diagnostics),'--file',str(fixture)]
         report['in_progress'] = {'variant':name,'command':command,'started_at_utc':datetime.now(timezone.utc).isoformat()}
         save(report_path,report)

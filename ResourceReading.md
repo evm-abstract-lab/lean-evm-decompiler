@@ -232,8 +232,8 @@ current page output.
 Reproduce the two profiles and reading orders with:
 
 ```sh
-lake exe decompile --reading-context evm64 --file Tests/Fixtures/weth9.hex
-lake exe decompile --reading-context unrestricted --file Tests/Fixtures/weth9.hex
+lake exe decompile --reading --reading-context evm64 --file Tests/Fixtures/weth9.hex
+lake exe decompile --reading --reading-context unrestricted --file Tests/Fixtures/weth9.hex
 lake exe decompile --source-order --reading-context evm64 --file Tests/Fixtures/router02.hex
 ```
 

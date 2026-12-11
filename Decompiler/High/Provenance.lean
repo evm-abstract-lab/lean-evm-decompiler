@@ -1,4 +1,4 @@
-import Decompiler.Formal
+import DecompilerBase.Formal.Derive
 import Std.Data.HashSet.Basic
 
 /-!
@@ -8,7 +8,7 @@ local transitions avoids a second (and potentially divergent) implementation
 of 256-bit evaluation or memory expansion in the navigation layer.
 -/
 
-namespace Decompiler.Formal.Provenance
+namespace Decompiler.High.Provenance
 open DecompilerBase.Formal
 
 structure Origin where
@@ -135,4 +135,4 @@ def resultOrigins (src : ByteArray) (rows : List Row) : Option (List Origin) := 
       return backward flow.history (flow.stack.take 2 ++ writers)
   none
 
-end Decompiler.Formal.Provenance
+end Decompiler.High.Provenance

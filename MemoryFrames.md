@@ -75,7 +75,7 @@ PC 20001 再次读取 `0x40` 得到 `q`。PC 20006 取从 `q` 开始、长度为
 
 ```sh
 lake build
-.lake/build/bin/decompile --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --file Tests/Fixtures/router02.hex
 .lake/build/bin/decompile --source-order --memory-diagnostics /tmp/router-frames.json --file Tests/Fixtures/router02.hex
 env LEAN_NUM_THREADS=8 taskset -c 32-40 python3 Tests/bench_memory_reading.py \
   --baseline /path/to/pr46/decompile --candidate .lake/build/bin/decompile \

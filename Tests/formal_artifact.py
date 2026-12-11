@@ -1,4 +1,8 @@
-"""Native CLI, exported bytes and replayed origins beyond Lean's JSON theorem."""
+"""Exercise the native CLI, JSON serialization, byte offsets and replay reports.
+
+Lean covers the producer's semantic contract. These checks cover the bytes
+delivered through each input mode and the coordinates consumed by the viewer.
+"""
 import copy
 import json
 from pathlib import Path
@@ -6,178 +10,308 @@ import subprocess
 import tempfile
 
 BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin/decompile"
+HEADER = "evm-lang osaka message\n"
+SUM = "60296001015f5260205ff3"
+
+
+def cli(*args, code=0, stdin=None):
+    result = subprocess.run([BIN, *args], input=stdin, capture_output=True)
+    assert result.returncode == code, (args, result.returncode, result.stdout, result.stderr)
+    return result.stdout
 
 
 def artifact(source):
-    return json.loads(subprocess.check_output([BIN, "--artifact", source]))
+    data = json.loads(cli("--artifact", source))
+    assert set(data) == {"versions", "source", "sourceKeccak256", "formal",
+                         "hir", "disassembly", "mapping"}
+    assert data["versions"]["schema"] == "evm-decompiler-artifact"
+    assert data["versions"]["producer"] == "lean-evm-decompiler"
+    assert data["source"] == data["hir"]["source"] == "0x" + source
+    return data
 
 
 def verify(path, data, code=0, source=None):
-    path.write_text(json.dumps(data))
-    cmd = [BIN, "verify", path]
-    if source is not None:
-        cmd += ["--source", source]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    assert result.returncode == code, (result.stderr, result.stdout)
-    return json.loads(result.stdout)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    args = [] if source is None else ["--source", source]
+    report = json.loads(cli("verify", path, *args, code=code))
+    assert report["ok"] == (code == 0), report
+    return report
 
 
 def verify_text(path, source, text, code=0):
+    # Preserve CR, LF and the exact end of the document.
     path.write_bytes(text.encode("utf-8"))
-    result = subprocess.run([BIN, "verify-text", path, "--source", source],
-                            capture_output=True, text=True)
-    assert result.returncode == code, (source, text, result.stdout, result.stderr)
+    cli("verify-text", path, "--source", source, code=code)
 
 
-def check_expression_exports(path):
-    # The document verifier accepts an equivalent expression. The full JSON
-    # verifier additionally binds the exact document selected by the producer.
-    source = "60296001015f5260205ff3"
-    data = artifact(source)
-    formal = data["formal"]["text"]
-    expression = data["expressionText"]
-    assert expression.startswith("evm-lang/2 osaka pure\n") and " + " in expression
-    assert formal.endswith("0x" + "00"*31 + "2a")
-    assert verify(path, data, source=source)["ok"]
+def check_exports(path):
+    data = artifact(SUM)
+    formal = data["formal"]
+    text = formal["text"]
+    reading = formal["reading"]
+    assert reading == "return pack_bytes<uint256>((1 + 41))"
+    assert text == HEADER + "@gas(3, 3, 3, 2, 6, 3, 2, 0) " + reading
+    assert verify(path, data, source=SUM)["behavior"] == "certified"
     document = path.with_suffix(".evm")
     bytecode = path.with_suffix(".hex")
-    bytecode.write_text("0x" + source + "\n")
-    for flag, text in [("--formal", formal), ("--expression", expression)]:
-        assert subprocess.check_output([BIN, flag, source]) == text.encode("utf-8")
-        assert subprocess.check_output([BIN, flag, "--file", bytecode]) == text.encode("utf-8")
-        assert subprocess.check_output([BIN, flag, "--stdin"], input=source.encode()) == text.encode("utf-8")
-        assert not text.endswith("\n")
-        verify_text(document, source, text)
-        assert subprocess.run([BIN, "verify-text", document], capture_output=True).returncode == 2
-        verify_text(document, source, text + "\n", 1)
-        verify_text(document, "00", text, 1)
-    before_exit = expression.rsplit("\n", 1)[0]
-    alternate = before_exit + "\nreturn gas 0 pack_bytes<uint256>(42)"
-    assert alternate != expression
-    verify_text(document, source, alternate)
-    # The final 32 bits contain 42. Rebinding x0 to the first 112 bits
-    # changes the result, even though both layouts are well-formed.
-    split = (before_exit + "\nreturn gas 0 let (_, _, x0) = "
-             "unpack_bits<uint112, uint112, uint32>(42); pack_bytes<uint256>(x0)")
-    verify_text(document, source, split)
-    verify_text(document, source, split.replace("(_, _, x0)", "(x0, _, _)"), 1)
-    for changed in [alternate.replace("(42)", "(43)"),
-                    alternate.replace("return gas", "revert gas"),
-                    alternate.replace("charge 3\n", "", 1),
-                    alternate.replace("uint256", "uint248"),
-                    before_exit + '\nreturn gas 0 slice_zero_padded(hex"", 0, int256(-1))']:
-        assert changed != alternate
-        verify_text(document, source, changed, 1)
-    for changed in [None, alternate, expression + "\n", 1]:
-        report = verify(path, {**data, "expressionText": changed}, 1, source)
-        assert report["behavior"] == "rejected" and report["mismatches"] == ["expressionText"]
-    # STOP has a formal frame document but no returned byte expression.
-    # An unsupported interaction has neither. Neither may print a substitute.
-    for src in ["00", "f1"]:
-        assert artifact(src)["expressionText"] is None
-        result = subprocess.run([BIN, "--expression", src], capture_output=True)
-        assert result.returncode == 1 and result.stdout == b""
-    assert subprocess.run([BIN, "--formal", "f1"], capture_output=True).returncode == 1
+    bytecode.write_text("0x" + SUM + "\n", encoding="ascii")
+    for flags, expected in [([], reading + "\n"), (["--formal"], text)]:
+        raw = expected.encode("utf-8")
+        assert cli(*flags, SUM) == raw
+        assert cli(*flags, "--file", bytecode) == raw
+        assert cli(*flags, "--stdin", stdin=SUM.encode()) == raw
+    for flags in ([], ["--formal"], ["--artifact"]):
+        assert cli(*flags, "--reading-context", "evm64", SUM, code=2) == b""
+    verify_text(document, SUM, text)
+    cli("verify-text", document, code=2)
+    verify_text(document, "00", text, 1)
+    # Verification binds the producer's exact spelling. Even an equivalent
+    # constant or a different source with the same visible result fails.
+    for changed in [reading, HEADER + reading, text + "\n", text.replace("\n", "\r\n"),
+                    text.replace("(1 + 41)", "42"), text.replace("41", "40"),
+                    text.replace("return", "revert"), text.replace("uint256", "uint248"),
+                    text.replace("6, ", "", 1), text.replace("2, 6", "3, 5")]:
+        assert changed != text
+        verify_text(document, SUM, changed, 1)
+
+    source = "60205f205f5260205ff3"
+    charged = "5f50" + source
+    plain = artifact(source)["formal"]
+    extra = artifact(charged)["formal"]
+    assert plain["reading"] == extra["reading"] == "return evm.keccak256(bytes.zeros(32))"
+    assert plain["text"] == HEADER + "@gas(3, 2, 39, 2, 3, 3, 2, 0) " + plain["reading"]
+    assert extra["text"] == plain["text"].replace("@gas(", "@gas(2, 2, ")
+    verify_text(document, source, plain["text"])
+    verify_text(document, charged, extra["text"])
+    verify_text(document, charged, plain["text"], 1)
+    verify_text(document, source, extra["text"], 1)
+
+
+def check_mapping(data):
+    """Check each projection against the actual UTF-8 wire bytes."""
+    formal = data["formal"]
+    assert set(formal) == {"status", "reading", "text", "certificate"}
+    cert = formal["certificate"]
+    assert cert["kind"] == "linear"
+    assert cert["source"] == data["source"]
+    for key in ("profile", "fork", "model"):
+        assert cert[key] == data["versions"][key]
+    rows = cert["rows"]
+    raw = bytes.fromhex(data["source"][2:])
+    instructions = {row["pc"]: row for row in data["disassembly"]}
+    assert [row["pc"] for row in rows] == list(instructions)
+    text = formal["text"].encode()
+    reading = formal["reading"].encode()
+    mapping = data["mapping"]
+    assert len({loc["id"] for loc in mapping}) == len(mapping)
+
+    # Account for repeated costs separately. Each occurrence must point
+    # to its own digits, including the zero-cost terminal instruction.
+    resources = sorted((m for m in mapping if m["role"] == "resource"), key=lambda m: m["step"])
+    assert len(resources) == len(rows)
+    prefix = (HEADER + "@gas(").encode()
+    for i, (loc, row) in enumerate(zip(resources, rows)):
+        pc = row["pc"]
+        assert row["opcode"] == raw[pc] and row["width"] == instructions[pc]["end"] - pc
+        if i:
+            prefix += b", "
+        assert loc["step"] == i and loc["start"] == len(prefix)
+        prefix += str(row["gas"]).encode()
+        assert loc["end"] == len(prefix)
+        assert (loc["readingStart"], loc["readingEnd"]) == (0, len(reading))
+        [origin] = loc["origins"]
+        assert origin["kind"] == "gas-checkpoint" and origin["pc"] == pc
+    prefix += b") "
+    assert text == prefix + reading
+
+    [statement] = [loc for loc in mapping if loc["role"] == "statement"]
+    assert (statement["readingStart"], statement["readingEnd"]) == (0, len(reading))
+    for loc in mapping:
+        assert loc["precision"] == ("conservative" if loc["role"] == "value" else "direct")
+        if loc["role"] != "resource":
+            lo, hi = loc["readingStart"], loc["readingEnd"]
+            assert 0 <= lo < hi <= len(reading)
+            assert (loc["start"], loc["end"]) == (len(prefix) + lo, len(prefix) + hi)
+            assert text[loc["start"]:loc["end"]] == reading[lo:hi]
+            assert loc["step"] == len(rows) - 1
+            assert any(o["kind"] == "operation" and o["pc"] == rows[-1]["pc"]
+                       for o in loc["origins"])
+        for origin in loc["origins"]:
+            pc = origin["pc"]
+            ins = instructions[pc]
+            assert origin["hirIndex"] == pc < len(data["hir"]["statements"])
+            assert pc <= origin["start"] < origin["end"] <= ins["end"] <= len(raw)
+            if origin["kind"] == "immediate":
+                assert origin["start"] == pc + 1 and origin["end"] == ins["end"]
+            else:
+                assert origin["start"] == pc and origin["end"] == pc + 1
 
 
 def check_origins(path):
-    # Expected PCs below are physical instruction starts. MCOPY reads all
-    # three original writers, even though the destination overlaps the source.
+    # MCOPY reads all three original writers even where the destination
+    # overlaps the source. A subsequent MLOAD retains the earlier writer.
     cases = [
-        ("60296001015f5260205ff3", "00"*31 + "2a",
+        ("00", "stop", {}),
+        ("5f5000", "stop", {}),
+        ("5f5ff3", 'return hex""', {}),
+        ("60015f5260205ff3", "return pack_bytes<uint256>(1)", {}),
+        ("602a5f5260205ffd", "revert pack_bytes<uint256>(42)", {}),
+        ("60115f526022601f536002601ef3", 'return pack_bytes<bytes1, uint8>(hex"00", 34)', {}),
+        ("60026003015f5360015ff3", "return pack_bytes<uint8>((3 + 2))",
          {"immediate": {0, 2}, "computed-value": {4}, "memory-writer": {6}}),
-        ("60015f536002600153600360025360035f60015e60045ff3", "01010203",
+        ("60015f536002600153600360025360035f60015e60045ff3",
+         "return pack_bytes<uint8, uint8, uint8, uint8>(1, 1, 2, 3)",
          {"memory-writer": {3, 8, 13}, "memory-copy": {19}}),
-        ("602a5f525f5160205260206020f3", "00"*31 + "2a",
+        ("602a5f525f5160205260206020f3", "return pack_bytes<uint256>(42)",
          {"memory-writer": {3, 8}, "memory-reader": {5}}),
-        ("60615f5360015f205f5260205ff3",
-         "3ac225168df54212a25c1c01fd35bebfea408fdac2e31ddd6f80a4bbf9a5f1cb",
+        ("60615f5360015f205f5260205ff3", "return evm.keccak256(pack_bytes<uint8>(97))",
          {"memory-writer": {3, 9}, "keccak": {7}}),
     ]
     for source, expected, dependencies in cases:
         data = artifact(source)
         assert data["formal"]["status"] == "certified", (source, data["formal"])
+        assert data["formal"]["reading"] == expected, (source, data["formal"])
         assert verify(path, data, source=source)["mapping"] == "replayed"
-        raw = bytes.fromhex(source)
-        text = data["formal"]["text"].encode("utf-8")
-        instructions = {row["pc"]: row for row in data["disassembly"]}
-        [value] = [loc for loc in data["mapping"] if loc["role"] == "value"]
-        assert text[value["start"]:value["end"]].decode() == "0x" + expected, (source, text)
-        for loc in data["mapping"]:
-            assert loc["precision"] == ("conservative" if loc["role"] == "value" else "direct")
-            for origin in loc["origins"]:
-                pc = origin["pc"]
-                ins = instructions[pc]
-                assert origin["hirIndex"] == pc < len(data["hir"]["statements"])
-                assert pc <= origin["start"] < origin["end"] <= ins["end"] <= len(raw)
-                if origin["kind"] == "immediate":
-                    assert origin["start"] == pc + 1 and origin["end"] == ins["end"]
-                else:
-                    assert origin["start"] == pc and origin["end"] == pc + 1
+        check_mapping(data)
+        values = [loc for loc in data["mapping"] if loc["role"] == "value"]
+        if expected == "stop":
+            assert not values
+            continue
+        [value] = values
+        expr = data["formal"]["text"].encode()[value["start"]:value["end"]]
+        assert expr.decode() == expected.split(" ", 1)[1], (source, expr)
         for kind, required in dependencies.items():
             actual = {o["pc"] for o in value["origins"] if o["kind"] == kind}
             assert required <= actual, (source, kind, required, actual)
-        value["precision"] = "direct"
-        report = verify(path, data, 1, source)
+
+
+def check_tampering(path):
+    original = artifact(SUM)
+    assert verify(path, original, 1, source="00")["identity"] is False
+    for change in ("reading", "text", "junk", "source", "profile", "certificate", "gas", "revision"):
+        bad = copy.deepcopy(original)
+        formal = bad["formal"]
+        if change in ("reading", "text"):
+            formal[change] = formal[change].replace("return", "revert")
+        elif change == "junk":
+            formal["text"] += "\nunparsed"
+        elif change == "source":
+            bad["source"] = "0x602a5f5260205ff3"
+        elif change == "profile":
+            formal["certificate"]["profile"] = "evm64"
+        elif change == "certificate":
+            formal["certificate"]["source"] = "0x00"
+        elif change == "gas":
+            # Updating both the text and the corresponding certificate row
+            # cannot authorize a different charge for the same source.
+            formal["text"] = formal["text"].replace("6, ", "5, ")
+            formal["certificate"]["rows"][4]["gas"] = 5
+        else:
+            bad["versions"]["language"] = "other"
+        report = verify(path, bad, 1)
+        assert report["behavior"] == "rejected", (change, report)
+        if change == "junk":
+            assert report["wholeTextParsed"] is False
+
+    # Navigation is checked independently of the unchanged formal document.
+    for change in ("pc", "precision", "readingStart", "start", "step", "disassembly", "hir"):
+        bad = copy.deepcopy(original)
+        value = next(loc for loc in bad["mapping"] if loc["role"] == "value")
+        if change == "pc":
+            value["origins"][0]["pc"] = 9000
+        elif change == "precision":
+            value["precision"] = "direct"
+        elif change == "disassembly":
+            bad["disassembly"][0]["end"] += 1
+        elif change == "hir":
+            bad["hir"]["statements"][0]["baseGas"] += 1
+        else:
+            value[change] = 0
+        report = verify(path, bad, 1)
         assert report["behavior"] == "certified" and report["mapping"] == "rejected"
+        assert report["mismatches"] == [change if change in ("disassembly", "hir") else "mapping"]
+
+
+def check_unsupported(path):
+    for src, pc, reason in [("f1", 0, "opcode outside"), ("61ab", 0, "truncated PUSH"),
+                            ("5f", 1, "missing explicit"), ("5000", 0, "underflow"),
+                            ("005b", 0, "unmapped bytes")]:
+        data = artifact(src)
+        formal = data["formal"]
+        assert formal["status"] == "hir-only" and formal["guard"] is None
+        assert {"reading", "text", "certificate"}.isdisjoint(formal)
+        assert formal["pc"] == pc and reason in formal["reason"]
+        assert data["mapping"] == []
+        assert verify(path, data)["behavior"] == "hir-only"
+        # Neither projection may silently substitute an unverified listing.
+        assert cli(src, code=1) == cli("--formal", src, code=1) == b""
+    short = artifact("61ab")["disassembly"]
+    assert short[0]["bytes"] == "0x61ab" and short[0]["end"] == 2 and short[0]["immediate"] == "0xab"
+
+
+def check_dispatcher(path):
+    # Both exits have identical spelling. Byte ranges and physical origins
+    # must still distinguish taking the jump from falling through.
+    prefix = "606060405260043610600d57"
+    source = prefix + "005b00"
+    data = artifact(source)
+    formal = data["formal"]
+    assert formal["status"] == "certified", formal
+    assert formal["reading"] == ("evm.mstore(64, 96);\nif (evm.calldatasize() < 4) {\n"
+                                "    stop\n} else {\n    stop\n}")
+    assert cli(source) == (formal["reading"] + "\n").encode()
+    assert cli("--formal", source) == formal["text"].encode()
+    verify_text(path.with_suffix(".evm"), source, formal["text"])
+    assert verify(path, data, source=source)["mapping"] == "replayed"
+    assert formal["certificate"]["kind"] == "guard"
+    rows = formal["certificate"]["rows"]
+    assert [r["pc"] for r in rows] == [0, 2, 4, 5, 7, 8, 9, 11, 13, 14, 12]
+    assert [r["gas"] for r in rows] == [3, 3, 12, 3, 2, 3, 3, 10, 1, 0, 0]
+    stops = [loc for loc in data["mapping"]
+             if formal["reading"][loc["readingStart"]:loc["readingEnd"]] == "stop"]
+    assert len({loc["readingStart"] for loc in stops}) == 2
+    assert [[o["pc"] for o in loc["origins"]] for loc in stops] == [[13, 14], [12]]
+    for loc in stops:
+        assert formal["text"][loc["start"]:loc["end"]] == "stop"
+    # These destinations are valid instructions but belong to different arms.
+    stops[0]["origins"], stops[1]["origins"] = stops[1]["origins"], stops[0]["origins"]
+    assert verify(path, data, 1, source)["mapping"] == "rejected"
+
+    # One uncovered arm is enough to withhold a document. WETH also has
+    # a recognizable guard, with a wider destination and unresolved arms.
+    weth = (Path(__file__).parent / "Fixtures/weth9.hex").read_text().strip()
+    for src, short, long in [(prefix + "f15b00", 13, 12), (prefix + "005bf1", 13, 12),
+                             (weth, 175, 13)]:
+        partial = artifact(src)
+        diag = partial["formal"]
+        assert diag["status"] == "hir-only" and diag["pc"] == long - 1, diag
+        guard = diag["guard"].copy()
+        selectors = guard.pop("selectors")
+        assert guard == {"limit": 4, "free": "0x60", "short": short, "long": long}
+        if src == weth:
+            assert len(selectors) == 11
+            assert selectors[0] == {"pc": 54, "selector": "0x06fdde03", "target": 185}
+            assert selectors[-1] == {"pc": 164, "selector": "0xdd62ed3e", "target": 980}
+            changed = copy.deepcopy(partial)
+            changed["formal"]["guard"]["selectors"][0]["target"] = selectors[-1]["target"]
+            assert verify(path, changed, 1, src)["behavior"] == "rejected"
+        else:
+            assert selectors is None
+        assert "continuation proof incomplete" in diag["reason"]
+        assert {"reading", "text", "certificate"}.isdisjoint(diag) and not partial["mapping"]
+        assert cli(src, code=1) == cli("--formal", src, code=1) == b""
+        assert verify(path, partial, source=src)["behavior"] == "hir-only"
 
 
 def main():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "artifact.json"
-        check_expression_exports(path)
+        check_exports(path)
         check_origins(path)
-        stop = artifact("00")
-        charged = artifact("5f5000")
-        assert stop["formal"]["text"].endswith("stop gas 0")
-        assert charged["formal"]["text"].endswith("charge 2\ncharge 2\nstop gas 0")
-        for src, expected in [("60015f5260205ff3", "01"), ("602a5f5260205ffd", "2a"),
-                              ("60115f526022601f536002601ef3", "0022")]:
-            current = artifact(src)
-            assert current["formal"]["text"].endswith(expected)
-            assert verify(path, current, source=src)["behavior"] == "certified"
-        good = artifact("60015f5260205ff3")
-        assert good["formal"]["certificate"]["rows"][2]["gas"] == 6
-        assert good["formal"]["text"].endswith("0x" + "00"*31 + "01")
-        assert verify(path, good, 1, source="00")["identity"] is False
-        for transform in ("wrong return", "drop charge", "trailing junk", "different source", "wrong profile", "version"):
-            bad = copy.deepcopy(good)
-            if transform == "wrong return":
-                bad["formal"]["text"] = bad["formal"]["text"][:-1] + "0"
-            if transform == "drop charge":
-                bad["formal"]["text"] = bad["formal"]["text"].replace("charge 6\n", "", 1)
-            if transform == "trailing junk":
-                bad["formal"]["text"] += "\nunparsed"
-            if transform == "different source":
-                bad["source"] = "0x602a5f5260205ff3"
-            if transform == "wrong profile":
-                bad["formal"]["certificate"]["profile"] = "evm64"
-            if transform == "version":
-                bad["versions"]["language"] = "other"
-            report = verify(path, bad, 1)
-            assert report["behavior"] == "rejected", transform
-            if transform == "trailing junk":
-                assert report["wholeTextParsed"] is False
-        for kind in ("mapping", "disassembly", "hir"):
-            bad = copy.deepcopy(good)
-            if kind == "mapping":
-                bad[kind][-1]["origins"][0]["pc"] = 9000
-            elif kind == "disassembly":
-                bad[kind][0]["end"] += 1
-            else:
-                bad[kind]["statements"][0]["baseGas"] += 1
-            report = verify(path, bad, 1)
-            assert report["behavior"] == "certified" and report["mapping"] == "rejected"
-            assert report["mismatches"] == [kind]
-        for src, pc, reason in [("f1", 0, "opcode outside"), ("61ab", 0, "truncated PUSH"),
-                                ("5f", 1, "missing explicit"), ("5000", 0, "underflow"), ("005b", 0, "unmapped bytes")]:
-            data = artifact(src)
-            assert data["formal"]["pc"] == pc and reason in data["formal"]["reason"]
-            assert data["hir"]["source"] == data["source"] and data["mapping"] == []
-            assert verify(path, data)["behavior"] == "hir-only"
-        short = artifact("61ab")["disassembly"]
-        assert short[0]["bytes"] == "0x61ab" and short[0]["end"] == 2 and short[0]["immediate"] == "0xab"
-    print("PASS native v1/v2 documents, artifact replay, byte origins and selective tamper rejection")
+        check_tampering(path)
+        check_unsupported(path)
+        check_dispatcher(path)
+    print("PASS native reading and formal exports, artifact replay, byte origins and tamper rejection")
 
 
 if __name__ == "__main__":

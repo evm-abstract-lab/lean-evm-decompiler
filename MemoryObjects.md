@@ -61,7 +61,7 @@ Router02 在两种 gas 配置的源顺序输出中各有 128 个显式 `mload`�
 ```sh
 lake build
 .lake/build/bin/decompile --source-order --reading-context evm64 --file Tests/Fixtures/router02.hex
-.lake/build/bin/decompile --contextual-memory --reading-context evm64 --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --contextual-memory --reading-context evm64 --file Tests/Fixtures/router02.hex
 .lake/build/bin/decompile --source-order --memory-diagnostics /tmp/router-memory.json --file Tests/Fixtures/router02.hex
 ```
 

@@ -1,6 +1,17 @@
 # Lean EVM Decompiler
 
-用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、批量 worker 和外部阅读器使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
+默认命令从字节码生成一份有独立执行语义的高级程序。阅读正文保留计算，完整文件还保留每个资源检查点。只有能证明整份程序的行为时才会输出高级语言。对任意字节码仍可用 `--artifact` 查看完整轨迹保证下的高层中间表示（HIR）及反汇编。
+
+```sh
+lake build decompile
+.lake/build/bin/decompile 60205f205f5260205ff3
+```
+
+```text
+return evm.keccak256(bytes.zeros(32))
+```
+
+[正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
 
 ## 独立的 soundness 基础层
 
@@ -99,7 +110,7 @@ WETH9 的 PC 774、783 能关联回 PC 2914，并实际显示为该写入处捕�
 
 ## 内存操作的高级表示
 
-默认阅读模式会按范围证书的规模选择字节分析，并对具体读点补做有界的上下文查询。数组元素、按序 ABI 字段和完整错误字符串直接显示在伪代码和源顺序中。需要追踪跨循环的完整区域版本时，可使用 `decompile --contextual-memory`。两种分析都支持 `evm64` 和 `unrestricted`。[算法、表示含义和冷进程实测](MemoryObjects.md) · [Router 回滚缓冲区、未写填充与剩余内存操作](MemoryFrames.md) · [两个打包哈希、游标重叠与分配效果](PackedMemory.md)
+显式选择 `--reading` 时，阅读视图会按范围证书的规模选择字节分析，并对具体读点补做有界的上下文查询。数组元素、按序 ABI 字段和完整错误字符串直接显示在伪代码和源顺序中。需要追踪跨循环的完整区域版本时，可使用 `decompile --reading --contextual-memory`。两种分析都支持 `evm64` 和 `unrestricted`。[算法、表示含义和冷进程实测](MemoryObjects.md) · [Router 回滚缓冲区、未写填充与剩余内存操作](MemoryFrames.md) · [两个打包哈希、游标重叠与分配效果](PackedMemory.md)
 
 Router02 的 calldata 数组、跨块调用帧、短返回与循环输出带有逐 PC 诊断、参考执行和双版本冷启动测量。详见 [Router02 内存恢复](RouterMemoryRecovery.md)。
 
@@ -114,10 +125,10 @@ Router02 的 calldata 数组、跨块调用帧、短返回与循环输出带有�
 ```sh
 lake build
 lake test
-.lake/build/bin/decompile 5f35600d5760425f5360015ffd5b00
+.lake/build/bin/decompile --reading 5f35600d5760425f5360015ffd5b00
 ```
 
-这段代码读取 calldata 的第一个字。结果为零时走失败分支，构造一个字节的回退数据。若执行到 REVERT，返回 `0x42`。如果在构造数据时耗尽 gas，DSL 也保留该异常。命令的输出如下。
+这里显式选择了用于逆向分析的启发式阅读视图。它不持有高级语言的等价证明。这段代码读取 calldata 的第一个字。结果为零时走失败分支，构造一个字节的回退数据。若执行到 REVERT，返回 `0x42`。如果在构造数据时耗尽 gas，DSL 也保留该异常。命令的输出如下。
 
 ```text
 require(evm.calldataload(0) != 0, failure_data = 0x42)
@@ -127,14 +138,14 @@ stop
 
 也可用 `decompile --file runtime.hex` 或 `decompile --stdin` 读入十六进制文本。输入允许 `0x` 前缀和字节间空白。
 
-用同一份 WETH 字节码查看入口阅读版、按源 PC 排列的结构、物理源指令 SSA、可执行 IR 模板和统计。`--ir` 的块形参在每次到达时并行绑定，`?` 表示该实参在某些路径上可能缺失。缺参时在使用它的原检查点按该操作的规则处理。
+用同一份 WETH 字节码查看启发式入口阅读版、按源 PC 排列的结构、物理源指令 SSA、可执行 IR 模板和统计。`--ir` 的块形参在每次到达时并行绑定，`?` 表示该实参在某些路径上可能缺失。缺参时在使用它的原检查点按该操作的规则处理。
 
 ```sh
-.lake/build/bin/decompile --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --reading --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --source-order --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --ssa --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --ir --file Tests/Fixtures/weth9.hex
-.lake/build/bin/decompile --stats --strategy code-duplication --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --reading --stats --strategy code-duplication --file Tests/Fixtures/weth9.hex
 ```
 
 在 Lean 中，`p := decompile fullTrace code` 生成同一份 `Program`。`p.successors pc` 给出帧内的正常后继偏移。`prepare p` 检查源布局并返回执行器，`m.start input` 将调用环境绑定到入口，`r.step` 执行一个源检查点，`r.observe` 可读取对应的完整状态。对上面的样例，切换 `--ir` 可以看到实际的 SSA 操作、基准 gas 和操作数要求；总 gas 还包括内存扩展等动态费用。[解释器接口](Decompiler/Semantics.lean) · [IR 运行状态](Decompiler/IR/Run.lean)
@@ -142,50 +153,59 @@ stop
 ## 正式文本与离线核验
 
 ```sh
-lake build decompile
-.lake/build/bin/decompile --artifact 60015f5260205ff3 > return-one.json
-.lake/build/bin/decompile verify return-one.json --source 60015f5260205ff3
-```
-
-这个例子返回一个 32 字节大端整数 1。正式正文保留每个 gas 检查点；首次 MSTORE 的费用为 6，含内存扩展。产物同时包含输入字节、版本、实际 HIR 的全部运行时字段、反汇编、类型化正文的行、UTF-8 位置、来源关系和证书。HIR 的代码模板按字节 PC 索引，反汇编按实际指令分段。离线核验会重新生成固定版本的 HIR，检查完整文档及证书，并单独比对来源映射。退出码 0 表示整个包通过，1 表示内容不一致。可用 `--source` 绑定外部提供的预期字节。
-
-### 直接核验用户收到的全文
-
-```sh
 cli=.lake/build/bin/decompile
 src=60026003015f5360015ff3
+"$cli" "$src"
 "$cli" --formal "$src" > sum.evm
-"$cli" --expression "$src" > sum.expr.evm
 "$cli" verify-text sum.evm --source "$src"
-"$cli" verify-text sum.expr.evm --source "$src"
+"$cli" --artifact "$src" > sum.json
+"$cli" verify sum.json --source "$src"
 python3 scripts/replay_formal.py sum.evm --source "$src" --save-proof Sum.lean
-python3 scripts/replay_formal.py sum.expr.evm --source "$src" --save-proof SumExpression.lean
-python3 Tests/formal_artifact.py
 ```
 
-以上示例的 v1 正文以 `return gas 0 0x05` 结束。v2 表达式文档保留计算：
+第一条命令打印 `return pack_bytes<uint8>((3 + 2))`。同一份文档的完整文本为
 
 ```text
-evm-lang/2 osaka pure
-charge 3
-charge 3
-charge 3
-charge 2
-charge 6
-charge 3
-charge 2
-return gas 0 pack_bytes<uint8>((3 + 2))
+evm-lang osaka message
+@gas(3, 3, 3, 2, 6, 3, 2, 0) return pack_bytes<uint8>((3 + 2))
 ```
 
-两种下载都不在文件末尾添加换行。`verify-text` 对 v1 要求字节一致，对 v2 先按独立语言的语义解析、检查、求值，再核对完整的费用和退出程序。不同表达式可以通过同一语义检查。要检查是不是这一版工具实际发出的原件，请使用带外部源字节的 `verify` 核验整个 JSON。拿到包时务必另行确定源字节，不能仅凭包内的自述认定它属于某个链上地址。
+`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按外部字节码重新生成规范全文，任何改动都拒绝。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
 
-`replay_formal.py` 将外部提供的源字节和文档嵌入一个具体命题，交由 Lean 内核判定并检查公理依赖。脚本不会用原生程序的布尔值当作证明。复核失败或资源用尽都不会产生已验证文件。旧的阅读视图仍可展示复杂合约，不属于该定理。
+`replay_formal.py` 为外部字节码和文件的实际内容构造 Lean 定理，由内核核对 `FinalTextCorrect`。若模型中的不透明哈希阻止直接归约，重放器会尝试在相同的符号输入上证明等式。该证明依赖固定模型中的 Keccak 语义。它不验证本机密码库。内核资源不足或表达式无法归约时，脚本会报错。原生验证成功不会替代内核证明。
 
-### 范围和来源
+### 控制流与范围
 
-当前证明支持直线执行的 PUSH、POP、DUP、SWAP、算术、比较、位运算、PC、JUMPDEST、MLOAD、MSTORE、MSTORE8、MSIZE、MCOPY、KECCAK256 和显式 STOP、RETURN、REVERT。工具限额和完整条件以 [Base](https://github.com/evm-abstract-lab/lean-evm-decompiler-base) 的固定检查器为准。遇到暂不支持的跳转、外部交互或状态访问等，产物给出 `hir-only`、首个失败 PC 和原因，并保留 HIR。STOP 有 v1 正文；v2 仅用于能生成并验收字节表达式的 RETURN 或 REVERT。没有对应正文时，单独导出会返回非零退出码。
+```sh
+"$cli" 60606040526004361061000e57005b5f5ffd
+"$cli" --artifact --file Tests/Fixtures/weth9.hex > weth.json
+```
 
-`formal.text`、可空的 `expressionText` 和 `mapping` 分别表示规范程序、计算表达式和导航数据。直接来源由指令证书覆盖；返回值来源按最后一次写入回溯，重叠 MCOPY 读取复制前快照。`precision` 区分直接关联、保守关联和不可用。浏览器使用的辅助关联可由原生程序重放，尚无最小依赖集或每个子表达式的来源证明。详见 [正式契约](SoundnessBase.md#正式输出的额外契约)。
+第一个例子能独立证明两个分支，得到
+
+```text
+evm.mstore(64, 96);
+if (evm.calldatasize() < 4) {
+    revert hex""
+} else {
+    stop
+}
+```
+
+- [直线恢复](Decompiler/High/Recovery.lean) 支持常量、栈操作、算术、比较、位运算、PC、JUMPDEST、局部内存、MCOPY、KECCAK256 和显式 STOP、RETURN、REVERT。候选表达式必须证明计算出源程序的精确结果。无法保留计算结构时可使用已证明的字节常量。
+- [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。分支入口仍保留原始内存初始化，读取它可能影响结果。分析预算不限制程序入口 Gas。
+- [选择器表](Decompiler/High/Selector.lean) 识别除法、掩码和顺序等值比较产生的分派。WETH9 能恢复 11 组比较位置与跳转目标。入口和分派证明止于后续指令，未验证存储更新、日志或外部调用等函数体。Router02 的树形分派暂时只识别入口长度判断。
+
+若无法证明完整高级程序，默认命令和 `--formal` 返回非零，标准输出为空。`--artifact` 仍会提供 `hir-only` 诊断、精确 HIR、物理反汇编与字节码。入口匹配时，`formal.guard` 给出条件与后继位置，`selectors` 记录可用的选择器表。没有猜测的函数名，也没有填充未证明的分支。
+
+### 来源和复核
+
+`formal.text` 和 `formal.reading` 使用各自的 UTF-8 左闭右开区间。位置由同一语法树的路径决定。直线程序的值来源按最后一次写入回溯，重叠 MCOPY 读取旧快照。分支程序的证书行按入口、短输入分支和长输入分支排列，执行时只取实际路径。导航的保守关联可能包含额外指令。`verify` 从字节码重放并分别比对 HIR、行为和映射，任何一项被修改都会导致失败。详见 [正式契约](SoundnessBase.md#正式输出的额外契约)。
+
+```sh
+lake test
+python3 Tests/formal_artifact.py
+```
 
 ## 独立阅读器
 
