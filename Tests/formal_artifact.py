@@ -326,6 +326,9 @@ def structured_contracts(temp):
     for source, uses in [
         ("5b5f56", ["loop", "continue"]),
         ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "evm.return.memory"]),
+        ("5f3580156014575b8015601457600190036007565b5f5260205ff3", ["break tuple(", "loop", "continue"]),
+        ("5f34f3", ['return hex""']),
+        ("5f34fd", ['revert hex""']),
         ("5f5400", ["evm.sload(0)", "stop"]),
         ("345f555f545f5260205ff3", ["evm.callvalue()", "evm.sstore(", "evm.sload(", "evm.mstore(", "evm.return.memory("]),
         ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "evm.return.memory("]),
@@ -339,6 +342,9 @@ def structured_contracts(temp):
         assert formal["text"] == cli("--formal", source).decode()
         assert formal["text"].startswith(HEADER + '@code(hex"' + source + '")\n')
         assert verify(path, data, source=source)["ok"]
+        for loc in (entry for entry in data["mapping"] if entry["role"] == "resource"):
+            charge = formal["certificate"]["rows"][loc["step"]]["gas"]
+            assert formal["text"][loc["start"] - 5:loc["end"] + 2] == f"@gas({charge}) "
         for loc in data["mapping"]:
             assert 0 <= loc["readingStart"] <= loc["readingEnd"] <= len(formal["reading"].encode())
             assert loc["origins"][0]["pc"] == formal["certificate"]["rows"][loc["step"]]["pc"]

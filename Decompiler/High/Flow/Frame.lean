@@ -204,12 +204,40 @@ theorem Open.discharge {d cut} (back : ∀ x y, cut x y →
   · exact .inl done
   · exact .inr more
 
+theorem Open.weaken {d p q x y} (liftCut : ∀ a b, p a b → q a b) (h : Open d p x y) : Open d q x y := by
+  refine ⟨Open d p,?_,h⟩
+  intro a b inside
+  rcases aligned a b inside with (⟨n,z,t,hit⟩|done)|more
+  · exact .inl (.inl ⟨n,z,t,liftCut a z hit⟩)
+  · exact .inl (.inr done)
+  · exact .inr more
+
+/-- Close only the recurrent edge. A loop may also return values across its
+    lexical boundary to an enclosing structured continuation. -/
+theorem Open.closeBack {d : Document} {recur outer : State → Machine → Prop} {x y}
+    (start : Open d (fun a b => recur a b ∨ outer a b) x y)
+    (back : ∀ a b, recur a b →
+      ∃ es u v, Segment reference a es u ∧ Segment (language d) b es v ∧
+        Open d (fun a b => recur a b ∨ outer a b) u v) : Open d outer x y := by
+  refine ⟨Open d (fun a b => recur a b ∨ outer a b),?_,start⟩
+  intro a b inside
+  rcases aligned a b inside with (⟨n,z,t,reached|outside⟩|done)|more
+  · obtain ⟨es,u,v,l,⟨m,r⟩,next⟩ := back a z reached
+    exact .inr ⟨es,u,v,l,⟨m+n,by simpa only [Nat.succ_add,List.nil_append] using t.append r⟩,next⟩
+  · exact .inl (.inl ⟨n,z,t,outside⟩)
+  · exact .inl (.inr done)
+  · exact .inr more
+
 /-- A port preserves literal return addresses and passes all remaining
     source words as values. It carries no instruction selector. -/
 structure Port where
   pc : UInt256
   fixed : List (Option UInt256)
+  exit : Option (UInt256 × List (Option UInt256)) := none
   deriving Repr, DecidableEq
+
+def Port.inLoop (header : Port) (after : Option Port) : Port :=
+  {header with exit := after.map (fun p => (p.pc,p.fixed))}
 
 def Port.accepts : List (Option UInt256) → List UInt256 → Prop
   | [],[] => True
@@ -221,19 +249,28 @@ def yieldExpr : List Arg → Expr
   | [] => .literal .unit
   | args => .tuple (args.map Arg.expr)
 
+def yielded (vs : List UInt256) : List Scalar :=
+  match vs with | [] => [.unit] | _ => vs.map Scalar.uint
+
 structure Scope (src : ByteArray) (port : Option Port) (d : Document) where
   cut : State → Machine → Prop
+  values : ∀ x y, cut x y → ∃ vs, y.control = .values vs
   valid : Locals → List Kont → Prop
   extend : ∀ added env ks, valid env ks → valid (added++env) (.pop added.length::ks)
-  back : ∀ (p : Port), port = some p → ∀ s env ks args xs,
-    Ready src s → arguments env args = some xs → Port.accepts p.fixed xs → valid env ks →
-    Open d cut (raw s p.pc xs) ⟨s,.eval (yieldExpr args),env,ks⟩
+  arrive : ∀ (p : Port), port = some p → ∀ s env ks xs,
+    Ready src s → Port.accepts p.fixed xs → valid env ks →
+    Open d cut (raw s p.pc xs) ⟨s,.values (yielded xs),env,ks⟩
+  leave : ∀ pc fixed, port.bind Port.exit = some (pc,fixed) → ∀ s env ks xs,
+    Ready src s → Port.accepts fixed xs → valid env ks →
+    Open d cut (raw s pc xs) ⟨s,.transfer (some (yielded xs)),env,ks⟩
 
 def rootScope (src : ByteArray) (d : Document) : Scope src none d where
   cut _ _ := False
+  values _ _ impossible := impossible.elim
   valid _ _ := True
   extend _ _ _ _ := True.intro
-  back _ impossible := by contradiction
+  arrive _ impossible := by contradiction
+  leave _ _ impossible := by contradiction
 
 /-- Every invocation of a suffix accounts for all of its actual events,
     including a gas failure inside the suffix. Lexical cleanup frames below a

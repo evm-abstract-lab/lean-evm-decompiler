@@ -12,6 +12,8 @@ At a recurrent JUMPDEST, the producer computes a layout for the incoming operand
 
 A conditional can return a tuple into one shared continuation. Postdominators from the HIR graph propose its physical entry. The source proof checks each incoming stack, all intervening effects and the continuation itself. A branch that exits the message early has no obligation to reach the join. Crossing an enclosing continuation can invalidate a proposed join.
 
+Context-sensitive graph construction distinguishes the live return destinations on the operand stack at a block entry. It computes postdominators over the resulting block contexts and retries a conflicting join with that site excluded. Loop exits carry their values in typed `break` expressions. To keep a long basic block flat, the producer puts each wiring checkpoint on the first evaluated operand wherever entering the enclosing statement is a silent step.
+
 The text command skips building source maps. A kernel theorem equates its result to the reading or formal projection of the complete artifact. The mapped export indexes byte ranges by occurrence path once for each document.
 
 ## Measuring coverage
@@ -26,6 +28,15 @@ python3 scripts/bench_lang_coverage.py --cli .lake/build/bin/decompile \
 ```
 
 The input snapshot is the historical mainnet worklist labelled block 25,048,431 with 2,314,674 entries. Sampling orders its hashes by SHA-256 of the code hash concatenated with the seed. The 256-hash development sample has SHA-256 `d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a` over newline-joined hex hashes. The previous main at `6e3730bd` exported 0 complete documents on this sample. Counts apply to these unique runtimes. Addresses, selector counts, HIR-only listings and partially recovered prefixes have different denominators.
+
+The same test on 512 other runtimes uses the independently selected seed `lang-coverage-holdout-v1`. Each native command has a separate 10-second timeout. Both samples include all failures in the denominator.
+
+| Sample | Main | This producer, replayed | HIR only | Timeout | Successful formal generation p50 / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Development | 0/256 | 195/256 (76.17%) | 61 | 0 | 63 / 491 ms |
+| Holdout | 0/512 | 415/512 (81.05%) | 96 | 1 | 62 / 330 ms |
+
+The [measurement record](benchmarks/structured-lang-coverage.json) includes both hash-list digests and the maximum observed successful times. WETH9 is covered, including state updates and loop exits. Router02 still encounters crossing loop continuations. These rates measure complete formal documents. Dynamic memory windows can remain in a successful document. An empty return or revert already becomes a byte literal at any offset, including a symbolic offset.
 
 ## Research and implementation
 

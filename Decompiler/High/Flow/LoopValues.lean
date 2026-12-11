@@ -42,11 +42,6 @@ theorem acceptedLength {fs xs} (ok : Port.accepts fs xs) : fs.length = xs.length
     | nil => cases f <;> contradiction
     | cons x xs => cases f <;> first | exact congrArg Nat.succ (ih ok) | exact congrArg Nat.succ (ih ok.2)
 
-def back {src} (h : Port) (slots : List Arg) (matchOK : fitsLayout h.fixed slots = true) : Region src h.pc slots (some h) where
-  body := yieldExpr slots
-  closes := fun _ s env ks vs ready vals sc inside =>
-    sc.back h rfl s env ks slots vs ready vals (fitsLayout_words matchOK vals) inside
-
 def locals (ns : List Nat) (values : List UInt256) : Locals := ns.zip (values.map Scalar.uint)
 
 theorem locals_length {ns ws} (sizes : ns.length = ws.length) : (locals ns ws).length = ns.length := by
@@ -110,9 +105,6 @@ theorem Locally.dropValues {d src s env ks base boundary} (r : Ready src s)
       rw [List.drop_left]
     exact (Silent.one step).then ih
 
-def yielded (vs : List UInt256) : List Scalar :=
-  match vs with | [] => [.unit] | _ => vs.map Scalar.uint
-
 theorem yieldWords {d src s env ks base tail} (r : Ready src s)
     (localScope : Locally base tail env ks) (args : List Arg) (vs : List UInt256)
     (vals : arguments env args = some vs) :
@@ -127,5 +119,44 @@ theorem yieldWords {d src s env ks base tail} (r : Ready src s)
     | nil => have impossible := argLength vals; simp at impossible
     | cons v tailWords =>
       exact (tuple_eval r vals).then (localScope.dropValues r _)
+
+theorem Locally.dropTransfer {d src s env ks base tail} (ready : Ready src s)
+    (inside : Locally base tail env ks) (result : List Scalar) :
+    Silent d (machine s env ks (.transfer (some result))) (machine s base tail (.transfer (some result))) := by
+  induction inside with
+  | root => exact ⟨0,Steps.nil _⟩
+  | @extend before stack added previous ih =>
+    have step : d.step (machine s (added++before) (.pop added.length::stack) (.transfer (some result))) =
+        some (machine s before stack (.transfer (some result)),[]) := by
+      apply liveStep ready
+      change some (machine s ((added++before).drop added.length) stack (.transfer (some result)),[]) = _
+      rw [List.drop_left]
+    exact (Silent.one step).then ih
+
+theorem prepend {d : Document} {cut x y z} (live : State.isDone x = false)
+    (silent : Silent d y z) (tail : Open d cut x z) : Open d cut x y := by
+  rcases Open.aligned x z tail with (⟨n,last,steps,atEnd⟩|done)|⟨es,a,b,l,r,more⟩
+  · obtain ⟨m,before⟩ := silent
+    exact Open.boundary ⟨n+m,last,before.append steps,atEnd⟩
+  · simp_all
+  · exact Open.join l (silent.finish r) more
+
+def back {src} (h : Port) (slots : List Arg) (matchOK : fitsLayout h.fixed slots = true) : Region src h.pc slots (some h) where
+  body := yieldExpr slots
+  closes := fun _ s env ks xs ready vals sc inside =>
+    prepend (ready.raw h.pc xs).live (yieldWords ready Locally.root slots xs vals)
+      (sc.arrive h rfl s env ks xs ready (fitsLayout_words matchOK vals) inside)
+
+def leaveLoop {src} {h : Port} {pc fixed} (known : h.exit = some (pc,fixed)) (slots : List Arg)
+    (matchOK : fitsLayout fixed slots = true) : Region src pc slots (some h) where
+  body := .exitLoop (yieldExpr slots)
+  closes := by
+    intro d s env ks xs ready vals sc inside
+    have enter : d.step (machine s env ks (.eval (.exitLoop (yieldExpr slots)))) =
+        some (machine s env (.leave::ks) (.eval (yieldExpr slots)),[]) := liveStep ready rfl
+    have give : d.step (machine s env (.leave::ks) (.values (yielded xs))) =
+        some (machine s env ks (.transfer (some (yielded xs))),[]) := liveStep ready rfl
+    apply prepend (ready.raw pc xs).live ((Silent.one enter).then ((yieldWords ready Locally.root slots xs vals).then (Silent.one give)))
+    exact sc.leave pc fixed known s env ks xs ready (fitsLayout_words matchOK vals) inside
 
 end Decompiler.High.Flow.Loops

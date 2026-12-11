@@ -1,0 +1,47 @@
+{
+  "table": "gigahorse_stake_to_bytecode_worklist",
+  "snapshotBlock": 25048431,
+  "sourceRows": 2314674,
+  "denominator": "unique runtime bytecode hashes",
+  "referenceMain": "6e3730bdfaff4b0047929f3e80a77d18677f62de",
+  "cli": "--formal --stdin; verify-text output.evm --source RUNTIME",
+  "timeoutSecondsPerCommand": 10,
+  "latency": "separate CLI process wall time for successful formal generation, in milliseconds",
+  "samples": [
+    {
+      "sample": "development",
+      "seed": "lang-coverage-v1",
+      "inputs": 256,
+      "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+      "referenceCertified": 0,
+      "outcomes": {
+        "hir-only": 61,
+        "certified": 195
+      },
+      "canonicalFilesReplayed": 195,
+      "formalWallMs": {
+        "p50": 63,
+        "p95": 491,
+        "max": 1035
+      }
+    },
+    {
+      "sample": "holdout",
+      "seed": "lang-coverage-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
+      "referenceCertified": 0,
+      "outcomes": {
+        "certified": 415,
+        "hir-only": 96,
+        "timeout": 1
+      },
+      "canonicalFilesReplayed": 415,
+      "formalWallMs": {
+        "p50": 62,
+        "p95": 330,
+        "max": 1096
+      }
+    }
+  ]
+}

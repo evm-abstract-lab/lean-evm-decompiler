@@ -60,7 +60,7 @@ def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (arg
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
     (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
-  body := .meter [o.fee args] (.bind false [some n] (o.expr args) tail.body)
+  body := .bind false [some n] (.meter [o.fee args] (o.expr args)) tail.body
   closes := by
     intro d s env ks vs r vals sc inside
     have original := vals
@@ -71,11 +71,14 @@ def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (arg
     subst vs
     let fee := o.cost input
     let lo := raw s pc (input++remaining)
-    let body := Expr.bind false [some n] (o.expr args) tail.body
+    let k := Kont.bind [some n] tail.body
+    let charged := Expr.meter [o.fee args] (o.expr args)
+    have enter : d.step (machine s env ks (.eval (.bind false [some n] charged tail.body))) =
+        some (machine s env (k::ks) (.eval charged),[]) := liveStep r rfl
     have len := (argLength inh).trans arity
     have srcStep := (instruction r site (argLength original ▸ cap)).trans (o.source s pc input remaining r len)
     change Osaka.next lo = (if fee ≤ s.gasAvailable then raw (deduct s fee) (pc+1) (o.value input::remaining) else fault lo) at srcStep
-    have high := resolvedFee (d := d) (env := env) (ks := ks) r (o.fee args) fee body (o.quote env args input _ inh len)
+    have high := resolvedFee (d := d) (env := env) (ks := k::ks) r (o.fee args) fee (o.expr args) (o.quote env args input _ inh len)
     dsimp only at high
     by_cases enough : fee ≤ s.gasAvailable
     · let s' := deduct s fee
@@ -86,21 +89,18 @@ def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (arg
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet,observeLive (live.raw (pc+1) (v::remaining))] at first
       rw [if_pos enough,observeLive (r.deduct fee)] at high
-      let k := Kont.bind [some n] tail.body
-      have enter : d.step (machine s' env ks (.eval body)) =
-          some (machine s' env (k::ks) (.eval (o.expr args)),[]) := liveStep live rfl
       have computed := o.high d s' env (k::ks) args input live inh ((argLength inh).trans arity)
       have bind : d.step (machine s' env (k::ks) (.values [.uint v])) =
           some (machine s' ((n,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
       exact Open.join ⟨0,Steps.one first⟩
-        (scopes high (scopes (afterFee live) (scopes enter (computed.finish ⟨0,Steps.one bind⟩))))
+        (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
         (tail.closes d s' _ (.pop 1::ks) _ live (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] env ks inside))
     · have low : Osaka.next lo = fault lo := by
         simpa only [if_neg enough] using srcStep
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet] at first
       rw [if_neg enough] at high
-      exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
+      exact Open.join ⟨0,Steps.one first⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done (r.raw pc _).faultDone r.faultDone)
 
 def conditionWord (test : Expr) : Expr := .branch test (.literal (.uint 1)) (.literal (.uint 0))
 

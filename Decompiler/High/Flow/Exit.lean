@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Primitive
+import Decompiler.Proof.Segments
 
 namespace Decompiler.High.Flow
 
@@ -107,5 +108,59 @@ def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid 
     exact Open.join ⟨0,Steps.one step⟩
       ((primArgs (d := d) (ks := ks) r a.name inputs).finish ⟨0,Steps.one high⟩)
       (Open.done (done lo rem r.top) (done hi [] r.top))
+
+private def Exit.bytesName : Exit → String
+  | .returned => "return" | .reverted => "revert"
+
+private theorem complete_empty (action : Exit) (s : State) (p : UInt256) (rest : List UInt256) :
+    complete action s p 0 rest = {s with halt := action.halt,stack := rest,hReturn := .empty} := by
+  have words : UInt256.ofNat s.activeWords.toNat = s.activeWords := by unfold UInt256.ofNat UInt256.toNat; simp
+  simp [complete,State.canExpandMemory,State.consumeMemExp,State.consumeGas,
+    MachineState.memExpansionDelta,MachineState.activeWordsAfter,show (0 : UInt256).toNat = 0 from rfl,words]
+
+/-- A zero-size exit never reads or expands memory, including when the
+    offset is an arbitrary input word. Every preceding source fee still runs. -/
+def emptyWindow {src pc port} (a : Exit) (p : Arg) (rest : List Arg) (site : Valid src pc a.op none)
+    (cap : (p::.literal 0::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) :
+    Region src pc (p::.literal 0::rest) port where
+  body := .apply a.bytesName [] [.literal (.bytes [])]
+  closes := by
+    intro d s env ks vs ready contents sc inside
+    have all := contents
+    rw [arguments_cons,arguments_cons] at contents
+    simp only [show (Arg.literal 0).word env = some 0 from rfl] at contents
+    cases offset : p.word env <;> simp [offset] at contents
+    cases tail : arguments env rest <;> simp [tail] at contents
+    rename_i addr remaining
+    subst vs
+    let lo := raw s pc (addr::0::remaining)
+    let hi := {s with halt := a.halt,hReturn := ByteArray.empty}
+    let endLo := {lo with halt := a.halt,stack := remaining,hReturn := ByteArray.empty}
+    have low : Osaka.next lo = endLo := ((instruction ready site (argLength all ▸ cap)).trans
+      (a.low s pc addr 0 remaining)).trans (complete_empty a lo addr remaining)
+    have step := lowStep ready low
+    have events : observe lo endLo = observeExit hi := by
+      rw [instructionEvents ready site]
+      cases a <;> rfl
+    change reference.step lo = some (endLo,observe lo endLo) at step
+    rw [events] at step
+    let target := Target.prim a.bytesName []
+    let data := Expr.literal (.bytes [])
+    have enter : d.step (machine s env ks (.eval (.apply a.bytesName [] [data]))) =
+        some (machine s env ks (.args target [] [data]),[]) := liveStep ready rfl
+    have eval : d.step (machine s env ks (.args target [] [data])) =
+        some (machine s env (.collect target [] []::ks) (.eval data),[]) := liveStep ready rfl
+    have value : d.step (machine s env (.collect target [] []::ks) (.eval data)) =
+        some (machine s env (.collect target [] []::ks) (.values [.bytes []]),[]) := liveStep ready rfl
+    have collect : d.step (machine s env (.collect target [] []::ks) (.values [.bytes []])) =
+        some (machine s env ks (.args target [.bytes []] []),[]) := liveStep ready rfl
+    have primitive : EntersPrimitive a.bytesName := by cases a <;> intro _ _ _ _ _ <;> rfl
+    have result : native a.bytesName [.bytes []] s = some (hi,[],observeExit hi) := by cases a <;> rfl
+    have finish := nativeStep (d := d) (env := env) (ks := ks) ready primitive result (show hi.callStack = [] from ready.top)
+    have done : hi.isDone = true := by
+      cases a <;> simp [hi,Exit.halt,State.isDone,State.isHalted,State.isRunning,ready.top]
+    have lowDone : endLo.isDone = true := by cases a <;> exact done
+    exact Open.join ⟨0,Steps.one step⟩ (scopes enter (scopes eval (scopes value (scopes collect ⟨0,Steps.one finish⟩))))
+      (Open.done lowDone done)
 
 end Decompiler.High.Flow

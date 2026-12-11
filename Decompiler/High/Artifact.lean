@@ -138,39 +138,44 @@ private def mappedNode (index : SpanIndex) (path : List Nat) (step : Nat) (role 
   let (a,b) ← index[path]?
   return location step role precision a.first a.past b.first b.past origins
 
-private def flowSites (index : SpanIndex) (path : List Nat) (rows : Array Row) (links : Array Json) :
+private def flowSites (index : SpanIndex) (path : List Nat) (operandMeters : Nat) (rows : Array Row) (links : Array Json) :
     Flow.Sites → Array Row × Array Json
-  | .returnedWords => (rows,links)
+  | .returnedWords | .leftLoop => (rows,links)
+  | .outerExit t => flowSites index (path++[0]) 0 rows links t
   | .shared first tail =>
-    let (rows,links) := flowSites index (path++[0]) rows links first
-    flowSites index (path++[1]) rows links tail
+    let (rows,links) := flowSites index (path ++ List.replicate (operandMeters+1) 0) 0 rows links first
+    flowSites index (path++[1]) 0 rows links tail
   | .loop noArgs r tail =>
     let headerPath := if noArgs then path else path++[1]
     let header := mappedNode index headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
-    flowSites index (headerPath++[0,0,0]) (rows.push r) (header.elim links links.push) tail
+    flowSites index (headerPath++[0,0,0]) 0 (rows.push r) (header.elim links links.push) tail
   | .terminal r =>
     let direct := mappedNode index path rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
-  | .wire r tail =>
+  | .wire atOperand r tail =>
+    let meterPath := if atOperand then path ++ List.replicate (operandMeters+1) 0 else path
     let link : Option Json := do
-      let (f,v) ← index[path]?
+      let (f,v) ← index[meterPath]?
       let first := f.first+5
       return location rows.size "resource" "direct" first (first+r.cost.repr.utf8ByteSize) v.first v.past
         [siteOrigin r "gas-checkpoint"]
-    flowSites index (path++[0]) (rows.push r) (link.elim links links.push) tail
+    let rows := rows.push r
+    let links := link.elim links links.push
+    if atOperand then flowSites index path (operandMeters+1) rows links tail
+    else flowSites index (path++[0]) 0 rows links tail
   | .bind r tail =>
-    let direct := mappedNode index (path++[0]) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path ++ List.replicate (operandMeters+1) 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
   | .calculate r tail =>
-    let direct := mappedNode index (path++[0,0]) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[0,1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path ++ List.replicate (operandMeters+2) 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
   | .message r tail =>
-    let direct := mappedNode index (path++[0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1,1]) (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode index (path ++ List.replicate (operandMeters+1) 0) rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1,1]) 0 (rows.push r) (direct.elim links links.push) tail
   | .branch r yes no =>
     let condition := mappedNode index (path++[0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    let (rows,links) := flowSites index (path++[0,1]) (rows.push r) (condition.elim links links.push) yes
-    flowSites index (path++[0,2]) rows links no
+    let (rows,links) := flowSites index (path++[0,1]) 0 (rows.push r) (condition.elim links links.push) yes
+    flowSites index (path++[0,2]) 0 rows links no
 
 private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json :=
   match DecompilerBase.Formal.analyze src with
@@ -184,7 +189,7 @@ private def traceData (src : ByteArray) (out : Output) : String × List Row × A
       | none =>
         match Flow.compile src with
         | some plan =>
-          let (rows,links) := flowSites (spanIndex out) [0] #[] #[] plan.sites
+          let (rows,links) := flowSites (spanIndex out) [0] 0 #[] #[] plan.sites
           ("structured",rows.toList,links)
         | none => ("unavailable",[],#[])
 

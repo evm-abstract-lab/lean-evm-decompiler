@@ -16,27 +16,40 @@ open Dispatcher (Valid)
     Wiring has no visible expression; its paid checkpoint remains in the file. -/
 inductive Sites where
   | returnedWords
+  | leftLoop
+  | outerExit (inner : Sites)
   | shared (first tail : Sites)
   | loop (noOperands : Bool) (row : Row) (tail : Sites)
   | terminal (row : Row)
-  | wire (row : Row) (tail : Sites)
+  | wire (atOperand : Bool) (row : Row) (tail : Sites)
   | bind (row : Row) (tail : Sites)
   | calculate (row : Row) (tail : Sites)
   | message (row : Row) (tail : Sites)
   | branch (row : Row) (yes no : Sites)
 
 private def Sites.count : Sites → Nat
-  | .returnedWords => 0
+  | .returnedWords | .leftLoop => 0
   | .terminal _ => 1
-  | .wire _ t | .bind _ t | .calculate _ t | .message _ t | .loop _ _ t => 1+t.count
+  | .wire _ _ t | .bind _ t | .calculate _ t | .message _ t | .loop _ _ t => 1+t.count
   | .branch _ yes no => 1+yes.count+no.count
   | .shared first tail => first.count+tail.count
+  | .outerExit inner => inner.count
 
-private def Sites.yields : Sites → Bool
-  | .returnedWords => true
-  | .terminal _ | .loop .. => false
-  | .wire _ t | .bind _ t | .calculate _ t | .message _ t | .shared _ t => t.yields
-  | .branch _ yes no => yes.yields || no.yields
+private def Sites.routes : Sites → Bool × Bool
+  | .returnedWords => (true,false)
+  | .leftLoop => (false,true)
+  | .terminal _ => (false,false)
+  | .wire _ _ t | .bind _ t | .calculate _ t | .message _ t => t.routes
+  | .outerExit t => (false,t.routes.1)
+  | .loop _ _ t => (t.routes.2,false)
+  | .shared a b =>
+    let first := a.routes
+    let tail := b.routes
+    (first.1 && tail.1,first.2 || (first.1 && tail.2))
+  | .branch _ a b =>
+    let left := a.routes
+    let right := b.routes
+    (left.1 || right.1,left.2 || right.2)
 
 structure Block (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   region : Region src pc slots port
@@ -62,14 +75,16 @@ structure Failure where
   reason : String
   again : Option (Nat × List Nat) := none
   blocked : Option Port := none
+  lost : Option Nat := none
+  suspect : Option Nat := none
   deriving Repr
 
 private abbrev Attempt := Except Failure
 
 private def reject {α} (pc : UInt256) (why : String) : Attempt α := .error {pc := pc.toNat,reason := why}
 
-/-- Alpha-normalize the live stack on the active path. Preserve every known
-    constant (including return destinations) and the equality of word aliases. -/
+/-- Alpha-normalize the live stack on the active path. Keep known
+    jump destinations distinct and preserve the equality of word aliases. -/
 private def shapeKey (targets : IR.Targets) (slots : List Arg) : List Nat := Id.run do
   let mut names : Std.HashMap Nat Nat := {}
   let mut result := []
@@ -99,7 +114,7 @@ private def scalar? {src pc slots port} (o : Operator) (site : Valid src pc o.op
     match known : constants args with
     | some vs =>
       let t ← next (.literal (o.value vs)::rest) fresh
-      return ⟨partition ▸ constantCalculation o site args rest known arity fits t.region,.wire row t.sites⟩
+      return ⟨partition ▸ constantCalculation o site args rest known arity fits t.region,.wire (meterInOperand t.region.body) row t.sites⟩
     | none =>
       if free : Arg.local fresh ∉ rest then
         let t ← next (.local fresh::rest) (fresh+1)
@@ -145,14 +160,24 @@ private def atPort (src : ByteArray) (pc : UInt256) (slots : List Arg) :
   | some h =>
     if eq : pc = h.pc ∧ Loops.fitsLayout h.fixed slots = true then
       some ⟨eq.1 ▸ Loops.back h slots eq.2,.returnedWords⟩
-    else none
+    else
+      match ex : h.exit with
+      | some (dest,fixed) =>
+        if matchEnd : pc = dest ∧ Loops.fitsLayout fixed slots = true then
+          some ⟨matchEnd.1 ▸ Loops.leaveLoop ex slots matchEnd.2,.leftLoop⟩
+        else none
+      | none => none
+
+private def covers (p : Port) (pc : UInt256) (slots : List Arg) : Bool :=
+  (p.pc == pc && Loops.fitsLayout p.fixed slots) ||
+    p.exit.any (fun (dest,fixed) => dest == pc && Loops.fitsLayout fixed slots)
 
 private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (port : Option Port) (barriers : List Port) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
     Nat → Attempt (Block src pc slots port)
   | 0 => reject pc "structured instruction budget exhausted"
   | fuel+1 => do
     if let some returned := atPort src pc slots port then return returned
-    if let some outer := barriers.find? (fun h => h.pc == pc && Loops.fitsLayout h.fixed slots) then
+    if let some outer := barriers.find? (fun h => covers h pc slots) then
       throw {pc := pc.toNat,reason := "candidate crosses an enclosing continuation",blocked := some outer}
     let some (op,imm) := DecompilerBase.Formal.decode src pc.toNat | reject pc "invalid or unavailable Osaka opcode"
     let mut path := visited
@@ -172,41 +197,52 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
         | .Push p,arg,checked,cap => do
           let some ⟨(v,w),rule⟩ := input? p arg | reject pc "invalid PUSH encoding"
           let tail ← compileAt graph path port barriers (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
-          return ⟨push p arg checked cap v w rule tail.region,.wire row tail.sites⟩
+          return ⟨push p arg checked cap v w rule tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .StackMemFlow .JUMPDEST,none,checked,cap => do
           match compileAt graph path port barriers (pc+1) slots fresh fuel with
-          | .ok t => return ⟨destination checked cap t.region,.wire row t.sites⟩
+          | .ok t => return ⟨destination checked cap t.region,.wire (meterInOperand t.region.body) row t.sites⟩
           | .error issue =>
             unless issue.again == some (pc.toNat,shapeKey graph.targets slots) do throw issue
             let some ⟨h,layout⟩ := Loops.layoutAt graph.targets pc slots fresh | throw issue
             if good : h.pc = pc ∧ Loops.fitsLayout h.fixed slots = true ∧ layout.names.length ≤ 1024 then
-              let inner ← compileAt graph path (some h) (port.toList++barriers) (h.pc+1) (Loops.slotNames layout.names h.fixed)
-                (fresh+2*slots.length) fuel
               have physical : Valid src h.pc .JUMPDEST none := good.1 ▸ checked
-              let loop := Loops.wrap layout physical good.2.2 slots good.2.1 inner.region
-              return ⟨good.1 ▸ loop,.loop layout.names.isEmpty row inner.sites⟩
+              let buildLoop (after : Option Port) : Attempt (Block src pc slots after) := do
+                let inner ← compileAt graph path (some (h.inLoop after)) (port.toList++barriers) (h.pc+1)
+                  (Loops.slotNames layout.names h.fixed) (fresh+2*slots.length) fuel
+                let loop := Loops.wrap layout physical good.2.2 slots good.2.1 inner.region
+                return ⟨good.1 ▸ loop,.loop layout.names.isEmpty row inner.sites⟩
+              match buildLoop port with
+              | .ok loop => return loop
+              | .error failure =>
+                match target : port.bind Port.exit with
+                | some (dest,fixed) =>
+                  if failure.blocked.isSome && failure.pc == dest.toNat then
+                    let loop ← buildLoop (some ⟨dest,fixed,none⟩)
+                    return ⟨Loops.passExit target loop.region,.outerExit loop.sites⟩
+                  else throw failure
+                | none => throw failure
             else throw issue
         | .StackMemFlow .PC,none,checked,cap => do
           let t ← compileAt graph path port barriers (pc+1) (.literal pc::slots) fresh fuel
-          return ⟨sourcePC checked cap t.region,.wire row t.sites⟩
+          return ⟨sourcePC checked cap t.region,.wire (meterInOperand t.region.body) row t.sites⟩
         | .StackMemFlow .POP,none,checked,cap => do
           match hs : slots with
           | [] => reject pc "operand stack underflow"
           | _::rest =>
             let tail ← compileAt graph path port barriers (pc+1) rest fresh fuel
-            return ⟨by subst slots; exact pop checked cap tail.region,.wire row tail.sites⟩
+            return ⟨by subst slots; exact pop checked cap tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .Dup d,none,checked,cap => do
           match found : slots[d.idx.val]? with
           | none => reject pc "operand stack underflow"
           | some a =>
             let tail ← compileAt graph path port barriers (pc+1) (a::slots) fresh fuel
-            return ⟨dup d a found checked cap tail.region,.wire row tail.sites⟩
+            return ⟨dup d a found checked cap tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .Swap d,none,checked,cap => do
           match found : slots.exchange 0 (d.idx.val+1) with
           | none => reject pc "operand stack underflow"
           | some after =>
             let tail ← compileAt graph path port barriers (pc+1) after fresh fuel
-            return ⟨swap d found checked cap tail.region,.wire row tail.sites⟩
+            return ⟨swap d found checked cap tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .StopArith .EXP,none,checked,cap => do
           match hs : slots with
           | x::y::rest =>
@@ -221,16 +257,17 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           | .literal addr::rest =>
             if dest : graph.targets.accepts addr.toNat then
               let tail ← compileAt graph path port barriers addr rest fresh fuel
-              return ⟨by subst slots; exact jump checked cap (graph.target dest) tail.region,.wire row tail.sites⟩
+              return ⟨by subst slots; exact jump checked cap (graph.target dest) tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
             else reject pc "invalid jump destination"
-          | _ => reject pc "unresolved jump destination"
+          | .local n::_ => throw {pc := pc.toNat,reason := "unresolved jump destination",lost := some n}
+          | [] => reject pc "operand stack underflow"
         | .StackMemFlow .JUMPI,none,checked,cap => do
           match hs : slots with
           | .literal addr::.literal v::rest =>
             if dest : v.toNat = 0 ∨ graph.targets.accepts addr.toNat = true then
               let to := if v.toNat = 0 then pc+1 else addr
               let tail ← compileAt graph path port barriers to rest fresh fuel
-              return ⟨by subst slots; exact knownIf checked cap (dest.imp_right graph.target) tail.region,.wire row tail.sites⟩
+              return ⟨by subst slots; exact knownIf checked cap (dest.imp_right graph.target) tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
             else reject pc "invalid taken jump destination"
           | .literal addr::c::rest =>
             if dest : graph.targets.accepts addr.toNat then
@@ -239,29 +276,46 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
                 let no ← compileAt graph path scope stopBefore (pc+1) rest fresh (fuel-yes.sites.count)
                 return ⟨by subst slots; exact jumpIf checked cap (graph.target dest) yes.region no.region,
                   .branch row yes.sites no.sites⟩
-              if let some target := graph.joins[pc.toNat]? then
-                if !(port.any (fun h => h.pc.toNat == target)) then
-                  if let some guessed := incoming src graph.targets target addr.toNat (pc+1).toNat rest then
-                    if let some ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh then
-                      match arms (some h) (port.toList++barriers) with
-                      | .ok first =>
-                        if first.sites.yields then
-                          let tail ← compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed)
-                            (fresh + p.names.length) (fuel-first.sites.count)
-                          return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
-                      | .error issue =>
-                        unless issue.blocked == some h || (issue.blocked.isSome && issue.blocked == port) do
+              let guessedJoin := do
+                if !graph.contexts.isEmpty then
+                  if let some c := graph.contexts[Context.key graph.targets ⟨pc.toNat,Context.words slots⟩]? then
+                    return (c.pc,Context.operands c.stack)
+                let target ← graph.joins[pc.toNat]?
+                let words ← incoming src graph.targets target addr.toNat (pc+1).toNat rest
+                return (target,words)
+              if let some (target,guessed) := guessedJoin then
+                if !graph.excluded.contains target && !((port.toList++barriers).any (fun h =>
+                    h.pc.toNat == target || h.exit.any (fun e => e.1.toNat == target))) then
+                  if let some ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh then
+                    let entry := {h with exit := port.bind Port.exit}
+                    match arms (some entry) (port.toList++barriers) with
+                    | .ok first =>
+                      if first.sites.routes.1 then
+                        match compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed)
+                            (fresh + p.names.length) (fuel-first.sites.count) with
+                        | .ok tail => return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
+                        | .error issue =>
+                          if issue.lost.any p.names.contains then throw {issue with suspect := some h.pc.toNat}
                           throw issue
+                    | .error issue =>
+                      unless issue.blocked == some entry || (issue.blocked.isSome && issue.blocked == port) do
+                        throw issue
               arms port barriers
             else reject pc "invalid taken jump destination"
           | _ => reject pc "unresolved conditional destination"
         | .System .RETURN,none,checked,cap => do
           match hs : slots with
-          | p::n::rest => return ⟨by subst slots; exact window .returned p n rest checked cap,.terminal row⟩
+          | p::n::rest =>
+            if zero : n = .literal 0 then
+              return ⟨by subst slots; subst n; exact emptyWindow .returned p rest checked cap,.terminal row⟩
+            return ⟨by subst slots; exact window .returned p n rest checked cap,.terminal row⟩
           | _ => reject pc "operand stack underflow"
         | .System .REVERT,none,checked,cap => do
           match hs : slots with
-          | p::n::rest => return ⟨by subst slots; exact window .reverted p n rest checked cap,.terminal row⟩
+          | p::n::rest =>
+            if zero : n = .literal 0 then
+              return ⟨by subst slots; subst n; exact emptyWindow .reverted p rest checked cap,.terminal row⟩
+            return ⟨by subst slots; exact window .reverted p n rest checked cap,.terminal row⟩
           | _ => reject pc "operand stack underflow"
         | operation,none,checked,cap => do
           let next : Next src (pc+1) port := fun stack id => compileAt graph path port barriers (pc+1) stack id fuel
@@ -285,18 +339,43 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
 termination_by fuel => fuel
 decreasing_by all_goals omega
 
+/-- A speculative join can hide an enclosing exit or merge the word used
+    for an internal return. Retry only after locating the responsible site. -/
+private def refineJoins {src} (graph : SourceInfo src) (budget : Nat) :
+    Nat → Attempt (Block src 0 [])
+  | 0 => compileAt graph {} none [] 0 [] 0 budget
+  | n+1 =>
+    match compileAt graph {} none [] 0 [] 0 budget with
+    | .ok block => .ok block
+    | .error failure =>
+      let suspect := failure.suspect <|> failure.blocked.map (fun h => h.pc.toNat)
+      match suspect with
+      | some target =>
+        let skip := graph.excluded.insert target
+        let skip := if failure.blocked.isSome then skip.insert failure.pc else skip
+        if skip.size == graph.excluded.size then .error failure
+        else refineJoins {graph with excluded := skip} budget n
+      | none => .error failure
+
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=
-  let graph : SourceInfo src := ⟨IR.Targets.compile src,rfl,{}⟩
+  let graph : SourceInfo src := ⟨IR.Targets.compile src,rfl,{},{},{}⟩
   let simple := compileAt graph {} none [] 0 [] 0 (min (src.size+1) 4096)
   match simple with
   | .ok result => .ok result
   | .error err =>
-    if err.again.isSome || err.reason == "structured instruction budget exhausted" then
+    if err.again.isSome || err.reason == "structured instruction budget exhausted" || err.reason == "unresolved jump destination" then
       let budget := min (4*(src.size+1)) 24576
-      match compileAt {graph with joins := joins src} {} none [] 0 [] 0 budget with
+      let hinted := {graph with joins := joins src}
+      match compileAt hinted {} none [] 0 [] 0 budget with
       | .ok complete => .ok complete
       | .error refined =>
-        if refined.again.isSome || refined.blocked.isSome then compileAt graph {} none [] 0 [] 0 budget else .error refined
+        let contexts := Context.joins src graph.targets
+        match refineJoins {hinted with contexts} (min (16*(src.size+1)) 98304) 8 with
+        | .ok complete => .ok complete
+        | .error contextual =>
+          if refined.again.isSome || refined.blocked.isSome then
+            compileAt graph {} none [] 0 [] 0 budget
+          else .error contextual
     else .error err
 
 

@@ -1,6 +1,6 @@
 import Decompiler.Graph.Flow
 import Decompiler.Proof.Targets
-import Decompiler.High.Flow.Arithmetic
+import Decompiler.High.Flow.ControlContext
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM
@@ -24,22 +24,20 @@ structure SourceInfo (src : ByteArray) where
   targets : IR.Targets
   compiled : targets = IR.Targets.compile src
   joins : Std.HashMap Nat Nat
+  contexts : Context.Plans
+  excluded : Std.HashSet Nat := {}
 
 theorem SourceInfo.target {src} (g : SourceInfo src) {pc} (h : g.targets.accepts pc = true) :
     Decode.isValidJumpDest src pc = true := by
   rw [g.compiled,IR.Targets.accepts_compile] at h; exact h
-
-private structure Cursor where
-  pc : Nat
-  stack : List (Option UInt256)
 
 /-- Determine the stack convention at one candidate join. This bounded
     exploration supplies constants and arity only. Its answer is untrusted;
     the producer checks actual transfers on both arms afterwards. -/
 def incoming (src : ByteArray) (targets : IR.Targets) (target left right : Nat) (initial : List Arg) :
     Option (List Arg) := Id.run do
-  let words := initial.map fun a => match a with | .literal w => some w | .local _ => none
-  let mut queue : Array Cursor := #[⟨left,words⟩,⟨right,words⟩]
+  let words := Context.words initial
+  let mut queue : Array Context.Cursor := #[⟨left,words⟩,⟨right,words⟩]
   let mut visited : Std.HashSet (Nat × Nat) := {}
   let mut i := 0
   for _ in [:384] do
@@ -47,35 +45,11 @@ def incoming (src : ByteArray) (targets : IR.Targets) (target left right : Nat) 
     let pc := cursor.pc
     let stk := cursor.stack
     i := i+1
-    if pc == target then return some (stk.map fun a => a.elim (.local 0) Arg.literal)
+    if pc == target then return some (Context.operands stk)
     if pc ≥ src.size || visited.contains (pc,stk.length) then continue
     visited := visited.insert (pc,stk.length)
     let some (op,imm) := DecompilerBase.Formal.decode src pc | continue
-    if op.popArity > stk.length then continue
-    let nextPC := pc+1+pushWidth (src[pc]?.getD 0)
-    let tail := stk.drop op.popArity
-    match op with
-    | .Push p =>
-      let value := if p.width.val = 0 then some 0 else imm.map Prod.fst
-      queue := queue.push ⟨nextPC,value::stk⟩
-    | .Dup k =>
-      if let some a := stk[k.idx.val]? then queue := queue.push ⟨nextPC,a::stk⟩
-    | .Swap k =>
-      if let some changed := stk.exchange 0 (k.idx.val+1) then queue := queue.push ⟨nextPC,changed⟩
-    | .StackMemFlow .JUMP | .StackMemFlow .JUMPI =>
-      let cond := if op == .JUMP then some (1 : UInt256) else (stk[1]?).join
-      if cond != some 0 then
-        if let some dst := stk.head?.join then
-          if targets.accepts dst.toNat then queue := queue.push ⟨dst.toNat,tail⟩
-      if op == .JUMPI && (cond.isNone || cond == some 0) then queue := queue.push ⟨nextPC,tail⟩
-    | .STOP | .RETURN | .REVERT | .INVALID | .SELFDESTRUCT => pure ()
-    | _ =>
-      let const := if op == .PC then some (UInt256.ofNat pc) else if op == .CODESIZE then some (UInt256.ofNat src.size)
-        else do
-          let algebra ← operator? op
-          let args ← (stk.take op.popArity).mapM id
-          return algebra.value args
-      queue := queue.push ⟨nextPC,if op.pushArity == 0 then tail else const::tail⟩
+    for after in Context.next src targets cursor op imm do queue := queue.push after
   return none
 
 end Decompiler.High.Flow
