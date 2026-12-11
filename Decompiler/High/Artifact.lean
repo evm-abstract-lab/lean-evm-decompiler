@@ -138,8 +138,14 @@ private def mappedNode (index : SpanIndex) (path : List Nat) (step : Nat) (role 
   let (a,b) ← index[path]?
   return location step role precision a.first a.past b.first b.past origins
 
+private def fixedCharge (index : SpanIndex) (path : List Nat) (step : Nat) (r : Row) : Option Json := do
+  let (formal,reading) ← index[path]?
+  let first := formal.first+5
+  return location step "resource" "direct" first (first+r.cost.repr.utf8ByteSize) reading.first reading.past
+    [siteOrigin r "gas-checkpoint"]
+
 private def flowSites (index : SpanIndex) (path : List Nat) (operandMeters : Nat) (rows : Array Row) (links : Array Json) :
-    Flow.Sites → Array Row × Array Json
+    Flow.SiteTree → Array Row × Array Json
   | .returnedWords | .leftLoop => (rows,links)
   | .outerExit t => flowSites index (path++[0]) 0 rows links t
   | .shared first tail =>
@@ -149,16 +155,23 @@ private def flowSites (index : SpanIndex) (path : List Nat) (operandMeters : Nat
     let headerPath := if noArgs then path else path++[1]
     let header := mappedNode index headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
     flowSites index (headerPath++[0,0,0]) 0 (rows.push r) (header.elim links links.push) tail
+  | .wordResult store length addr exit =>
+    let all := [store,length,addr,exit]
+    let origin := mappedNode index (path++[0,0,0]) (rows.size+3) "statement" "conservative"
+      ((exit :: [store,length,addr]).map (siteOrigin · "return-window"))
+    let word := mappedNode index (path++[0,0,0,0]) rows.size "value" "conservative" [siteOrigin store "word-writer"]
+    let links := origin.elim links links.push
+    let links := word.elim links links.push
+    let sizeFee := fixedCharge index (path++[0]) (rows.size+1) length
+    let addrFee := fixedCharge index (path++[0,0]) (rows.size+2) addr
+    let links := sizeFee.elim links links.push
+    (rows++all.toArray,addrFee.elim links links.push)
   | .terminal r =>
     let direct := mappedNode index path rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
   | .wire atOperand r tail =>
     let meterPath := if atOperand then path ++ List.replicate (operandMeters+1) 0 else path
-    let link : Option Json := do
-      let (f,v) ← index[meterPath]?
-      let first := f.first+5
-      return location rows.size "resource" "direct" first (first+r.cost.repr.utf8ByteSize) v.first v.past
-        [siteOrigin r "gas-checkpoint"]
+    let link := fixedCharge index meterPath rows.size r
     let rows := rows.push r
     let links := link.elim links links.push
     if atOperand then flowSites index path (operandMeters+1) rows links tail
@@ -189,7 +202,7 @@ private def traceData (src : ByteArray) (out : Output) : String × List Row × A
       | none =>
         match Flow.compile src with
         | some plan =>
-          let (rows,links) := flowSites (spanIndex out) [0] 0 #[] #[] plan.sites
+          let (rows,links) := flowSites (spanIndex out) [0] 0 #[] #[] plan.sites.tree
           ("structured",rows.toList,links)
         | none => ("unavailable",[],#[])
 

@@ -35,7 +35,7 @@ theorem SourceInfo.target {src} (g : SourceInfo src) {pc} (h : g.targets.accepts
     exploration supplies constants and arity only. Its answer is untrusted;
     the producer checks actual transfers on both arms afterwards. -/
 def incoming (src : ByteArray) (targets : IR.Targets) (target left right : Nat) (initial : List Arg) :
-    Option (List Arg) := Id.run do
+    Option (List Arg) × Nat := Id.run do
   let words := Context.words initial
   let mut queue : Array Context.Cursor := #[⟨left,words⟩,⟨right,words⟩]
   let mut visited : Std.HashSet (Nat × Nat) := {}
@@ -45,11 +45,11 @@ def incoming (src : ByteArray) (targets : IR.Targets) (target left right : Nat) 
     let pc := cursor.pc
     let stk := cursor.stack
     i := i+1
-    if pc == target then return some (Context.operands stk)
+    if pc == target then return (some (Context.operands stk),i)
     if pc ≥ src.size || visited.contains (pc,stk.length) then continue
     visited := visited.insert (pc,stk.length)
     let some (op,imm) := DecompilerBase.Formal.decode src pc | continue
     for after in Context.next src targets cursor op imm do queue := queue.push after
-  return none
+  return (none,i)
 
 end Decompiler.High.Flow

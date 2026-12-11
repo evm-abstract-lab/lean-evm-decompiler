@@ -5,7 +5,7 @@ import Decompiler.High.Flow.Effects
 import Decompiler.High.Flow.Message
 import Decompiler.High.Flow.Environment
 import Decompiler.High.Flow.Branch
-import Decompiler.High.Flow.Exit
+import Decompiler.High.Flow.WordResult
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -14,42 +14,53 @@ open Dispatcher (Valid)
 
 /-- Branch copies have distinct occurrences but the same physical origin.
     Wiring has no visible expression; its paid checkpoint remains in the file. -/
-inductive Sites where
+inductive SiteTree where
   | returnedWords
   | leftLoop
-  | outerExit (inner : Sites)
-  | shared (first tail : Sites)
-  | loop (noOperands : Bool) (row : Row) (tail : Sites)
+  | outerExit (inner : SiteTree)
+  | shared (first tail : SiteTree)
+  | loop (noOperands : Bool) (row : Row) (tail : SiteTree)
+  | wordResult (store length address exit : Row)
   | terminal (row : Row)
-  | wire (atOperand : Bool) (row : Row) (tail : Sites)
-  | bind (row : Row) (tail : Sites)
-  | calculate (row : Row) (tail : Sites)
-  | message (row : Row) (tail : Sites)
-  | branch (row : Row) (yes no : Sites)
+  | wire (atOperand : Bool) (row : Row) (tail : SiteTree)
+  | bind (row : Row) (tail : SiteTree)
+  | calculate (row : Row) (tail : SiteTree)
+  | message (row : Row) (tail : SiteTree)
+  | branch (row : Row) (yes no : SiteTree)
 
-private def Sites.count : Sites → Nat
-  | .returnedWords | .leftLoop => 0
-  | .terminal _ => 1
-  | .wire _ _ t | .bind _ t | .calculate _ t | .message _ t | .loop _ _ t => 1+t.count
-  | .branch _ yes no => 1+yes.count+no.count
-  | .shared first tail => first.count+tail.count
-  | .outerExit inner => inner.count
+/-- The score and exit information accompany each subtree while we build
+    it. Speculative branches can account for both arms in constant time. -/
+structure Sites where
+  tree : SiteTree
+  count : Nat
+  returns : Bool
+  breaks : Bool
 
-private def Sites.routes : Sites → Bool × Bool
-  | .returnedWords => (true,false)
-  | .leftLoop => (false,true)
-  | .terminal _ => (false,false)
-  | .wire _ _ t | .bind _ t | .calculate _ t | .message _ t => t.routes
-  | .outerExit t => (false,t.routes.1)
-  | .loop _ _ t => (t.routes.2,false)
-  | .shared a b =>
-    let first := a.routes
-    let tail := b.routes
-    (first.1 && tail.1,first.2 || (first.1 && tail.2))
-  | .branch _ a b =>
-    let left := a.routes
-    let right := b.routes
-    (left.1 || right.1,left.2 || right.2)
+namespace Sites
+
+def returnedWords : Sites := ⟨.returnedWords,0,true,false⟩
+def leftLoop : Sites := ⟨.leftLoop,0,false,true⟩
+def terminal (r : Row) : Sites := ⟨.terminal r,1,false,false⟩
+def wordResult (store length addr exit : Row) : Sites := ⟨.wordResult store length addr exit,4,false,false⟩
+
+private def before (make : SiteTree → SiteTree) (tail : Sites) : Sites :=
+  {tail with tree := make tail.tree, count := tail.count+1}
+
+def wire (operand : Bool) (r : Row) := before (.wire operand r)
+def bind (r : Row) := before (.bind r)
+def calculate (r : Row) := before (.calculate r)
+def message (r : Row) := before (.message r)
+
+def outerExit (t : Sites) : Sites := ⟨.outerExit t.tree,t.count,false,t.returns⟩
+def loop (empty : Bool) (r : Row) (t : Sites) : Sites := ⟨.loop empty r t.tree,t.count+1,t.breaks,false⟩
+
+def shared (a b : Sites) : Sites :=
+  ⟨.shared a.tree b.tree,a.count+b.count,a.returns && b.returns,a.breaks || (a.returns && b.breaks)⟩
+
+def branch (r : Row) (a b : Sites) : Sites :=
+  ⟨.branch r a.tree b.tree,1+a.count+b.count,a.returns || b.returns,a.breaks || b.breaks⟩
+
+end Sites
 
 structure Block (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   region : Region src pc slots port
@@ -79,9 +90,45 @@ structure Failure where
   suspect : Option Nat := none
   deriving Repr
 
-private abbrev Attempt := Except Failure
+private abbrev ConventionKey := Nat × Nat × List Nat
 
-private def reject {α} (pc : UInt256) (why : String) : Attempt α := .error {pc := pc.toNat,reason := why}
+private structure SearchState where
+  remaining : Nat
+  conventions : Std.HashMap ConventionKey (Option (List Arg)) := {}
+
+private abbrev Attempt := EStateM Failure SearchState
+
+/-- Inspect a speculative result while retaining its spent work and its
+    reusable incoming-stack proposals, even when the region is rejected. -/
+private def tried {α} (job : Attempt α) : Attempt (Except Failure α) := fun state =>
+  match job state with
+  | .ok a next => .ok (.ok a) next
+  | .error issue next => .ok (.error issue) next
+
+private def spend (pc : UInt256) (cost : Nat) : Attempt Unit := fun state =>
+  if cost > state.remaining then
+    .error {pc := pc.toNat,reason := "structured search work limit"} {state with remaining := 0}
+  else .ok () {state with remaining := state.remaining-cost}
+
+private def proposal {src} (graph : SourceInfo src) (port : Option Port) (barriers : List Port)
+    (pc addr : UInt256) (slots rest : List Arg) : Attempt (Option (Nat × List Arg)) := do
+  let busy (target : Nat) := graph.excluded.contains target || (port.toList++barriers).any
+    (fun h => h.pc.toNat == target || h.exit.any (fun e => e.1.toNat == target))
+  unless graph.contexts.isEmpty do
+    if let some c := graph.contexts[Context.key graph.targets ⟨pc.toNat,Context.words slots⟩]? then
+      return if busy c.pc then none else some (c.pc,Context.operands c.stack)
+  let some target := graph.joins[pc.toNat]? | return none
+  if busy target then return none
+  let key : ConventionKey := (pc.toNat,target,rest.map (fun a =>
+    match a with | .literal v => v.toNat+1 | .local _ => 0))
+  let state ← get
+  if let some hit := state.conventions[key]? then return hit.map (fun ws => (target,ws))
+  let (guess,visits) := incoming src graph.targets target addr.toNat (pc+1).toNat rest
+  spend pc visits
+  modify fun state => {state with conventions := state.conventions.insert key guess}
+  return guess.map (fun ws => (target,ws))
+
+private def reject {α} (pc : UInt256) (why : String) : Attempt α := throw {pc := pc.toNat,reason := why}
 
 /-- Alpha-normalize the live stack on the active path. Keep known
     jump destinations distinct and preserve the equality of word aliases. -/
@@ -176,6 +223,7 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
     Nat → Attempt (Block src pc slots port)
   | 0 => reject pc "structured instruction budget exhausted"
   | fuel+1 => do
+    spend pc (1+slots.length/8)
     if let some returned := atPort src pc slots port then return returned
     if let some outer := barriers.find? (fun h => covers h pc slots) then
       throw {pc := pc.toNat,reason := "candidate crosses an enclosing continuation",blocked := some outer}
@@ -199,7 +247,7 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           let tail ← compileAt graph path port barriers (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
           return ⟨push p arg checked cap v w rule tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .StackMemFlow .JUMPDEST,none,checked,cap => do
-          match compileAt graph path port barriers (pc+1) slots fresh fuel with
+          match ← tried (compileAt graph path port barriers (pc+1) slots fresh fuel) with
           | .ok t => return ⟨destination checked cap t.region,.wire (meterInOperand t.region.body) row t.sites⟩
           | .error issue =>
             unless issue.again == some (pc.toNat,shapeKey graph.targets slots) do throw issue
@@ -211,7 +259,7 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
                   (Loops.slotNames layout.names h.fixed) (fresh+2*slots.length) fuel
                 let loop := Loops.wrap layout physical good.2.2 slots good.2.1 inner.region
                 return ⟨good.1 ▸ loop,.loop layout.names.isEmpty row inner.sites⟩
-              match buildLoop port with
+              match ← tried (buildLoop port) with
               | .ok loop => return loop
               | .error failure =>
                 match target : port.bind Port.exit with
@@ -276,30 +324,21 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
                 let no ← compileAt graph path scope stopBefore (pc+1) rest fresh (fuel-yes.sites.count)
                 return ⟨by subst slots; exact jumpIf checked cap (graph.target dest) yes.region no.region,
                   .branch row yes.sites no.sites⟩
-              let guessedJoin := do
-                if !graph.contexts.isEmpty then
-                  if let some c := graph.contexts[Context.key graph.targets ⟨pc.toNat,Context.words slots⟩]? then
-                    return (c.pc,Context.operands c.stack)
-                let target ← graph.joins[pc.toNat]?
-                let words ← incoming src graph.targets target addr.toNat (pc+1).toNat rest
-                return (target,words)
-              if let some (target,guessed) := guessedJoin then
-                if !graph.excluded.contains target && !((port.toList++barriers).any (fun h =>
-                    h.pc.toNat == target || h.exit.any (fun e => e.1.toNat == target))) then
-                  if let some ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh then
-                    let entry := {h with exit := port.bind Port.exit}
-                    match arms (some entry) (port.toList++barriers) with
-                    | .ok first =>
-                      if first.sites.routes.1 then
-                        match compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed)
-                            (fresh + p.names.length) (fuel-first.sites.count) with
-                        | .ok tail => return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
-                        | .error issue =>
-                          if issue.lost.any p.names.contains then throw {issue with suspect := some h.pc.toNat}
-                          throw issue
-                    | .error issue =>
-                      unless issue.blocked == some entry || (issue.blocked.isSome && issue.blocked == port) do
+              if let some (target,guessed) ← proposal graph port barriers pc addr slots rest then
+                if let some ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh then
+                  let entry := {h with exit := port.bind Port.exit}
+                  match ← tried (arms (some entry) (port.toList++barriers)) with
+                  | .ok first =>
+                    if first.sites.returns then
+                      match ← tried (compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed)
+                          (fresh + p.names.length) (fuel-first.sites.count)) with
+                      | .ok tail => return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
+                      | .error issue =>
+                        if issue.lost.any p.names.contains then throw {issue with suspect := some h.pc.toNat}
                         throw issue
+                  | .error issue =>
+                    unless issue.blocked == some entry || (issue.blocked.isSome && issue.blocked == port) do
+                      throw issue
               arms port barriers
             else reject pc "invalid taken jump destination"
           | _ => reject pc "unresolved conditional destination"
@@ -319,6 +358,17 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           | _ => reject pc "operand stack underflow"
         | operation,none,checked,cap => do
           let next : Next src (pc+1) port := fun stack id => compileAt graph path port barriers (pc+1) stack id fuel
+          if store : operation = .MSTORE then
+            match h : slots with
+            | .literal pos::value::remaining =>
+              if space : remaining.length+2 ≤ 1024 then
+                if let some w := WordResult.window? src pc pos then
+                  let offsetPC := pc+1+UInt256.ofNat w.length.width
+                  let endPC := offsetPC+UInt256.ofNat w.address.width
+                  let sites := Sites.wordResult row (sourceRow src (pc+1) (.Push w.length.op))
+                    (sourceRow src offsetPC (.Push w.address.op)) (sourceRow src endPC w.action.op)
+                  return ⟨by cases h; exact WordResult.lift w value remaining (store ▸ checked) space,sites⟩
+            | _ => pure ()
           if let some o := operator? operation then
             if exactOp : o.op = operation then
               return ← scalar? o (exactOp ▸ checked) fresh (exactOp ▸ cap) next
@@ -344,40 +394,46 @@ decreasing_by all_goals omega
 private def refineJoins {src} (graph : SourceInfo src) (budget : Nat) :
     Nat → Attempt (Block src 0 [])
   | 0 => compileAt graph {} none [] 0 [] 0 budget
-  | n+1 =>
-    match compileAt graph {} none [] 0 [] 0 budget with
-    | .ok block => .ok block
+  | n+1 => do
+    match ← tried (compileAt graph {} none [] 0 [] 0 budget) with
+    | .ok block => return block
     | .error failure =>
       let suspect := failure.suspect <|> failure.blocked.map (fun h => h.pc.toNat)
       match suspect with
       | some target =>
         let skip := graph.excluded.insert target
         let skip := if failure.blocked.isSome then skip.insert failure.pc else skip
-        if skip.size == graph.excluded.size then .error failure
+        if skip.size == graph.excluded.size then throw failure
         else refineJoins {graph with excluded := skip} budget n
-      | none => .error failure
+      | none => throw failure
 
-def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=
+private def plan (src : ByteArray) : Attempt (Block src 0 []) := do
   let graph : SourceInfo src := ⟨IR.Targets.compile src,rfl,{},{},{}⟩
-  let simple := compileAt graph {} none [] 0 [] 0 (min (src.size+1) 4096)
+  let simple ← tried (compileAt graph {} none [] 0 [] 0 (min (src.size+1) 4096))
   match simple with
-  | .ok result => .ok result
+  | .ok result => return result
   | .error err =>
     if err.again.isSome || err.reason == "structured instruction budget exhausted" || err.reason == "unresolved jump destination" then
       let budget := min (4*(src.size+1)) 24576
       let hinted := {graph with joins := joins src}
-      match compileAt hinted {} none [] 0 [] 0 budget with
-      | .ok complete => .ok complete
+      match ← tried (compileAt hinted {} none [] 0 [] 0 budget) with
+      | .ok complete => return complete
       | .error refined =>
+        if refined.reason == "structured search work limit" then throw refined
         let contexts := Context.joins src graph.targets
-        match refineJoins {hinted with contexts} (min (16*(src.size+1)) 98304) 8 with
-        | .ok complete => .ok complete
+        match ← tried (refineJoins {hinted with contexts} (min (16*(src.size+1)) 98304) 8) with
+        | .ok complete => return complete
         | .error contextual =>
           if refined.again.isSome || refined.blocked.isSome then
             compileAt graph {} none [] 0 [] 0 budget
-          else .error contextual
-    else .error err
+          else throw contextual
+    else throw err
 
+
+def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=
+  match plan src ⟨min 1200000 (max 32768 (512*src.size)),{}⟩ with
+  | .ok block _ => .ok block
+  | .error issue _ => .error issue
 
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption
 

@@ -39,6 +39,21 @@ private theorem liftSub {env slots vs picked} (vals : arguments env slots = some
     arguments env picked = some (picked.map (readWord env)) :=
   bound_iff.mpr ⟨fun a m => (bound_iff.mp vals).1 a (uses a m),rfl⟩
 
+theorem paidPush (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) (v : UInt256) (width : Nat)
+    (encoding : if p.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1)
+    (s : State) (pc : UInt256) (vs : List UInt256) (paid : Gas.baseCost .Osaka (.Push p) ≤ s.gasAvailable) :
+    callOperation (.Push p) (raw s pc vs) ((raw s pc vs).consumeGas _ paid) imm =
+      .ok (raw (deduct s (Gas.baseCost .Osaka (.Push p))) (pc+UInt256.ofNat width) (v::vs)) := by
+  cases size : p.width.val with
+  | zero =>
+    simp only [size,if_true] at encoding
+    rcases encoding with ⟨rfl,rfl⟩
+    simp only [callOperation,stepF.push,size]; rfl
+  | succ m =>
+    simp only [size,Nat.succ_ne_zero,if_false] at encoding
+    obtain ⟨n,rfl,rfl⟩ := encoding
+    simp only [callOperation,stepF.push,size]; rfl
+
 def push {src pc slots port} (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm)
     (site : Valid src pc (.Push p) imm) (cap : slots.length+1 ≤ 1024)
     (v : UInt256) (width : Nat) (encoding : if p.width.val = 0 then v = 0 ∧ width = 1
@@ -47,15 +62,7 @@ def push {src pc slots port} (p : Operation.PushOp) (imm : DecompilerBase.Formal
   wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
     refine ⟨v::vs,?_,?_⟩
     · rw [arguments_cons,vals]; rfl
-    · cases size : p.width.val with
-      | zero =>
-        simp only [size,if_true] at encoding
-        rcases encoding with ⟨rfl,rfl⟩
-        simp only [callOperation,stepF.push,size]; rfl
-      | succ m =>
-        simp only [size,Nat.succ_ne_zero,if_false] at encoding
-        obtain ⟨n,rfl,rfl⟩ := encoding
-        simp only [callOperation,stepF.push,size]; rfl) tail
+    · exact paidPush p imm v width encoding s pc vs h) tail
 
 def pop {src pc x slots port} (site : Valid src pc .POP none) (cap : (x::slots).length ≤ 1024+1)
     (tail : Region src (pc+1) slots port) : Region src pc (x::slots) port :=

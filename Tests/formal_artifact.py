@@ -325,13 +325,17 @@ def structured_contracts(temp):
     proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
     for source, uses in [
         ("5b5f56", ["loop", "continue"]),
-        ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "evm.return.memory"]),
+        ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "return pack_bytes<uint256>"]),
         ("5f3580156014575b8015601457600190036007565b5f5260205ff3", ["break tuple(", "loop", "continue"]),
         ("5f34f3", ['return hex""']),
         ("5f34fd", ['revert hex""']),
         ("5f5400", ["evm.sload(0)", "stop"]),
-        ("345f555f545f5260205ff3", ["evm.callvalue()", "evm.sstore(", "evm.sload(", "evm.mstore(", "evm.return.memory("]),
-        ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "evm.return.memory("]),
+        ("345f555f545f5260205ff3", ["evm.callvalue()", "evm.sstore(", "evm.sload(", "return pack_bytes<uint256>"]),
+        ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "return pack_bytes<uint256>"]),
+        ("345f5260205ff3", ["evm.callvalue()", "return pack_bytes<uint256>"]),
+        ("3460805260206080fd", ["evm.callvalue()", "revert pack_bytes<uint256>"]),
+        ("345f52601f5ff3", ["evm.mstore(", "evm.return.memory("]),
+        ("345f5260206001f3", ["evm.mstore(", "evm.return.memory("]),
         (proxy, ["evm.calldatacopy(", "evm.gas()", "evm.delegatecall.memory(", "evm.returndatacopy(", "if ", "evm.revert.memory(", "evm.return.memory("]),
     ]:
         data = artifact(source)
@@ -348,6 +352,14 @@ def structured_contracts(temp):
         for loc in data["mapping"]:
             assert 0 <= loc["readingStart"] <= loc["readingEnd"] <= len(formal["reading"].encode())
             assert loc["origins"][0]["pc"] == formal["certificate"]["rows"][loc["step"]]["pc"]
+        if source in ("345f5260205ff3", "3460805260206080fd"):
+            assert "evm.mstore" not in formal["reading"] and ".memory(" not in formal["reading"]
+            assert "memory(3," in formal["text"]
+            writer = next(loc for loc in data["mapping"] if loc["origins"][0]["kind"] == "word-writer")
+            assert data["source"][2 + 2*writer["origins"][0]["pc"]:][:2] == "52"
+            assert "pack_bytes" in formal["reading"][writer["readingStart"]:writer["readingEnd"]]
+            edited = formal["text"].replace("memory(3,", "memory(0,")
+            verify_text(path.with_suffix(".evm"), source, edited, code=1)
         if source == proxy:
             bad = copy.deepcopy(data)
             bad["formal"]["text"] = bad["formal"]["text"].replace("evm.delegatecall.memory", "evm.staticcall.memory")
