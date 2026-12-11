@@ -6,17 +6,17 @@ namespace Decompiler.Proof.ValueCells
 open EvmSemantics EVM IR Flow
 
 def Holds (cs : Cells UInt256 AccountAddress) (bytes : ByteArray) : Prop :=
-  ∀ p w, (p,w) ∈ cs → MachineState.readPadded bytes p 32 = be32 w.raw
+  ∀ c ∈ cs, MachineState.readPadded bytes c.offset 32 = be32 c.value.raw
 
 theorem empty (b : ByteArray) : Holds [] b := by simp [Holds]
 
 theorem found {cs : Cells UInt256 AccountAddress} {bytes : ByteArray} (valid : Holds cs bytes)
     {p w} (h : Cells.find cs p = some w) : MachineState.readPadded bytes p 32 = be32 w.raw := by
-  obtain ⟨⟨k,x⟩,member,rfl⟩ := Option.map_eq_some_iff.mp h
-  have eq := List.find?_some member
-  simp only [beq_iff_eq] at eq
-  subst k
-  exact valid p x (List.mem_of_find?_eq_some member)
+  unfold Cells.find at h
+  obtain ⟨cell,member,eq⟩ := Option.map_eq_some_iff.mp h
+  have hit := List.find?_some member
+  have address : cell.offset = p := beq_iff_eq.mp hit
+  simpa only [address,eq] using valid cell (List.mem_of_find?_eq_some member)
 
 theorem full_word (v : UInt256) : MachineState.readPadded (be32 v) 0 32 = be32 v := by
   apply Proof.Memory.bytes_ext (by simp)
@@ -26,20 +26,23 @@ theorem full_word (v : UInt256) : MachineState.readPadded (be32 v) 0 32 = be32 v
 
 theorem store {cs : Cells UInt256 AccountAddress} (m : MemoryRegisters)
     (valid : Holds cs m.bytes) (p v : BoundWord) (pc : Nat) :
-    Holds (Cells.store cs p v) (m.store p.raw.toNat v.raw pc).bytes := by
+    Holds (Cells.store cs p v (some (UInt256.ofNat pc))) (m.store p.raw.toNat v.raw pc).bytes := by
   rw [MemoryRegisters.store_bytes]
   cases p <;> try exact empty _
   case lit n =>
     simp only [Word.raw]
-    intro k w mem
+    rintro ⟨k,w,site⟩ mem
     obtain eq | keep := List.mem_cons.mp (List.mem_of_mem_take mem)
     · cases eq
+      dsimp only
       rw [Proof.Memory.inside_slice _ _ _ _ _ (by omega) (by simp),Nat.sub_self,full_word]
       rfl
     · obtain ⟨member,separate⟩ := List.mem_filter.mp keep
+      change (decide (k+32 ≤ n.toNat) || decide (n.toNat+32 ≤ k)) = true at separate
       simp only [Bool.or_eq_true,decide_eq_true_eq] at separate
+      dsimp only
       rw [Proof.Memory.outside_slice _ _ _ _ _ (by rw [Proof.Memory.be32_size]; omega)]
-      exact valid k w member
+      exact valid ⟨k,w,site⟩ member
 
 /-- A returned fragment may be shorter than the output capacity. Every word
     proved outside the window still has its original bytes, even for an
@@ -49,10 +52,10 @@ theorem outside_return {cs : Cells UInt256 AccountAddress} (m : MemoryRegisters)
     (location : ∀ p, window.offset = some p → p = dst)
     (capacity : ∀ n, window.size = some n → f.size ≤ n) :
     Holds (cs.outside window) (m.define dst f site).bytes := by
-  intro k w member
+  rintro ⟨k,w,writer⟩ member
   obtain ⟨old,away⟩ := List.mem_filter.mp member
   rw [MemoryRegisters.define_bytes,Proof.Memory.outside_slice]
-  · exact valid k w old
+  · exact valid ⟨k,w,writer⟩ old
   · rw [Proof.Memory.fragment_size]
     obtain ⟨p,n⟩ := window
     cases p <;> cases n <;> simp_all [Window.disjoint] <;> omega
@@ -76,10 +79,10 @@ theorem edge_cells {b : ByteArray} (f : Bindings) (labels : Targets) (src dst : 
   unfold Frame.edge
   split
   · exact ok
-  · intro p w mem
-    obtain ⟨⟨k,v⟩,inside,eq⟩ := List.mem_map.mp mem
+  · rintro ⟨p,w,writer⟩ mem
+    obtain ⟨⟨k,v,site⟩,inside,eq⟩ := List.mem_map.mp mem
     cases eq
-    simpa using ok _ v (List.mem_filter.mp inside).1
+    simpa using ok _ (List.mem_filter.mp inside).1
 
 private theorem sequence {cs : Cells UInt256 AccountAddress} {b : ByteArray} (valid : Holds cs b)
     (p n : Nat) {xs : List BoundWord}

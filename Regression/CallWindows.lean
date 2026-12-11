@@ -1,4 +1,5 @@
 import Regression.MemorySSA
+import Regression.ByteContent
 
 namespace Regression.CallWindows
 open Decompiler EvmSemantics EVM IR Flow
@@ -16,8 +17,14 @@ private def singleLine (text : String) :=
 private def withdraw (entry : Invocation) : IO Unit := do
   let p := program (← IO.FS.readFile "Tests/Fixtures/weth9.hex").trimAscii.toString
   let arm := (((render p).splitOn "0x2e1a7d4d => {")[1]!.splitOn "stop").head!
+  -- The empty caller-memory windows disappear from the reading view. The
+  -- tuple still captures the complete child returndata: output capacity zero
+  -- does not mean that the child returned no bytes. The executable operands
+  -- and the real suspended caller checkpoints are checked independently below.
   check (arm.contains "v598 = evm.calldataload(4)" && arm.contains "log2(be32(v598)," &&
-    (singleLine arm).contains "evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_offset=0x60,input_size=0,output_offset=0x60,output_size=0)" &&
+    !arm.contains "v2716 = mload(" &&
+    (singleLine arm).contains "(v2724, returndata2724) = evm.call(gas=(iszero(v598) * 0x8fc),target=msg.sender,value=v598,input_data=empty)require(v2724 != 0, failure_data = empty)" &&
+    !arm.contains "input_offset=" && !arm.contains "output_offset=" &&
     !arm.contains "word@" && !arm.contains "otherwise" && !arm.contains "cell[") "withdraw contains an unexplained memory temporary"
   let ir := renderIR p
   check (ir.contains "@2800 v2800 = 0x60" && ir.contains "@2813 v2813 = 0x60" &&
@@ -54,11 +61,51 @@ private def family (entry : Invocation) : IO Unit := do
     let make (outSize outOffset : String) :=
       program ("6060604052" ++ outSize ++ outOffset ++ "5f5f" ++ invoke ++ "5060405100")
     let named := program ("6001608060026040" ++ invoke ++ "00")
-    let call := "evm." ++ name ++ "(gas=0xffff, target=0x4321, " ++
-      (if hasValue then "value=0, " else "") ++ "input_offset=0x40, input_size=2, output_offset=0x80, output_size=1)"
-    check ((singleLine (render named)).contains (call.replace ", " ",") &&
-      (singleLine (renderSourceOrder named)).contains (call.replace ", " ",") &&
-      (renderIR named).contains ("evm." ++ name ++ "(gas=")) s!"named fields for {name}"
+    let call (input : String) := "evm." ++ name ++ "(gas=0xffff, target=0x4321, " ++
+      (if hasValue then "value=0, " else "") ++ input ++ ")"
+    -- A fresh frame's unwritten input is exactly two zero bytes. Keep the
+    -- named effect fields, while presenting this recovered byte value directly.
+    -- The output write is dead in this fixture, but the executable call still
+    -- contains its original nonzero capacity and offset.
+    let known := (call "input_data=zero_bytes(2)").replace ", " ","
+    check ((singleLine (render named)).contains known &&
+      (singleLine (renderSourceOrder named)).contains known &&
+      (renderIR named).contains ("evm." ++ name ++ "(gas=") &&
+      (renderIR named).contains "output_offset=v2, output_size=v0") s!"named fields for {name}"
+    let (ranges,_) := MemoryRangeFlow.analyze named.executable
+    let knownPlan := MemoryBytes.analyze named.layout named.source named.sourceSSA ranges
+    let echo := {Account.empty with code := Hex.hexToBytes "365f5f37365ff3"}
+    let input := {entry with accounts := entry.accounts.set 0x4321 echo}
+    check ((← Regression.ByteContent.inspect named knownPlan input) == 1 &&
+      (← Regression.MemorySSA.execute named input).world.returnData == ⟨#[0,0]⟩)
+      s!"fresh input bytes for {name} disagree with the real child calldata"
+    -- An earlier child replaces at most two bytes. Its numeric result is
+    -- unknown, but its immutable byte identity is available to the later call.
+    -- The short-return case must preserve the unwritten fresh zero byte, and
+    -- the long-return case must clip the actual caller-memory write to capacity.
+    let unknown := program ("600260405f5f61432261fffffa50" ++
+      "6001608060026040" ++ invoke ++ "00")
+    let callPC := unknown.source.size-2
+    let recovered := (call s!"input_data=bytePart{callPC}_0").replace ", " ","
+    check ((singleLine (render unknown)).contains recovered &&
+      (singleLine (renderSourceOrder unknown)).contains recovered &&
+      (render unknown).contains "prefix(returndata12, 2)" &&
+      !(render unknown).contains "memory[")
+      s!"returned byte identity was not carried into the second {name}"
+    let (ranges,_) := MemoryRangeFlow.analyze unknown.executable
+    let unknownPlan := MemoryBytes.analyze unknown.layout unknown.source unknown.sourceSSA ranges
+    check (unknownPlan.consumers.contains callPC)
+      s!"returned byte input for {name} was only a textual rewrite"
+    for (producerCode,expected) in [
+        ("5f5ff3", #[0,0]),
+        ("607f5f5360015ff3", #[127,0]),
+        ("607f5f53609960015360025ff3", #[127,153]),
+        ("607f5f53609960015360aa60025360035ff3", #[127,153])] do
+      let producer := {Account.empty with code := Hex.hexToBytes producerCode}
+      let input := {entry with accounts := (entry.accounts.set 0x4321 echo).set 0x4322 producer}
+      check ((← Regression.ByteContent.inspect unknown unknownPlan input) == 2 &&
+        (← Regression.MemorySSA.execute unknown input).world.returnData == ⟨expected⟩)
+        s!"returned byte input changed the actual child calldata for {name}"
     for (n,off,dynamic,declaredWord,actualWord,value) in [
         ("5f","5f35",95,true,true,96),        -- empty, even with an unknown address
         ("6001","6060",0,true,true,96),       -- starts immediately after the slot
@@ -74,7 +121,13 @@ private def family (entry : Invocation) : IO Unit := do
                                  environment := {entry.environment with calldata := be32 dynamic}}
         let seen ← IO.mkRef false
         let fin ← Regression.MemorySSA.execute p input (visit := fun a => do
+          -- Child bytecode must not inherit a plan indexed by caller PCs;
+          -- the saved caller plan becomes active again after RETURN/REVERT.
+          if a.shell.running && !a.callers.isEmpty then
+            check (!a.shell.flow.enabled) s!"caller value-flow plan leaked into {name} child code"
           if a.shell.running && a.callers.isEmpty && a.pc.toNat == loadPC then
+            check (a.shell.flow.enabled == p.valueFlow.enabled)
+              s!"caller value-flow plan was not restored after {name}"
             check ((word a).isSome == actualWord) s!"return prefix clobber for {name}"
             seen.set true)
         check ((← seen.get) && fin.values.observe == [value] && fin.world.returnData == Hex.hexToBytes "7f")
@@ -88,11 +141,17 @@ private def family (entry : Invocation) : IO Unit := do
     check ((← seen.get) && fin.values.observe == [96]) s!"immediate {name} lost its caller memory"
 
 private def readWindows : IO Unit := do
-  -- Only the first four bytes are passed to STATICCALL. Both stores are metered.
+  -- Only the first four bytes are passed to STATICCALL. The shared byte
+  -- resolver supplies an exact slice of the first immutable word directly;
+  -- neither its unread capture alias nor the disjoint word is needed in the
+  -- reading view. Both original stores are still metered.
   let p := program "60015f5260026020525f5f60045f61432161fffffa00"
   let text := render p
-  check (text.contains "word@3 = " && !text.contains "word@8 = " &&
-    (renderIR p).contains "@8 word@8 = ") "call input liveness hid live bytes or retained a disjoint temporary"
+  check (!text.contains "bytes3" &&
+    (singleLine text).contains "input_data=pad_slice(be32(1), 0, 4))" &&
+    !text.contains "mstore(" && !text.contains "be32(2)" && !text.contains "memory[" &&
+    (renderIR p).contains "@8 word@8 = ")
+    "call input did not consume the captured four-byte prefix or retained a disjoint temporary"
 
 private def joined (entry : Invocation) : IO Unit := do
   -- One predecessor supplies an empty output, the other supplies one byte at 0x5f.

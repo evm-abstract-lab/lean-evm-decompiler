@@ -1,0 +1,125 @@
+diff --git a/Decompiler/Memory/ByteFlow.lean b/Decompiler/Memory/ByteFlow.lean
+index eef0041..303b552 100644
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -1,6 +1,7 @@
+ import Decompiler.Memory.ByteState
+ import Decompiler.BoundedHistory
+ import Decompiler.CertifiedCache
++import Decompiler.SharedList
+ import Decompiler.Memory.ByteScalar
+ import Decompiler.Memory.BytePathFactsSound
+ import Decompiler.Memory.ByteGuardQuery
+@@ -227,29 +228,41 @@ private theorem sameSharedField_iff {α : Type} [DecidableEq α] (left right : 
+     sameSharedField left right = true ↔ left = right := by
+   simp only [sameSharedField,withPtrEq,decide_eq_true_eq]
+ 
++/-- The heap wrapper contains only its ordered segments. Compare their list
++    nodes directly so equal persistent tails retain the same shortcut as the
++    state's other list fields. Every segment still uses complete equality. -/
++private def sameSharedHeap (left right : Heap) : Bool :=
++  SharedList.same left.segments right.segments
++
++private theorem sameSharedHeap_iff (left right : Heap) :
++    sameSharedHeap left right = true ↔ left = right := by
++  cases left
++  cases right
++  simp only [sameSharedHeap,SharedList.same_iff,Heap.mk.injEq]
++
+ /-- Queue, join and exact-memo comparisons inspect all state fields. The
+     fields are immutable and often shared even when the enclosing state was
+-    rebuilt by one instruction. Test that sharing separately for each field;
+-    an unequal field still takes its full structural comparison. -/
++    rebuilt by one instruction. List comparisons also recognize shared tails;
++    unequal nodes retain the full head and tail comparison in its old order. -/
+ private def sameStateFields (left right : FlowState) : Bool :=
+-  sameSharedField left.heap right.heap &&
+-  sameSharedField left.carriedRegions right.carriedRegions &&
+-  sameSharedField left.boundRegions right.boundRegions &&
+-  sameSharedField left.entryScopes right.entryScopes &&
++  sameSharedHeap left.heap right.heap &&
++  SharedList.same left.carriedRegions right.carriedRegions &&
++  SharedList.same left.boundRegions right.boundRegions &&
++  SharedList.same left.entryScopes right.entryScopes &&
+   sameSharedField left.image right.image &&
+-  sameSharedField left.stack right.stack &&
+-  sameSharedField left.storage right.storage &&
++  SharedList.same left.stack right.stack &&
++  SharedList.same left.storage right.storage &&
+   sameSharedField left.returnData right.returnData &&
+-  sameSharedField left.returnedWindows right.returnedWindows &&
+-  sameSharedField left.scalarNames right.scalarNames &&
+-  sameSharedField left.readNames right.readNames &&
+-  sameSharedField left.cells right.cells &&
+-  sameSharedField left.provenFacts right.provenFacts &&
+-  sameSharedField left.saved right.saved &&
+-  sameSharedField left.reads right.reads &&
+-  sameSharedField left.samples right.samples &&
+-  sameSharedField left.accesses right.accesses &&
+-  sameSharedField left.guards right.guards &&
++  SharedList.same left.returnedWindows right.returnedWindows &&
++  SharedList.same left.scalarNames right.scalarNames &&
++  SharedList.same left.readNames right.readNames &&
++  SharedList.same left.cells right.cells &&
++  SharedList.same left.provenFacts right.provenFacts &&
++  SharedList.same left.saved right.saved &&
++  SharedList.same left.reads right.reads &&
++  SharedList.same left.samples right.samples &&
++  SharedList.same left.accesses right.accesses &&
++  SharedList.same left.guards right.guards &&
+   sameSharedField left.branch right.branch &&
+   sameSharedField left.jump right.jump &&
+   sameSharedField left.unknownExit right.unknownExit
+@@ -258,7 +271,8 @@ private theorem sameStateFields_iff (left right : FlowState) :
+     sameStateFields left right = true ↔ left = right := by
+   cases left
+   cases right
+-  simp only [sameStateFields,Bool.and_eq_true,sameSharedField_iff,FlowState.mk.injEq,and_assoc]
++  simp only [sameStateFields,Bool.and_eq_true,sameSharedField_iff,sameSharedHeap_iff,
++    SharedList.same_iff,FlowState.mk.injEq,and_assoc]
+ 
+ /-- This instance changes the execution cost of equality only. Its result
+     remains Lean's decidable equality proposition for the entire state, so
+diff --git a/Decompiler/SharedList.lean b/Decompiler/SharedList.lean
+new file mode 100644
+index 0000000..73cd464
+--- /dev/null
++++ b/Decompiler/SharedList.lean
+@@ -0,0 +1,37 @@
++import Init.Util
++
++namespace Decompiler.SharedList
++
++universe u
++
++/-- Check the current list nodes before comparing their heads. Persistent
++    lists can acquire different prefixes while retaining a common tail.
++    Otherwise both constructors, the complete heads, and the remaining tails
++    determine equality in the ordinary order. -/
++def decideEq {α : Type u} [DecidableEq α] (left right : @& List α) : Decidable (left = right) :=
++  withPtrEqDecEq left right fun _ =>
++    match left,right with
++    | [],[] => isTrue rfl
++    | [],_ :: _ | _ :: _,[] => isFalse (fun h => by cases h)
++    | a :: as,b :: bs =>
++      if heads : a = b then
++        -- Equal heads leave exactly the tail decision. Transporting that
++        -- decision preserves the tail call in the compiled list traversal.
++        have tails : (as = bs) = (a :: as = b :: bs) := propext (by simp [heads])
++        cast (congrArg Decidable tails) (decideEq as bs)
++      else isFalse (fun h => heads (List.cons.inj h).1)
++termination_by structural left
++
++/-- A field comparison can use this Boolean directly. -/
++@[inline] def same {α : Type u} [DecidableEq α] (left right : @& List α) : Bool :=
++  @decide (left = right) (decideEq left right)
++
++theorem same_iff {α : Type u} [DecidableEq α] (left right : List α) :
++    same left right = true ↔ left = right := by
++  simp only [same,decide_eq_true_eq]
++
++theorem decideEq_eq {α : Type u} [DecidableEq α] (left right : List α) :
++    decideEq left right = decEq left right :=
++  Subsingleton.elim _ _
++
++end Decompiler.SharedList

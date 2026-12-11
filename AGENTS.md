@@ -31,6 +31,32 @@ recovery, optimization, runtime representations, metadata, and their proofs.
 - Evaluate precision and performance separately from soundness. A verified
   fallback can preserve the theorem without improving recovery quality.
 
+## Prefer theorems to redundant tests
+
+- Before adding or running a Lean-related test, identify the property being
+  checked and consider whether a Lean theorem can establish it instead. Prefer
+  proving feasible semantic contracts: soundness, equivalence, algebraic laws,
+  refinement preservation, normalization stability, and closure conditions.
+- State and prove properties for the actual implementation and all inputs under
+  the declared assumptions. A proof about a detached model or unused function
+  does not replace verification of the production path. Do not treat a planned
+  proof, an unproved assumption, or a weaker theorem as completed coverage.
+- When a checked theorem covers the same implementation, input scope and
+  conclusion, do not add or rerun example tests that provide no additional
+  coverage. Before selecting tests, briefly identify the remaining property or
+  integration boundary in the verification plan or change description; one
+  explanation per related group is sufficient.
+- Separate semantic correctness, closure and termination claims. Proving that
+  a queue is empty or that a checker returns `closed = true` does not by itself
+  prove the facts sound, the transformation equivalent, or every run terminating.
+  Connect executable checks and certificates to their stated semantic theorems.
+- Keep necessary validation for compiled/native behavior, browser integration,
+  readability, performance/resource use, and other properties not covered by
+  theorems. Proof checking and the required build, test, browser and independent
+  base-acceptance gates above still apply when their existing conditions hold.
+  Do not weaken those gates, the specification, or the approved axiom policy
+  merely to claim that testing has been replaced by proof.
+
 See `SoundnessBase.md` for the language/contract/implementation boundary,
 all-program migration theorem, and guarantees that repository layout alone does
 not enforce.

@@ -4,10 +4,11 @@ const tabs = Array.from(document.querySelectorAll("[role=tab]"));
 const examples = Array.from(document.querySelectorAll("[data-address]"));
 const firstAddress = examples[0].dataset.address;
 const views = new Set(tabs.map((tab) => tab.dataset.view));
-const words = new Set("if else for require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise".split(" "));
+const words = new Set("if else for let yield require on_fail switch match case goto next continue break return_bytes revert_bytes stop invalid enter block dispatch split entries receive source parameters instruction otherwise from lazy value".split(" "));
 const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
+let readingContext = "evm64";
 let address = firstAddress;
 let data = null;
 let controller;
@@ -23,6 +24,8 @@ function setUrl(mode) {
   url.searchParams.set("address", address);
   if (view === "structured") url.searchParams.delete("view");
   else url.searchParams.set("view", view);
+  if (readingContext === "evm64") url.searchParams.delete("context");
+  else url.searchParams.set("context", readingContext);
   if (url.href !== location.href) history[mode](null, "", url);
 }
 
@@ -42,6 +45,7 @@ function state(message) {
   foldedByView.clear();
   $("symbol-help").hidden = true;
   clearTimeout(copyTimer);
+  $("byte-details").hidden = true;
   $("copy").disabled = true;
   $("copy").textContent = "复制代码";
   $("listing").hidden = true;
@@ -58,14 +62,37 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:(?:v|mem)\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem|bytes|returndata)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
-  if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at"].includes(word)) return "prim";
+  if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
+       "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
+       "pad_slice","pad_right_32","zero_bytes","byte","byte_at","storage_words_at",
+       "bytes_generate","word_scatter_index","nat","length","add256",
+       "return_data_slice","check_return_data_range","overlay_slice","overlay_image","patch_window","linear","word_starts_wrap",
+       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
 
 const roles = {
+  storageHead: "实际 SLOAD 采样的 32 字节存储头。后续低位判断和长度计算复用此值，不会重新读取 storage。",
+  length: "从存储头按原指令的掩码和除法计算出的字节长度。后续短、长内容路径仍由显示的条件决定。",
+  paddedLength: "向上对齐到 32 字节的字节跨度，供布局和长度检查复用；保留原指令中的 256 位算术。",
+  bytes: "在此处构造或采样的字节值。循环里的 bytesN = bytesN ++ chunkN 表示每轮追加一个片段，循环退出后使用完整结果。引用这个值不会重新读取内存、storage 或已经变化的 returndata。bytes_generate(n, i => ...) 仅用已保存的值计算第 i 个字节；pad_slice 对超出字节值长度的部分补零。",
+  firstKey: "这个字节构造循环的初始 storage key，在进入循环时绑定。add256 保留 EVM 的 256 位加法回绕。",
+  wordCount: "按原长度表达式计算出的 32 字节片段数，或字节构造循环在入口绑定的迭代数；后测源循环的摘要计数包含至少一次迭代。",
+  i: "当前循环或字节生成式的局部索引，从 0 开始。iN 是构造循环的迭代编号，bytes_generate 中的 i 是结果字节的索引。",
+  chunk: "当前这一轮产生的字节片段，随后通过 ++ 追加到循环的结果值。",
+  sourceBytes: "复制循环开始前已经采样的不可变源字节值。每轮读取它的一段，目标写入和后续调用不会改变这个源快照。",
+  byteAddress: "当前字节查询中的自然数地址公式，局部绑定一次后供条件表达式复用；引用它不会读取内存。",
+  byteStart: "当前已知写入的自然数起点，只在这个局部字节选择表达式内使用。",
+  byteOffset: "当前查询字节相对于已知写入起点的自然数偏移，在区间条件成立时用于索引捕获的字节值。",
+  byteScalar: "当前计算点共享的标量表达式。只在已经进入的分支中定义，后续引用复用这个值。",
+  bytePart: "由已捕获的值计算出的字节片段。分支在对应路径上赋值，汇合后直接使用结果。",
+  byteIndex: "bytes_generate 内从 0 开始的局部字节索引；yield 给出这一位置的结果字节。",
+  byteChoice: "当前字节查询的结果。条件分支按写入覆盖关系选中来源，随后由 yield 交给生成式。",
+  byteSource: "按模地址字起点计算的来源索引；none 表示这次写入没有覆盖当前查询字节。",
+  lastWord: "复制循环最近一轮实际写入的 32 字节值。循环出口的尾字读取使用这个捕获值；引用变量本身不会再次读取内存。",
   returnEnd: "返回数据在 EVM 内存里的结束偏移（右端不含）。RETURN 用此值减去起点计算长度。",
   revertEnd: "回退数据在 EVM 内存里的结束偏移（右端不含）。REVERT 用此值减去起点计算长度。",
   returnOffset: "RETURN 读取数据时使用的内存起点。",
@@ -78,8 +105,24 @@ const roles = {
   local: "反编译器为代码段之间传递的值起的局部名。取值见当前路径上最近一次赋值。",
   value: "沿当前控制流边传递的 SSA 值。取值见进入该代码段的赋值。"
 };
+const primitiveHelp = {
+  layout_checks: "括号内的自然数布局条件必须全部成立。否则进入原样字节覆盖回退，不假定地址不会回绕。",
+  abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
+  pad_right_32: "保留原字节序列，在右侧追加最少的零字节，使总长度成为 32 的倍数。空序列和长度已经对齐的序列保持原样；只使用已捕获的字节值。",
+  overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
+  overlay_image: "在不可变 background 上按从旧到新顺序覆盖 writes，得到新的完整字节图像。长度保留原图像与各写入终点的最大值，空片段也可能扩展长度；不会重新读取 EVM 内存。",
+  patch_window: "把 before 从 base 开始放置，再从 at 覆盖 data，最后取 base 开始、length 长的补零切片。使用自然数地址，保留未被覆盖的旧字节；只计算已捕获的值，不读取或写入 EVM 内存。",
+  phi_bytes: "按实际到达的前驱选择 lazy 分支，先用进入本块之前的旧版本计算全部 yield 字节值，再同时绑定左侧区域元组。未选择的分支不求值；它本身不读取或写入 EVM 内存。",
+  prefix: "取不可变字节值的前至多指定数量的字节。实际返回较短时不补零，所以 CALL 的短输出不会覆盖内存窗口剩下的旧尾部。",
+  return_data_slice: "从标明的返回数据快照或当前指令检查点截取字节。源范围越界会失败，长度为零也仍检查偏移；后续 CALL 不会改变已经捕获的字节值。",
+  linear: "将已捕获的字节片段从 at 指定的自然数地址连续放置；字节地址不回绕。",
+  word_starts_wrap: "逐个放置 32 字节片段，各片段的起点按 2^256 回绕；同一个片段内部仍使用连续自然数地址，不把越过 2^256 的尾字节绕回零。"
+};
 function roleName(word) {
-  const name = word.replace(/\d+$/, "");
+  const name = word.replace(/\d+(?:_\d+)?$/, "");
+  // The generated lengthN value is a register; length(...) remains the
+  // byte-length primitive, with its own syntax highlighting.
+  if (["storageHead", "length", "paddedLength"].includes(name) && !/\d+$/.test(word)) return "";
   return Object.hasOwn(roles, name) ? roles[name] : "";
 }
 // Read the sparse SSA signatures printed alongside this very listing.
@@ -89,11 +132,11 @@ function declaredInputs(listing) {
   const header = "\nsource parameters {\n";
   const start = listing.lastIndexOf(header);
   if (start < 0) return inputs;
-  for (const line of listing.slice(start + header.length).split("\n")) {
-    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(line);
-    if (!site) continue;
+  function record(declaration) {
+    const site = /^    (block|instruction) @(\d+)\((.*)\)$/.exec(declaration);
+    if (!site) return;
     let position = 0;
-    for (const column of site[3].split(", ")) {
+    for (const column of site[3].split(/,\s*/)) {
       const skip = /^skip\((\d+)\)$/.exec(column);
       if (skip) { position += Number(skip[1]); continue; }
       ++position;
@@ -102,14 +145,36 @@ function declaredInputs(listing) {
       inputs.set(column, "PC " + site[2] + " · " + point + position + " 个操作数。");
     }
   }
+  // Reading layout may wrap a long signature. Reassemble only its indented
+  // continuation lines; do not infer argument positions from displayed rows.
+  let declaration = "";
+  for (const line of listing.slice(start + header.length).split("\n")) {
+    if (/^    (?:block|instruction) @\d+\(/.test(line)) {
+      record(declaration);
+      declaration = line;
+    } else if (declaration && /^ {8}\S/.test(line)) {
+      declaration += " " + line.trim();
+    } else {
+      record(declaration);
+      declaration = "";
+      if (line === "}") break;
+    }
+  }
+  record(declaration);
   return inputs;
 }
 
 function symbolHelp(word) {
-  if (/^mem\d+$/.test(word)) return "内存偏移 " + word.slice(3) + " 处的 32 字节字。取值是当前路径传入的 SSA 值。";
+  if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节捕获值。取值见当前路径最近一次显式赋值；使用此变量不读取内存，仍需保留的内存写入另由 mstore 等操作表示。";
+  const returned = /^returndata(\d+)$/.exec(word);
+  if (returned) return "PC " + returned[1] + " 的 CALL 返回到调用方时绑定的完整返回数据快照，与同一元组的成功标志对应。失败也可能包含 REVERT 数据；它不是 output_size 指定的写回窗口，后续调用不会改变此快照。";
+  const region = /^region(\d+)_(\d+)_(\d+)$/.exec(word);
+  if (region) return "进入块 PC " + region[1] + " 时由 phi_bytes 同时绑定的区域字节版本（上下文 " + region[2] + "，槽 " + region[3] + "）。回边先读取上一轮的旧版本，再一起绑定下一轮；引用此值不会重新读取内存。";
   const memory = /^(word|bytes)@(\d+)$/.exec(word);
   if (memory) return "PC " + memory[2] + " 最近一次在当前执行路径上写入的" +
     (memory[1] === "word" ? " 32 字节大端值。" : "字节片段。");
+  const storageValue = /^(storageHead|length|paddedLength)(\d+)$/.exec(word);
+  if (storageValue) return "PC " + storageValue[2] + " 的源指令产生的值。" + roles[storageValue[1]];
   if (inputOrigins.has(word)) return inputOrigins.get(word);
   const ref = /^(in|stack)@(\d+)\[(\d+)\]$/.exec(word);
   if (ref) {
@@ -127,6 +192,7 @@ function span(parent, value, category) {
   el.className = category;
   el.textContent = value;
   if (category === "reg") el.title = symbolHelp(value);
+  else if (Object.hasOwn(primitiveHelp, value)) el.title = primitiveHelp[value];
   parent.append(el);
 }
 
@@ -153,8 +219,46 @@ function paintLine(line, node, comment) {
   return unclosed;
 }
 
+// A list value can continue after its first ]: the shared overlay form is
+// `[prefix] ++ (condition ? [tail] : [])`. Keep the whole expression together,
+// including a line that closes one list and opens another at the same indent.
+// Strings and comments do not contribute delimiters, and an enclosing line
+// is never consumed when an expression is incomplete.
+function listExpressionEnd(rows, start) {
+  const indent = rows[start].length - rows[start].trimStart().length;
+  const stack = [];
+  const opening = new Map([[ ")", "(" ], [ "]", "[" ], [ "}", "{" ]]);
+  let comment = false;
+  for (let index = start; index < rows.length; index++) {
+    const line = rows[index];
+    if (index > start && line.trim() && line.length - line.trimStart().length < indent) return null;
+    let offset = 0;
+    if (comment) {
+      const end = line.indexOf("*/");
+      if (end < 0) continue;
+      offset = end + 2;
+      comment = false;
+    }
+    const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|[()[\]{}]/g;
+    tokens.lastIndex = offset;
+    for (let match; (match = tokens.exec(line));) {
+      const token = match[0];
+      if (token.startsWith("//")) break;
+      if (token.startsWith("/*")) { comment = !token.endsWith("*/"); continue; }
+      if (token.startsWith('"')) continue;
+      if ("([{".includes(token)) stack.push(token);
+      else if (stack.at(-1) === opening.get(token)) stack.pop();
+      // A continuation heading may begin with the previous list's ], which
+      // belongs to its parent. Other mismatches are left to the indent rule.
+      else if (index !== start || stack.length) return null;
+    }
+    if (!stack.length) return index === start ? null : index;
+  }
+  return null;
+}
+
 // Each heading owns the more deeply indented lines that follow it. Include
-// its closing brace or call parenthesis, leaving sibling blocks available.
+// closing delimiters while leaving sibling statements available.
 function foldRanges(rows) {
   const ends = new Map();
   const open = [];
@@ -168,8 +272,9 @@ function foldRanges(rows) {
       const heading = open.pop();
       const head = rows[heading.index].trimEnd();
       const end = content.trimEnd();
-      const closes = heading.indent === indent && ((end === "}" && head.endsWith("{")) ||
-        (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)));
+      const closes = heading.indent === indent && ((/^\}\)?$/.test(end) && head.endsWith("{")) ||
+        (head.endsWith("(") && /^\)(?:\s*\/\/.*)?$/.test(end)) ||
+        (head.endsWith("[") && /^\],?(?:\s*\/\/.*)?$/.test(end)));
       ends.set(heading.index, closes ? index : previous);
     }
     if (previous >= 0 && previousIndent < indent) open.push({index: previous, indent: previousIndent});
@@ -177,6 +282,11 @@ function foldRanges(rows) {
     previousIndent = indent;
   }
   for (const heading of open) ends.set(heading.index, previous);
+  for (const heading of ends.keys()) {
+    if (!rows[heading].trimEnd().endsWith("[")) continue;
+    const end = listExpressionEnd(rows, heading);
+    if (end !== null) ends.set(heading, end);
+  }
   return ends;
 }
 
@@ -190,6 +300,17 @@ function showListing() {
   const ends = foldRanges(rows);
   const folded = foldedByView.get(view) ?? new Set();
   foldedByView.set(view, folded);
+  const details = $("byte-details");
+  const detailHeads = view === "ssa" ? [] : [...ends.keys()].filter(index =>
+    /^\s*\w+ = (?:layout_checks|overlay_slice|overlay_image|patch_window)\($/.test(rows[index]));
+  details.hidden = detailHeads.length === 0;
+  const detailSet = new Set(detailHeads);
+  function syncDetailsButton() {
+    const collapsed = detailHeads.length > 0 && detailHeads.every(index => folded.has(index));
+    details.textContent = collapsed ? "展开布局细节" : "收起布局细节";
+    details.setAttribute("aria-pressed", String(collapsed));
+  }
+  syncDetailsButton();
   const mounted = [];
   const hiddenRows = new Uint8Array(rows.length);
   const host = $("lines");
@@ -238,7 +359,21 @@ function showListing() {
     markFold(button, row, index);
     // Record visibility for the whole block, including chunks still to render.
     updateVisibility(index, ends.get(index));
+    if (detailSet.has(index)) syncDetailsButton();
   }
+
+  details.onclick = () => {
+    const collapse = !detailHeads.every(index => folded.has(index));
+    for (const index of detailHeads) {
+      if (collapse) folded.add(index);
+      else folded.delete(index);
+      const row = mounted[index];
+      const button = row?.querySelector(".fold");
+      if (button) markFold(button, row, index);
+    }
+    updateVisibility(0, rows.length - 1);
+    syncDetailsButton();
+  };
 
   function highlight(chunk) {
     if (id !== renderVersion || !starts.has(chunk)) return;
@@ -361,7 +496,8 @@ async function lookup(raw, targetView, nav) {
   setUrl(nav);
   $("editor").setAttribute("aria-busy", "true");
   try {
-    const response = await fetch("/api/decompile?address=" + encodeURIComponent(address), {signal: request.signal});
+    const response = await fetch("/api/decompile?address=" + encodeURIComponent(address) +
+      "&context=" + encodeURIComponent(readingContext), {signal: request.signal});
     const result = await response.json();
     if (controller !== request) return;
     if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
@@ -393,6 +529,10 @@ $("lookup").addEventListener("submit", (e) => {
   e.preventDefault();
   lookup(input.value, view, "pushState");
 });
+$("reading-context").addEventListener("change", () => {
+  readingContext = $("reading-context").value;
+  lookup(input.value, view, "pushState");
+});
 for (const example of examples) {
   example.addEventListener("click", () => lookup(example.dataset.address, "structured", "pushState"));
 }
@@ -409,7 +549,7 @@ for (const [i, tab] of tabs.entries()) {
 }
 
 $("lines").addEventListener("click", (e) => {
-  const token = e.target.closest(".reg[title]");
+  const token = e.target.closest(".reg[title], .prim[title]");
   const help = $("symbol-help");
   help.hidden = !token;
   if (token) help.textContent = token.textContent + " · " + token.title;
@@ -448,7 +588,9 @@ function fromLocation() {
   const params = new URLSearchParams(location.search);
   const requested = params.get("address") ?? firstAddress;
   const targetView = params.get("view");
-  if (data && requested.toLowerCase() === data.address) {
+  readingContext = params.get("context") === "unrestricted" ? "unrestricted" : "evm64";
+  $("reading-context").value = readingContext;
+  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext) {
     input.value = requested;
     view = views.has(targetView) ? targetView : "structured";
     showListing();

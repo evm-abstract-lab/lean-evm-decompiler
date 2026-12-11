@@ -1,0 +1,73 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> test
+> node --test viewer.test.mjs
+
+✔ sample bindings require call snapshots and region phi definitions (3.939149ms)
+browser +184ms: WETH unrestricted request
+browser +184ms: Tests/Fixtures/weth9.hex unrestricted structured CLI starting
+browser +1912ms: Tests/Fixtures/weth9.hex unrestricted structured CLI finished
+browser +2364ms: WETH unrestricted response
+browser +2426ms: Tests/Fixtures/weth9.hex unrestricted structured ready; awaiting complete CLI output
+browser +2426ms: Tests/Fixtures/weth9.hex unrestricted structured full CLI comparison passed
+browser +2428ms: Tests/Fixtures/weth9.hex unrestricted --source-order CLI starting
+browser +3139ms: Tests/Fixtures/weth9.hex unrestricted --source-order CLI finished
+WETH 06fdde03 structured getter: 66/88 body rows in focused view
+WETH 95d89b41 structured getter: 66/88 body rows in focused view
+browser +4729ms: WETH unrestricted structured interactions passed
+browser +4848ms: WETH unrestricted source selected
+browser +4879ms: Tests/Fixtures/weth9.hex unrestricted sourceOrder ready; awaiting complete CLI output
+browser +4879ms: Tests/Fixtures/weth9.hex unrestricted sourceOrder full CLI comparison passed
+browser +4880ms: Tests/Fixtures/weth9.hex unrestricted --ssa CLI starting
+browser +4958ms: Tests/Fixtures/weth9.hex unrestricted --ssa CLI finished
+browser +5630ms: WETH unrestricted source interactions passed
+browser +5750ms: WETH unrestricted SSA selected
+browser +5816ms: Tests/Fixtures/weth9.hex unrestricted ssa ready; awaiting complete CLI output
+browser +5816ms: Tests/Fixtures/weth9.hex unrestricted ssa full CLI comparison passed
+browser +6390ms: Tests/Fixtures/weth9.hex unrestricted structured ready; awaiting complete CLI output
+browser +6390ms: Tests/Fixtures/weth9.hex unrestricted structured full CLI comparison passed
+browser +6390ms: empty-address recovery passed
+browser +6391ms: WETH bounded request
+browser +6391ms: Tests/Fixtures/weth9.hex evm64 structured CLI starting
+browser +10589ms: Tests/Fixtures/weth9.hex evm64 structured CLI finished
+browser +11090ms: WETH bounded response
+browser +11098ms: Tests/Fixtures/weth9.hex evm64 structured ready; awaiting complete CLI output
+browser +11098ms: Tests/Fixtures/weth9.hex evm64 structured full CLI comparison passed
+browser +11101ms: Tests/Fixtures/weth9.hex evm64 --source-order CLI starting
+browser +11162ms: Tests/Fixtures/weth9.hex evm64 sourceOrder ready; awaiting complete CLI output
+browser +11781ms: Tests/Fixtures/weth9.hex evm64 --source-order CLI finished
+browser +11781ms: Tests/Fixtures/weth9.hex evm64 sourceOrder full CLI comparison passed
+browser +11782ms: history back to bounded structured requested
+browser +11792ms: history back to bounded structured navigated
+browser +11819ms: history back to bounded structured matched
+browser +11821ms: history back to unrestricted navigated
+browser +11864ms: history back to unrestricted response
+browser +11893ms: history back to unrestricted matched
+browser +11896ms: history forward to bounded navigated
+browser +11939ms: history forward to bounded response
+browser +11946ms: history forward to bounded matched
+browser +11961ms: WETH unrestricted restoration selected
+browser +12035ms: WETH unrestricted restoration response
+browser +12045ms: WETH unrestricted restoration matched
+browser +12045ms: Router request
+browser +12045ms: Tests/Fixtures/router02.hex unrestricted structured CLI starting
+browser +42161ms: Tests/Fixtures/router02.hex unrestricted structured CLI failed
+✖ query a pinned address, fold highlighted code and recover from an empty address (42162.880154ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 42523.957876
+
+✖ failing tests:
+
+test at viewer.test.mjs:411:1
+✖ query a pinned address, fold highlighted code and recover from an empty address (42162.880154ms)
+  page.waitForFunction: Timeout 30000ms exceeded.
+      at TestContext.<anonymous> (/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser/viewer.test.mjs:762:14) {
+    name: 'TimeoutError',
+    log: []
+  }

@@ -4,6 +4,42 @@ import Regression.Stackless
 import Regression.MemoryDomains
 import Regression.CertifiedValues
 import Regression.CallWindows
+import Regression.ValueFlow
+import Regression.ReadingValueFlow
+import Regression.ReadingLoopDemand
+import Regression.MemoryRanges
+import Regression.MemoryPresentation
+import Regression.MemoryLoopRanges
+import Regression.MemoryLiveness
+import Regression.MemoryBuffers
+import Regression.ByteContent
+import Regression.ByteLoops
+import Regression.ByteRegions
+import Regression.BytePostLoops
+import Regression.ByteImages
+import Regression.ByteReadability
+import Regression.ByteNormalization
+import Regression.ByteWindows
+import Regression.ByteLift
+import Regression.ByteLiftGuards
+import Regression.ReadableReturns
+import Regression.ByteScalarNames
+import Regression.ByteTextScopes
+import Regression.ByteImageText
+import Regression.ByteRegionReading
+import Regression.SharedWindowText
+import Regression.ScalarCancellation
+import Regression.ByteWorklist
+import Regression.ByteGuardBudget
+import Regression.ByteRegionPhi
+import Regression.ByteLoopFlow
+import Regression.ByteObservedWord
+import Regression.BytePredicates
+import Regression.ByteCoordinates
+import Regression.ByteCellInvariant
+import Regression.DetachedSource
+import Regression.CooperativeReading
+import Regression.ResourceReading
 import Decompiler.Proof.ValueOperands
 import Decompiler.Proof.ValueSummary
 import Regression.Reading
@@ -55,6 +91,26 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 /-- info: 'Decompiler.Machine.step_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Machine.step_eq_reference
+
+/-- info: 'Decompiler.Proof.valueFlow_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Proof.valueFlow_preserves
+
+/-- info: 'Decompiler.Expr.propagateMasks_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.Expr.propagateMasks_sound
+
+/-- info: 'Decompiler.MemoryBytes.Heap.resolve_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryBytes.Heap.resolve_sound
+
+/-- info: 'Decompiler.MemoryBytes.Value.returndata_out_of_bounds' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryBytes.Value.returndata_out_of_bounds
+
+/-- info: 'Decompiler.MemoryByteLoops.copyWords_disjoint' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.MemoryByteLoops.copyWords_disjoint
 
 /-- The empty prefix already witnesses a behavior. A pass that corrupts the DSL
     so that preparation fails cannot supply the proof required by the pipeline. -/
@@ -132,7 +188,7 @@ private def testBranches : IO Unit := do
     {dirty with memory := wordBytes 2} (.Exception .BadJumpDestination)
   let guardCode := bytes "5f35600d5760425f5360015ffd5b00"
   let (p, m) ← machineFor guardCode
-  assertThat "literal guard missing" (hasGuard p && (render p).contains "require(v1 != 0, failure_data = 0x42)")
+  assertThat "literal guard missing" (hasGuard p && (render p).contains "require(evm.calldataload(0) != 0, failure_data = 0x42)")
   let _ ← expectRun "literal failure" m (initial guardCode) .Reverted (bytes "42")
   let _ ← expectRun "literal success" m (initial guardCode (arg := 1)) .Success
   let _ ← expectRun "guard still charges gas" m (initial guardCode (gas := 1)) (.Exception .OutOfGas)
@@ -235,9 +291,12 @@ private def testFrameHalts : IO Unit := do
       assertThat "DSL halt lost its source byte" (assemble stmt == some image && h.opcode == byte)
       if let .invalid source := h then
         let expected := "invalid(" ++ hex [source.val] ++ ")"
+        -- Check the terminator's exact syntax in the unrestricted profile.
+        -- Bounded reading adds its explicit assumptions header, whose public
+        -- rendering and cache behavior are checked by Regression.Viewer.
         assertThat "invalid instruction was not a standalone terminator"
-          (render stmt == expected && renderSourceOrder stmt == expected &&
-           render (decompile fullTrace image) == expected)
+          (render stmt .unrestricted == expected && renderSourceOrder stmt .unrestricted == expected &&
+           render (decompile fullTrace image) .unrestricted == expected)
   let code := bytes "3460095760095f55fe5b00"
   let (p,m) ← machineFor code
   assertThat "discarded or reordered work on the invalid arm"
@@ -297,15 +356,38 @@ private def testEdgeArguments : IO Unit := do
   let show_ := render p
   assertThat "distinct incoming values lost their respective arms"
     (show_.contains "local1 = 2" && show_.contains "local1 = 1" &&
-     show_.contains "mem0 = local1  // memory[0, length=32]" && show_.contains "return_bytes(be32(mem0))" && !show_.contains " = phi(")
+     show_.contains "return_bytes(be32(local1))" && !show_.contains "mem0" && !show_.contains " = phi(")
   let fail := bytes "6020356040356060355f3560255763deadbeef60e01b5f5260445260245260045260645ffd5b505050602a5f5500"
   let (p,m) ← machineFor fail
   let args := render p
+  -- Forwarded byte aliases need no separate assignments. Follow the actual
+  -- payload definition into REVERT and keep the original scalar samples and
+  -- argument order observable, independently of the byte-local allocator.
+  let selectorWord := "0xdeadbeef" ++ String.ofList (List.replicate 56 '0')
+  let payloadRhs := "(pad_slice(be32(" ++ selectorWord ++
+    "), 0, 4) ++ (be32(v2) ++ (be32(v5) ++ be32(v8))))"
+  let payloads := (args.splitOn "\n").filterMap fun line =>
+    match line.trimAscii.toString.splitOn " = " with
+    | [name,rhs] => if rhs == payloadRhs then some name else none
+    | _ => none
+  let [payload] := payloads |
+    throw (IO.userError "guard failure arm lost its ordered byte payload")
+  let beforeGuard := (args.splitOn "require(").headD ""
   assertThat "guard failure arm lost the stack values supplied by its JUMPI"
-    (args.contains "word@26 = v8  // memory[0x44, length=32]" && args.contains "word@29 = v5  // memory[0x24, length=32]" &&
-     args.contains "word@32 = v2  // memory[4, length=32]" && !args.contains " = phi(")
+    (beforeGuard.contains "v2 = evm.calldataload(0x20)" &&
+     beforeGuard.contains "v5 = evm.calldataload(0x40)" &&
+     beforeGuard.contains "v8 = evm.calldataload(0x60)" &&
+     args.contains ("revert_bytes(" ++ payload ++ ")") &&
+     !args.contains "bytes26" && !args.contains "bytes29" && !args.contains "bytes32" &&
+     !args.contains "mstore(" && !args.contains "memory[" &&
+     !args.contains "word@" && !args.contains "cell[" && !args.contains " = phi(")
   let _ ← expectRun "guard failure uses its actual calldata arguments" m (initial fail) .Reverted
     (bytes "deadbeef" ++ ⟨Array.replicate 96 0⟩)
+  let state := initial fail
+  let differentArgs := {state with executionEnv := {state.executionEnv with
+    calldata := wordBytes 0 ++ wordBytes 1 ++ wordBytes 2 ++ wordBytes 3}}
+  let _ ← expectRun "guard byte concatenation preserves argument order" m differentArgs .Reverted
+    (bytes "deadbeef" ++ wordBytes 1 ++ wordBytes 2 ++ wordBytes 3)
   let equal := bytes "346009576007600c565b60075b5f5260205ff3"
   let (p,m) ← machineFor equal
   assertThat "different PUSH sites producing the same value did not coalesce"
@@ -317,8 +399,20 @@ private def testEdgeArguments : IO Unit := do
   let path ← expectRun "two loop variables swap simultaneously" m (initial swap) .Returned (wordBytes 2)
   let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
   assertThat "loop assigned an argument before sampling its neighbor"
+    (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]])
+  assertThat "loop byte recovery changed the final swapped value"
+    ((render p).contains "return_bytes(be32(2))")
+  -- The recovered final bytes make the old memory addresses dead in the
+  -- reader. Keep both swapped values observable at every iteration in this
+  -- companion fixture, so the display must still use a parallel assignment.
+  let visibleSwap := bytes "6002600160035b8183558015601957919091600190036006565b505f5260205ff3"
+  let (p,m) ← machineFor visibleSwap
+  let path ← expectRun "visible loop variables swap simultaneously" m (initial visibleSwap)
+    .Returned (wordBytes 2)
+  let entries := (path.filter (fun s => s.pc.toNat == 6)).map (fun s => (s.stack.take 3).map UInt256.toNat)
+  assertThat "visible loop arguments were assigned sequentially"
     (entries == [[3,1,2],[2,2,1],[1,1,2],[0,2,1]] &&
-     (render p).contains "(local1, local2, memoryOffset) = ((local1 - 1), memoryOffset, local2)")
+     (render p).contains "(local1, local2, storageKey) = ((local1 - 1), storageKey, local2)")
   let dynamic := bytes "346009576001600f565b60025f35565b5f5260205ff3"
   let (p,m) ← machineFor dynamic
   let (src,layout) ← Regression.Reading.prepareLayout p
@@ -347,8 +441,11 @@ private def testCheckedReturnTargets : IO Unit := do
   -- A subtraction only identifies an end cursor when RETURN uses its subtrahend as its base.
   let correct := decompile fullTrace (bytes "5b5f5180910390f3")
   let otherBase := decompile fullTrace (bytes "5b5f51602051910390f3")
+  -- Fresh-frame contents can now produce zero_bytes instead of a raw memory
+  -- slice. The cursor role must still follow the actual RETURN base identity.
   assertThat "inferred returnEnd from the wrong base"
-    ((render correct).contains "length=(returnEnd -" && !(render otherBase).contains "returnEnd")
+    ((render correct).contains "receive @0(returnEnd)" &&
+      (render correct).contains "(returnEnd - 0)" && !(render otherBase).contains "returnEnd")
   let different := bytes "3460125760096021565b60015f5260205ff35b60186021565b60025f5260205ff35b60015056"
   let (p,m) ← machineFor different
   let (src,layout) ← Regression.Reading.prepareLayout p
@@ -458,11 +555,55 @@ private def testGraphExecution : IO Unit := do
   let _ ← expectRun "36-byte panic payload" m (initial large 1) .Reverted expected
   pure ()
 
+private def noReadingTransport (text : String) : Bool :=
+  !([27,28,29,30,31].any fun n => text.contains (Char.ofNat n))
+
+private def selectorArm (listing selector : String) : IO String := do
+  let marker := "0x" ++ selector ++ " => {"
+  let remaining := (listing.splitOn "\n").dropWhile (fun line => line.trimAscii.toString != marker)
+  let header :: rest := remaining | throw (IO.userError ("missing selector arm " ++ selector))
+  let closing := (header.toSlice.takeWhile (fun c => c == ' ')).toString ++ "}"
+  let body := rest.takeWhile (· != closing)
+  assertThat ("unterminated selector arm " ++ selector) ((rest.drop body.length).head? == some closing)
+  return String.intercalate "\n" body
+
 private def testWETH : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/weth9.hex"
   let code := bytes text.trimAscii.toString
   let (p,m) ← machineFor code
   let (source,layout) ← Regression.Reading.prepareLayout p
+  -- CopyDemand proves the generic selector and parallel-update laws. These
+  -- checks cover the native public renderer: both occurrences of the shared
+  -- transfer body must supply its actual post-substitution reads, and the
+  -- transport must not turn a required SLOAD expression into a removable copy.
+  let prepared := prepareReading p
+  let listing := prepared.render
+  assertThat "reading metadata leaked into WETH output"
+    (noReadingTransport listing && noReadingTransport prepared.renderSourceOrder)
+  for selector in ["23b872dd","a9059cbb"] do
+    let arm ← selectorArm listing selector
+    -- Allocation may renumber locals when earlier getter bindings disappear.
+    -- Check the actual copies and their reader, not the allocator's old ID:
+    -- each predecessor supplies exactly one common target, and the next
+    -- condition reads it. No other local or tuple component may remain.
+    let localLines := (arm.splitOn "\n").filter (·.contains "local")
+    let assignments := localLines.filterMap fun line =>
+      match line.trimAscii.toString.splitOn " = " with
+      | [name,rhs] =>
+          if name.startsWith "local" && !(name.drop 5).isEmpty &&
+              (name.drop 5).toString.toList.all Char.isDigit then some (name,rhs)
+          else none
+      | _ => none
+    let [(target,first),(other,second)] := assignments
+      | throw (IO.userError ("WETH " ++ selector ++ " did not retain exactly one copy per predecessor"))
+    assertThat ("WETH " ++ selector ++ " lost its used branch result")
+      (target == other && localLines.length == 3 &&
+        arm.contains ("if " ++ target ++ " != 0 {") &&
+        !first.contains "local" && !second.contains "local")
+    assertThat ("WETH " ++ selector ++ " changed effect/read multiplicity during copy cleanup")
+      ((arm.splitOn "evm.sload(").length == 7 && (arm.splitOn "evm.sstore(").length == 4 &&
+       (arm.splitOn "log3(").length == 2 && (arm.splitOn "return_bytes(").length == 2 &&
+       arm.contains "return_bytes(be32(1))")
   let call (data : ByteArray) (value : Nat) :=
     let s := initial code value
     {s with executionEnv := {s.executionEnv with calldata := data}}
@@ -548,6 +689,63 @@ private def testSSAFormals : IO Unit := do
   assertThat "reusing a source PC revived an old loop value"
     (Reading.Operand.lookup rebound 0 == some (.producer 7) && (Reading.Operand.lookup rebound 1).isNone &&
      Reading.Operand.lookup rebound 2 == some (.literal 42))
+
+private def testCopyTextTransport : IO Unit := do
+  -- These are integration checks for the JSON/control-delimiter bridge, not
+  -- example substitutes for the proved demand and projection algorithms.
+  -- In particular, formal demand must run after the actual tuple is projected.
+  let used : BlockArguments.Parameter := ⟨.block 8,2⟩
+  let unused : BlockArguments.Parameter := ⟨.block 19,3⟩
+  let fields : List Reading.CopyText.Field := [
+    {target := .entry 8 0, name := "local7"
+     value := Reading.CopyText.readMark (.word 9) "v9"
+     source := some (.savedRef (.word 9))},
+    {target := .entry 8 1, name := unused.mark
+     value := Reading.CopyText.readMark (.word 10) "v10"
+     source := some (.savedRef (.word 10))},
+    {target := .entry 8 2, name := "local8"
+     value := "evm.sload(" ++ used.mark ++ " + " ++ Reading.CopyText.readMark (.word 12) "v12" ++ ")"}]
+  let text := Reading.CopyText.tupleMark fields ++ "\nuse(" ++
+    Reading.CopyText.readMark (.entry 8 0) "local7" ++ ")"
+  let document := BlockArguments.fragments text
+  let output := BlockArguments.finish document
+  assertThat "copy transport lost a live operand, required evaluation, or source formal"
+    (!BlockArguments.copyFailed document &&
+     output == "(local7, local8) = (v9, evm.sload(arg1 + v12))\nuse(local7)\n\nsource parameters {\n    block @8(skip(2), arg1)\n}")
+  assertThat "a removed copy's left side became its own formal demand"
+    ((BlockArguments.parameters document).contains used &&
+     !(BlockArguments.parameters document).contains unused)
+  assertThat "typed copy/source metadata reached the final text" (noReadingTransport output)
+  -- A scalar slot cannot hide another assignment. The actual fragment entry
+  -- must report failure so its caller can select the physical source fallback.
+  let nested : Reading.CopyText.Field :=
+    {target := .entry 20 0, name := "local9", value := Reading.CopyText.tupleMark fields}
+  assertThat "nested assignment transport bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments (Reading.CopyText.tupleMark [nested])))
+  -- A broken typed read cannot become ordinary untracked text: otherwise
+  -- its real target could be removed as if the read did not exist.
+  let broken := String.singleton (Char.ofNat 28) ++ "broken-read"
+  assertThat "malformed typed read bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments broken))
+  let brokenField : Reading.CopyText.Field :=
+    {target := .entry 20 0, name := "local9", value := broken}
+  assertThat "malformed typed operand bypassed the copy fallback"
+    (BlockArguments.copyFailed (BlockArguments.fragments (Reading.CopyText.tupleMark [brokenField])))
+  -- Loop spelling aliases must describe the same identity at the real RHS
+  -- formatter and the tuple target. This checks that metadata connection,
+  -- rather than re-testing the separately proved alias-table laws.
+  let header : SSA.Ref := .entry 30 0
+  let interior : SSA.Ref := .entry 40 0
+  let view : Projection.View :=
+    {trackCopies := true, names := Std.HashMap.ofList [(header,"cursor")]
+     depths := Std.HashMap.ofList [(30,[0])]}
+  let view := view.withReadingAlias interior header
+  let text := Projection.formatAssignment view [(header,.lit 32)] ++ "\nuse(" ++
+    Projection.formatExpr view (.ref interior) ++ ")"
+  let document := BlockArguments.fragments text
+  assertThat "a loop spelling alias disconnected the actual read from its assignment"
+    (!BlockArguments.copyFailed document &&
+     BlockArguments.finish document == "cursor = 0x20\nuse(cursor)")
 
 private def testRouterReading : IO Unit := do
   let text ← IO.FS.readFile "Tests/Fixtures/router02.hex"
@@ -666,7 +864,7 @@ where
     assertThat "plain diamond still needs a label transfer" ((listingCounts s).printedGotos == 0)
     assertThat "diamond copied its common return" ((s.splitOn "return_bytes(").length == 2)
     assertThat "diamond lost the assignments on its two incoming edges"
-      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains " = local1  // memory[0, length=32]" && !(s.contains " = phi("))
+      (s.contains "local1 = 1" && s.contains "local1 = 2" && s.contains "return_bytes(be32(local1))" && !(s.contains " = phi("))
 
 private def testRevertBuffers : IO Unit := do
   for (name,msg,pad) in [("router-ds-math-guard","ds-math-mul-overflow",(0 : UInt8)),
@@ -737,6 +935,42 @@ def main : IO Unit := do
   testRevertBuffers
   testNumericTransfer
   testGenerated
+  Regression.ValueFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ReadingValueFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ReadingLoopDemand.run
+  Regression.MemoryRanges.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryPresentation.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryLoopRanges.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryLiveness.run (Regression.Stackless.invocation (initial .empty))
+  Regression.MemoryBuffers.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteContent.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteLoops.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteRegions.run
+  Regression.BytePostLoops.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteImages.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteReadability.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteNormalization.run
+  Regression.ByteWindows.run
+  Regression.ByteLift.run
+  Regression.ByteLiftGuards.run
+  Regression.ReadableReturns.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteScalarNames.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteTextScopes.run
+  Regression.ByteImageText.run
+  Regression.ByteRegionReading.run
+  Regression.SharedWindowText.run
+  Regression.ScalarCancellation.run
+  Regression.ByteWorklist.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteGuardBudget.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteRegionPhi.run
+  Regression.ByteLoopFlow.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteObservedWord.run (Regression.Stackless.invocation (initial .empty))
+  Regression.BytePredicates.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteCoordinates.run (Regression.Stackless.invocation (initial .empty))
+  Regression.ByteCellInvariant.run (Regression.Stackless.invocation (initial .empty))
+  Regression.DetachedSource.run
+  Regression.CooperativeReading.run
+  Regression.ResourceReading.run
   Regression.CallWindows.run (Regression.Stackless.invocation (initial .empty))
   Regression.CertifiedValues.run (Regression.Stackless.invocation (initial .empty))
   Regression.MemoryDomains.run (Regression.Stackless.invocation (initial .empty))
@@ -758,6 +992,7 @@ def main : IO Unit := do
   testNonlocalOrder
   testWETH
   testSSAFormals
+  testCopyTextTransport
   testRouterReading
   Regression.corpus
   IO.println "Passed guard, branch, loop, dynamic transfer, effect, SSA and byte-boundary tests."

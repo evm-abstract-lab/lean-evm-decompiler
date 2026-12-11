@@ -1,0 +1,33 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> test
+> node --test viewer.test.mjs
+
+✔ sample bindings require call snapshots and region phi definitions (3.896534ms)
+✖ query a pinned address, fold highlighted code and recover from an empty address (473.78545ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 840.611664
+
+✖ failing tests:
+
+test at viewer.test.mjs:411:1
+✖ query a pinned address, fold highlighted code and recover from an empty address (473.78545ms)
+  browserType.launch: Executable doesn't exist at /home/agent/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell
+  ╔════════════════════════════════════════════════════════════╗
+  ║ Looks like Playwright was just installed or updated.       ║
+  ║ Please run the following command to download new browsers: ║
+  ║                                                            ║
+  ║     npx playwright install                                 ║
+  ║                                                            ║
+  ║ <3 Playwright Team                                         ║
+  ╚════════════════════════════════════════════════════════════╝
+      at TestContext.<anonymous> (/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser/viewer.test.mjs:455:34) {
+    name: 'Error',
+    log: []
+  }

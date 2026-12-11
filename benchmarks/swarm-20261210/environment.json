@@ -1,0 +1,24 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu_models": [
+    "AMD EPYC 9V74 80-Core Processor"
+  ],
+  "logical_cpus": 9,
+  "affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "lean_num_threads_in_benchmark_environment": null,
+  "lean_version": "Lean (version 4.33.0, x86_64-unknown-linux-gnu, commit d8b18978322de05a8f3dba51ef03cf5461676c17, Release)",
+  "toolchain_release_sha256": "4b3fb03c29a1e0a253fb1d11f9bae3725f19a0dc6fc09b3ea16d2c9df3349e2c",
+  "source_code_tree": "69ecf96af4cc164c3f2a28d5245add2642d7d94b",
+  "public_code_commit": "ea9e2832d28fc6d56f5124989086405c8a2d9220",
+  "baseline_code_commit": "112d7cb56efd1ea183582cbc562b6ad6a401d80d"
+}

@@ -23,13 +23,16 @@ private def handle (service : Viewer.Service) (req : Request Body.Stream) : Cont
   | "/viewer.css" => respond .ok "text/css; charset=utf-8" style
   | "/viewer.js" => respond .ok "text/javascript; charset=utf-8" script
   | "/api/decompile" =>
+    let context := (req.line.uri.query.get "context").getD "evm64"
+    let some profile := Decompiler.Reading.Profile.parse context |
+      return ← problem .badRequest "invalid_context" "阅读上下文必须为 evm64 或 unrestricted。"
     let some address := (req.line.uri.query.get "address").bind Viewer.address? |
       return ← problem .badRequest "invalid_address" "请输入以 0x 开头的 40 位十六进制地址。"
     unless ← service.slots.tryAcquire do
       return ← problem .serviceUnavailable "busy" "反编译任务正在运行，请稍后重试。"
     try
       -- RPC I/O and native decompilation must not occupy the HTTP event loop.
-      let worker ← IO.asTask (prio := .dedicated) (service.lookup address)
+      let worker ← IO.asTask (prio := .dedicated) (service.lookup address profile)
       match ← Async.ofAsyncTask worker with
       | none => problem .notFound "no_code" "该地址在所查区块没有运行时字节码。"
       | some result => respond .ok "application/json; charset=utf-8" result.compress

@@ -25,6 +25,13 @@
                spellcheck="false" placeholder="0x…" aria-describedby="address-error">
         <button class="submit" type="submit">反编译 <span aria-hidden="true">→</span></button>
       </div>
+      <div class="reading-context">
+        <label for="reading-context">阅读上下文</label>
+        <select id="reading-context" name="context">
+          <option value="evm64">入口 gas &lt; 2^64</option>
+          <option value="unrestricted">不限制入口 gas</option>
+        </select>
+      </div>
       <p id="address-error" class="input-error" hidden></p>
       <div class="examples"><span>示例</span>
         <button type="button" data-address="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2">WETH9</button>
@@ -48,6 +55,7 @@
             <button type="button" role="tab" id="tab-sourceOrder" aria-controls="listing" aria-selected="false" tabindex="-1" data-view="sourceOrder">源顺序</button>
             <button type="button" role="tab" id="tab-ssa" aria-controls="listing" aria-selected="false" tabindex="-1" data-view="ssa">SSA</button>
           </div>
+          <button id="byte-details" class="copy" type="button" aria-pressed="false" hidden>收起布局细节</button>
           <button id="copy" class="copy" type="button" disabled>复制代码</button>
         </div>
         <div class="editor-body">

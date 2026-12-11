@@ -1,4 +1,5 @@
 import Decompiler.SSA
+import Decompiler.Reading.CopyText
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -53,9 +54,13 @@ private def parse (code : String) : Option Parameter := do
 inductive Fragment where
   | text (value : String)
   | argument (param : Parameter)
+  /-- A failed copy certificate requests the existing physical-source fallback.
+      It is not rendered as a successful, partially cleaned document. -/
+  | copyFailure
   deriving Inhabited
 
 def fragments (text : String) : Array Fragment := Id.run do
+  let some text := Reading.CopyText.clean? text | return #[.copyFailure]
   let first::rest := text.splitOn openMark | return #[]
   let mut out := #[Fragment.text first]
   for part in rest do
@@ -67,6 +72,9 @@ def fragments (text : String) : Array Fragment := Id.run do
         continue
     out := out.push (.text (openMark ++ part))
   return out
+
+def copyFailed (doc : Array Fragment) : Bool :=
+  doc.any fun | .copyFailure => true | _ => false
 
 def parameters (doc : Array Fragment) : Std.HashSet Parameter :=
   doc.foldl (fun s f => match f with | .argument p => s.insert p | _ => s) {}
@@ -91,6 +99,7 @@ def finish (doc : Array Fragment) : String := Id.run do
   for frag in doc do
     match frag with
     | .text value => out := out ++ value
+    | .copyFailure => pure ()
     | .argument p =>
       if let some name := names[p]? then out := out ++ name
       else

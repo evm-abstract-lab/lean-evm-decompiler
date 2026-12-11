@@ -1,0 +1,24 @@
+import Decompiler.Memory.ByteFlow
+import Decompiler.Memory.RangeFlow
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
+
+#print axioms Decompiler.MemoryRangeFlow.nextCells_eq_reference
+#print axioms Decompiler.MemoryRangeFlow.key_eq_reference
+#print axioms Decompiler.MemoryBytes.ByteGuardQuery.Prepared.query_eq
+#print axioms Decompiler.MemoryBytes.Heap.eraseWithIndex_eq
+#print axioms Decompiler.MemoryBytes.Heap.writeWithIndex_eq
+run_cmd do
+  let suffixes := [".HeapUpdates.indexed_eq_reference", ".stepWith_eq", ".stepCoreWith_eq", ".summarize_eq_reference"]
+  let env ← Lean.getEnv
+  let mut found : Nat := 0
+  for (name, _) in env.constants.toList do
+    if suffixes.any (fun suffix => name.toString.endsWith suffix) then
+      let axioms ← Lean.collectAxioms name
+      Lean.logInfo m!"{name} depends on axioms: {axioms}"
+      for axiomName in axioms do
+        unless ["propext", "Classical.choice", "Quot.sound"].contains axiomName.toString do
+          throwError "unapproved axiom: {axiomName}"
+      found := found + 1
+  unless found == 4 do
+    throwError "expected four production integration contracts, found {found}"

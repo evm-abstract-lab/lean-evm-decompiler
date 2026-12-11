@@ -1,0 +1,22 @@
+Decompiler.Reading.Cooperative.analyzeCold_eq_fresh: [propext, Classical.choice, Quot.sound]
+Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_prefix: [propext]
+Decompiler.MemoryBytes.ControlCache.analyzeWithProposal_none: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.tryProposal_accepted: [propext, Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.tryProposal_none: [propext, Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.ControlCache.analyze_eq_historical: [propext,
+ Classical.choice,
+ Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.tryProposal_rejected: [propext, Quot.sound]
+Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_length: [propext, Quot.sound]
+Decompiler.Reading.Cooperative.analyze_eq_fresh: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.tryCurrentProposal_origin: [propext,
+ Classical.choice,
+ Quot.sound]
+Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_sound: [propext, Classical.choice, Quot.sound]
+Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_mem: [propext]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.CandidateHint.select?_sublist: [propext, Quot.sound]
+Decompiler.MemoryBytes.ByteRegionPatch.update_sound: [propext, Classical.choice, Quot.sound]
+_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes.ControlCache.runWithProposal_none_eq_historical: [propext,
+ Classical.choice,
+ Quot.sound]
+Checked 15 exact theorem names, mode=combined

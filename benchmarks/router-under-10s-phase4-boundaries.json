@@ -1,0 +1,72 @@
+{
+  "diagnostic": {
+    "method": "diagnostic call boundary timers; concurrent build; not formal timing",
+    "command": [
+      "/workspace/scratch/88f12c345119/router-profile/phase4-phases/decompile-diagnostic",
+      "--source-order",
+      "--reading-context",
+      "unrestricted",
+      "--file",
+      "/workspace/scratch/88f12c345119/lean-evm-decompiler/Tests/Fixtures/router02.hex"
+    ],
+    "exit_code": 0,
+    "wall_seconds": 57.00345265500073,
+    "user_cpu_seconds": 54.724442,
+    "system_cpu_seconds": 2.188605,
+    "max_rss_bytes": 1179299840,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "stdout_bytes": 330954,
+    "phases": [
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_MemoryRangeFlow_analyze",
+        "wall_seconds": 2.972433783,
+        "thread_cpu_seconds": 2.972267388
+      },
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze",
+        "wall_seconds": 13.441270127,
+        "thread_cpu_seconds": 13.415679625
+      },
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze",
+        "wall_seconds": 15.402741833,
+        "thread_cpu_seconds": 15.379662468
+      },
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze",
+        "wall_seconds": 15.560831806,
+        "thread_cpu_seconds": 15.548792695
+      },
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_prepareReading",
+        "wall_seconds": 49.747951943,
+        "thread_cpu_seconds": 49.677356567
+      },
+      {
+        "name": "lp_lean__evm__decompiler_Decompiler_Reading_Prepared_renderSourceOrder",
+        "wall_seconds": 3.164378085,
+        "thread_cpu_seconds": 3.154636847
+      }
+    ],
+    "stderr": "PHASE lp_lean__evm__decompiler_Decompiler_MemoryRangeFlow_analyze wall=2.972433783 cpu=2.972267388\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=13.441270127 cpu=13.415679625\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=15.402741833 cpu=15.379662468\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=15.560831806 cpu=15.548792695\nPHASE lp_lean__evm__decompiler_Decompiler_prepareReading wall=49.747951943 cpu=49.677356567\nPHASE lp_lean__evm__decompiler_Decompiler_Reading_Prepared_renderSourceOrder wall=3.164378085 cpu=3.154636847\n"
+  },
+  "provenance": {
+    "base_code": "72026ce48be00ed05608bdf1abf1db5a0ae185e4",
+    "unwrapped_relink_sha256": "caae1837df9a8feaec20777d214be54254d38a536d58eb67fe9e3bf81aac2176",
+    "wrapped_sha256": "5d4259cf18c7b2468740c5c5faa16e9203835f1926831e179d5880672fd8f8dc",
+    "wrapped_functions": {
+      "lp_lean__evm__decompiler_Decompiler_prepareReading": "lean_object*, lean_object*, uint8_t",
+      "lp_lean__evm__decompiler_Decompiler_Reading_Prepared_renderSourceOrder": "lean_object*",
+      "lp_lean__evm__decompiler_Decompiler_Reading_Prepared_render": "lean_object*",
+      "lp_lean__evm__decompiler_Decompiler_MemoryRangeFlow_analyze": "lean_object*, lean_object*",
+      "lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze": "lean_object*, lean_object*, lean_object*, lean_object*, lean_object*, uint8_t, lean_object*, lean_object*, uint8_t, uint8_t"
+    },
+    "method": "linker --wrap records thread CPU and monotonic wall only; unchanged full native objects verified by bit-identical unwrapped relink"
+  },
+  "boundary_log": "PHASE lp_lean__evm__decompiler_Decompiler_MemoryRangeFlow_analyze wall=2.972433783 cpu=2.972267388\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=13.441270127 cpu=13.415679625\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=15.402741833 cpu=15.379662468\nPHASE lp_lean__evm__decompiler_Decompiler_MemoryBytes_ControlCache_analyze wall=15.560831806 cpu=15.548792695\nPHASE lp_lean__evm__decompiler_Decompiler_prepareReading wall=49.747951943 cpu=49.677356567\nPHASE lp_lean__evm__decompiler_Decompiler_Reading_Prepared_renderSourceOrder wall=3.164378085 cpu=3.154636847\n",
+  "limits": [
+    "Boundary times are inclusive: MemoryRangeFlow and ControlCache are nested in prepareReading.",
+    "This was a concurrent instrumented diagnostic, not a quiet acceptance benchmark.",
+    "The unwrapped exact-object relink matched the production executable hash."
+  ]
+}

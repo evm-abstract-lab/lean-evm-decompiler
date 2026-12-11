@@ -1,0 +1,39 @@
+{
+  "status": "Not accepted as a speedup; candidate source not committed",
+  "source_parent": "0fe45b3867011b22516f087e9ad1d5f7504bb0d2",
+  "candidate_changes": [
+    "recursive expression equality with certified pointer checks",
+    "reuse complete guard-only contexts after ordered fact equality",
+    "one lazy interval index per heap write"
+  ],
+  "candidate_native_build": {
+    "exit_code": 0,
+    "jobs": 773,
+    "wall_seconds": 240.84512196300057,
+    "finished_at": "2026-12-10T03:00:38.286309+00:00"
+  },
+  "measurement": {
+    "method": "one fresh-process observation; known collaborators confirmed CPU idle; held compile lock; no warmup/instrumentation/output cache",
+    "stdout_bytes": 330954,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "exit_code": 0,
+    "stderr": "",
+    "stage": "phase7",
+    "started_at": "2026-12-10T03:01:24.632435+00:00",
+    "binary_sha256": "9047724b8ab398148e0a45615aa184e2b6cf4aaf4123ca6bf61306d99a1e0bd9",
+    "command": [
+      "/workspace/scratch/88f12c345119/router-candidates/phase7/decompile",
+      "--reading-context",
+      "unrestricted",
+      "--source-order",
+      "--file",
+      "/workspace/scratch/88f12c345119/lean-evm-decompiler/Tests/Fixtures/router02.hex"
+    ],
+    "wall_seconds": 56.409472505998565,
+    "user_cpu_seconds": 53.849769,
+    "system_cpu_seconds": 2.415834,
+    "max_rss_bytes": 1270767616
+  },
+  "interpretation": "No improvement over phase 6's 55.101560 seconds or phase 4's 52.970121 seconds. All-input equivalence proofs and fewer operations do not establish an end-to-end speedup. Individual ablation pending.",
+  "blocker": "Executor connection lost after completed measurement was read; current environment is offline. No claim is made about the result of the pending historical solver-bridge proof."
+}

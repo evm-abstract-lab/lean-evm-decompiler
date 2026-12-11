@@ -1,0 +1,74 @@
+{
+  "revision": "b2eaeb2dbfaff22135e55e9ba2c6faffc167d0e2",
+  "started_at_utc": "2026-12-10T05:42:06.407061+00:00",
+  "complete": true,
+  "steps": [
+    {
+      "name": "lake-build",
+      "command": [
+        "lake",
+        "build"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 29.917608031000782,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-lake-build.log"
+    },
+    {
+      "name": "lake-test",
+      "command": [
+        "lake",
+        "test"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 293.3874438420007,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-lake-test.log"
+    },
+    {
+      "name": "router-build",
+      "command": [
+        "lake",
+        "build",
+        "router_region_checks"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 5.468496569999843,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-router-build.log"
+    },
+    {
+      "name": "router-evm64",
+      "command": [
+        ".lake/build/bin/router_region_checks"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 78.28245941400019,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-router-evm64.log"
+    },
+    {
+      "name": "router-unrestricted",
+      "command": [
+        ".lake/build/bin/router_region_checks",
+        "unrestricted"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 45.52298291799889,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-router-unrestricted.log"
+    },
+    {
+      "name": "browser",
+      "command": [
+        "npm",
+        "test"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser",
+      "exit_code": 1,
+      "seconds": 1.0502682019996428,
+      "log": "/workspace/scratch/980712a41862/evidence/selected-browser.log"
+    }
+  ],
+  "finished_at_utc": "2026-12-10T05:56:11.609109+00:00"
+}

@@ -82,6 +82,6 @@ def Word.widen {α β} (labels : Targets) (forget : UInt256 → α) (w : Word α
 def Frame.edge {α β} (s : Frame α β) (labels : Targets) (fromPC toPC : Nat) (forget : UInt256 → α) : Frame α β :=
   if fromPC < toPC then s else
     ⟨s.stack.map (Word.widen labels forget),
-     (s.cells.filter (·.1 ≤ 128)).map fun (p,w) => (p,w.widen labels forget)⟩
+     (s.cells.filter (·.offset ≤ 128)).map fun c => {c with value := c.value.widen labels forget}⟩
 
 end Decompiler.IR.Flow

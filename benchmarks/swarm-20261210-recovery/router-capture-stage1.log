@@ -1,0 +1,24 @@
+fixtureBytes=21943 sourceLayout=true planClosed=true planComplete=true
+4832 sourceInputs=some [Decompiler.SSA.Ref.word 4829, Decompiler.SSA.Ref.word 4828]
+4834 sourceInputs=some []
+4855 sourceInputs=some [Decompiler.SSA.Ref.word 4853, Decompiler.SSA.Ref.word 4852]
+4857 sourceInputs=some [Decompiler.SSA.Ref.word 4845, Decompiler.SSA.Ref.word 4855]
+4857 rawCapture=none
+4857 retainedCapture=none
+4857 layoutInput=none
+4857 layout=none
+4857 accessArgs=some [some (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 4845)),
+ some (Decompiler.Expr.lit 20853193852723734048814770637610870652489083209607696777694672748161462697984)]
+4857 selectorFacts=[]
+4864 sourceInputs=some [Decompiler.SSA.Ref.word 4860, Decompiler.SSA.Ref.word 4842]
+4864 rawCapture=none
+4864 retainedCapture=none
+4864 layoutInput=none
+4864 layout=none
+4864 accessArgs=some [some (Decompiler.Expr.binary 1 (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 4845)) (Decompiler.Expr.lit 4)),
+ some (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 4842))]
+4864 selectorFacts=[]
+4875 sourceInputs=some [Decompiler.SSA.Ref.word 4873]
+4875 retainedLoad=none
+checkedRangePredecessors4834=[4832]
+checkedRangeContextSelectorAt4834=[some { range := { lo := 773487949, hi := 773487949 }, origin := some 2, test := none }]

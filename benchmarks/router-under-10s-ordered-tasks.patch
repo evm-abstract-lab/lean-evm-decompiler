@@ -1,0 +1,150 @@
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -2445,10 +2445,37 @@
+   simp only [List.map_map,Function.comp_def]
+ 
+ 
++
++/-- Evaluate independent pure items with regular task-pool workers and collect
++    their answers in the original order. The caller chooses whether there is
++    enough work to amortize task creation. A bounded batch prevents this helper
++    from creating an unbounded number of tasks on arbitrary input lists.
++
++    Lean executes Task.spawn synchronously when its task manager is disabled,
++    including this project's address-space-limited batch worker. -/
++private def orderedParallelMap {α β : Type} (enable : Bool) (run : α → β) (items : List α) : List β :=
++  let count := items.length
++  if enable && 2 ≤ count && count ≤ 16 then
++    let tasks := items.map fun item => Task.spawn fun _ => run item
++    tasks.map Task.get
++  else items.map run
++
++/-- Scheduling and collection preserve every result, its position and all
++    duplicate inputs. This is an equality of the actual runtime combinator
++    with the sequential list map, independent of the selection heuristic. -/
++private theorem orderedParallelMap_eq {α β : Type} (enable : Bool) (run : α → β) (items : List α) :
++    orderedParallelMap enable run items = items.map run := by
++  unfold orderedParallelMap
++  dsimp only
++  split
++  · simp only [List.map_map, Function.comp_def, Task.spawn]
++  · rfl
++
++
+ private def ordinaryLocal (localTransfer : FlowState → FlowState × FlowPlan)
+     (states : List FlowState) : List FlowState × List (List PathGuard × FlowPlan) :=
+   if states.isEmpty then ([],[]) else
+-    let results := states.map localTransfer
++    let results := orderedParallelMap (decide (4 ≤ states.length)) localTransfer states
+     let guarded := states.zip results |>.map fun result => (result.1.guards,result.2.2)
+     if mandatoryMergeCheck guarded then (results.map Prod.fst,guarded)
+     else (refusedOutputs states,states.map fun state => (state.guards,{}))
+@@ -2456,9 +2483,10 @@
+ private theorem ordinaryLocal_after (run : FlowState → FlowState × FlowPlan) (states : List FlowState) :
+     (ordinaryLocal run states).1 = ordinaryOutputs run states := by
+   unfold ordinaryLocal ordinaryOutputs
++  simp only [orderedParallelMap_eq]
+   split
+   · rfl
+-  · dsimp only
++  ·
+     split <;> rfl
+ 
+ private theorem ordinaryLocal_parts_eq (run : Graph.Block → FlowState → FlowState × FlowPlan)
+@@ -2467,6 +2495,7 @@
+     (ordinaryLocal (run block) states).2 =
+       (transferWithUsing (Thunk.pure {}) deferredMerge run ranges profile block none states).2.2 := by
+   unfold ordinaryLocal transferWithUsing
++  simp only [orderedParallelMap_eq]
+   split
+   · rfl
+   · simp only [Id.run,pure,Bind.bind]
+@@ -2482,9 +2511,10 @@
+     simp only [List.map_map,Function.comp_def]
+     exact List.map_congr_left fun state _ => same state
+   unfold ordinaryLocal
++  simp only [orderedParallelMap_eq]
+   split
+   · rfl
+-  · dsimp only
++  ·
+     rw [mapped,zipCore,mandatoryMergeCheck_transferCore]
+     split
+     · rfl
+@@ -2508,6 +2538,43 @@
+   rw [physicalPublication,if_pos rfl,mandatoryMergeCheck_transferCore,mandatoryMergeCheck_eq]
+   cases mergePlans parts <;> rfl
+ 
++
++/-- Ordinary incoming alternatives are independent; preserve the original
++    ordered merge and retain the original early-refusing macro loop. -/
++private def transferWithUsingParallel {Publication : Type} (empty : Publication)
++    (merge : List (List PathGuard × FlowPlan) → Option Publication)
++    (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
++    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
++    (block : Graph.Block) (summary : Option MemoryByteLoops.Summary)
++    (states : List FlowState) : TransferOutput Publication :=
++  match summary with
++  | some _ => transferWithUsing empty merge localTransfer ranges profile block summary states
++  | none => Id.run do
++    if states.isEmpty then return ([],empty,[])
++    let results := orderedParallelMap (decide (64 ≤ block.lines.size * states.length))
++      (localTransfer block) states
++    let guarded := states.zip results |>.map fun (input,(_,claims)) => (input.guards,claims)
++    let some plan := merge guarded |
++      return (refusedOutputs states,empty,states.map fun state => (state.guards,{}))
++    return (results.map (·.1),plan,guarded)
++
++private theorem transferWithUsingParallel_eq {Publication : Type} (empty : Publication)
++    (merge : List (List PathGuard × FlowPlan) → Option Publication)
++    (localTransfer : Graph.Block → FlowState → FlowState × FlowPlan)
++    (ranges : CooperativeRange.Table) (profile : Reading.Profile)
++    (block : Graph.Block) (summary : Option MemoryByteLoops.Summary)
++    (states : List FlowState) :
++    transferWithUsingParallel empty merge localTransfer ranges profile block summary states =
++      transferWithUsing empty merge localTransfer ranges profile block summary states := by
++  cases summary with
++  | some summary => rfl
++  | none =>
++    unfold transferWithUsingParallel transferWithUsing
++    split
++    · rfl
++    · simp only [Id.run,pure,Bind.bind,orderedParallelMap_eq]
++      rw [ordinaryTransferLoop (Publication := Publication) states (localTransfer block) []]
++      simp only [List.nil_append]
+ 
+ private def transferDeferred (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (block : Graph.Block)
+@@ -2672,13 +2739,13 @@
+ private def TransferRequest.runCached (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (memo : GuardMemo ranges) (request : TransferRequest) :
+     TransferOutput (Thunk FlowPlan) :=
+-  transferWithUsing (Thunk.pure {}) deferredMerge (transferBlockCached source ranges profile memo)
++  transferWithUsingParallel (Thunk.pure {}) deferredMerge (transferBlockCached source ranges profile memo)
+     ranges profile request.block request.summary request.states
+ 
+ private theorem TransferRequest.runCached_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (memo : GuardMemo ranges) (request : TransferRequest) :
+     request.runCached source ranges profile memo = request.run source ranges profile := by
+-  rw [TransferRequest.runCached,transferBlockCached_eq]
++  rw [TransferRequest.runCached,transferWithUsingParallel_eq,transferBlockCached_eq]
+   rfl
+ 
+ private def transferBlockCoreCached (source : ByteArray) (ranges : CooperativeRange.Table)
+@@ -2710,14 +2777,14 @@
+       rw [ordinaryLocal_coreParts _ _ (transferBlockCoreCached_eq source ranges profile guards request.block),
+         ordinaryLocal_parts_eq _ ranges profile request.block request.states,
+         ← request.runCached_eq source ranges profile guards]
+-      simp only [TransferRequest.runCached,absent],
++      simp only [TransferRequest.runCached,transferWithUsingParallel_eq,absent],
+      after_eq := by
+       have absent : request.summary = none := Option.isNone_iff_eq_none.mp (Bool.and_eq_true_iff.mp ordinary).2
+       change (ordinaryLocal _ _).1 = _
+       rw [ordinaryLocal_after]
+       rw [ordinaryOutputs_core _ _ (transferBlockCoreCached_eq source ranges profile guards request.block),
+         ordinaryOutputs_eq _ ranges profile request.block request.states,← request.runCached_eq source ranges profile guards]
+-      simp only [TransferRequest.runCached,absent]}
++      simp only [TransferRequest.runCached,transferWithUsingParallel_eq,absent]}
+   else
+     let full := request.runCached source ranges profile guards
+     let same := request.runCached_eq source ranges profile guards

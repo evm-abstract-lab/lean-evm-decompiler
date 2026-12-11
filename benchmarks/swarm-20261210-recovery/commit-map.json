@@ -1,0 +1,80 @@
+{
+  "observed": [
+    {
+      "local_sha": "f6f811ed6c5742b6d50a28fc0a9cf7f29d35ef8c",
+      "tree": "0ca67468e5be7ee5766f2feb693b8d0656005d07",
+      "message": "Preserve previously sampled literal words across uncertain stores",
+      "paths": [
+        "Decompiler/Memory/BytePreservedRegions.lean",
+        "Decompiler/Memory/BytePreservedRegionsFacts.lean"
+      ],
+      "remote_sha": "02dea86f90c394cb5470380d086d8364d1a01264"
+    },
+    {
+      "local_sha": "5a8d10e5a221c990b00195c5cf700470ece97c91",
+      "tree": "6e77485b69c6a5a4a14a426c00ee6cfe4e10624b",
+      "message": "Recover captured literal words after ordinary stores",
+      "paths": [
+        "Decompiler/Memory/ByteFlow.lean"
+      ],
+      "remote_sha": "8688805f3144f470c4da263156a2498489399190"
+    }
+  ],
+  "warm_and_tests": [
+    {
+      "local_sha": "e447bb49feb583c01d4ef8e54490cccccc02b846",
+      "tree": "e83419b616dd6eb50efd55c31ed88cbdb6b5278a",
+      "message": "Validate at most one prior region proposal before the full cold search",
+      "paths": [
+        "Decompiler/Memory/ByteFlow.lean"
+      ],
+      "remote_sha": "f3f3576959c775c8e52f3dc44a56f0a22bf67eee"
+    },
+    {
+      "local_sha": "397b6ad57b4420e7848f54ffd08956445cb83567",
+      "tree": "448b7771308ee38f78aca95698793ba75904e05e",
+      "message": "Pass previously validated candidate declarations between cooperative rounds",
+      "paths": [
+        "Decompiler/Memory/Diagnostics.lean",
+        "Decompiler/Reading/Cooperative.lean"
+      ],
+      "remote_sha": "53e33ccfa4ee1e1f619874ab14109d50bc800e54"
+    },
+    {
+      "local_sha": "4fbd65c997b37dfe52f44288f7920e2b9f2e44b2",
+      "tree": "ac4e54b4cfdb6ba34ba6e3c16ff0089ff57cf903",
+      "message": "Prove the complete cold retry computation against its retained historical driver",
+      "paths": [
+        "Decompiler/Memory/ByteFlow.lean"
+      ],
+      "remote_sha": "eb33f5a099f8b61a55e27ced3afa16bd791f1652"
+    },
+    {
+      "local_sha": "9abec0cf72bf5554ae4dfb250883d9370fe77755",
+      "tree": "ec38b605e847cd87c036ae92852b8da639d9f2b1",
+      "message": "Check sampled words across overlapping stores and repeated captures",
+      "paths": [
+        "Regression/ByteObservedWord.lean"
+      ],
+      "remote_sha": "93a48b45a3aef0ecf39ee5cf97ae48c0990bac28"
+    },
+    {
+      "local_sha": "5882cf6143e17ca728c649506481ef1fd9ec1940",
+      "tree": "c40148304b523ed4369fc083c7468396e2e42482",
+      "message": "Compare saved read recovery by physical instruction and rendered layout",
+      "paths": [
+        "Tests/compare_read_recovery.py"
+      ],
+      "remote_sha": "e8a69faa7f797c239510c0aaa5b4c7907b526996"
+    }
+  ],
+  "cell_regression": {
+    "local_sha": "b2eaeb2dbfaff22135e55e9ba2c6faffc167d0e2",
+    "remote_sha": "ef5405a3f781da403cd4a7710cb738ea1584042d",
+    "tree": "9d3254ba853091bf12f30e3b8988e1979ea0c6bb",
+    "message": "Test published cell invariants and cold rejection independently",
+    "paths": [
+      "Regression/ByteCellInvariant.lean"
+    ]
+  }
+}

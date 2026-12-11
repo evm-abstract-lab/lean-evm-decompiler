@@ -1,0 +1,48 @@
+import Decompiler.Memory.BytePreservedRegionsFacts
+import Decompiler.Reading.Cooperative
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
+
+/- Local diagnostic for the named phase-2 contracts. The final base-owned
+   verifier remains responsible for the independent fixed HIR contracts. -/
+run_cmd do
+  let observed := [
+    "Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_prefix",
+    "Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_length",
+    "Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_mem",
+    "Decompiler.MemoryBytes.BytePreservedRegions.writeObserved_sound",
+    "Decompiler.MemoryBytes.ByteRegionPatch.update_sound"]
+  let privatePrefix := "_private.Decompiler.Memory.ByteFlow.0.Decompiler.MemoryBytes."
+  let warm := [
+    "Decompiler.MemoryBytes.ControlCache.analyzeWithProposal_none",
+    "Decompiler.Reading.Cooperative.analyzeCold_eq_fresh",
+    "Decompiler.Reading.Cooperative.analyze_eq_fresh"] ++
+    ["CandidateHint.select?_sublist", "tryProposal_none", "tryProposal_rejected",
+     "tryProposal_accepted", "tryCurrentProposal_origin",
+     "ControlCache.runWithProposal_none_eq_historical", "ControlCache.analyze_eq_historical"].map
+      (fun suffix => privatePrefix ++ suffix)
+  let mode ← IO.getEnv "PR41_AUDIT_MODE"
+  let required ← match mode with
+    | some "observed" => pure observed
+    | some "combined" => pure (observed ++ warm)
+    | _ => throwError "PR41_AUDIT_MODE must select observed or combined"
+  let env ← Lean.getEnv
+  let warmPresent := env.contains `Decompiler.MemoryBytes.ControlCache.analyzeWithProposal
+  unless warmPresent == (mode == some "combined") do
+    throwError "the compiled analysis has the wrong proposal API for this audit mode"
+  let allowed : List Lean.Name := [`propext, `Classical.choice, `Quot.sound]
+  let mut checked : List String := []
+  for (name, info) in env.constants.toList do
+    let label := name.toString
+    if required.contains label then
+      unless info matches .thmInfo _ do throwError "unexpected non-theorem: {name}"
+      let axioms ← Lean.collectAxioms name
+      for ax in axioms do
+        unless allowed.contains ax do throwError "unexpected axiom in {name}: {ax}"
+      Lean.logInfo m!"{name}: {axioms}"
+      checked := label :: checked
+  for expected in required do
+    unless checked.contains expected do throwError "missing theorem {expected}"
+  unless checked.length == required.length do throwError "theorem identity/count mismatch"
+  let label := mode.getD ""
+  Lean.logInfo m!"Checked {checked.length} exact theorem names, mode={label}"

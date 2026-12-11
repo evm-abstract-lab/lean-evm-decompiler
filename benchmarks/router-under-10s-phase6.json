@@ -1,0 +1,73 @@
+{
+  "status": "Target not achieved; phase 4 remains fastest single production observation",
+  "host": {
+    "cpu": "Intel Xeon Platinum 8573C",
+    "visible_logical_cpus": 9,
+    "lean_toolchain": "leanprover/lean4:v4.33.0"
+  },
+  "production": {
+    "method": "one fresh-process observation; known collaborators confirmed CPU idle; held compile lock; no warmup/instrumentation/output cache",
+    "stdout_bytes": 330954,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "exit_code": 0,
+    "stderr": "",
+    "stage": "phase6",
+    "published_revision": "0fe45b3867011b22516f087e9ad1d5f7504bb0d2",
+    "started_at": "2026-12-10T02:28:40.860933+00:00",
+    "binary_sha256": "b33bcabebca220bf29eab9834fd8ac45de82d608dc8338d237083976fe445035",
+    "command": [
+      "/workspace/scratch/88f12c345119/router-candidates/phase6/decompile",
+      "--reading-context",
+      "unrestricted",
+      "--source-order",
+      "--file",
+      "/workspace/scratch/88f12c345119/lean-evm-decompiler/Tests/Fixtures/router02.hex"
+    ],
+    "wall_seconds": 55.1015603870037,
+    "user_cpu_seconds": 52.371425,
+    "system_cpu_seconds": 2.5130369999999997,
+    "max_rss_bytes": 1220767744
+  },
+  "phase5_names_disabled_diagnostic": {
+    "source_revision": "cbaec9482e7b8c5ef803aafc2d6324f813ad298c",
+    "unmodified_relink_sha256": "e748d9b0b44eb2eb60a5e0358f97ee04cd07d802888ccbb4d6555b52d069a701",
+    "binary_sha256": "06d500930ffa7adaa5c9e3bbed2270699ae98da0e1224fc45429a690ed7739bb",
+    "wall_seconds": 56.254857633997744,
+    "user_cpu_seconds": 53.69172,
+    "system_cpu_seconds": 2.276388,
+    "max_rss_bytes": 1217658880,
+    "stdout_bytes": 330954,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "exit_code": 0,
+    "scope": "C diagnostic only; replaced preparedNames body with historical resolver while preserving ABI; not a production substitution"
+  },
+  "rejected_cross_range_block_history": {
+    "source_revision": "cbaec9482e7b8c5ef803aafc2d6324f813ad298c",
+    "binary_sha256": "759075ab903a9b504996d2f7311fb057ef22b235e7a5ed783854d8cda3bcb8b9",
+    "wall_seconds": 60.27343631200347,
+    "user_cpu_seconds": 58.958819,
+    "system_cpu_seconds": 1.068504,
+    "max_rss_bytes": 1599766528,
+    "stdout_bytes": 330954,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "exit_code": 0,
+    "scope": "Coherent full native rebuild of typed prototype; rejected; never in production driver"
+  },
+  "guard_suffix_counters": {
+    "source_revision": "0fe45b3867011b22516f087e9ad1d5f7504bb0d2",
+    "binary_sha256": "d6550b219874107720f3a5a02f806f04065229f814b76e13bbc358507a3935ed",
+    "queries": 647909,
+    "raw_same": 162757,
+    "nonempty_tail": 641585,
+    "raw_same_nonempty": 160912,
+    "stdout_bytes": 330954,
+    "stdout_sha256": "d595218bdf3c54eb51f59ce303d42c0977199dbffb6c7d488be807c98b751c99",
+    "exit_code": 0,
+    "scope": "Counters at original operand-fact fold; not timing evidence"
+  },
+  "limitations": [
+    "These are individual observations, not repeated estimates.",
+    "Final four-mode timing, full build/test/browser gates and independent exact-final-SHA acceptance are pending.",
+    "Values copied from tool-read completed reports before executor disconnect; full local manifests await reconnection."
+  ]
+}

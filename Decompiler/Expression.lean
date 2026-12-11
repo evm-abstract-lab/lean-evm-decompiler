@@ -5,10 +5,12 @@ namespace Decompiler
 
 open EvmSemantics
 
-/-- A pure word expression. Loads, external calls, and other effects only enter
-    through an SSA reference to the value already produced at the source site. -/
+/-- Pure expressions and inline operands sampled at their producing checkpoint.
+    A sample denotes that dynamic definition throughout its lifetime. -/
 inductive Expr where
   | ref (r : SSA.Ref)
+  | sampledHash (site : Nat)
+  | sampledUnary (site : Nat) (opcode : UInt8) (arg : Expr)
   | lit (v : UInt256)
   | unary (opcode : UInt8) (arg : Expr)
   | binary (opcode : UInt8) (left right : Expr)
@@ -17,6 +19,7 @@ inductive Expr where
 
 def Expr.eval (env : SSA.Ref → UInt256) : Expr → Option UInt256
   | .ref r => some (env r)
+  | .sampledHash pc | .sampledUnary pc _ _ => some (env (.word pc))
   | .lit n => some n
   | .unary op x => do return (← Word.unary op) (← x.eval env)
   | .binary op x y => do return (← Word.binary op) (← x.eval env) (← y.eval env)
@@ -55,6 +58,8 @@ def Expr.foldTernary (op : UInt8) (x y z : Expr) : Expr :=
     producers remain references to already evaluated words. -/
 def Expr.substitute (bind : SSA.Ref → Option Expr) : Expr → Expr
   | .ref r => (bind r).getD (.ref r)
+  | .sampledHash pc => .sampledHash pc
+  | .sampledUnary pc op a => .sampledUnary pc op (a.substitute bind)
   | .lit n => .lit n
   | .unary op x => foldUnary op (x.substitute bind)
   | .binary op x y => foldBinary op (x.substitute bind) (y.substitute bind)
@@ -68,7 +73,7 @@ theorem Expr.substitute_sound (env : SSA.Ref → UInt256) (bind : SSA.Ref → Op
     cases h : bind r with
     | none => simp [substitute,h,eval]
     | some value => simpa [substitute,h,eval] using agree r value h
-  | lit => rfl
+  | lit | sampledUnary | sampledHash => rfl
   | unary _ _ ih => simp [substitute, eval, ih]
   | binary _ _ _ ih jh => simp [substitute, eval, ih,jh]
   | ternary _ _ _ _ ih jh kh => simp [substitute, eval, ih,jh,kh]

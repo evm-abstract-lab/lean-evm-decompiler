@@ -1,4 +1,5 @@
 import Decompiler.Proof.MemoryPass
+import Decompiler.Proof.Optimized.Simulation
 import DecompilerBase.Contract
 import DecompilerBase.Execution
 
@@ -19,8 +20,17 @@ namespace Proof.LanguageBoundary
     (machine p).toHIR = HIR.machine p.toHIR := rfl
 
 @[simp] theorem start_toHIR (m : Machine) (entry : Invocation) :
-    (m.start entry).erase = m.toHIR.start entry := by
-  exact Memory.erase_pack _ _
+    Optimized.Related (m.start entry).erase (m.toHIR.start entry) := by
+  unfold Machine.start
+  rw [Memory.erase_pack]
+  exact Optimized.start_related m.body entry m.valueFlow
+
+/-- The compact value bank and the memory representation may differ from the
+    reference registers. Their initial full-state observations and every
+    subsequent checkpoint still agree. -/
+theorem machine_traces (m : Machine) (entry : Invocation) (xs : List State) :
+    (m.start entry).Trace xs ↔ (m.toHIR.start entry).Trace xs :=
+  (Memory.traces _ _).trans (Optimized.traces (start_toHIR m entry) xs)
 
 @[simp] theorem prepare_toHIR (p : Program) :
     HIR.prepare p.toHIR = (prepare p).map Machine.toHIR := by
@@ -42,8 +52,14 @@ theorem allows_iff (p : Program) (entry : Invocation) {α : Type}
   | some m =>
     simp only [Option.map_some, Option.some.injEq, exists_eq_left']
     constructor <;> rintro ⟨tail, path, output⟩
-    · exact ⟨tail, (Memory.traces _ _).mp path, output⟩
-    · exact ⟨tail, (Memory.traces _ _).mpr path, output⟩
+    · refine ⟨tail, (machine_traces m entry tail).mp path, ?_⟩
+      have initial : (m.start entry).observe = (m.toHIR.start entry).observe :=
+        (start_toHIR m entry).state
+      simpa only [initial] using output
+    · refine ⟨tail, (machine_traces m entry tail).mpr path, ?_⟩
+      have initial : (m.start entry).observe = (m.toHIR.start entry).observe :=
+        (start_toHIR m entry).state
+      simpa only [initial] using output
 
 /-- The architecture migration preserves all three former obligations:
     admission/source identity, bidirectional observations, and actual normal
@@ -72,19 +88,17 @@ theorem soundFor_iff {α : Type} (observe : List State → Option α)
         exact (h.behavior entry out).trans (allows_iff p entry observe out)
       · intro other ho entry r path running live depth
         obtain rfl := Option.some.inj (prepared.symm.trans ho)
-        have erased : (m.start entry).erase.Reaches r := by
-          simpa only [start_toHIR] using path
-        obtain ⟨s, reachable, eq⟩ := Memory.lift_reaches erased
-        have next : s.step.erase = r.step := by rw [Memory.step_eq, eq]
-        have halts := congrArg Runtime.halt eq
-        have nextH := congrArg Runtime.halt next
-        have here := congrArg (fun x : Runtime => x.callers.length) eq
-        have there := congrArg (fun x : Runtime => x.callers.length) next
+        obtain ⟨a, apath, related⟩ := Optimized.lift_reaches (start_toHIR m entry) path
+        obtain ⟨s, reachable, eq⟩ := Memory.lift_reaches apath
+        have same : Optimized.Related s.erase r := by simpa only [eq] using related
+        have next : Optimized.Related s.step.erase r.step := by
+          rw [Memory.step_eq]
+          exact same.step
         have edge := h.controlFlow m ready entry s reachable
-          (halts.trans running) (nextH.trans live)
-          (here.trans (depth.trans there.symm))
+          (same.halt.trans running) (next.halt.trans live)
+          (same.callers_length.trans (depth.trans next.callers_length.symm))
         change s.step.erase.pc.toNat ∈ s.erase.active.successors s.erase.pc at edge
-        rwa [next, eq] at edge
+        rwa [next.pc, same.active, same.pc] at edge
     · intro h
       obtain ⟨other, ho, code⟩ := h.installed
       obtain rfl := Option.some.inj (prepared.symm.trans ho)
@@ -93,15 +107,16 @@ theorem soundFor_iff {α : Type} (observe : List State → Option α)
         exact (h.behavior entry out).trans (allows_iff p entry observe out).symm
       · intro other ho entry r path running live depth
         obtain rfl := Option.some.inj (ready.symm.trans ho)
-        have reachable : (m.toHIR.start entry).Reaches r.erase := by
-          simpa only [start_toHIR] using Memory.reaches path
-        have live' : r.erase.step.halt = .Running :=
-          Memory.step_eq r ▸ (show r.step.erase.halt = .Running from live)
-        have depth' : r.erase.callers.length = r.erase.step.callers.length :=
-          Memory.step_eq r ▸ (show r.erase.callers.length = r.step.erase.callers.length from depth)
-        have edge := h.controlFlow m.toHIR prepared entry r.erase reachable running live' depth'
+        obtain ⟨b, reachable, related⟩ :=
+          Optimized.reaches (start_toHIR m entry) (Memory.reaches path)
+        have next : Optimized.Related r.step.erase b.step := by
+          rw [Memory.step_eq]
+          exact related.step
+        have edge := h.controlFlow m.toHIR prepared entry b reachable
+          (related.halt.symm.trans running) (next.halt.symm.trans live)
+          (related.callers_length.symm.trans (depth.trans next.callers_length))
         change r.step.erase.pc.toNat ∈ r.erase.active.successors r.erase.pc
-        rwa [Memory.step_eq]
+        rwa [next.pc, related.active, related.pc]
 
 /-- The independently owned execution relation is instantiated with the actual
     optimized transition, stop flag and full-state observation functions. -/
@@ -125,9 +140,9 @@ theorem execution_correct (p : Program) (entry : Invocation) :
     DecompilerBase.ExecutionCorrect ((machine p).start entry)
       Activation.step Activation.done Activation.observe
       ((HIR.machine p.toHIR).start entry) := by
-  refine ⟨rfl, ?_⟩
+  refine ⟨(start_toHIR (machine p) entry).state, ?_⟩
   intro tail
-  exact (executionTrace_iff _ _).trans (Memory.traces _ _)
+  exact (executionTrace_iff _ _).trans (machine_traces (machine p) entry tail)
 
 end Proof.LanguageBoundary
 end Decompiler

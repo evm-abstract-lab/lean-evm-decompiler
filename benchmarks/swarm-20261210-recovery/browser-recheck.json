@@ -1,0 +1,44 @@
+{
+  "complete": true,
+  "events": [
+    {
+      "time_utc": "2026-12-10T06:13:50.295462+00:00",
+      "state": "waiting_for_matrix_completion"
+    },
+    {
+      "time_utc": "2026-12-10T06:17:55.408769+00:00",
+      "state": "waiting_for_exclusive_browser_window"
+    },
+    {
+      "time_utc": "2026-12-10T06:20:24.086695+00:00",
+      "state": "exclusive_browser_window_acquired"
+    },
+    {
+      "time_utc": "2026-12-10T06:20:24.312009+00:00",
+      "state": "running_original_browser_test"
+    },
+    {
+      "time_utc": "2026-12-10T06:21:07.061706+00:00",
+      "state": "finished_original_browser_test"
+    }
+  ],
+  "command": [
+    "npm",
+    "test"
+  ],
+  "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser",
+  "code_public_revision": "ef5405a3f781da403cd4a7710cb738ea1584042d",
+  "browser_path": "/tmp/issue44-astra-browser/chromium",
+  "expected_browser_sha256": "78af8b346e62fd075f14f898754c867a217302095cac0efb5560f9307aff3121",
+  "provenance_source": "https://github.com/evm-abstract-lab/lean-evm-decompiler/issues/44#issuecomment-7576838253",
+  "policy": "unchanged original test, arguments, browser launch options and 30/60 second deadlines; only its documented CHROMIUM_PATH override",
+  "browser_sha256": "78af8b346e62fd075f14f898754c867a217302095cac0efb5560f9307aff3121",
+  "browser_version": {
+    "exit_code": 0,
+    "stdout": "Chromium 158.0.8127.0\n",
+    "stderr": ""
+  },
+  "exit_code": 1,
+  "seconds": 42.749401584000225,
+  "log": "/workspace/scratch/980712a41862/evidence/browser-recheck.log"
+}

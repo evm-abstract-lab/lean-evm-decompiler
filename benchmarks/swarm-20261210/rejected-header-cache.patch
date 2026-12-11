@@ -1,0 +1,119 @@
+diff --git a/Decompiler/Memory/ByteFlow.lean b/Decompiler/Memory/ByteFlow.lean
+index eef0041..47c1d8b 100644
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -3062,6 +3062,40 @@ private def OrdinaryArrival.run (ranges : CooperativeRange.Table) (request : Ord
+   bindArrivals request.sourceSize request.block
+     (request.outputs.filterMap (arriving ranges · request.block.pc))
+ 
++/-- Parameter bindings read the slots, cells and mutable depths of just the
++    destination header. Retain their order and duplicates along with the
++    ordered predecessor outputs before routing, including on a refusal. -/
++private structure HeaderArrival where
++  sourceSize : Nat
++  block : Graph.Block
++  slots : List ByteRegionPhi.Slot
++  cells : List ByteCellInvariant.Seed
++  depths : List Nat
++  outputs : List FlowState
++  deriving DecidableEq
++
++private def HeaderArrival.run (ranges : CooperativeRange.Table) (profile : Reading.Profile)
++    (request : HeaderArrival) : Except ArrivalFailure (List FlowState) :=
++  bindRegions request.sourceSize ranges request.block request.slots
++    (({} : Std.HashMap Nat (List Nat)).insert request.block.pc request.depths)
++    (request.outputs.filterMap (arriving ranges · request.block.pc)) profile request.cells
++
++/-- Specializing the original binder to the current header preserves its
++    whole Except value. Entries for other destinations have no role in this
++    edge's freeze, coordinate selection, rebinding, or rejection order. -/
++private theorem HeaderArrival.run_eq (sourceSize : Nat) (ranges : CooperativeRange.Table)
++    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
++    (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed) :
++    HeaderArrival.run ranges profile
++        ⟨sourceSize,block,slots.filter (·.reference.header == block.pc),
++          cells.filter (·.header == block.pc),depths.getD block.pc [],states⟩ =
++      bindRegions sourceSize ranges block slots depths
++        (states.filterMap (arriving ranges · block.pc)) profile cells := by
++  have select {α : Type} (p : α → Bool) (xs : List α) :
++      (xs.filter p).filter p = xs.filter p :=
++    List.filter_eq_self.mpr fun _ present => (List.mem_filter.mp present).2
++  simp only [HeaderArrival.run,bindRegions,select,Std.HashMap.getD_insert_self]
++
+ private theorem bindRegions_ordinary (sourceSize : Nat) (ranges : CooperativeRange.Table)
+     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
+     (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
+@@ -3137,6 +3171,7 @@ private structure TransferMemo (source : ByteArray) (ranges : CooperativeRange.T
+   locals : LocalCache source ranges profile := {}
+   sawPhysicalRejection : Bool := false
+   arrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (OrdinaryArrival.run ranges)) := {}
++  headerArrivals : Std.HashMap (Nat × Nat) (CertifiedCache.Entry (HeaderArrival.run ranges profile)) := {}
+ 
+ /-- Select the prefix only for the input state's own ordered path predicates.
+     The original query remains in effect even if a transfer subsequently
+@@ -3499,13 +3534,27 @@ private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Tabl
+     { result // result = bindRegions sourceSize ranges block slots depths
+       (states.filterMap (arriving ranges · block.pc)) profile cells } :=
+   modifyGet fun (memo : TransferMemo source ranges profile) =>
++    let selected := slots.filter (·.reference.header == block.pc)
++    let selectedCells := cells.filter (·.header == block.pc)
+     let withParameters := fun _ : Unit =>
+-      let routed := cachedArrivals ranges block.pc states memo.guards
+-      (⟨bindRegions sourceSize ranges block slots depths routed.1 profile cells,
+-        congrArg (fun parts => bindRegions sourceSize ranges block slots depths parts profile cells)
+-          (cachedArrivals_eq ranges block.pc states memo.guards)⟩,{memo with guards := routed.2})
+-    if noRegions : slots.filter (·.reference.header == block.pc) = [] then
+-      if noCells : cells.filter (·.header == block.pc) = [] then
++      let request : HeaderArrival := ⟨sourceSize,block,selected,selectedCells,depths.getD block.pc [],states⟩
++      let canonical := HeaderArrival.run_eq sourceSize ranges block slots depths states profile cells
++      let miss := fun _ : Unit =>
++        let routed := cachedArrivals ranges block.pc states memo.guards
++        let result := bindRegions sourceSize ranges block slots depths routed.1 profile cells
++        let original := congrArg (fun parts => bindRegions sourceSize ranges block slots depths parts profile cells)
++          (cachedArrivals_eq ranges block.pc states memo.guards)
++        let entry : CertifiedCache.Entry (HeaderArrival.run ranges profile) :=
++          ⟨request,result,original.trans canonical.symm⟩
++        (⟨result,original⟩,{memo with guards := routed.2,headerArrivals := memo.headerArrivals.insert edge entry})
++      match memo.headerArrivals[edge]? with
++      | some previous =>
++        if same : previous.input = request then
++          (⟨previous.result,(previous.correct.trans (congrArg _ same)).trans canonical⟩,memo)
++        else miss ()
++      | none => miss ()
++    if noRegions : selected = [] then
++      if noCells : selectedCells = [] then
+         let request : OrdinaryArrival := ⟨sourceSize,block,states⟩
+         let ordinary := bindRegions_ordinary sourceSize ranges block slots depths
+           (states.filterMap (arriving ranges · block.pc)) profile cells noRegions noCells
+@@ -3526,9 +3575,9 @@ private def enterBlockChecked (sourceSize : Nat) (ranges : CooperativeRange.Tabl
+       else withParameters ()
+     else withParameters ()
+ 
+-/-- The edge pair routes to a bounded cache bucket. Only a complete
+-    input equality proof can select a cached ordinary arrival. Parameterized
+-    destinations still run their original full argument and retirement checks. -/
++/-- The edge pair routes to a single retained entry of each kind. Reusing
++    an ordinary or parameterized arrival requires equality of every input to
++    its original checks. The latter entry includes complete rejection data. -/
+ private def enterBlock (sourceSize : Nat) (ranges : CooperativeRange.Table)
+     (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
+     (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
+@@ -3549,6 +3598,18 @@ private theorem enterBlock_result (sourceSize : Nat) (ranges : CooperativeRange.
+         (states.filterMap (arriving ranges · block.pc)) profile cells :=
+   ((enterBlockChecked sourceSize ranges block slots depths states profile cells edge).run memo).1.property
+ 
++/-- The retry driver chooses speculative publication using this flag. Routing
++    a cached rejection or computing a new edge must leave that choice with
++    the physical publication stage that owns it. -/
++private theorem enterBlock_preserves_rejection (sourceSize : Nat) (ranges : CooperativeRange.Table)
++    (block : Graph.Block) (slots : List ByteRegionPhi.Slot) (depths : Std.HashMap Nat (List Nat))
++    (states : List FlowState) (profile : Reading.Profile) (cells : List ByteCellInvariant.Seed)
++    (edge : Nat × Nat) {source : ByteArray} (memo : TransferMemo source ranges profile) :
++    ((enterBlock sourceSize ranges block slots depths states profile cells edge).run memo).2.sawPhysicalRejection =
++      memo.sawPhysicalRejection := by
++  change ((enterBlockChecked sourceSize ranges block slots depths states profile cells edge).run memo).2.sawPhysicalRejection = _
++  simp only [enterBlockChecked,StateT.run_modifyGet,pure]
++  repeat' first | rfl | split
+ 
+ private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (request : TransferRequest)

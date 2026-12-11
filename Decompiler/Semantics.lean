@@ -13,16 +13,20 @@ structure Machine where
   suggestions : Std.HashMap Nat DispatchInfo
   payloads : Std.HashMap Nat (List (List UInt8)) := {}
   memoryMode : IR.MemoryMode := .concrete
+  valueFlow : IR.DefUse := {}
 
 def Machine.code (m : Machine) := m.body.image
 
-def Machine.start (m : Machine) (input : Invocation) := IR.Activation.pack (m.memoryMode.forBody m.body) (IR.Runtime.start m.body input)
+def Machine.start (m : Machine) (input : Invocation) :=
+  IR.Activation.pack (m.memoryMode.forBody m.body)
+    (IR.Optimized.Runtime.start m.body input m.valueFlow)
 
 def Machine.runtime (m : Machine) : ByteArray := m.code.source
 
 def machine (program : Program) : Machine :=
   let hints := (program.layout.encode 0).map (·.dispatch) |>.getD #[]
-  ⟨program.executable, Std.HashMap.ofList hints.toList, Std.HashMap.ofList program.layout.payloads, program.memoryMode⟩
+  ⟨program.executable, Std.HashMap.ofList hints.toList,
+    Std.HashMap.ofList program.layout.payloads, program.memoryMode, program.valueFlow⟩
 
 def Machine.revertView (m : Machine) (s : State) (returned : ByteArray) : Payload.Matched :=
   let cases := if s.executionEnv.code == m.runtime then m.payloads.getD s.pc.toNat [] else []

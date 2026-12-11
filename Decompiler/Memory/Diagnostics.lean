@@ -1,0 +1,95 @@
+import Decompiler.Memory.Presentation
+import Lean.Data.Json
+
+namespace Decompiler.MemoryPresentation.Diagnostics
+
+open Lean ResidualDemand
+
+private def numbers (values : Array Nat) : Json := .arr (values.map toJson)
+
+private def reference : SSA.Ref → Json
+  | .word pc => Json.mkObj [("kind",toJson "word"),("pc",toJson pc)]
+  | .entry pc depth => Json.mkObj [("kind",toJson "entry"),("pc",toJson pc),("depth",toJson depth)]
+
+private def window (value : MemoryRangeFlow.Window) : Json := Json.mkObj [
+  ("start",Json.mkObj [("lo",toJson value.start.lo),("hi",toJson value.start.hi)]),
+  ("size",Json.mkObj [("lo",toJson value.size.lo),("hi",toJson value.size.hi)])]
+
+private def regionReference (reference : MemoryBytes.RegionRef) : Json := Json.mkObj [
+  ("header",toJson reference.header),("context",toJson reference.context),("slot",toJson reference.slot)]
+
+private def cell (seed : MemoryBytes.ByteCellInvariant.Seed) : Json := Json.mkObj [
+  ("header",toJson seed.header),("ordinal",toJson seed.ordinal),
+  ("address",toJson (reprStr seed.cell.address)),
+  ("predicate",match seed.cell.predicate with
+    | .equal value => Json.mkObj [("kind",toJson "equal"),("value",toJson (reprStr value))]
+    | .between lower upper => Json.mkObj [
+        ("kind",toJson "between"),("lower",toJson (reprStr lower)),("upper",toJson upper)])]
+
+private def reader (visible : Std.HashSet Nat) (report : ReaderReport) : Json := Json.mkObj [
+  ("pc",toJson report.pc),("opcode",toJson report.opcode.toNat),
+  ("readWindows",.arr (report.reads.toArray.map window)),
+  ("readBase",report.readBase.map (fun e => toJson (reprStr e)) |>.getD .null),
+  ("writerPCs",numbers report.writerPCs),
+  ("visibleWriterPCs",numbers (report.writerPCs.filter visible.contains)),
+  ("numericWriterPCs",numbers report.numericWriterPCs),
+  ("symbolicWriterPCs",numbers report.symbolicWriterPCs),
+  ("extentWriterPCs",numbers report.extentWriterPCs),
+  ("identityLossEdges",.arr (report.identityLossEdges.map fun edge => Json.mkObj [
+    ("predecessor",toJson edge.predecessor),("successor",toJson edge.successor),
+    ("references",.arr (edge.references.toArray.map reference))])),
+  ("identityLossVisits",toJson report.identityLossVisits),
+  ("cutPCs",numbers report.cutPCs),("fullCutPCs",numbers report.fullCutPCs),
+  ("reprocessedPCs",numbers report.reprocessedPCs),
+  ("processed",toJson report.processed),("complete",toJson report.complete),
+  ("budgetExhausted",toJson report.budgetExhausted)]
+
+/-- The exported report is the production solver's trace, not a second
+    estimate of liveness. A full cut describes an observed traversal event;
+    another predecessor can still carry demand through the same writer. -/
+def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.mkObj [
+  ("schema",toJson "residual-memory-v1"),("sourceBytes",toJson sourceBytes),
+  ("readingContext",toJson profile),("aligned",toJson plan.aligned),
+  ("analyzed",toJson plan.residual.analyzed),("complete",toJson plan.residual.complete),
+  ("processedEdges",toJson plan.residual.processed),
+  ("contextualDemand",toJson plan.residual.contextual),
+  ("demandControlNodes",toJson plan.residual.controlNodes),
+  ("budgetFallback",toJson plan.residual.budgetFallback),
+  ("content",Json.mkObj ([("complete",toJson plan.content.complete),
+    ("closed",toJson plan.content.closed),("processed",toJson plan.content.processed),
+    ("contextualControl",toJson plan.content.contextualControl),
+    ("controlNodes",toJson plan.content.controlNodes),("controlEdges",toJson plan.content.controlEdges),
+    ("controlFallback",toJson plan.content.controlFallback),
+    ("analysisCost",toJson plan.content.analysisCost),("failure",toJson plan.content.failure),
+    ("contextAttemptCost",toJson plan.content.contextAttemptCost),
+    ("contextFailure",toJson plan.content.contextFailure),
+    ("regionAttempts",toJson plan.content.regionAttempts),
+    ("regionAttemptCost",toJson plan.content.regionAttemptCost),
+    ("regionFailure",toJson plan.content.regionFailure),
+    ("regionRejected",.arr (plan.content.regionRejected.toArray.map regionReference)),
+    ("cellAttempts",toJson plan.content.cellAttempts),
+    ("cellAttemptCost",toJson plan.content.cellAttemptCost),
+    ("cellFailure",toJson plan.content.cellFailure),
+    ("cellRegionRejected",.arr (plan.content.cellRegionRejected.toArray.map regionReference)),
+    ("cellCandidates",.arr (plan.content.cellCandidates.toArray.map cell)),
+    ("cellInvariants",.arr (plan.content.cellInvariants.toArray.map cell)),
+    ("cellRejected",.arr (plan.content.cellRejected.toArray.map cell)),
+    ("regionCandidates",.arr (plan.content.regionCandidates.toArray.map fun slot => Json.mkObj [
+      ("header",toJson slot.reference.header),("slot",toJson slot.reference.slot),
+      ("start",toJson (reprStr slot.start)),("size",toJson (reprStr slot.size))])),
+    ("regionPhis",.arr (plan.content.regionPhis.toArray.map fun phi => Json.mkObj [
+      ("header",toJson phi.slot.reference.header),("slot",toJson phi.slot.reference.slot),
+      ("sources",numbers (phi.incoming.map (·.source)).toArray)])),
+    ("normalizationLimited",toJson plan.content.normalizationLimited),
+    ("loads",toJson plan.content.loads.size),("consumers",toJson plan.content.consumers.size),
+    ("captures",toJson plan.content.captures.size),("loops",toJson plan.content.loops.size)] ++
+    plan.content.proposalAttempt.toList.map fun attempt => ("proposalAttempt",Json.mkObj [
+      ("withCells",toJson attempt.withCells),("accepted",toJson attempt.accepted),
+      ("cost",toJson attempt.cost),("failure",toJson attempt.failure),
+      ("regionsRejected",.arr (attempt.regionsRejected.toArray.map regionReference)),
+      ("cellsRejected",.arr (attempt.cellsRejected.toArray.map cell))]))),
+  ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
+  ("retainedWriterPCs",numbers (plan.residual.writers.toArray.qsort (· < ·))),
+  ("readers",.arr (plan.residual.readers.map (reader plan.memory)))]
+
+end Decompiler.MemoryPresentation.Diagnostics

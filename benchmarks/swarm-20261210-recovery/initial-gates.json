@@ -1,0 +1,29 @@
+{
+  "revision": "5882cf6143e17ca728c649506481ef1fd9ec1940",
+  "started_at_utc": "2026-12-10T05:17:53.403871+00:00",
+  "complete": false,
+  "steps": [
+    {
+      "name": "lake-build",
+      "command": [
+        "lake",
+        "build"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 0,
+      "seconds": 176.0039722929996,
+      "log": "/workspace/scratch/980712a41862/evidence/refactor-lake-build.log"
+    },
+    {
+      "name": "lake-test",
+      "command": [
+        "lake",
+        "test"
+      ],
+      "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler",
+      "exit_code": 1,
+      "seconds": 138.92783491499904,
+      "log": "/workspace/scratch/980712a41862/evidence/refactor-lake-test.log"
+    }
+  ]
+}

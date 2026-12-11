@@ -1,0 +1,16 @@
+{
+  "local_candidate_tree": "69ecf96af4cc164c3f2a28d5245add2642d7d94b",
+  "public_candidate_tree": "69ecf96af4cc164c3f2a28d5245add2642d7d94b",
+  "tracked_changes_between_binary_manifests": [
+    "Decompiler/Memory/ByteFactIndex.lean",
+    "Decompiler/Memory/ByteFlow.lean",
+    "Decompiler/Memory/ByteGuardQuery.lean",
+    "Decompiler/Memory/ByteHeapIndex.lean",
+    "Decompiler/Memory/CooperativeRangeDistinct.lean",
+    "Decompiler/Memory/CooperativeRangeSupport.lean",
+    "Decompiler/Memory/RangeFlow.lean"
+  ],
+  "unchanged_original_tests": true,
+  "unchanged_toolchain_and_manifests": true,
+  "unchanged_tracked_workflows": true
+}

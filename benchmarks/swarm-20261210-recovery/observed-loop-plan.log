@@ -1,0 +1,16 @@
+first 35 none capture=none
+destination 40 none capture=none
+store 41 none capture=some (Decompiler.MemoryBytes.Value.byte (Decompiler.Expr.ref (Decompiler.SSA.Ref.entry 15 0)))
+second 44 some (Decompiler.MemoryBytes.Value.imageSlice
+  (Decompiler.MemoryBytes.Value.imageWrite
+    (Decompiler.MemoryBytes.Value.imageWrite
+      (Decompiler.MemoryBytes.Value.empty)
+      (Decompiler.Expr.lit 128)
+      false
+      (Decompiler.MemoryBytes.Value.word (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 35))))
+    (Decompiler.Expr.ref (Decompiler.SSA.Ref.word 40))
+    false
+    (Decompiler.MemoryBytes.Value.saved 41 (Decompiler.Expr.lit 1)))
+  (Decompiler.Expr.lit 128)
+  (Decompiler.Expr.lit 32)) capture=none
+true true

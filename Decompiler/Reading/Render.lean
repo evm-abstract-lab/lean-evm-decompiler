@@ -56,6 +56,7 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         else if l.labels.contains id then l.view
         else if incomingView.assigned == some p.pc then incomingView
         else incomingView.atOrigins p.pc from_
+      let v := {v with regionSources := l.evidence.interior.getD id {}}
       let v := v.withSources p.pc (l.evidence.entries.getD id #[])
       let outgoing := match s.body with
         | .single .. | .diamond .. => v.afterMoves s.endPC (normalOrigins s.pc s.body)
@@ -195,7 +196,9 @@ private def residual (src : Source) (view : View) (rows : Array String) (first s
   return out.push "}"
 
 def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) (view : View)
-    (evidence : OperandEvidence) : String :=
+    (evidence : OperandEvidence) (prepared := false) : String :=
+  let view := if prepared then view else withCollapsedExits view
+  if view.readingFallback then executableRows (IR.Body.ofBytes src.bytes) else
   let plan := checked.val
   let mutLabels := plan.entries.foldl (fun map (pc,r) => match r with
     | .placed id => map.insert id pc
@@ -205,11 +208,15 @@ def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) 
     let mut joins := {}
     let mut named := {}
     for (p,id) in plan.nodes.toList.zipIdx do
-      let some (pc,_) := p.follow | continue
+      let some (pc,route) := p.follow | continue
       let origins := follows[id]?.getD .unknown
       unless origins matches .known (_::_::_) do continue
-      let common := (view.atOrigins pc origins).bindings
-      unless (view.depths.getD pc []).any (fun d => !common.contains (.entry pc d)) do continue
+      let words := match route with
+        | .placed dest => evidence.entries.getD dest #[]
+        | _ => evidence.follows.getD id #[]
+      let common := ((view.atOrigins pc origins).withSources pc words).bindings
+      unless (view.depths.getD pc []).any (fun d =>
+          view.needsEntryBinding pc d (common.contains (.entry pc d))) do continue
       let args : Arguments := ⟨pc,common⟩
       joins := joins.insert id args
       if let some binder := p.joinBinder then named := named.insert binder args
@@ -225,24 +232,61 @@ end Decompiler.Reading
 
 namespace Decompiler
 
-def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) : String := Id.run do
+def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
+    (ranges : Option MemoryRangeFlow.Plan := none)
+    (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
+    (profile : Reading.Profile := .unrestricted) : String := Id.run do
   if let some src := Reading.source? tree lines then
     if let some layout := Reading.layout? src then
       let evidence := layout.val.operandEvidence src
       let known := evidence.targets
       let folded := layout.val.dischargedSites src known
-      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode
-      let emit (view : Projection.View) := Id.run do
-        let mut result := view
+      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges display profile
+      let prepare (view : Projection.View) := Id.run do
+        if view.readingFallback then return view
+        -- Recompute layout pins from the surviving interfaces. Old pins are
+        -- not independent roots: a removed loop cursor cannot keep its own
+        -- obsolete entry operand alive forever.
+        let unpinned : Projection.View := {view with pinnedWords := {}}
+        let mut result := RegionText.withCollapsedExits unpinned.finalize
+        if result.readingFallback then return result
+        let removedInterior (pc : Nat) := result.collapsed.toList.any fun (_,summary) =>
+          summary.header < pc && pc < summary.exitPC
         for (id,words) in evidence.entries.toList do
           let some p := layout.val.nodes[id]? | continue
-          for d in view.depths.getD p.pc [] do
+          if removedInterior p.pc then continue
+          for d in result.depths.getD p.pc [] do
+            if result.sourceBoundary p.pc d then continue
             if let some (.producer pc) := Reading.Operand.lookup words d then result := result.pinWord pc
-        for o in evidence.operands.values do
+        for (_,table) in evidence.interior.toList do
+          for (headPC,words) in table.toList do
+            if removedInterior headPC then continue
+            for d in result.depths.getD headPC [] do
+              if result.sourceBoundary headPC d then continue
+              if let some (.producer pc) := Reading.Operand.lookup words d then result := result.pinWord pc
+        for (id,o) in evidence.operands.toList do
+          let some p := layout.val.nodes[id]? | continue
+          let some piece := src.pieces[p.pc]? | continue
+          -- Use the same target cases as `draw`: a proven singleton target
+          -- has no remaining displayed target operand to pin.
+          let used := match piece.exit with
+            | .guard_ site pass _ key =>
+              !(key matches .literal _) && evidence.targets[id]? != some pass &&
+                !removedInterior site
+            | .openJump site _ _ _ => !removedInterior site &&
+              match p.targets with
+              | [dest] => evidence.targets[id]? != some dest
+              | _ => true
+            | _ => false
+          if !used then continue
           if let .producer pc := o then result := result.pinWord pc
-        return BlockArguments.fragments (Reading.listing src layout result evidence)
+        result := RegionText.withCollapsedExits result.finalize
+        return {result with capturePlacement := Reading.CaptureRegions.plan result 0 tree}
+      let emit (result : Projection.View) := Id.run do
+        let document := BlockArguments.fragments (Reading.listing src layout result evidence (prepared := true))
+        return document
       let view := view.withReadingNames lines
-      return view.emitArguments emit
-  return renderSourceRegion tree lines true mode
+      return view.emitArguments emit (prepare := prepare)
+  return renderSourceRegion tree lines true mode flow ranges display profile
 
 end Decompiler

@@ -16,7 +16,7 @@ private def joins (entry : Invocation) : IO Unit := do
   check ((p.memoryMode.hintAt 22).values == [96] && (p.memoryMode.ruleAt 22).word == some (.argument 64))
     "a nonexhaustive singleton became a constant at the join"
   let text := render p
-  check (text.contains "mem64 = 0x60" && text.contains "mem64 = v15" && text.contains "v22 = mem64" &&
+  check (text.contains "mem64 = 0x60" && text.contains "mem64 = evm.calldataload(0)" && text.contains "v22 = mem64" &&
     !(text.contains "v22 = 0x60") && (renderIR p).contains "...params19, mem64)")
     "the chosen path must supply the scalar block parameter"
   for (data,w) in [(ByteArray.empty,Word.lit 96),(be32 7,Word.input 0 7),(be32 96,Word.input 0 96)] do
@@ -91,8 +91,11 @@ private def deposit (entry : Invocation) : IO Unit := do
     "WETH9 deposit lost its pointer, length or SSA operands"
   let text := render weth
   let ir := renderIR weth
+  -- An explicit write needed by another selector must not invalidate the
+  -- certified value at these earlier reads. Keep the original precision
+  -- assertion: constant pointer reads disappear from the reading view.
   check (text.contains "v1152 = keccak256(be32(msg.sender) ++ be32(3))" &&
-    text.contains "log2(be32(msg.value)," && !(text.contains "v1225 = ") && !(text.contains "v1238 = ") &&
+    text.contains "log2(be32(msg.value)," && !text.contains "v1225 = " && !text.contains "v1238 = " &&
     ir.contains "v1225 = 0x60" && ir.contains "v1238 = 0x60" && ir.contains "v1241 = 0x20")
     "the executable listing and reading view disagree about the deposit operands"
   for (hex,n) in ["","ff","abcd","123456","d0e30db0"].zipIdx do
@@ -120,7 +123,7 @@ private def metering (entry : Invocation) : IO Unit := do
   check (fault.pc == 5 && fault.halt == .Exception .OutOfGas && bound fault == some (.lit 42))
     "bound MLOAD skipped its own gas or lost the pre-fault state"
   let extent := program "602a6040525900"
-  check ((render extent).contains "word@4 = " && (← Regression.MemorySSA.execute extent entry).values.observe == [96])
+  check ((render extent).contains "mstore(0x40, 0x2a)" && (← Regression.MemorySSA.execute extent entry).values.observe == [96])
     "a later MSIZE observes the extent created by the store"
   let some first := p.executable.statements[0]? | throw (IO.userError "missing first instruction")
   let altered := {p with executable := {p.executable with

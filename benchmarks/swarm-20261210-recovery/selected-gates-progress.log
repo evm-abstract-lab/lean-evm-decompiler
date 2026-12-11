@@ -1,0 +1,18 @@
+2026-12-10T05:42:06.407217+00:00 waiting lake-build
+2026-12-10T05:48:37.972763+00:00 running lake-build
+{"name": "lake-build", "command": ["lake", "build"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler", "exit_code": 0, "seconds": 29.917608031000782, "log": "/workspace/scratch/980712a41862/evidence/selected-lake-build.log"}
+2026-12-10T05:49:07.892268+00:00 waiting lake-test
+2026-12-10T05:49:07.892315+00:00 running lake-test
+{"name": "lake-test", "command": ["lake", "test"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler", "exit_code": 0, "seconds": 293.3874438420007, "log": "/workspace/scratch/980712a41862/evidence/selected-lake-test.log"}
+2026-12-10T05:54:01.281090+00:00 waiting router-build
+2026-12-10T05:54:01.281115+00:00 running router-build
+{"name": "router-build", "command": ["lake", "build", "router_region_checks"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler", "exit_code": 0, "seconds": 5.468496569999843, "log": "/workspace/scratch/980712a41862/evidence/selected-router-build.log"}
+2026-12-10T05:54:06.750083+00:00 waiting router-evm64
+2026-12-10T05:54:06.750133+00:00 running router-evm64
+{"name": "router-evm64", "command": [".lake/build/bin/router_region_checks"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler", "exit_code": 0, "seconds": 78.28245941400019, "log": "/workspace/scratch/980712a41862/evidence/selected-router-evm64.log"}
+2026-12-10T05:55:25.033778+00:00 waiting router-unrestricted
+2026-12-10T05:55:25.033828+00:00 running router-unrestricted
+{"name": "router-unrestricted", "command": [".lake/build/bin/router_region_checks", "unrestricted"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler", "exit_code": 0, "seconds": 45.52298291799889, "log": "/workspace/scratch/980712a41862/evidence/selected-router-unrestricted.log"}
+2026-12-10T05:56:10.557793+00:00 waiting browser
+2026-12-10T05:56:10.557839+00:00 running browser
+{"name": "browser", "command": ["npm", "test"], "cwd": "/workspace/scratch/980712a41862/lean-evm-decompiler/Tests/browser", "exit_code": 1, "seconds": 1.0502682019996428, "log": "/workspace/scratch/980712a41862/evidence/selected-browser.log"}

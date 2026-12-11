@@ -1,0 +1,35 @@
+import Decompiler
+
+open Decompiler EvmSemantics
+
+/-- Inspect the exact unrestricted reading preparation used by the CLI. Print
+    immutable capture definitions before retention, then the retained binding
+    and its prepared layout at the actual physical stores. -/
+def main (args : List String) : IO Unit := do
+  let [path] := args | throw (IO.userError "expected fixture path")
+  let text ← IO.FS.readFile path
+  let runtime := Hex.hexToBytes text.trimAscii.toString
+  let prepared := prepareReading (decompile fullTrace runtime) (profile := .unrestricted)
+  let some (display,_) := prepared.display | throw (IO.userError "no prepared reading display")
+  IO.println s!"fixtureBytes={runtime.size} sourceLayout={prepared.program.layoutRecovered} planClosed={display.content.closed} planComplete={display.content.complete}"
+  for pc in [4832,4834,4855,4857,4864,4875] do
+    let physical := prepared.program.sourceSSA.find? (·.pc == pc)
+    IO.println s!"{pc} sourceInputs={repr (physical.map (·.inputs))}"
+    if pc == 4857 || pc == 4864 then
+      IO.println s!"{pc} rawCapture={repr display.captureDefinitions[pc]?}"
+      IO.println s!"{pc} retainedCapture={repr display.content.captures[pc]?}"
+      IO.println s!"{pc} layoutInput={repr display.layoutInputs[pc]?}"
+      IO.println s!"{pc} layout={repr display.layouts[pc]?}"
+      IO.println s!"{pc} accessArgs={repr display.content.accessArgs[pc]?}"
+      let facts := (display.content.commonFacts.getD pc []).filter fun fact =>
+        fact.1 == .ref (.entry 4834 2) || fact.1 == .ref (.word 4855)
+      IO.println s!"{pc} selectorFacts={repr facts}"
+    if pc == 4875 then
+      IO.println s!"{pc} retainedLoad={repr display.content.loads[pc]?}"
+  if let some ranges := prepared.program.memoryRanges then
+    let predecessors := ranges.edges.toList.zipIdx.filterMap fun (targets,pc) =>
+      if targets.contains 4834 then some pc else none
+    IO.println s!"checkedRangePredecessors4834={repr predecessors}"
+    let stacks := ranges.states.toList.filterMap fun (key,state) =>
+      if key.1 == 4834 then some state.stack[2]? else none
+    IO.println s!"checkedRangeContextSelectorAt4834={repr stacks}"

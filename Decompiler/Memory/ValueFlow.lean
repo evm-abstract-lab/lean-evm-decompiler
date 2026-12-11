@@ -1,4 +1,5 @@
 import Decompiler.Memory.ValueSummary
+import Decompiler.IR.MemorySources
 
 namespace Decompiler.MemoryValue
 open EvmSemantics IR Flow
@@ -75,11 +76,17 @@ private def namedAt (b : Body) (rows : Array (Option Rule)) (parents : Array (Li
 private def presentation (b : Body) (parents : Array (List Nat)) (rows : Array (Option Rule)) :
     Except Nat (Array Rule) := Id.run do
   let n := rows.size
+  let sources := storeUses b (fun pc => rows[pc]?.join.getD {})
   let rows := rows.mapIdx fun pc claim => claim.map fun r =>
-    let visible := fun op => match op with
-      | .argument p => namedAt b rows parents pc p
+    let local_ := sources[pc]!
+    let visible := fun op (site : Option Nat) => match op with
+      | .argument p => site.isSome || namedAt b rows parents pc p
       | _ => true
-    {r with word := r.word.filter visible, bytes := r.bytes.filter (·.all visible)}
+    let word := r.word.filter (visible · local_.word)
+    let bytes := r.bytes.filter fun ops => ops.zipIdx.all fun (op,k) => visible op (local_.bytes[k]?.join)
+    {r with
+      word, bytes, wordSource := word.bind (fun _ => local_.word)
+      byteSources := if bytes.isSome then local_.bytes else []}
   let mut todo := []
   let mut live : Array (Option Window) := Array.replicate n none
   let mut needs := Array.replicate n ([] : List Nat)
@@ -90,7 +97,9 @@ private def presentation (b : Body) (parents : Array (List Nat)) (rows : Array (
     if let some w := readWindow i rule then
       live := live.set! pc (some w)
       todo := pc :: todo
-    for operand in rule.word.toList ++ rule.bytes.getD [] do
+    let params := (rule.word.filter (fun _ => rule.wordSource.isNone)).toList ++
+      ((rule.bytes.getD []).zipIdx.filterMap fun (op,k) => if (rule.byteSources[k]?.join).isNone then some op else none)
+    for operand in params do
       if let .argument off := operand then
         unless needs[pc]!.contains off do
           needs := needs.modify pc (off :: ·)
@@ -151,7 +160,7 @@ def permits (i : Instruction) (s : Shape) (published : Rule) : Bool := Id.run do
 /-- Independently validate the entry, every successor (including unknown
     jumps), and each operand that the consumer publishes without a residual. -/
 def validates (b : Body) (rows : Array Rule) (states : Std.HashSet Point) : Bool :=
-  rows.size == b.statements.size && states.contains (0,{}) && states.toList.all fun entry =>
+  (rows.size == b.statements.size && validStoreUses b rows) && states.contains (0,{}) && states.toList.all fun entry =>
     let span := walk b entry spanFuel
     (span.points.all fun q => q.1 < rows.size &&
       permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})) &&

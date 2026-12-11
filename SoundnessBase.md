@@ -26,12 +26,28 @@ structure Program extends toHIR : HIR.Program where
   memoryMode : IR.MemoryMode := .concrete
   memoryHints : Std.HashMap Nat IR.MemoryHint := {}
   memoryReport : Option MemoryValue.Report := none
+  valueFlow : IR.DefUse := {}
+  memoryRanges : Option MemoryRangeFlow.Plan := none
+  memoryRangeReport : Option MemoryRangeFlow.Report := none
 ```
 
 `.toHIR` 是实际存储的语义产物，不是再次运行一个旁路反编译器。
 其字段仍是原来的 `executable`、`layout`、`sourceSSA` 和 `layoutRecovered`。
-内存计划、证明证书、抽象域、工作队列、预算、报告和优化 `Activation` 执行器属于本仓库。
+内存计划、值流计划、证明证书、抽象域、工作队列、预算、报告和优化 `Activation` 执行器属于本仓库。
 改进这些实现时不必修改语言的参考含义。
+
+`Pass.simplifyValues` 只更新实现层的 `valueFlow`，不修改 `.toHIR`。
+`IR.Optimized.Values`、块调度和 `IR.Optimized.Runtime` 也属于实现层，
+使用同一个固定 `IR.Body`，没有定义另一套指令语言。值计划在调用者暂停时保存，
+进入子代码时使用空计划，返回时恢复调用者自己的计划。
+
+`Pass.propagateMemoryRanges` 只更新阅读所需的范围与来源计划。默认执行管线不运行它，
+`prepareReading` 在阅读视图需要时调用同一分析。它不修改实际 `.toHIR`、
+执行内存证书或值流计划，`prepare` 的结果也保持不变。
+范围原语的算术证明及 `MemoryRangeFlow.Plan.entry/closed` 的抽象固定点闭合证明，
+不等同于整项分析到 EVM 的具体化证明。后者和最终文本的语义证明仍未完成，
+不能把新阅读分析的捕获值替换称为原有已验证执行优化的扩展。
+回归同时检查实际捕获值的使用、原有字节表达式不退化、别名反例、显式内存效果和实际逐检查点执行。
 
 CLI、批量 worker 和网页继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
 及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。
@@ -69,7 +85,14 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 ```
 
 这个等价关系覆盖任意程序和任意原观察函数，包含来源绑定、双向轨迹和 CFG 义务。
-它使用已有的逐步擦除等价、轨迹等价和可达状态对应，说明新边界没有丢掉旧保证。
+内存表示先逐步擦除到实现的优化运行时；优化运行时再通过状态关系对应固定参考运行时。
+这个关系同时保存完整 EVM 观察、当前实际指令体和所有暂停调用者的指令体，
+允许寄存器物化和调度不同。双向逐步对应导出轨迹等价及可达状态对应，
+没有使用忽略中间步骤或仅比较终值的观察。
+
+值流计划可以任意变化，实际优化操作仍必须满足上述关系。
+[`Proof/ValueFlow.lean`](Decompiler/Proof/ValueFlow.lean) 通过固定 HIR 未改变和语言边界等价证明
+计划变换保持原契约；该结论不声称任意分析计划产生的阅读文本都正确。
 
 [`Contract.lean`](Decompiler/Contract.lean) 导出三类义务：
 

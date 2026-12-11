@@ -1,0 +1,14 @@
+[
+  {
+    "patch": "header-cache-candidate.patch",
+    "base_tree": "4ad1caa1c09322d61b93035fcc492be3d3e5550a",
+    "exit_code": 0,
+    "stderr": ""
+  },
+  {
+    "patch": "shared-list-candidate.patch",
+    "base_tree": "4ad1caa1c09322d61b93035fcc492be3d3e5550a",
+    "exit_code": 0,
+    "stderr": ""
+  }
+]

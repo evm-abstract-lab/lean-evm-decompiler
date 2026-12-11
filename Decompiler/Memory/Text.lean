@@ -49,8 +49,8 @@ private def pieceText (p : BytePiece) :=
 /-- Source-site names refer to dynamic definitions carried by the current
     memory argument. 'otherwise' covers a missing, overlapping or stale origin. -/
 def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc : UInt8)
-    (pc : Nat) (args : List String) (lhs : String) (showWord : Flow.Operand → String := Flow.Operand.text)
-    (multilineCalls := false) : Option String := Id.run do
+    (pc : Nat) (args : List String) (lhs : String) (showWord : Nat → Flow.Operand → String := fun _ => Flow.Operand.text)
+    (multilineCalls := false) (explicitMemory := false) : Option String := Id.run do
   let p := args[0]?.getD "?"
   let v := args[1]?.getD "?"
   let regions := mode matches .regions .. | .checked ..
@@ -65,6 +65,31 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
   let start := input.map arg |>.getD p
   let count := input.map (fun i => arg (i+1)) |>.getD v
   let range := s!"memory[{start}, length={count}]"
+  -- A residual access uses ordinary memory syntax. The reading planner
+  -- separately keeps checked operands at other PCs and emits a capture plus
+  -- mstore when a value also has to be materialized for later byte consumers.
+  if explicitMemory then
+    if let some op := system then
+      if let some call := namedCall op args multilineCalls then return some (lhs ++ call)
+    match opc.toNat with
+    | 0x51 => return some (lhs ++ s!"mload({p})")
+    | 0x52 => return some s!"mstore({p}, {v})"
+    | 0x53 => return some s!"mstore8({p}, {v})"
+    | 0x20 => return some (lhs ++ s!"keccak256(memory[{p}, length={v}])")
+    | 0xf3 => return some s!"return_bytes(memory[{p}, length={v}])"
+    | 0xfd => return some s!"revert_bytes(memory[{p}, length={v}])"
+    | 0x37 => return some s!"calldatacopy({p}, {v}, {arg 2})"
+    | 0x39 => return some s!"codecopy({p}, {v}, {arg 2})"
+    | 0x3e => return some s!"returndatacopy({p}, {v}, {arg 2})"
+    | 0x3c => return some s!"extcodecopy({p}, {v}, {arg 2}, {arg 3})"
+    | 0x5e => return some s!"mcopy({p}, {v}, {arg 2})"
+    | 0xf0 | 0xf5 =>
+      let name := if opc == 0xf0 then "create" else "create2"
+      return some (lhs ++ "evm." ++ name ++ "(" ++ String.intercalate ", " args ++ ")")
+    | _ =>
+      if 0xa0 ≤ opc && opc ≤ 0xa4 then
+        return some ("log" ++ toString (opc.toNat-0xa0) ++ "(" ++
+          String.intercalate ", " (s!"memory[{p}, length={v}]" :: args.drop 2) ++ ")")
   let projected := fun (xs : List BytePiece) => String.intercalate " ++ " (xs.map pieceText)
   let recipe := if use.alternatives.isEmpty then projected use.pieces else
     "choice(" ++ String.intercalate ", " ((use.pieces :: use.alternatives).map projected) ++ ")"
@@ -83,10 +108,10 @@ def MemoryMode.accessText (mode : MemoryMode) (writers : Std.HashSet Nat) (opc :
       if writers.contains pc then notes := notes ++ [s!"bytes@{pc} = returned prefix"]
       return some (lhs ++ call ++ (if notes.isEmpty then "" else "  // " ++ String.intercalate ", " notes))
   if opc == 0x51 then
-    if let some ref := rule.word then return some (lhs ++ ref.text)
+    if let some ref := rule.word then return some (lhs ++ showWord 0 ref)
   if let some source := rule.bytes then
     let data := if source.isEmpty then "empty" else
-      String.intercalate " ++ " (source.map fun x => "be32(" ++ showWord x ++ ")")
+      String.intercalate " ++ " (source.zipIdx.map fun (x,k) => "be32(" ++ showWord k x ++ ")")
     if opc == 0x20 then return some (lhs ++ "keccak256(" ++ data ++ ")")
     if opc == 0xf3 || opc == 0xfd then return some ((if opc == 0xf3 then "return_bytes(" else "revert_bytes(") ++ data ++ ")")
     if 0xa0 ≤ opc && opc ≤ 0xa4 then
