@@ -1,0 +1,7 @@
+'_private.Decompiler.Memory.ByteFactIndex.0.Decompiler.MemoryBytes.FactIndex.prepend_eq_reference' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+'Decompiler.MemoryBytes.FactIndex.Index.refine_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Decompiler.MemoryBytes.FactIndex.Index.bounds_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Decompiler.MemoryBytes.ByteGuardQuery.prepare_eq_reference' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Decompiler.MemoryBytes.ByteGuardQuery.Prepared.query_eq' depends on axioms: [propext, Classical.choice, Quot.sound]

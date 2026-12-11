@@ -33,6 +33,9 @@ METRIC_NOTES = {
     "call_raw_input": "Union of legacy offset/size calls and calls with memory[...] in input_data, counting each call once. Includes explicit zero-length legacy windows; inspect call_legacy_zero_input before inferring recovery gains.",
     "call_legacy_zero_input": "Legacy windows whose input_size is a literal decimal/hexadecimal zero; no symbolic expression is evaluated by this counter.",
     "call_input_data_empty": "Calls with input_data=empty. A legacy zero-length window can become this spelling without recovering additional bytes.",
+    "call_guarded_output_buffer": "CALL reads a region of words captured from an actual copy loop. on_gap retains a lazy physical fallback.",
+    "call_cursor_frame": "CALL uses frame.data from a frame whose cursor can alias a field. Only exact ABI frames are independent of the old memory.",
+    "physical_array_headers": "Length views read the currently reaching memory header. Element counts exclude these reads.",
     "notation_change": "Replacing input_offset/input_size with input_data=memory[...] exposes an existing raw input window; it is not a newly introduced memory read.",
     "call_input_data_without_memory": "input_data expressions without a memory[...] spelling; this lexical count alone is not a semantic recovery proof.",
     "returndata_tuple_bindings": "Printed (status, returndataN) CALL result bindings, not additional calls or caller-memory writes.",
@@ -122,7 +125,37 @@ def visible_metrics(text):
         "lines": len(text.splitlines()), "bytes": len(text.encode("utf-8")),
         "mload": count(r"\bmload\s*\("),
         "mstore": count(r"\bmstore\s*\("),
+        "cursor_mload": count(r"\bmload\s*\(\s*0x40\s*\)"),
+        "cursor_mstore": count(r"\bmstore\s*\(\s*0x40\s*,"),
         "mstore8": count(r"\bmstore8\s*\("),
+        "packed_allocations": count(r"\bmemory\.allocatePacked\s*\("),
+        "packed_word_allocations": count(r"\bmemory\.packWords\s*\("),
+        "packed_hash_inputs": count(r"\bkeccak256\s*\(\s*packed\d+\.data\s*\)"),
+        "indexed_physical_writes": count(r"^\s*word_array_at\s*\("),
+        "physical_array_headers": count(r"\)\.length\b"),
+        "indexed_physical_reads": count(r"\bword_array_at\s*\(") - count(r"^\s*word_array_at\s*\(") - count(r"\)\.length\b"),
+        "calldata_word_arrays": count(r"\bmemory\.copyCalldataWords\("),
+        "return_byte_arrays": count(r"\bmemory\.copyReturnBytes\("),
+        "calldata_end_fills": count(r"\bmemory\.clearFromCalldataEnd\("),
+        "reserved_word_arrays": count(r"\bmemory\.reserveWords\("),
+        "exact_word_frames": count(r"\bmemory\.abiFrame\("),
+        "cursor_word_frames": count(r"\bmemory\.cursorFrame\("),
+        "selector_byte_objects": count(r"\bmemory\.buildSelectorBytes\("),
+        "dynamic_abi_heads": count(r"\bmemory\.beginDynamicABI\("),
+        "captured_output_windows": count(r"\boutput\d+\.read\("),
+        "output_cursor_reads": count(r"\boutput\d+\.cursor\b"),
+        "joined_byte_words": count(r"\bresultBytes\d+\.(?:length\b|word\()"),
+        "returned_cursor_reads": count(r"\bcursor_after_output\("),
+        "returned_frame_words": count(r"\babi\.returnWordOrFrame\("),
+        "physical_word_moves": count(r"\b(?:memory|output\d+)\.(?:copyWord|copyMaskedWord|clearWordBits|writeSelector|storeWord)\("),
+        "immutable_region_word_reads": count(r"\bwords32\s*\("),
+        "sampled_word_updates": count(r"\bword_after_stores\s*\("),
+        "static_abi_frames": count(r"\babi\.encodeWithSelector\s*\("),
+        "guarded_abi_frames": count(r"\babi\.match_static\s*\("),
+        "symbolic_error_frames": count(r"\babi\.errorFrame\s*\("),
+        "encoded_prefix_reverts": count(r"\brevert_bytes\s*\(\s*concat\s*\(\s*slice\s*\(\s*abi\.encodeWithSignature\s*\("),
+        "matched_revert_windows": count(r"\brevert_bytes\s*\(\s*match_bytes\s*\("),
+        "decoded_revert_strings": count(r"\brevert Error\s*\("),
         "copies": count(r"\b(?:mcopy|calldatacopy|codecopy|returndatacopy|extcodecopy)\s*\("),
         "memory_windows": len(MEMORY.findall(code)),
         "cell_windows": count(r"\bcell\s*\["),
@@ -150,9 +183,11 @@ def visible_metrics(text):
         "call_input_data": 0, "call_input_data_empty": 0,
         "call_input_data_memory": 0, "call_input_data_memory_windows": 0,
         "call_input_data_without_memory": 0, "call_raw_input": 0,
+        "call_guarded_output_buffer": 0, "call_cursor_frame": 0,
         "call_input_unclassified": 0, "call_mixed_input_notation": 0,
         "call_output_offsets": 0, "call_output_sizes": 0,
     })
+    cursor_frames = set(re.findall(r"\bframe(\d+) = memory\.cursorFrame\(", code))
     for fields in calls:
         legacy = "input_offset" in fields and "input_size" in fields
         has_data = "input_data" in fields
@@ -167,6 +202,10 @@ def visible_metrics(text):
         metrics["call_input_data_memory"] += windows > 0
         metrics["call_input_data_memory_windows"] += windows
         metrics["call_input_data_without_memory"] += has_data and windows == 0
+        operand = fields.get("input_data", "")
+        metrics["call_guarded_output_buffer"] += bool(re.search(r"\boutput\d+\.read\(", operand))
+        frame = re.fullmatch(r"frame(\d+)\.data", operand.strip())
+        metrics["call_cursor_frame"] += bool(frame and frame[1] in cursor_frames)
         metrics["call_raw_input"] += legacy or windows > 0
         metrics["call_input_unclassified"] += not (legacy or has_data)
         metrics["call_mixed_input_notation"] += has_data and (

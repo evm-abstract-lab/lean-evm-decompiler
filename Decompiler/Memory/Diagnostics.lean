@@ -89,6 +89,67 @@ def report (plan : Plan) (sourceBytes : Nat) (profile : String) : Json := Json.m
       ("regionsRejected",.arr (attempt.regionsRejected.toArray.map regionReference)),
       ("cellsRejected",.arr (attempt.cellsRejected.toArray.map cell))]))),
   ("hiddenStorePCs",numbers (plan.hiddenStores.toArray.qsort (· < ·))),
+  ("constantWindows",.arr ((plan.constantWindows.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,data) =>
+    Json.mkObj [("pc",toJson pc),("bytes",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex data))])),
+  ("packedHashInputs",.arr ((plan.packedHashes.packets.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
+    let fixed := plan.packedHashes.fixedBases.getD f.anchor {}
+    let counts := fixed.fold (init := ({} : Std.HashMap Nat Nat)) fun acc _ base =>
+      acc.insert base (acc.getD base 0+1)
+    Json.mkObj [("pc",toJson f.hash),("block",toJson f.owner),("cursorSample",toJson f.anchor),
+      ("cursorSlot",toJson f.slot),("headOffset",toJson f.headOffset),("endOffset",toJson f.endOffset),
+      ("width",toJson f.width),("reload",toJson f.reload),("headerStore",toJson f.headerStore),
+      ("cursorStore",toJson f.cursorStore),("lengthLoad",toJson f.lengthLoad),
+      ("fields",.arr (f.fields.toArray.map fun fld => Json.mkObj [("store",toJson fld.site),
+        ("offset",toJson fld.offset),("width",toJson fld.width),("operands",.arr (fld.operand.refs.toArray.map reference))])),
+      ("contexts",toJson (plan.contextWindows.map (fun t => (t.atPC.getD f.anchor []).length))),
+      ("fixedBases",.arr ((counts.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (base,n) =>
+        Json.mkObj [("base",toJson base),("instances",toJson n),("exactPacked",toJson (f.normal? (EvmSemantics.UInt256.ofNat base)).isSome)]))])),
+  ("memoryObjects",Json.mkObj [
+    ("calldataWordArrays",numbers ((plan.copyObjects.objects.toList.filterMap fun (pc,f) =>
+      if f.kind == .calldataWords then some pc else none).toArray.qsort (· < ·))),
+    ("returnByteArrays",numbers ((plan.copyObjects.objects.toList.filterMap fun (pc,f) =>
+      if f.kind == .returnBytes then some pc else none).toArray.qsort (· < ·))),
+    ("calldataEndFills",numbers (plan.copyObjects.zeroFills.toArray.qsort (· < ·))),
+    ("wordArrays",numbers (plan.arrays.reserves.keysArray.qsort (· < ·))),
+    ("arrayLengthReads",numbers (plan.arrays.lengths.toArray.qsort (· < ·))),
+    ("wordFrames",.arr ((plan.wordFrames.frames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,f) =>
+      Json.mkObj [("reload",toJson pc),("consumer",toJson f.consumer),("width",toJson f.width),
+        ("slot",toJson f.slot.toNat),("stores",toJson (f.fields.map (·.site)))])),
+    ("selectorBytes",numbers (plan.dynamicABI.packets.keysArray.qsort (· < ·))),
+    ("dynamicHeads",numbers (plan.dynamicABI.heads.keysArray.qsort (· < ·))),
+    ("wordMoves",numbers (plan.moves.moves.keysArray.qsort (· < ·))),
+    ("sparseWordReads",numbers (plan.forwarding.values.keysArray.qsort (· < ·))),
+    ("partialWordReads",numbers (plan.forwarding.partialValues.keysArray.qsort (· < ·))),
+    ("wordQuerySteps",toJson plan.forwarding.processed),
+    ("callOutputReads",.arr ((plan.returnWords.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,use) =>
+      Json.mkObj [("pc",toJson pc),("call",toJson use.call),("slot",toJson use.output.slot.toNat),
+        ("capacity",toJson use.output.capacity.toNat),("access",match use.access with
+          | .cursor => toJson "cursor" | .word n => toJson n.toNat)])),
+    ("joinedByteWords",numbers (plan.joinedBytes.words.keysArray.qsort (· < ·))),
+    ("outputBuilders",.arr ((plan.outputBuffers.consumers.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,b) =>
+      Json.mkObj [("consumer",toJson pc),("init",toJson b.init),("slot",toJson b.slot.toNat),
+        ("stores",toJson b.writes.reverse),("cursorReads",toJson b.cursorReads.reverse)]))]),
+  ("errorFrames",.arr ((plan.errorFrames.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (_,f) =>
+    let paths := plan.contextWindows
+    let fixed := (paths.bind (fun t => t.ranges[f.halt]?)).getD {}
+    let counts := fixed.fold (init := ({} : Std.HashMap (Nat × Nat) Nat)) fun acc _ window =>
+      acc.insert window (1+acc.getD window 0)
+    Json.mkObj [("pc",toJson f.halt),("entry",toJson f.entry),("cursorRead",toJson f.firstPC),
+      ("cursorReload",toJson f.reloadPC),("cursorSlot",toJson f.slot),("message",toJson f.encoding.message),
+      ("copyBody",toJson (f.encoding.body == .copied)),("width",toJson f.encoding.width),
+      ("preservedPadding",toJson (if f.encoding.body == .copied then f.encoding.padding else 0)),
+      ("sourceWrites",.arr (f.sourceWrites.toArray.map fun w => Json.mkObj [("pc",toJson w.pc),
+        ("opcode",toJson w.opcode.toNat),("offset",toJson w.patch.offset),("width",toJson w.patch.bytes.size)])),
+      ("absoluteBytes",toJson (plan.terminalBytes[f.halt]?.map EvmSemantics.Hex.bytesToHex)),
+      ("fixedWindows",.arr ((counts.toList.mergeSort (fun a b => a.1.1 < b.1.1 || (a.1.1 == b.1.1 && a.1.2 ≤ b.1.2))).toArray.map fun ((start,width),n) =>
+        Json.mkObj [("start",toJson start),("width",toJson width),("instances",toJson n)])),
+      ("contextInstances",toJson (paths.map (fun t => (t.atPC.getD f.halt []).length))),
+      ("individualCanonicalInstances",toJson (paths.bind fun t => t.messages[f.halt]?.map (·.size)))])),
+  ("localWordReads",.arr ((plan.localWords.toList.mergeSort (fun a b => a.1 ≤ b.1)).toArray.map fun (pc,read) =>
+    Json.mkObj [("pc",toJson pc),("producer",toJson read.producer),("interveningStores",toJson read.stores.length)])),
+  ("callShapes",.arr (plan.callShapes.toList.toArray.map fun (pc,shape) => Json.mkObj [
+    ("pc",toJson pc),("selector",toJson ("0x" ++ EvmSemantics.Hex.bytesToHex shape.selector)),
+    ("selectorStore",toJson shape.selectorStore),("argumentStores",toJson shape.argumentStores)])),
   ("retainedWriterPCs",numbers (plan.residual.writers.toArray.qsort (· < ·))),
   ("readers",.arr (plan.residual.readers.map (reader plan.memory)))]
 

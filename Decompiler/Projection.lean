@@ -13,6 +13,7 @@ import Decompiler.Payload
 import Decompiler.Reading.WordSources
 import Decompiler.BlockArguments
 import Decompiler.Reading.Destinations
+import Decompiler.Reading.ConstantBytes
 import Decompiler.Reading.ByteText
 import Decompiler.Reading.ScalarViews
 import Decompiler.Reading.Finalize
@@ -81,6 +82,8 @@ structure View where
   memoryMode : IR.MemoryMode := .concrete
   memoryWriters : Std.HashSet Nat := {}
   memoryDisplay : MemoryPresentation.Plan := {}
+  memoryPath : Option MemoryPresentation.ContextWindow.Cursor := none
+  memoryEntry : Option (Nat × Reading.Operand.WordSources) := none
   rows : Std.HashMap Nat Line := {}
   /-- The exact source rows used by sampled-operation barrier checks. A
       changed row table requires a new certificate, never a stale PC index. -/
@@ -1445,6 +1448,9 @@ private def refreshBytePlans (v : View) : View := Id.run do
   let mut result := {v with readingScalarNames := {}}
   let mut limited := false
   for (pc,value) in v.memoryDisplay.content.captures.toList do
+    if value matches .word (.lit _) | .byte (.lit _) | .empty | .zero (.lit _) then
+      result := {result with readingCaptures := result.readingCaptures.insert pc value}
+      continue
     result := {result with readingScalarNames := result.readingScalarNames.insert pc (freshByteNames result pc)}
     let (plan,stable) := canonicalBytePlan result pc (.value value)
     limited := limited || !stable
@@ -1724,13 +1730,28 @@ private def byteConsumerWith (v : View) (pc : Nat) (op : UInt8) (args : List Str
     ["input_data=" ++ data] ++
     (if callOutputEmpty v pc || (v.memoryDisplay.content.callResults.contains pc &&
         !v.memoryDisplay.callOutputVisible pc) then [] else
-      ["output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)])
+      match v.memoryDisplay.frameOutputs[pc]? with
+      | some o => [s!"output_offset=frame{pc}.start", "output_size=" ++ numeral o.capacity]
+      | none => ["output_offset=" ++ arg (i+2),"output_size=" ++ arg (i+3)])
   return callResultLhs v pc lhs ++ "evm." ++ name ++ "(\n    " ++ String.intercalate ",\n    " fields ++ "\n)"
+
+private def literalRevert (data : ByteArray) : String :=
+  match MemoryPresentation.ConstantWindow.errorString? data with
+  | some message => "revert Error(" ++ reprStr message ++ ")"
+  | none => "revert_bytes(" ++ Payload.describe data.toList ++ ")"
 
 private def byteConsumer (v : View) (pc : Nat) (op : UInt8) (args : List String)
     (lhs : String) (value : MemoryBytes.Value) : Option String := do
-  let code := byteCode v pc value
-  return code.finish (← byteConsumerWith v pc op args lhs code.value)
+  let ctx := byteContext v pc
+  let finish := fun (code : Reading.ByteText.Code) => do
+    return code.finish (← byteConsumerWith v pc op args lhs code.value)
+  if op == 0xfd then
+    if let some data := v.memoryDisplay.constantWindows[pc]? then return literalRevert data
+    let plan := ctx.planFor value
+    if let some bytes := Reading.ConstantBytes.materialize? plan then return literalRevert bytes.val
+    return ← finish (Reading.ByteText.renderPlan ctx pc plan)
+  if (Graph.callOutputIndex? op).isSome then return ← finish (Reading.ByteText.renderCallData ctx pc value)
+  return ← finish (Reading.ByteText.render ctx pc value)
 
 private def reusable (start stop : Nat) : Expr → Nat
   | .ref (.entry b _) => if start == b then 100 else 1
@@ -1742,7 +1763,7 @@ private def reusable (start stop : Nat) : Expr → Nat
   | .binary _ a b => 1+reusable start stop a+reusable start stop b
   | .ternary _ a b c => 1+reusable start stop a+reusable start stop b+reusable start stop c
 
-def View.generic (v : View) : View := {v with bindings := {},arrival := none, arguments := {}, sources := {}, selected := none, assigned := none}
+def View.generic (v : View) : View := {v with bindings := {},arrival := none, arguments := {}, sources := {}, selected := none, assigned := none,memoryEntry := none}
 
 /-- A placed, guarded destination may be absent from the discovery hints.
     Both jump opcodes have a single post-pop stack on all successful targets. -/
@@ -1951,10 +1972,293 @@ def haltText (halt : HaltOp) (arg : Nat → String) (payloads : List (List UInt8
     else "revert_bytes(match_bytes(" ++ slice ++ ", cases = [" ++
       String.intercalate ", " (payloads.map Payload.describe) ++ "], otherwise = original))"
 
-def instruction (v : View) (l : Line) : Option String := Id.run do
+private def boundAddressOperand (v : View) : Expr → Bool
+  | .lit _ | .ref (.entry ..) => true
+  | .ref (.word pc) => !v.inlineSamples.contains pc
+  | .unary _ a => boundAddressOperand v a
+  | .binary _ a b => boundAddressOperand v a && boundAddressOperand v b
+  | .ternary _ a b c => boundAddressOperand v a && boundAddressOperand v b && boundAddressOperand v c
+  | .sampledHash .. | .sampledUnary .. => false
+
+/-- This is still a physical word access. Only recover the address on this
+    occurrence, after normal operand selection. Scalar samples must stay at
+    their original positions when commuting the addressing arithmetic. -/
+private def indexedLocation (v : View) (line : Line) : Option String := do
+  guard (line.instruction.opcode == 0x51 || line.instruction.opcode == 0x52)
+  guard (v.memoryDisplay.memory.contains line.pc)
+  let ref ← line.inputs[0]?
+  let address := boundExpr v (expr v ref)
+  let (base,idx) ← (do
+    let ⟨access,_⟩ ← Reading.MemoryOperands.indexedAddress? address
+    guard (MemoryBytes.ByteQuery.scalarTotal address && boundAddressOperand v address)
+    return (access.base,access.index)) <|> do
+      let (b,i) ← v.memoryDisplay.arrays.elements[line.pc]?
+      let base := boundExpr v (expr v b)
+      let idx := boundExpr v (expr v i)
+      guard ([base,idx].all (fun e => MemoryBytes.ByteQuery.scalarTotal e && boundAddressOperand v e))
+      return (base,idx)
+  return "word_array_at(" ++ printExpr v base ++ ")[" ++ printExpr v idx ++ "]"
+
+private def wordStore (v : View) (line : Line) (address data : String) : String :=
+  match indexedLocation v line with
+  | some location => location ++ " = " ++ data
+  | none => "mstore(" ++ address ++ ", " ++ data ++ ")"
+
+private def packedEntryWords (v : View) (owner : Nat) : Reading.Operand.WordSources :=
+  (v.regionSources[owner]? <|> (v.memoryEntry.bind fun (pc,words) =>
+    if pc == owner then some words else none)).getD #[]
+
+/-- The old pointer word comes from the actual first MLOAD of this builder.
+    A view without a matching incoming path must include all source contexts. -/
+private def wordNodes (v : View) (pc : Nat) : Option (List Nat) := do
+  let (ownerPC,priorPC) ← v.memoryDisplay.wordSites[pc]?
+  let t ← v.memoryDisplay.contextWindows
+  let pack := v.memoryDisplay.packedHashes
+  let literals := (packedEntryWords v ownerPC).toList.zipIdx.filterMap fun (source,depth) =>
+    match source with | some (.literal w) => some (depth,w) | _ => none
+  let ownerPath := v.memoryPath.filter (·.pc == ownerPC)
+  let nodes := pack.select (t.nodesAt ownerPath ownerPC) literals
+  if nodes.isEmpty then failure
+  let owner := some {pc := ownerPC,nodes : MemoryPresentation.ContextWindow.Cursor}
+  let viaOwner ← if ownerPC == pc then owner else t.follow owner ownerPC priorPC pc
+  let direct := v.memoryPath.bind fun path =>
+    if path.pc == pc then some path
+    else if ownerPC < path.pc && path.pc ≤ priorPC then t.follow (some path) path.pc priorPC pc
+    else none
+  return if let some cursor := direct then viaOwner.nodes.filter cursor.nodes.contains else viaOwner.nodes
+
+private def scopedWord (v : View) (pc : Nat) : Option Nat := do
+  let fixed := v.memoryDisplay.packedHashes.fixedBases[pc]?
+  let origins := v.memoryDisplay.forwarding.partialValues[pc]?
+  guard (fixed.isSome || origins.isSome)
+  let nodes ← wordNodes v pc
+  (do return (← MemoryPresentation.ContextWindow.agreed (← fixed) nodes).val) <|> do
+    let result ← MemoryPresentation.ContextWindow.agreed (← origins) nodes
+    let .literal w := result.val | none
+    return w.toNat
+
+private def packedField (v : View) (field : MemoryPresentation.PackedHash.Field) : String := Id.run do
+  let wordText := fun ref => Id.run do
+    if let .entry owner depth := ref then
+      if let some (.literal value) := Reading.Operand.lookup (packedEntryWords v owner) depth then
+        return numeral value
+    return formatExpr v (expr v ref)
+  let bits := field.width*8
+  match field.operand with
+  | .literal w =>
+    let data := (IR.be32 w).extract 0 field.width
+    return s!"bytes{field.width}(" ++ hex data.toList ++ ")"
+  | .word ref => return "bytes32(" ++ wordText ref ++ ")"
+  | .shifted ref .. =>
+    let cast := if field.width == 20 then "address" else "uint" ++ toString bits
+    return cast ++ "(" ++ wordText ref ++ ")"
+
+/-- A captured scalar or byte may remain visible outside the packed
+    allocation. Preserve those bindings at their source writing occurrence. -/
+private def packedBindings (v : View) (row : Line) (word : String) : Option String := Id.run do
+  let names := ((v.scalarStore row.pc).map (fun n => s!"mem{n}")).toList ++
+    ((v.memoryDisplay.buffers.captures[row.pc]?).map (fun n => s!"lastWord{n}")).toList ++
+    (if v.memoryDisplay.packedHashes.exportedWords.contains row.pc then [s!"word@{row.pc}"] else [])
+  if let first :: rest := names then
+    let lines := [first ++ " = " ++ word] ++ rest.map (fun name => name ++ " = " ++ first)
+    let capture := if (v.retainedCapture row.pc).isSome then [v.captureName row.pc ++ " = be32(" ++ first ++ ")"] else []
+    return some (String.intercalate "\n" (lines ++ capture))
+  return byteCapture v row.pc
+
+private def packedInstruction (v : View) (row : Line) (f : MemoryPresentation.PackedHash.Packet)
+    (role : MemoryPresentation.PackedHash.Role) : Option String := Id.run do
+  let name := s!"packed{f.hash}"
+  let bound := fun ref => formatExpr v (expr v ref)
+  let out := fun value => refNameBare v (.word row.pc) ++ " = " ++ value
+  match role with
+  | .field => return packedBindings v row ((row.inputs[1]?).map bound |>.getD "?")
+  | .header => return packedBindings v row (name ++ ".written_length")
+  | .cursor => return packedBindings v row (name ++ ".next")
+  | .length => return if v.readingDead.contains row.pc then none else some (out (name ++ ".length"))
+  | .hash => return some (out ("keccak256(" ++ name ++ ".data)"))
+  | .reload =>
+    let args := String.intercalate ", " (f.fields.map (packedField v))
+    let slot := numeral (UInt256.ofNat f.slot)
+    let normal := do
+      let base ← scopedWord v f.anchor
+      let p := UInt256.ofNat base
+      let _ ← f.normal? p
+      return numeral (f.head p)
+    let value := match normal with
+      | some head =>
+        "memory.allocatePacked(at=" ++ head ++ ", data=abi.encodePacked(" ++ args ++ "), cursor_slot=" ++ slot ++
+          ", trailing_bytes=" ++ toString (32-(f.fields.getLast?.map (·.width)).getD 32) ++ ")"
+      | none =>
+        "memory.packWords(base=" ++ bound (.word f.anchor) ++ ", header_offset=" ++
+          numeral (UInt256.ofNat f.headOffset) ++ ", cursor_slot=" ++ slot ++ ", fields=[" ++ args ++ "])"
+    let capture := if v.live.contains (.word row.pc) then "\n" ++ out (name ++ ".header") else ""
+    return some (name ++ " = " ++ value ++ capture)
+
+private def objectScalar (v : View) (r : Ref) : String := Id.run do
+  if let .word pc := r then
+    if let some n := scopedWord v pc then return numeral (UInt256.ofNat n)
+  return formatExpr v (expr v r)
+
+private def copyInstruction (v : View) (r : Line) (obj : MemoryObjects.Copy) (role : MemoryObjects.CopyRole) :
+    Option String := Id.run do
+  if role != .payload then
+    return packedBindings v r ((r.inputs[1]?).map (fun x => formatExpr v (expr v x)) |>.getD "?")
+  let name := s!"buffer{obj.copy}"
+  let base := objectScalar v obj.base
+  let n := objectScalar v obj.count
+  let src := objectScalar v obj.offset
+  let slot := numeral obj.slot
+  let rhs := match obj.kind with
+    | .calldataWords => s!"memory.copyCalldataWords(at={base}, count={n}, source_offset={src}, cursor_slot={slot}, trailing_bytes=32)"
+    | .returnBytes =>
+      let snap := match obj.count with
+        | .word pc => ((v.memoryDisplay.content.returnDataSizes[pc]?).filter v.memoryDisplay.content.callResults.contains).map (fun site => s!"returndata{site}")
+        | _ => none
+      s!"memory.copyReturnBytes(at={base}, data={snap.getD "evm.returndata()"}, cursor_slot={slot})"
+  let capture := if (v.retainedCapture r.pc).isSome then "\n" ++ v.captureName r.pc ++ " = " ++ name ++ ".data" else ""
+  return some (name ++ " = " ++ rhs ++ capture)
+
+private def frameInput (v : View) (f : MemoryObjects.WordFrame) : String :=
+  let data := f.fields.map (fun field => match field.operand with
+    | .literal w => numeral w
+    | .word _ => s!"field{field.site}"
+    | .shifted .. => packedField v field)
+  match f.selector with
+  | some sel => "abi.encodeWithSelector(" ++ String.intercalate ", " (hex ((IR.be32 sel).extract 0 4).toList :: data.drop 1) ++ ")"
+  | none => "abi.encode(" ++ String.intercalate ", " data ++ ")"
+
+private def frameInstruction (v : View) (row : Line) (f : MemoryObjects.WordFrame) (role : MemoryObjects.FrameRole)
+    (args : List String) : Option String := Id.run do
+  let name := s!"frame{f.consumer}"
+  match role with
+  | .field =>
+    let rhs := args[1]?.getD "?"
+    if f.fields.any (fun field => field.site == row.pc && (field.operand matches .word _)) then
+      let id := s!"field{row.pc}"
+      return some (id ++ " = " ++ rhs ++ ((packedBindings v row id).map ("\n" ++ ·)).getD "")
+    return packedBindings v row rhs
+  | .consumer =>
+    let lhs := row.output.map (fun r => refNameBare v r ++ " = ") |>.getD ""
+    return byteConsumerWith v row.pc row.instruction.opcode args lhs (name ++ ".data")
+  | .reload =>
+    let p? := match f.base with | .word pc => scopedWord v pc | _ => none
+    let ordinary := p?.any fun base => (f.ordinary? (UInt256.ofNat base)).isSome
+    let operator := if ordinary then "memory.abiFrame" else "memory.cursorFrame"
+    let invocation := operator ++ "(at=" ++ objectScalar v f.base ++ ", cursor_slot=" ++ numeral f.slot ++
+      ", fields=" ++ frameInput v f ++ ")"
+    let q := if v.live.contains (.word row.pc) && !v.readingDead.contains row.pc then "\n" ++ refNameBare v (.word row.pc) ++ " = " ++ name ++ ".start" else ""
+    return some (name ++ " = " ++ invocation ++ q)
+
+private def capturedField (v : View) (row : Line) (f : MemoryPresentation.PackedHash.Field) (rhs : String) :=
+  if f.operand matches .word _ then
+    let id := s!"field{row.pc}"
+    some (id ++ " = " ++ rhs ++ ((packedBindings v row id).map ("\n" ++ ·)).getD "")
+  else packedBindings v row rhs
+
+private def fieldValue (f : MemoryPresentation.PackedHash.Field) :=
+  match f.operand with | .literal w => numeral w | _ => s!"field{f.site}"
+
+private def dynamicInstruction (v : View) (l : Line) (args : List String) : Option (Option String) := do
+  let dyn := v.memoryDisplay.dynamicABI
+  let rhs := args[1]?.getD "?"
+  if let some last := dyn.headStores[l.pc]? then
+    let h ← dyn.heads[last]?
+    let f ← h.fields.find? (·.site == l.pc)
+    let binding := capturedField v l f rhs
+    if l.pc != last then return binding
+    let selector ← h.fields.head?
+    let sel := match selector.operand with | .literal w => hex ((IR.be32 w).extract 0 4).toList | _ => s!"first4(be32({fieldValue selector}))"
+    let fields := String.intercalate ", " ((h.fields.drop 1).dropLast.map fieldValue)
+    let tail := fieldValue f
+    let effect := s!"head{last} = memory.beginDynamicABI(at={objectScalar v h.base}, selector={sel}, words=[{fields}], tail_offset={tail})"
+    return some (String.intercalate "\n" (binding.toList ++ [effect]))
+  let (site,role) ← dyn.roles[l.pc]?
+  let f ← dyn.packets[site]?
+  let id := s!"packet{site}"
+  match role with
+  | .field => return capturedField v l (← f.fields.find? (·.site == l.pc)) rhs
+  | .reload =>
+    let inputs := String.intercalate ", " (hex ((IR.be32 f.selector).extract 0 4).toList :: f.fields.map fieldValue)
+    let value := s!"{id} = memory.buildSelectorBytes(at={objectScalar v f.base}, cursor_slot={numeral f.slot}, fields=abi.encodeWithSelector({inputs}))"
+    let bind := if v.live.contains (.word l.pc) then ["v" ++ toString l.pc ++ " = " ++ id ++ ".header"] else []
+    return some (String.intercalate "\n" (value::bind))
+  | .header => return packedBindings v l (id ++ ".written_length")
+  | .cursor => return packedBindings v l (id ++ ".next")
+  | .selectorRead => return none
+  | .patch =>
+    let result := id ++ ".selector_word"
+    let exported := match f.value with | .word pc => [refNameBare v (.word pc) ++ " = " ++ result] | _ => []
+    let binds := exported ++ (packedBindings v l result).toList
+    return if binds.isEmpty then none else some (String.intercalate "\n" binds)
+
+private def instructionCore (v : View) (l : Line) : Option String := Id.run do
   let op := l.instruction.opcode
   let args := l.inputs.map fun r => formatExpr v (expr v r)
   let rule := v.memoryRule l.pc
+  let plan := v.memoryDisplay
+  if plan.outputBuffers.consumers.contains l.pc then
+    if let some idx := MemoryBytes.consumerIndex op then
+      let data := s!"output{l.pc}.read(at={args[idx]?.getD "?"}, length={args[idx+1]?.getD "?"}, on_gap=memory)"
+      let lhs := l.output.map (fun r => refNameBare v r ++ " = ") |>.getD ""
+      if let some txt := byteConsumerWith v l.pc op args lhs data then return some txt
+  if let some site := plan.outputBuffers.cursors[l.pc]? then
+    if !v.readingDead.contains l.pc && !v.values.contains l.pc && !plan.content.loads.contains l.pc &&
+        !plan.loads.contains l.pc && !plan.buffers.loads.contains l.pc && rule.word.isNone then
+      return some (refNameBare v (.word l.pc) ++ s!" = output{site}.cursor")
+  if let some rendered := dynamicInstruction v l args then return rendered
+  if let some a := plan.arrays.reserves[l.pc]? then
+    let group := s!"array{l.pc}"
+    let line := s!"{group} = memory.reserveWords(at={objectScalar v a.base}, count={objectScalar v a.count}, cursor_slot={numeral a.slot})"
+    return some (line ++ ((packedBindings v l (group ++ ".next")).map ("\n" ++ ·)).getD "")
+  if plan.arrays.headers.contains l.pc then return packedBindings v l (args[1]?.getD "?")
+  if let some move := plan.moves.moves[l.pc]? then
+    let text := objectScalar v
+    let owner := (plan.outputBuffers.writes[l.pc]?).map (fun pc => s!"output{pc}") |>.getD "memory"
+    let operation := match move with
+      | .copy src dst => s!"{owner}.copyWord(from={text src}, to={text dst})"
+      | .masked src dst mask => s!"{owner}.copyMaskedWord(from={text src}, to={text dst}, preserve={text mask})"
+      | .selector dst w => s!"{owner}.writeSelector(at={text dst}, selector={hex ((IR.be32 w).extract 0 4).toList})"
+      | .clearBits dst m => s!"{owner}.clearWordBits(at={text dst}, mask={text m})"
+    let name := s!"move{l.pc}"
+    let w := name ++ ".word"
+    let bindings := packedBindings v l w
+    let bindings := if (v.retainedCapture l.pc).isSome && (v.scalarStore l.pc).isNone &&
+        !plan.buffers.captures.contains l.pc && !plan.packedHashes.exportedWords.contains l.pc then
+      some (v.captureName l.pc ++ " = be32(" ++ w ++ ")") else bindings
+    let exported : Option String := do
+      let .word source ← l.inputs[1]? | none
+      guard (plan.moves.internal.contains source)
+      return refNameBare v (.word source) ++ " = " ++ w
+    let uses := exported.toList ++ bindings.toList
+    return some (if uses.isEmpty then operation else String.intercalate "\n" ((name ++ " = " ++ operation)::uses))
+  if plan.moves.internal.contains l.pc then return none
+  if let some (object,role) := plan.copyObjects.roleAt l.pc then return copyInstruction v l object role
+  if plan.copyObjects.zeroFills.contains l.pc then
+    let effect := "memory.clearFromCalldataEnd(at=" ++ args[0]?.getD "?" ++ ", length=" ++ args[2]?.getD "?" ++ ")"
+    return some (((byteCapture v l.pc).map (· ++ "\n")).getD "" ++ effect)
+  if let some (f,role) := plan.wordFrames.atSite l.pc then
+    if role != .consumer || (!plan.content.consumers.contains l.pc && rule.bytes.isNone) then
+      return frameInstruction v l f role args
+  if op == 0x51 && !v.values.contains l.pc && !v.readingDead.contains l.pc &&
+      !plan.packedHashes.sites.contains l.pc then
+    if let some base := scopedWord v l.pc then
+      return some (refNameBare v (.word l.pc) ++ " = " ++ numeral (UInt256.ofNat base))
+  if let some (copy,offset) := plan.joinedBytes.words[l.pc]? then
+    if !v.readingDead.contains l.pc && !v.values.contains l.pc then
+      let projection := if offset == 0 then ".length" else ".word(0)"
+      return some (refNameBare v (.word l.pc) ++ s!" = resultBytes{copy}" ++ projection)
+  if plan.arrays.lengths.contains l.pc && !v.readingDead.contains l.pc && !v.values.contains l.pc then
+    return some (refNameBare v (.word l.pc) ++ " = word_array_at(" ++ args[0]?.getD "?" ++ ").length")
+  if let some u := plan.returnWords[l.pc]? then
+    if !v.readingDead.contains l.pc && !v.values.contains l.pc then
+      let frame := s!"frame{u.call}"
+      let data := s!"returndata{u.call}"
+      let cap := numeral u.output.capacity
+      let rhs := match u.access with
+        | .cursor => s!"cursor_after_output({frame}.start, slot={numeral u.output.slot}, capacity={cap}, data={data})"
+        | .word off => s!"abi.returnWordOrFrame(data={data}, frame={frame}, capacity={cap}, offset={numeral off})"
+      return some (refNameBare v (.word l.pc) ++ " = " ++ rhs)
+  if let some (f,role) := v.memoryDisplay.packedHashes.atSite l.pc then return packedInstruction v l f role
   if v.readingDead.contains l.pc then return none
   if v.readingDeadCaptures.contains l.pc && !v.memoryDisplay.memory.contains l.pc &&
       (v.scalarStore l.pc).isNone && !v.memoryDisplay.buffers.captures.contains l.pc then
@@ -1980,14 +2284,22 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     if let some site := v.memoryDisplay.content.returnDataSizes[l.pc]? then
       return some (lhs ++ s!"uint256(length(returndata{site}))")
   if let some value := v.memoryDisplay.content.loads[l.pc]? then
-    let code := byteCode v l.pc value
-    return some (code.finish (lhs ++ "decode32(" ++ code.value ++ ")"))
+    if let some read := v.memoryDisplay.localWords[l.pc]? then
+      let ctx := byteContext v l.pc
+      return some (lhs ++ read.text (fun e => ctx.scalarText (ctx.prepare e)))
+    let code := Reading.ByteText.renderWord (byteContext v l.pc) l.pc value
+    return some (code.finish (lhs ++ code.value))
   if let some value := v.memoryDisplay.content.consumers[l.pc]? then
     if let some line := byteConsumer v l.pc op args lhs value then return some line
   if v.memoryDisplay.content.callResults.contains l.pc then
     if let some index := MemoryBytes.consumerIndex op then
       let data := if (v.memoryRule l.pc).call.any (fun call => call.input.size == some 0) then "empty"
-        else "memory[" ++ args[index]?.getD "?" ++ ", length=" ++ args[index+1]?.getD "?" ++ "]"
+        else
+          let raw := "memory[" ++ args[index]?.getD "?" ++ ", length=" ++ args[index+1]?.getD "?" ++ "]"
+          match v.memoryDisplay.callShapes[l.pc]? with
+          | none => raw
+          | some shape => "abi.match_static(" ++ raw ++ ", selector=0x" ++ Hex.bytesToHex shape.selector ++
+              ", words=" ++ toString shape.argumentStores.length ++ ", otherwise=original)"
       if let some line := byteConsumerWith v l.pc op args lhs data then return some line
   if let some capture := v.memoryDisplay.buffers.loads[l.pc]? then
     -- This is the value sampled by the last iteration, not a fresh memory
@@ -2006,17 +2318,17 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
     let bytes := if (v.retainedCapture l.pc).isSome then
       s!"\nbytes{l.pc} = be32({first})" else ""
     let effect := if v.memoryDisplay.memory.contains l.pc then
-      "\nmstore(" ++ (args[0]?.getD "?") ++ ", " ++ first ++ ")" else ""
+      "\n" ++ wordStore v l (args[0]?.getD "?") first else ""
     return some (capture ++ bytes ++ effect)
   if v.memoryDisplay.memory.contains l.pc then
     if let some scalar := v.physicalStoreScalar l.pc then
-      let effect := "mstore(" ++ (args[0]?.getD "?") ++ ", " ++ printExpr v scalar ++ ")"
+      let effect := wordStore v l (args[0]?.getD "?") (printExpr v scalar)
       let capture := ((byteCapture v l.pc).map (· ++ "\n")).getD ""
       return some (capture ++ effect)
   if let some captured := byteCapture v l.pc then
     if !v.memoryDisplay.memory.contains l.pc then return some captured
     let effect := if op == 0x52 then
-        "mstore(" ++ (args[0]?.getD "?") ++ s!", decode32(bytes{l.pc}))"
+        wordStore v l (args[0]?.getD "?") s!"decode32(bytes{l.pc})"
       else if op == 0x53 then
         "mstore8(" ++ (args[0]?.getD "?") ++ s!", byte_at(bytes{l.pc}, 0))"
       else (v.memoryMode.accessText v.memoryWriters op l.pc args lhs (explicitMemory := true)).getD ""
@@ -2033,6 +2345,9 @@ def instruction (v : View) (l : Line) : Option String := Id.run do
       let ref := if op == 0x51 then v.flow.copies[l.pc]? else (v.flow.byteRefs.getD l.pc [])[idx]?.join
       (ref.map fun r => formatExpr v (expr v r)).getD w.text
   if let some line := specialized then
+    if let some location := indexedLocation v l then
+      if op == 0x51 then return some (lhs ++ location)
+      if op == 0x52 then return some (location ++ " = " ++ args[1]?.getD "?")
     if v.memoryDisplay.memory.contains l.pc then
       if op == 0x52 && v.memoryDisplay.writers.contains l.pc then
         return some (line ++ s!"  // @{l.pc}")
@@ -2057,6 +2372,39 @@ as instruction rendering. It never interprets rendered text. Every mutation
 below changes reading metadata only; the stored executable is not an input. -/
 
 private abbrev ReadingDependency := Reading.Finalize.Dependency
+
+/-- Version only the writes of the closed copy region. When the reported
+    interval has a gap, the consumer retains its real memory window. -/
+def instruction (v : View) (l : Line) : Option String := Id.run do
+  let line := instructionCore v l
+  let joins := v.memoryDisplay.joinedBytes
+  if let some j := joins.sentinels[l.pc]? then
+    let value := s!"resultBytes{j.copy} = memory.bytesObjectAt({numeral j.sentinel})"
+    return some (String.intercalate "\n" (line.toList ++ [value]))
+  if joins.joins.contains l.pc then
+    return some (String.intercalate "\n" (line.toList ++ [s!"resultBytes{l.pc} = buffer{l.pc}"]))
+  let buffers := v.memoryDisplay.outputBuffers
+  if let some out := buffers.starts[l.pc]? then
+    let init := s!"output{out.call} = abi.outputBuffer(slot={numeral out.slot}, cursor={objectScalar v out.initial})"
+    return some (String.intercalate "\n" (line.toList ++ [init]))
+  if let some call := buffers.writes[l.pc]? then
+    let id := s!"output{call}"
+    let dyn := v.memoryDisplay.dynamicABI
+    if let some last := dyn.headStores[l.pc]? then
+      if l.pc != last then return line
+      return some (String.intercalate "\n" (line.toList ++ [s!"{id}.recordFields(head{last})"]))
+    if v.memoryDisplay.moves.moves.contains l.pc then return line
+    -- This method performs and records the very same word write. Reprinting
+    -- an effectful source operand in a second record call would resample it.
+    let ptr := l.inputs[0]?.map (fun r => formatExpr v (expr v r)) |>.getD "?"
+    let value := l.inputs[1]?.map (fun r => formatExpr v (expr v r)) |>.getD "?"
+    let effect := s!"{id}.storeWord(at={ptr}, value={value})"
+    let name := s!"written{l.pc}"
+    let captures := if (v.retainedCapture l.pc).isSome && (v.scalarStore l.pc).isNone &&
+        !v.memoryDisplay.buffers.captures.contains l.pc && !v.memoryDisplay.packedHashes.exportedWords.contains l.pc then
+      some (v.captureName l.pc ++ " = be32(" ++ name ++ ")") else packedBindings v l name
+    return some (if let some bindings := captures then name ++ " = " ++ effect ++ "\n" ++ bindings else effect)
+  return line
 
 private def expressionDependencies (v : View) (e : Expr) : List ReadingDependency :=
   (Reading.Finalize.refs (boundExpr v e)).map .scalar
@@ -2090,10 +2438,7 @@ private def pureExpression (row : Line) (argument : Ref → Expr) : Expr :=
     value at the same PC may use a different plan, so cache lookup checks the
     corresponding analyzed input rather than only the producer address. -/
 def byteLayout (v : View) (pc : Nat) (value : MemoryBytes.Value) : Reading.LayoutFacts.Plan :=
-  let ctx := byteContext v pc
-  match ctx.layout value with
-  | some plan => plan
-  | none => Reading.LayoutFacts.recover ctx.facts (ctx.analyze value)
+  (byteContext v pc).planFor value
 
 private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) : List ReadingDependency :=
   -- This identity-copy join is no longer an evaluated saved-width query.
@@ -2106,22 +2451,35 @@ private def byteDependencies (v : View) (pc : Nat) (value : MemoryBytes.Value) :
     v.capturePlacement.inputs[pc]? else none
   if let some sources := joined then
     sources.map Reading.Finalize.Dependency.capture
+  else if v.memoryDisplay.constantWindows.contains pc &&
+      (v.memoryDisplay.content.consumers[pc]? == some value || v.memoryDisplay.content.loads[pc]? == some value) then []
   else
-  let plan := byteLayout v pc value
-  let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
   let names := byteNames v pc
-  let words := inputs.exprs.flatMap fun expression =>
+  let scalarInputs := fun (expressions : List Expr) => expressions.flatMap fun expression =>
     let expression := MemoryBytes.ScalarNames.scalar names expression
     let expression := expression.substitute fun ref => some (dependencyExpr v ref)
     (Reading.Finalize.refs (boundExpr v expression)).map Reading.Finalize.Dependency.scalar
-  let sources := inputs.sourceSites.flatMap fun site =>
-    match v.rows[site]? with
-    | some row => if row.instruction.opcode == 0x3c then
-        (row.inputs[0]?).toList.flatMap (referenceDependencies v)
-      else []
-    | none => []
-  words ++ sources ++ inputs.savedSites.map Reading.Finalize.Dependency.capture ++
-    inputs.regionRefs.map Reading.Finalize.Dependency.region
+  if let some r := v.memoryDisplay.localWords[pc]? then
+    if v.memoryDisplay.content.loads[pc]? == some value then
+      scalarInputs r.expressions
+    else ordinary scalarInputs
+  else ordinary scalarInputs
+where
+  ordinary (scalarInputs : List Expr → List ReadingDependency) :=
+    let plan := byteLayout v pc value
+    if (v.rows[pc]?).any (·.instruction.opcode == 0xfd) &&
+        v.memoryDisplay.content.consumers[pc]? == some value && (Reading.ConstantBytes.bounded? plan).isSome then []
+    else
+    let inputs := Reading.BytePresentation.planInputs (byteContext v pc).facts plan
+    let words := scalarInputs inputs.exprs
+    let sources := inputs.sourceSites.flatMap fun site =>
+      match v.rows[site]? with
+      | some row => if row.instruction.opcode == 0x3c then
+          (row.inputs[0]?).toList.flatMap (referenceDependencies v)
+        else []
+      | none => []
+    words ++ sources ++ inputs.savedSites.map Reading.Finalize.Dependency.capture ++
+      inputs.regionRefs.map Reading.Finalize.Dependency.region
 
 /-- The same edge context and recovered byte layout drive emission and
     dependencies. Region parameters stop scalar expansion: their incoming
@@ -2157,6 +2515,46 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
   let pc := row.pc
   let op := row.instruction.opcode
   let plan := v.memoryDisplay
+  let bindings := fun _ : Unit => if (v.scalarStore pc).isSome || plan.buffers.captures.contains pc ||
+      plan.packedHashes.exportedWords.contains pc then rawDependencies v row [1] else []
+  if plan.outputBuffers.consumers.contains pc then return row.inputs.flatMap (referenceDependencies v)
+  if plan.outputBuffers.writes.contains pc && !plan.dynamicABI.headStores.contains pc && !plan.moves.moves.contains pc then
+    return rawDependencies v row [0,1]
+  if let some last := plan.dynamicABI.headStores[pc]? then
+    let deps := rawDependencies v row [1]
+    if last == pc then return deps ++ ((plan.dynamicABI.heads[last]?).toList.flatMap fun h => referenceDependencies v h.base)
+    return deps
+  if let some (site,role) := plan.dynamicABI.roles[pc]? then
+    let f := plan.dynamicABI.packets[site]!
+    match role with
+    | .field => return rawDependencies v row [1]
+    | .reload => return referenceDependencies v f.base
+    | _ => return []
+  if let some move := plan.moves.moves[pc]? then return move.refs.flatMap (referenceDependencies v)
+  if plan.moves.internal.contains pc then return []
+  if let some a := plan.arrays.reserves[pc]? then return [a.base,a.count].flatMap (referenceDependencies v)
+  if plan.arrays.headers.contains pc then return bindings ()
+  if let some (f,role) := plan.wordFrames.atSite pc then
+    match role with
+    | .field => return if f.fields.any (fun field => field.site == pc && (field.operand matches .word _))
+        then rawDependencies v row [1] else bindings ()
+    | .reload => return referenceDependencies v f.base
+    | .consumer =>
+      if !plan.content.consumers.contains pc && (v.memoryRule pc).bytes.isNone then
+        if f.terminal then return []
+        let i := (MemoryBytes.consumerIndex op).getD row.inputs.length
+        let positions := (List.range row.inputs.length).filter fun j =>
+          j < i || (i+2 ≤ j && !plan.frameOutputs.contains pc && !callOutputEmpty v pc && plan.callOutputVisible pc)
+        return rawDependencies v row positions
+  if let some (object,role) := plan.copyObjects.roleAt pc then
+    if role != .payload then return bindings ()
+    return [object.base,object.count,object.offset].flatMap (referenceDependencies v)
+  if plan.copyObjects.zeroFills.contains pc then return rawDependencies v row [0,2]
+  if let some (f,role) := plan.packedHashes.atSite pc then
+    match role with
+    | .reload => return f.refs.flatMap (referenceDependencies v)
+    | .field => return if (v.scalarStore pc).isSome || plan.buffers.captures.contains pc || plan.packedHashes.exportedWords.contains pc then rawDependencies v row [1] else []
+    | .header | .cursor | .length | .hash => return []
   if let some value := plan.content.loads[pc]? then return byteDependencies v pc value
   if let some value := plan.content.consumers[pc]? then
     let omitted := plan.omitInputs pc op
@@ -2188,10 +2586,23 @@ private def operationDependenciesCore (v : View) (row : Line) : List ReadingDepe
   return inputs.flatMap (referenceDependencies v)
 
 private def operationDependencies (v : View) (row : Line) : List ReadingDependency :=
-  Reading.EmptyBranch.operationInputs v.emptyBranches row.pc (operationDependenciesCore v row)
+  let physical := operationDependenciesCore v row
+  -- A view may expose the original scalar address or its two index
+  -- operands after layout specialization. Keep both dependencies live.
+  let index := if v.memoryDisplay.memory.contains row.pc then
+    (v.memoryDisplay.arrays.elements[row.pc]?).toList.flatMap fun (base,i) =>
+      referenceDependencies v base ++ referenceDependencies v i
+    else []
+  Reading.EmptyBranch.operationInputs v.emptyBranches row.pc (physical ++ index)
 
 private def definitionOnly (v : View) (row : Line) : Bool :=
   let op := row.instruction.opcode
+  if v.memoryDisplay.joinedBytes.sentinels.contains row.pc || v.memoryDisplay.outputBuffers.starts.contains row.pc || v.memoryDisplay.outputBuffers.writes.contains row.pc ||
+      v.memoryDisplay.dynamicABI.headStores.contains row.pc || v.memoryDisplay.dynamicABI.roles.contains row.pc ||
+      v.memoryDisplay.moves.moves.contains row.pc || v.memoryDisplay.arrays.headers.contains row.pc ||
+      v.memoryDisplay.arrays.reserves.contains row.pc || v.memoryDisplay.wordFrames.roles.contains row.pc || v.memoryDisplay.copyObjects.roles.contains row.pc ||
+      v.memoryDisplay.copyObjects.zeroFills.contains row.pc then false else
+  if let some (_,role) := v.memoryDisplay.packedHashes.atSite row.pc then role == .length else
   pureWord op || literal op || stackMove op || (environment op).isSome ||
     v.memoryDisplay.content.loads.contains row.pc || v.memoryDisplay.loads.contains row.pc ||
     v.memoryDisplay.buffers.loads.contains row.pc ||
@@ -2871,12 +3282,32 @@ theorem View.finalize_republish_sourceOperationInputs (initial : View) (budget :
     ({result with flow := {result.flow with operationInputs := published}} : View).sourceOperationInputs =
       initial.sourceOperationInputs := rfl
 
+/-- Install source operands before formal interface demand is known. The
+    structured renderer finalizes this basis with the requested formals. -/
+def sourceView (tree : Region) (lines : Array Line) (placed : Graph.Hints)
+    (discharged : Std.HashSet Nat) (mode : IR.MemoryMode) (flow : IR.DefUse)
+    (ranges : Option MemoryRangeFlow.Plan) (display : Option (MemoryPresentation.Plan × IR.DefUse))
+    (profile : Reading.Profile) : View :=
+  let v := {buildInitial tree lines placed discharged mode flow ranges display with profile}
+  let refs := (v.memoryDisplay.outputBuffers.starts.toList.map (fun (_,b) => b.initial)) ++ (v.memoryDisplay.dynamicABI.heads.toList.map (fun (_,h) => h.base)) ++
+    (v.memoryDisplay.dynamicABI.packets.toList.map (fun (_,f) => f.base)) ++ v.memoryDisplay.arrays.reserves.toList.flatMap (fun (_,a) => [a.base,a.count]) ++
+    v.memoryDisplay.moves.moves.toList.flatMap (fun (_,m) => m.refs)
+  let v := refs.foldl (fun view r => match r with | .word pc => view.pinWord pc | _ => view) v
+  let v := v.memoryDisplay.forwarding.values.fold (init := v) fun acc _ origin =>
+    match origin with | .word src => acc.pinWord src | _ => acc
+  let v := v.memoryDisplay.copyObjects.objects.fold (init := v) fun acc _ obj =>
+    [obj.base,obj.count,obj.offset].foldl (fun view ref => match ref with | .word pc => view.pinWord pc | _ => view) acc
+  let v := v.memoryDisplay.wordFrames.frames.fold (init := v) fun acc _ f =>
+    match f.base with | .word pc => acc.pinWord pc | _ => acc
+  v.memoryDisplay.packedHashes.packets.fold (init := v) fun acc _ f =>
+    (f.hash :: (f.refs.filterMap fun | .word pc => some pc | _ => none)).foldl (fun view pc => view.pinWord pc) acc
+
 def build (tree : Region) (lines : Array Line) (placed : Graph.Hints := {})
     (discharged : Std.HashSet Nat := {}) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
     (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
     (profile : Reading.Profile := .unrestricted) : View :=
-  ({buildInitial tree lines placed discharged mode flow ranges display with profile} : View).finalize
+  (sourceView tree lines placed discharged mode flow ranges display profile).finalize
 
 structure ArgumentResult (prepare : View → View) (emit : View → Array BlockArguments.Fragment) where
   view : View
@@ -2965,5 +3396,45 @@ def View.emitArguments (v : View) (emit : View → Array BlockArguments.Fragment
     (prepare : View → View := fun current => current.finalize) : String :=
   let annotated := {v with trackCopies := true}
   BlockArguments.finish (annotated.closeArguments emit (prepare := prepare)).document
+
+/-- Each request is compiled from the same source view. The selected
+    document therefore has an exact replay witness, independent of the
+    sequence of earlier requests, and its own consumer demands are closed. -/
+private structure InterfaceDocument
+    (compile : Std.HashSet BlockArguments.Parameter → View)
+    (emit : View → Array BlockArguments.Fragment) where
+  request : Std.HashSet BlockArguments.Parameter
+  document : Array BlockArguments.Fragment
+  replay : document = emit (compile request)
+  closed : (compile request).demandArguments (BlockArguments.parameters document) = none
+
+private def compileInterfaces (compile : Std.HashSet BlockArguments.Parameter → View)
+    (emit : View → Array BlockArguments.Fragment) :
+    Nat → Std.HashSet BlockArguments.Parameter → Option (InterfaceDocument compile emit)
+  | 0,_ => none
+  | fuel+1,request => Id.run do
+    let view := compile request
+    let document := emit view
+    if view.readingFallback || view.finalizeReport.status != .closed ||
+        BlockArguments.copyFailed document then return none
+    let needs := BlockArguments.parameters document
+    match checked : view.demandArguments needs with
+    | none => return some ⟨request,document,rfl,checked⟩
+    | some _ =>
+      let more := request.union needs
+      if more.size == request.size then return none
+      return compileInterfaces compile emit fuel more
+
+/-- A canonical source request contains the complete set of discovered
+    interface demands. Replaying an accepted request constructs the same
+    view, pins, finalized dependencies and document. Refusal delegates to
+    the historical incremental solver with the original budget. -/
+def View.emitCanonicalArguments (root : View) (emit : View → Array BlockArguments.Fragment)
+    (prepare : View → View) : String :=
+  let source := {root with trackCopies := true}
+  let compile := fun demand => prepare ((source.demandArguments demand).getD source)
+  match compileInterfaces compile emit (min 65536 (4*source.rows.size+1024)) {} with
+  | some accepted => BlockArguments.finish accepted.document
+  | none => root.emitArguments emit prepare
 
 end Decompiler.Projection

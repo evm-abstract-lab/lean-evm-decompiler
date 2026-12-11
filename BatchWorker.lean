@@ -131,7 +131,9 @@ private def measurements (code : ByteArray) (options : Options) : Except String 
   let program := decompile fullTrace code (strategy := options.strategy)
   -- Force the human-facing renderer too; successful graph recovery alone does
   -- not establish that its listing can be emitted.
-  let listing := render program
+  -- The worker uses the same adaptive reader. Its zero-worker task manager
+  -- evaluates required pure jobs without starting per-contract worker pools.
+  let listing := render program (profile := .evm64)
   let region := counts program
   let text := listingCounts listing
   let residual := text.checkedOrResidualJumps != 0 || text.rawJumpOpcodes != 0

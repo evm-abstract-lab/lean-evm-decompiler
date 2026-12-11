@@ -14,6 +14,8 @@ import Decompiler.Memory.ByteWordQueryFacts
 import Decompiler.Memory.ByteScalarFacts
 import Decompiler.Memory.ByteNormalizeFacts
 import Decompiler.Reading.ByteLift
+import Decompiler.Memory.PackedFieldFacts
+import Decompiler.Reading.CallDataFacts
 import Decompiler.Reading.ScalarViews
 import Decompiler.Analysis.CooperationFacts
 import Decompiler.Reading.LayoutRange

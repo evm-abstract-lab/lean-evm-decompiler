@@ -1,0 +1,202 @@
+diff --git a/Decompiler/Memory/ByteFlow.lean b/Decompiler/Memory/ByteFlow.lean
+index 8f85bd2..1f25bda 100644
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -1984,6 +1984,51 @@ private def joinInputs (ranges : CooperativeRange.Table)
+           | [] => []
+           | first :: rest => [rest.foldl (commonState pc) first]
+ 
++/-- If all incoming alternatives are already present, neither the overlap
++    join nor its widening/fuel branch runs. This holds even for repeated or
++    internally contradictory guards and for lists above the path cap. -/
++private theorem joinAlternatives_absorbed (pc : Nat) (reached incoming : List FlowState)
++    (covered : ∀ state ∈ incoming, state ∈ reached) :
++    joinAlternatives pc reached incoming = reached := by
++  induction incoming with
++  | nil => rfl
++  | cons state rest ih =>
++    have present : reached.contains state = true :=
++      List.contains_iff_mem.mpr (covered state (.head _))
++    have head : addAlternative pc 17 reached state = reached := by
++      rw [addAlternative,if_pos present]
++    change joinAlternatives pc (addAlternative pc 17 reached state) rest = reached
++    rw [head]
++    exact ih (fun other member => covered other (.tail _ member))
++
++/-- On ordinary edges, identical ordered alternatives are already closed.
++    This is common for a single predecessor. Comparing them once avoids
++    looking for the first alternative, then the second, and so on in the
++    same list. Feedback cuts still project and intersect their exact frame. -/
++private def closedInput (ranges : CooperativeRange.Table) (cuts : Schedule.CutPlan)
++    (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
++    (target pc : Nat) (reached incoming : List FlowState)
++    (slots : List ByteRegionPhi.Slot) (cells : List ByteCellInvariant.Seed) : Bool :=
++  (!cuts.cutsAt target && sameSharedField reached incoming) ||
++    reached == joinInputs ranges cuts components frames target pc reached incoming slots cells
++
++private theorem closedInput_eq (ranges : CooperativeRange.Table) (cuts : Schedule.CutPlan)
++    (components : Array (Option Nat)) (frames : Std.HashMap Nat ByteFrame.Frame)
++    (target pc : Nat) (reached incoming : List FlowState)
++    (slots : List ByteRegionPhi.Slot) (cells : List ByteCellInvariant.Seed) :
++    closedInput ranges cuts components frames target pc reached incoming slots cells =
++      (reached == joinInputs ranges cuts components frames target pc reached incoming slots cells) := by
++  unfold closedInput
++  by_cases cut : cuts.cutsAt target <;> simp only [cut,Bool.not_true,Bool.not_false,
++    Bool.false_and,Bool.true_and,Bool.false_or]
++  by_cases same : reached = incoming
++  · subst incoming
++    have absorbed := joinAlternatives_absorbed pc reached reached (fun _ member => member)
++    simp [joinInputs,cut,absorbed]
++  · have different : sameSharedField reached incoming = false :=
++      Bool.eq_false_iff.mpr (fun h => same ((sameSharedField_iff _ _).mp h))
++    simp [different]
++
+ /-- Build a lazy decision tree, testing only guards present on every path in
+     the current subtree. A condition sampled only in one arm is never evaluated
+     while selecting a different arm. Pairwise-disjoint path partitions and the
+@@ -3581,6 +3626,63 @@ private theorem enterBlock_result (sourceSize : Nat) (ranges : CooperativeRange.
+   ((enterBlockChecked sourceSize ranges block slots depths states profile cells edge).run memo).1.property
+ 
+ 
++/-- Queue routing and final edge closure use the same source, scalar table,
++    region/cell parameters, entry depths, and profile throughout one solve.
++    The type fixes those dependencies. An entry keeps the complete result of
++    entering one destination from its predecessor's last ordered outputs. -/
++private abbrev EdgeComputation :=
++  Graph.Block → List FlowState → Except ArrivalFailure (List FlowState)
++
++private structure PropagatedEdge (enter : EdgeComputation) (after : List FlowState) where
++  destination : Graph.Block
++  arrival : { value // value = enter destination after }
++
++private structure PropagatedOutput (enter : EdgeComputation) where
++  after : List FlowState
++  edges : List (PropagatedEdge enter after)
++
++/-- Check the final transfer's outputs once per predecessor, using the same
++    complete equality as the existing output-closure gate. Rewriting the
++    edge certificates to those outputs has no runtime data cost. -/
++private def PropagatedOutput.edgesFor {enter : EdgeComputation}
++    (row : PropagatedOutput enter) (after : List FlowState) :
++    Option (List (PropagatedEdge enter after)) :=
++  if same : row.after = after then some (same ▸ row.edges) else none
++
++private theorem edgesFor_isSome {enter : EdgeComputation}
++    (row : Option (PropagatedOutput enter)) (after : List FlowState) :
++    (row.bind (·.edgesFor after)).isSome = (row.map (·.after) == some after) := by
++  cases row with
++  | none => rfl
++  | some row =>
++    by_cases same : row.after = after <;> simp [PropagatedOutput.edgesFor,same]
++
++private def findPropagatedEdge {enter : EdgeComputation} {after : List FlowState}
++    (destination : Graph.Block) : List (PropagatedEdge enter after) →
++      Option { value // value = enter destination after }
++  | [] => none
++  | edge :: rest =>
++    if same : edge.destination = destination then some (same ▸ edge.arrival)
++    else findPropagatedEdge destination rest
++
++/-- Retain a successful parameterized arrival only within this solve. The
++    ordinary per-edge memo still handles fresh work and retry history. Even
++    arbitrary histories or a missing destination give the exact original
++    result; sharing a physical PC alone never establishes a match. -/
++@[inline] private def closureArrival {σ : Type} {enter : EdgeComputation} {after : List FlowState}
++    (destination : Graph.Block) (edges : List (PropagatedEdge enter after))
++    (fresh : StateM σ { value // value = enter destination after }) :
++    StateM σ { value // value = enter destination after } :=
++  match findPropagatedEdge destination edges with
++  | some checked => pure checked
++  | none => fresh
++
++private theorem closureArrival_eq {σ : Type} {enter : EdgeComputation} {after : List FlowState}
++    (destination : Graph.Block) (edges : List (PropagatedEdge enter after))
++    (fresh : StateM σ { value // value = enter destination after }) (memo : σ) :
++    ((closureArrival destination edges fresh).run memo).1.val = (fresh.run memo).1.val :=
++  ((closureArrival destination edges fresh).run memo).1.property.trans (fresh.run memo).1.property.symm
++
+ private theorem replayTransfer_eq (source : ByteArray) (ranges : CooperativeRange.Table)
+     (profile : Reading.Profile) (request : TransferRequest)
+     (previous : Option (CertifiedCache.Entry (TransferRequest.run source ranges profile))) :
+@@ -4126,7 +4228,10 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   let initial := if cyclic[entry]?.getD true then unknown 0 else
+     {unknown 0 with image := some ByteImage.empty}
+   let mut inputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
+-  let mut outputs : Array (Option (List FlowState)) := Array.replicate blocks.size none
++  let enter : EdgeComputation := fun block after =>
++    bindRegions source.size refinements block regionSlots entryDepths
++      (after.filterMap (arriving refinements · block.pc)) profile cellSeeds
++  let mut propagated : Array (Option (PropagatedOutput enter)) := Array.replicate blocks.size none
+   inputs := inputs.set! entry (some [initial])
+   let mut pending := [entry]
+   let mut queued : Std.HashSet Nat := ({} : Std.HashSet Nat).insert entry
+@@ -4149,18 +4254,19 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+     -- Mandatory definition refusals have already run. Optional merged
+     -- publication metadata is not needed to propagate these exact states.
+     let after := executed.after
+-    outputs := outputs.set! id (some after)
++    let mut edges : List (PropagatedEdge enter after) := []
+     for target in graph.successors[id]?.getD [] do
+       spent := spent+after.length+1
+       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
+       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
+       let pc := destination.pc
+-      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target)
+-      if let .error rejected := arrival then return {
++      let arrival ← enterBlockChecked source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target)
++      edges := ⟨destination,arrival⟩ :: edges
++      if let .error rejected := arrival.val then return {
+         complete := false,processed,analysisCost := spent
+         regionRejected := rejected.regions,cellRejected := rejected.cells,
+         failure := some s!"incomplete region or cell argument entering {pc}"}
+-      let incoming := arrival.toOption.getD []
++      let incoming := arrival.val.toOption.getD []
+       if incoming.isEmpty then continue
+       let prior := (inputs[target]?.join).getD []
+       let joined := joinInputs refinements cuts components frames target pc prior incoming regionSlots cellSeeds
+@@ -4169,6 +4275,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+         if !queued.contains target then
+           pending := enqueueByRank cuts target pending
+           queued := queued.insert target
++    propagated := propagated.set! id (some ⟨after,edges⟩)
+   if !pending.isEmpty then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "transfer queue budget or invalid node"}
+   -- Claims must come from these exact final inputs, never an earlier join.
+   -- Full input equality permits the certified pure result to be reused; a
+@@ -4183,6 +4290,7 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   -- The region decision reads the converged outputs, never publication tables.
+   -- A rejection can therefore postpone optional tables while all earlier
+   -- closure, physical-merge and budget refusals retain their original priority.
++  let outputs := propagated.map (·.map (·.after))
+   let regionDecision := if regionSlots.isEmpty && cellSeeds.isEmpty then none else
+     some (publishRegionPhis refinements regionSlots blocks graph outputs byHeader profile cellSeeds)
+   let discard := regionDecision.any fun answer => !answer.isOk
+@@ -4198,22 +4306,23 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+     let request : TransferRequest := ⟨id,block,byHeader[block.pc]?,states⟩
+     let executed ← runTransfer source refinements profile speculative validate request
+     let after := executed.after
+-    if outputs[id]?.join != some after then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
++    let some edges := (propagated[id]?.join).bind (·.edgesFor after)
++      | return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+     for target in graph.successors[id]?.getD [] do
+       spent := spent+after.length+1
+       if spent > budget then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+       let some destination := blocks[target]? | return {complete := false,failure := some "invalid target"}
+       let pc := destination.pc
+-      let arrival ← enterBlock source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target)
+-      if let .error rejected := arrival then return {
++      let arrival ← closureArrival destination edges
++        (enterBlockChecked source.size refinements destination regionSlots entryDepths after profile cellSeeds (id,target))
++      if let .error rejected := arrival.val then return {
+         complete := false,processed,analysisCost := spent
+         regionRejected := rejected.regions,cellRejected := rejected.cells,
+         failure := some s!"incomplete final region or cell argument entering {pc}"}
+-      let incoming := arrival.toOption.getD []
++      let incoming := arrival.val.toOption.getD []
+       if incoming.isEmpty then continue
+       let reached := (inputs[target]?.join).getD []
+-      let expected := joinInputs refinements cuts components frames target pc reached incoming regionSlots cellSeeds
+-      if reached != expected then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
++      if !closedInput refinements cuts components frames target pc reached incoming regionSlots cellSeeds then return {complete := false,processed,analysisCost := spent, contextualControl := contextual.isSome,controlNodes := blocks.size,controlEdges := graph.edges, failure := some "closure or publication budget"}
+     if contextual.isSome then
+       -- The physical merge consumes the original guarded parts directly.
+       -- Forcing a discarded local merged plan here would repeat that work.

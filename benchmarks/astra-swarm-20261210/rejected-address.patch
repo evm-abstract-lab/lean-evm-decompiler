@@ -1,0 +1,157 @@
+diff --git a/Decompiler/Memory/ByteAddressIndex.lean b/Decompiler/Memory/ByteAddressIndex.lean
+new file mode 100644
+index 0000000..7155af3
+--- /dev/null
++++ b/Decompiler/Memory/ByteAddressIndex.lean
+@@ -0,0 +1,80 @@
++import Decompiler.Memory.ByteNormalizeFacts
++import Decompiler.Memory.ByteModularSeparation
++import Decompiler.Memory.ByteFactIndex
++
++namespace Decompiler.MemoryBytes.ByteAddressIndex
++
++open EvmSemantics
++
++/-- Follow the same non-wrapping additions as `ByteNormalize.additiveUnder`.
++    Each bound is read from the caller's index, including bounds on literals
++    when both addends are literal. -/
++private def additive {facts : List Fact} (index : FactIndex.Index facts) : Expr → Expr × Nat
++  | .binary 1 a (.lit n) =>
++      if (index.bounds a).hi+n.toNat < UInt256.size then
++        let (base,k) := additive index a
++        (base,k+n.toNat)
++      else (.binary 1 a (.lit n),0)
++  | .binary 1 (.lit n) a =>
++      if (index.bounds a).hi+n.toNat < UInt256.size then
++        let (base,k) := additive index a
++        (base,k+n.toNat)
++      else (.binary 1 (.lit n) a,0)
++  | e => (e,0)
++
++private theorem additive_eq {facts : List Fact} (index : FactIndex.Index facts) (e : Expr) :
++    additive index e = ByteNormalize.additiveUnder facts e := by
++  fun_induction ByteNormalize.additiveUnder facts e <;>
++    simp_all [additive,FactIndex.Index.bounds_eq]
++  all_goals omega
++
++/-- The context-independent distance gets first refusal. Only a failed
++    query needs the context's bounds to decompose either address. -/
++def distance {facts : List Fact} (index : FactIndex.Index facts) (start point : Expr) :
++    Option Nat := do
++  if let some known := MemoryBytes.distance start point then return known
++  let (a,x) := additive index start
++  let (b,y) := additive index point
++  guard (a == b && x ≤ y)
++  return y-x
++
++theorem distance_eq {facts : List Fact} (index : FactIndex.Index facts) (start point : Expr) :
++    distance index start point = ByteNormalize.distanceUnder facts start point := by
++  cases known : MemoryBytes.distance start point <;>
++    simp only [distance,ByteNormalize.distanceUnder,known,additive_eq]
++
++/-- An address advance uses the upper bound even when the index contains
++    contradictory facts. The same strict modulus check governs the result. -/
++def advance {facts : List Fact} (index : FactIndex.Index facts) (start : Expr) (count : Nat) :
++    Option Expr := do
++  guard ((index.bounds start).hi+count < UInt256.size)
++  return Expr.foldBinary 1 start (numeral count)
++
++theorem advance_eq {facts : List Fact} (index : FactIndex.Index facts) (start : Expr) (count : Nat) :
++    advance index start count = ByteNormalize.advanceUnder facts start count := by
++  simp only [advance,ByteNormalize.advanceUnder,FactIndex.Index.bounds_eq]
++
++def disjoint {facts : List Fact} (index : FactIndex.Index facts) (p n q m : Expr) : Bool :=
++  (distance index p q).any (fun offset => (index.bounds n).hi ≤ offset) ||
++    (distance index q p).any (fun offset => (index.bounds m).hi ≤ offset)
++
++theorem disjoint_eq {facts : List Fact} (index : FactIndex.Index facts) (p n q m : Expr) :
++    disjoint index p n q m = ByteNormalize.disjointUnder facts p n q m := by
++  simp only [disjoint,ByteNormalize.disjointUnder,distance_eq,FactIndex.Index.bounds_eq]
++
++private def modularSeparated {facts : List Fact} (index : FactIndex.Index facts)
++    (p n q m : Expr) : Bool :=
++  let offset := index.bounds (ByteWordOffset.relative p q)
++  (index.bounds n).hi ≤ offset.lo && offset.hi + (index.bounds m).hi ≤ UInt256.size
++
++/-- Bounds on the normalized modular difference remain separate from the
++    natural address test. Each orientation uses its own original lengths. -/
++def modularDisjoint {facts : List Fact} (index : FactIndex.Index facts) (p n q m : Expr) : Bool :=
++  modularSeparated index p n q m || modularSeparated index q m p n
++
++theorem modularDisjoint_eq {facts : List Fact} (index : FactIndex.Index facts) (p n q m : Expr) :
++    modularDisjoint index p n q m = ByteModularSeparation.disjoint facts p n q m := by
++  simp only [modularDisjoint,modularSeparated,ByteModularSeparation.disjoint,
++    ByteModularSeparation.separated,FactIndex.Index.bounds_eq]
++
++end Decompiler.MemoryBytes.ByteAddressIndex
+diff --git a/Decompiler/Memory/ByteHeapIndex.lean b/Decompiler/Memory/ByteHeapIndex.lean
+index 19cb043..d126106 100644
+--- a/Decompiler/Memory/ByteHeapIndex.lean
++++ b/Decompiler/Memory/ByteHeapIndex.lean
+@@ -1,31 +1,32 @@
+ import Decompiler.Memory.ByteHeapContext
++import Decompiler.Memory.ByteAddressIndex
+ 
+ namespace Decompiler.MemoryBytes
+ 
+-/-- Query the transfer's existing index for interval bounds and the final
+-    order test. Each intervening address check sees the original ordered
+-    facts and keeps its original position in the short-circuit chain. -/
++/-- Query the transfer's existing index for all fact-refined interval
++    bounds. Each address check keeps its original position in the chain. -/
+ private def separatedWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+     (p n q m : Expr) : Bool :=
+   disjoint p n q m ||
+     (index.bounds p).disjoint (index.bounds n).hi (index.bounds q) (index.bounds m).hi ||
+-    ByteNormalize.disjointUnder facts p n q m ||
+-    ByteModularSeparation.disjoint facts p n q m ||
++    ByteAddressIndex.disjoint index p n q m ||
++    ByteAddressIndex.modularDisjoint index p n q m ||
+     ByteOrder.disjointWithIndex index p n q m
+ 
+ private theorem separatedWithIndex_eq {facts : List Fact} (index : FactIndex.Index facts)
+     (p n q m : Expr) :
+     separatedWithIndex index p n q m = disjointWith facts p n q m := by
+   simp only [separatedWithIndex,disjointWith,FactIndex.Index.bounds_eq,
++    ByteAddressIndex.disjoint_eq,ByteAddressIndex.modularDisjoint_eq,
+     ByteOrder.disjointWithIndex_eq,ByteOrder.disjoint_eq_reference]
+ 
+ private def fragmentsWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+     (segment : Segment) (p n : Expr) : List (Nat × Nat) :=
+   let count := (index.bounds segment.size).lo
+   let width := (index.bounds n).hi
+-  match ByteNormalize.distanceUnder facts segment.start p with
++  match ByteAddressIndex.distance index segment.start p with
+   | some off => [(0,min count off),(off+width,count-(off+width))]
+-  | none => match ByteNormalize.distanceUnder facts p segment.start with
++  | none => match ByteAddressIndex.distance index p segment.start with
+     | some before => [(width-before,count-(width-before))]
+     | none => []
+ 
+@@ -34,21 +35,23 @@ private theorem fragmentsWithIndex_eq {facts : List Fact} (index : FactIndex.Ind
+     fragmentsWithIndex index segment p n = segment.fragmentsUnder facts p n := by
+   cases forward : ByteNormalize.distanceUnder facts segment.start p <;>
+     cases backward : ByteNormalize.distanceUnder facts p segment.start <;>
+-    simp only [fragmentsWithIndex,Segment.fragmentsUnder,FactIndex.Index.bounds_eq,forward,backward]
++    simp only [fragmentsWithIndex,Segment.fragmentsUnder,ByteAddressIndex.distance_eq,
++      FactIndex.Index.bounds_eq,forward,backward]
+ 
+ /-- Validate each proposed surviving fragment separately. The independent
+     natural-address advancement check still rejects overflow. -/
+ private def survivorWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+     (segment : Segment) (p n : Expr) (off count : Nat) : Option Segment := do
+   guard (count > 0 && off+count ≤ (index.bounds segment.size).lo)
+-  let start ← ByteNormalize.advanceUnder facts segment.start off
++  let start ← ByteAddressIndex.advance index segment.start off
+   guard (separatedWithIndex index start (numeral count) p n)
+   return ⟨start,numeral count,.slice segment.value (numeral off) (numeral count)⟩
+ 
+ private theorem survivorWithIndex_eq {facts : List Fact} (index : FactIndex.Index facts)
+     (segment : Segment) (p n : Expr) (off count : Nat) :
+     survivorWithIndex index segment p n off count = segment.survivorUnder facts p n off count := by
+-  simp only [survivorWithIndex,Segment.survivorUnder,FactIndex.Index.bounds_eq,separatedWithIndex_eq]
++  simp only [survivorWithIndex,Segment.survivorUnder,FactIndex.Index.bounds_eq,
++    ByteAddressIndex.advance_eq,separatedWithIndex_eq]
+ 
+ private def eraseSegmentWithIndex {facts : List Fact} (index : FactIndex.Index facts)
+     (segment : Segment) (p n : Expr) : List Segment :=

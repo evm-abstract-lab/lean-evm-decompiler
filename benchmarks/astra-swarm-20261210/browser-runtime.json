@@ -1,0 +1,15 @@
+{
+  "chromium": "Chromium 158.0.8127.0",
+  "package": "@sparticuz/chromium@158.0.1",
+  "package_sha512_sri": "sha512-Dke+49EVhHZTFiaNV65V7+U0WCQMvQp1cDSs14zy5lSPu5hQgkv0Z13L9JOCfTKMGImHEhN9R/BlOugLE+G5Vw==",
+  "package_bytes": 76429276,
+  "binary_sha256": "78af8b346e62fd075f14f898754c867a217302095cac0efb5560f9307aff3121",
+  "binary_bytes": 221207776,
+  "playwright_core": "1.65.1",
+  "lockfile_sha256": "b0e107f05038b347ce51dce4e622e00f2789bcb1db134dcc5ea736f4ef358d82",
+  "launch_smoke": {
+    "chromium": "158.0.8127.0",
+    "title": "issue44-runtime"
+  },
+  "scope": "Executable launch and data URL only. This is independent of the candidate browser regression."
+}

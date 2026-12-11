@@ -17,7 +17,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
@@ -26,11 +26,13 @@ private structure Options where
   memoryDiagnostics : Option String := none
   strategy : Structure.Strategy := .dispatcher
   readingProfile : Reading.Profile := .evm64
+  memoryDetail : Reading.MemoryDetail := .adaptive
 
 private def options (o : Options) : List String → Except String (Options × List String)
   | "--ir" :: rest => options {o with view := "ir"} rest
   | "--ssa" :: rest => options {o with view := "ssa"} rest
   | "--source-order" :: rest => options {o with view := "source"} rest
+  | "--contextual-memory" :: rest => options {o with memoryDetail := .contextual} rest
   | "--stats" :: rest => options {o with stats := true} rest
   | "--reading-context" :: value :: rest => do
     let some profile := Reading.Profile.parse value | throw usage
@@ -59,12 +61,12 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
-    let program := decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
+    let physical := fun _ : Unit => decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
     let (p,text,display) := match o.view with
-      | "ir" => (program,renderIR program,none)
-      | "ssa" => (program,renderSSA program,none)
+      | "ir" => let p := physical (); (p,renderIR p,none)
+      | "ssa" => let p := physical (); (p,renderSSA p,none)
       | _ =>
-        let reading := prepareReading program (profile := o.readingProfile)
+        let reading := decompileForReading runtime o.readingProfile o.strategy o.memoryContexts (detail := o.memoryDetail) (structured := o.view == "structured")
         (reading.program,(if o.view == "source" then reading.renderSourceOrder else reading.render),
           reading.display.map Prod.fst)
     if let some path := o.memoryDiagnostics then

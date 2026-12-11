@@ -9,6 +9,7 @@ const numberFormat = new Intl.NumberFormat("en-US");
 const names = new Map(examples.map((button) => [button.dataset.address.toLowerCase(), button.textContent]));
 let view = "structured";
 let readingContext = "evm64";
+let memoryDetail = "adaptive";
 let address = firstAddress;
 let data = null;
 let controller;
@@ -26,6 +27,8 @@ function setUrl(mode) {
   else url.searchParams.set("view", view);
   if (readingContext === "evm64") url.searchParams.delete("context");
   else url.searchParams.set("context", readingContext);
+  if (memoryDetail === "adaptive") url.searchParams.delete("detail");
+  else url.searchParams.set("detail", memoryDetail);
   if (url.href !== location.href) history[mode](null, "", url);
 }
 
@@ -54,7 +57,7 @@ function state(message) {
   $("notice").hidden = false;
   $("provenance").hidden = true;
   $("analysis").hidden = true;
-  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail"]) $(id).textContent = "";
+  for (const id of ["result-meta", "source-id", "line-count", "analysis-status", "analysis-detail", "analysis-time"]) $(id).textContent = "";
 }
 
 function tokenClass(word) {
@@ -62,14 +65,15 @@ function tokenClass(word) {
   if (word.startsWith('"')) return "str";
   if (/^(0[xX]|\d)/.test(word)) return "num";
   if (words.has(word)) return "kw";
-  if (/^(?:(?:v|mem|bytes|returndata)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
+  if (/^(?:(?:v|mem|bytes|returndata|packed|packet|frame|field|head|buffer|array|move|output|written|resultBytes)\d+$|region\d+_\d+_\d+$|(?:in|stack|word|bytes)@)/.test(word) || inputOrigins.has(word) || roleName(word)) return "reg";
   if (/^(?:@\d|L\d+$|(?:join|loop)_\d+$|metadata$|data$)/.test(word)) return "symbol";
   if (["be32","decode32","word_at","cell","preimage","choice","forward","low8","slice","phi","code_at",
        "mload","mstore","mstore8","mcopy","calldatacopy","codecopy","returndatacopy","extcodecopy",
        "pad_slice","pad_right_32","zero_bytes","byte","byte_at","storage_words_at",
        "bytes_generate","word_scatter_index","nat","length","add256",
        "return_data_slice","check_return_data_range","overlay_slice","overlay_image","patch_window","linear","word_starts_wrap",
-       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame"].includes(word)) return "prim";
+       "phi_bytes","prefix","uint256","layout_checks","abi_dynamic_frame","word_array_at","words32","word_after_stores"].includes(word)) return "prim";
+  if (Object.hasOwn(primitiveHelp, word)) return "prim";
   if (word === "evm" || word.includes(".") || /^[A-Z][A-Z0-9_]*$/.test(word)) return "prim";
   return "";
 }
@@ -110,6 +114,31 @@ const primitiveHelp = {
   abi_dynamic_frame: "按顺序拼接已捕获的偏移字、长度字及 payload；不补写 padding，也不把字节解释成 UTF-8。",
   pad_right_32: "保留原字节序列，在右侧追加最少的零字节，使总长度成为 32 的倍数。空序列和长度已经对齐的序列保持原样；只使用已捕获的字节值。",
   overlay_slice: "不可变字节覆盖表的精确切片。writes 按从旧到新顺序列出，每个地址采用最后覆盖它的片段；未覆盖位置取 background 的补零字节。只使用已捕获的值，不重新读取 EVM 内存或 storage。",
+  "memory.copyCalldataWords": "按实际 count×32 从 calldata 复制长度前缀数组。按源顺序保留游标、长度头和末尾的整字清零。",
+  "memory.copyReturnBytes": "把这次调用的返回字节复制到长度头之后，游标按原程序对齐。",
+  "memory.clearFromCalldataEnd": "源偏移是 CALLDATASIZE 字。在输入长度能用 EVM 字表示时，越界读取为零。",
+  "memory.reserveWords": "依次写入数组长度头和下一游标。元素由后续操作初始化。",
+  "memory.cursorFrame": "记录实际字段写入并重读游标。字段碰到游标时，start 和 data 使用覆盖后的值。",
+  "memory.abiFrame": "已逐字节验证该调用输入或返回输入等于列出的静态 ABI 字段。",
+  "memory.buildSelectorBytes": "构造带长度头的字节串。选择器最后写入，保留同一字中原来的低 28 字节。",
+  "memory.beginDynamicABI": "记录动态 ABI 的选择器、固定参数和首个尾部偏移。后续写入实际的长度和数据。",
+  "memory.copyWord": "从当前源位置采样整字后写入目标。前一轮覆盖的源字节会被本轮读到。",
+  "memory.copyMaskedWord": "从源字复制未被 preserve 掩码覆盖的位，其余位保留目标字原值。",
+  "memory.clearWordBits": "读取并保留目标字的其余位，只清除掩码指定的位。",
+  "memory.writeSelector": "保留低 28 字节并写入 4 字节选择器，同时保留原整字写入的范围。",
+  cursor_after_output: "从调用前的游标和实际写回的返回字节前缀重建游标。短返回保留未写入字节。",
+  "abi.returnWordOrFrame": "在调用后游标指向的位置取一个字。被写回前缀覆盖的字节来自本次返回，其余来自调用前的帧。",
+  "abi.outputBuffer": "记录这段编码循环每次实际写出的字，跟踪连续覆盖区间和游标。read 在覆盖完整时直接取这些字节，否则读取原内存窗口。",
+  "memory.bytesObjectAt": "此路径保留指定地址的旧内存版本。length 和 word 在原读点取值，空返回路径也保留真实的内存字节。",
+  word_array_at: "把物理地址表示成长度头之后第 i 个 32 字节元素。地址按 EVM 字运算计算，读写仍作用于原内存。",
+  words32: "在不可变区域的字节长度内按 32 字节取一个元素，保留边界补零与原索引计算。",
+  word_after_stores: "从先前的字值开始，按发生顺序合并各次写入的覆盖字节，重建这一读点的值。",
+  "abi.encodePacked": "按字段的实际宽度顺序拼接字节。address 取低 20 字节，bytes32 保留整字。",
+  "memory.allocatePacked": "此处已验证哈希输入等于打包值。操作保留长度头、游标更新和最后一次 MSTORE 写到尾端以后的字节。",
+  "memory.packWords": "按真实字写入、重新读取游标和长度。字段可能与游标槽相交，data 给出这种情况下的实际哈希输入。",
+  "abi.errorFrame": "从入口内存和编码器的相对写入计算真实回滚字节。游标可能被覆盖，未写的填充保留原值。",
+  "abi.match_static": "按实际输入的选择器及精确长度识别静态 ABI 字段，匹配失败保留完整原始输入。",
+  "abi.encodeWithSelector": "按顺序编码四字节选择器和已恢复的完整 ABI 字。",
   overlay_image: "在不可变 background 上按从旧到新顺序覆盖 writes，得到新的完整字节图像。长度保留原图像与各写入终点的最大值，空片段也可能扩展长度；不会重新读取 EVM 内存。",
   patch_window: "把 before 从 base 开始放置，再从 at 覆盖 data，最后取 base 开始、length 长的补零切片。使用自然数地址，保留未被覆盖的旧字节；只计算已捕获的值，不读取或写入 EVM 内存。",
   phi_bytes: "按实际到达的前驱选择 lazy 分支，先用进入本块之前的旧版本计算全部 yield 字节值，再同时绑定左侧区域元组。未选择的分支不求值；它本身不读取或写入 EVM 内存。",
@@ -165,6 +194,14 @@ function declaredInputs(listing) {
 }
 
 function symbolHelp(word) {
+  const object = /^(packet|frame|field|head|buffer|array|move|output|written|resultBytes)(\d+)$/.exec(word);
+  if (object) {
+    const meaning = {packet: "选择器字节对象", frame: "ABI 输入帧", field: "写入时捕获的 ABI 字段", head: "动态 ABI 头",
+      buffer: "长度前缀复制结果", array: "数组分配结果", move: "这次复制或掩码更新的源结果", output: "按实际写入累积的输出缓冲区", written: "实际写入的字", resultBytes: "按实际前驱选择的返回字节对象"};
+    return "PC " + object[2] + " 的" + meaning[object[1]] + "。";
+  }
+  const packed = /^packed(\d+)$/.exec(word);
+  if (packed) return "PC " + packed[1] + " 的打包分配结果，data 为实际哈希输入，next 为写回的游标。";
   if (/^mem\d+$/.test(word)) return "原内存偏移 " + word.slice(3) + " 对应的 32 字节捕获值。取值见当前路径最近一次显式赋值；使用此变量不读取内存，仍需保留的内存写入另由 mstore 等操作表示。";
   const returned = /^returndata(\d+)$/.exec(word);
   if (returned) return "PC " + returned[1] + " 的 CALL 返回到调用方时绑定的完整返回数据快照，与同一元组的成功标志对应。失败也可能包含 REVERT 数据；它不是 output_size 指定的写回窗口，后续调用不会改变此快照。";
@@ -204,11 +241,13 @@ function paintLine(line, node, comment) {
     pos = end + 2;
     span(node, line.slice(0, pos), "comment");
   }
-  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
+  const tokens = /\/\/.*|\/\*.*?(?:\*\/|$)|"(?:\\.|[^"\\])*"?|\b(?:in|stack)@\d+\[\d+\]|\b(?:word|bytes)@\d+|@\d+|\b0[xX][\da-fA-F]+|\b(?:evm|msg|tx|calldata|abi|memory)\.[a-zA-Z_]\w*|\b[a-zA-Z_]\w*|\b\d+/g;
   tokens.lastIndex = pos;
   let unclosed = false;
   for (let m; (m = tokens.exec(line));) {
-    const kind = tokenClass(m[0]);
+    const cast = /^(?:bytes(?:[1-9]|[12]\d|3[0-2])|address|uint\d+)$/.test(m[0]) &&
+      /^\s*\(/.test(line.slice(tokens.lastIndex));
+    const kind = cast ? "prim" : tokenClass(m[0]);
     if (!kind) continue;
     if (node && pos < m.index) node.append(line.slice(pos, m.index));
     span(node, m[0], kind);
@@ -439,7 +478,17 @@ function showListing() {
   batch();
 }
 
-function showAnalysis(report) {
+function readingMemoryCounts(source) {
+  let loads = 0, stores = 0;
+  const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|\b(mload|mstore)\s*\(/g;
+  for (const match of source.matchAll(tokens)) {
+    if (match[1] === "mload") loads++;
+    if (match[1] === "mstore") stores++;
+  }
+  return {loads, stores};
+}
+
+function showAnalysis(report, sourceOrder) {
   const fmt = (n) => numberFormat.format(n);
   const status = report?.status;
   const complete = status === "complete";
@@ -447,7 +496,7 @@ function showAnalysis(report) {
   let detail;
   if (complete) {
     detail = "已处理 " + fmt(report.processed) + " 个入口上下文。" +
-      (report.loads ? fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
+      (report.loads ? "执行 IR 的 " + fmt(report.loads) + " 个 MLOAD 中，" + fmt(report.directLoads) + " 个可直接取值。" : "");
   } else if (status && status !== "not_run") {
     const pc = "PC " + report.pc;
     let reason;
@@ -466,7 +515,9 @@ function showAnalysis(report) {
     detail = "";
   }
   $("analysis-status").textContent = "反编译已完成 · " + title;
-  $("analysis-detail").textContent = detail;
+  const remaining = readingMemoryCounts(sourceOrder);
+  $("analysis-detail").textContent = detail + " 源顺序视图保留 " + fmt(remaining.loads) + " 个普通 mload、" +
+    fmt(remaining.stores) + " 个普通 mstore。";
   $("analysis").dataset.status = complete ? "complete" : "incomplete";
   $("analysis").hidden = false;
 }
@@ -497,7 +548,8 @@ async function lookup(raw, targetView, nav) {
   $("editor").setAttribute("aria-busy", "true");
   try {
     const response = await fetch("/api/decompile?address=" + encodeURIComponent(address) +
-      "&context=" + encodeURIComponent(readingContext), {signal: request.signal});
+      "&context=" + encodeURIComponent(readingContext) +
+      (memoryDetail === "contextual" ? "&detail=contextual" : ""), {signal: request.signal});
     const result = await response.json();
     if (controller !== request) return;
     if (!response.ok) throw new Error(result.error?.message || "服务暂时不可用，请重试。");
@@ -506,11 +558,13 @@ async function lookup(raw, targetView, nav) {
       " · " + numberFormat.format(result.runtimeBytes) + " 字节";
     const short = result.address.slice(0, 8) + "…" + result.address.slice(-6);
     $("source-id").textContent = (names.get(result.address) || short) + " · " + result.model;
+    const elapsed = result.analysisMs < 1000 ? result.analysisMs + " 毫秒" : (result.analysisMs / 1000).toFixed(2) + " 秒";
+    $("analysis-time").textContent = "分析耗时 " + elapsed + (result.cacheHit ? "（缓存结果）" : "");
     $("meta-address").textContent = result.address;
     $("block-hash").textContent = result.blockHash;
     $("code-hash").textContent = result.listing.codeHash;
     $("provenance").hidden = false;
-    showAnalysis(result.listing.memoryAnalysis);
+    showAnalysis(result.listing.memoryAnalysis, result.listing.sourceOrder);
     showListing();
   } catch (err) {
     if (controller !== request || request.signal.aborted) return;
@@ -531,6 +585,10 @@ $("lookup").addEventListener("submit", (e) => {
 });
 $("reading-context").addEventListener("change", () => {
   readingContext = $("reading-context").value;
+  lookup(input.value, view, "pushState");
+});
+$("memory-detail").addEventListener("change", () => {
+  memoryDetail = $("memory-detail").value;
   lookup(input.value, view, "pushState");
 });
 for (const example of examples) {
@@ -590,7 +648,10 @@ function fromLocation() {
   const targetView = params.get("view");
   readingContext = params.get("context") === "unrestricted" ? "unrestricted" : "evm64";
   $("reading-context").value = readingContext;
-  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext) {
+  memoryDetail = params.get("detail") === "contextual" ? "contextual" : "adaptive";
+  $("memory-detail").value = memoryDetail;
+  if (data && requested.toLowerCase() === data.address && data.listing.readingContext === readingContext &&
+      data.listing.memoryDetail === memoryDetail) {
     input.value = requested;
     view = views.has(targetView) ? targetView : "structured";
     showListing();

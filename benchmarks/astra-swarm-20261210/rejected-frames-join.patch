@@ -1,0 +1,381 @@
+diff --git a/Decompiler/Memory/ByteComponentFrames.lean b/Decompiler/Memory/ByteComponentFrames.lean
+new file mode 100644
+index 0000000..aee292a
+--- /dev/null
++++ b/Decompiler/Memory/ByteComponentFrames.lean
+@@ -0,0 +1,175 @@
++import Decompiler.Memory.ByteFrame
++import Decompiler.Memory.ByteLoops
++import Decompiler.Memory.ByteRegionPhi
++import Std.Data.HashMap.Lemmas
++
++namespace Decompiler.MemoryBytes.ByteComponentFrames
++
++open EvmSemantics SSA
++
++/-- Each contextual occurrence contributes its source instructions, including the
++    hidden body of a collapsed copy loop. The order of occurrences matters to
++    the list of write windows and to the representation of the rebound sets. -/
++private def members (lines : Array Line) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (block : Graph.Block) : List Line :=
++  match summaries[block.pc]? with
++  | some summary => lines.toList.filter fun line => summary.header ≤ line.pc && line.pc < summary.exitPC
++  | none => block.lines.toList
++
++private def addRegions (slots : List ByteRegionPhi.Slot) (header : Nat)
++    (prior : Std.HashSet RegionRef) : Std.HashSet RegionRef :=
++  slots.foldl (fun refs slot =>
++    if slot.reference.header == header then refs.insert slot.reference else refs) prior
++
++private def extend (sourceSize : Nat) (rows : Option (Array MemoryRangeFlow.Row))
++    (code : List Line) (regions : Std.HashSet RegionRef) (prior : ByteFrame.Frame) : ByteFrame.Frame :=
++  {sourceSize, regionRebound := regions
++   rebound := code.foldl (fun sites line => sites.insert line.pc) prior.rebound
++   writes := do return (← prior.writes) ++ (← ByteFrame.footprint rows code)}
++
++private def emptyFrame (sourceSize : Nat) : ByteFrame.Frame := {sourceSize,writes := some []}
++
++/-- Direct construction, as used by the original per-attempt solver. Keeping the
++    region update in its original position makes the comparison independent of
++    hash-set insertion commutativity or well-formedness of the control graph. -/
++private def direct (sourceSize : Nat) (rows : Option (Array MemoryRangeFlow.Row))
++    (lines : Array Line) (components : Array (Option Nat))
++    (summaries : Std.HashMap Nat MemoryByteLoops.Summary) (slots : List ByteRegionPhi.Slot)
++    (frames : Std.HashMap Nat ByteFrame.Frame) (item : Graph.Block × Nat) :=
++  match (components[item.2]?).join with
++  | none => frames
++  | some component =>
++    let prior := frames.getD component (emptyFrame sourceSize)
++    frames.insert component (extend sourceSize rows (members lines summaries item.1)
++      (addRegions slots item.1.pc prior.regionRebound) prior)
++
++/-- Build the real remaining-component footprint after checked copy loops
++    have become macro edges. A macro inside an outer component contributes
++    every hidden producer and writer, not only its exposed header. Missing
++    range rows make the footprint unknown instead of silently write-free. -/
++def reference (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
++    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (ranges : Option MemoryRangeFlow.Plan) (regionSlots : List ByteRegionPhi.Slot := []) :
++    Std.HashMap Nat ByteFrame.Frame := Id.run do
++  let mut frames := {}
++  let rows := ranges.map (·.rows)
++  for (block,id) in blocks.toList.zipIdx do
++    let some component := (components[id]?).join | continue
++    let members := match summaries[block.pc]? with
++      | some summary => lines.toList.filter fun line =>
++          summary.header ≤ line.pc && line.pc < summary.exitPC
++      | none => block.lines.toList
++    let previous := frames.getD component {sourceSize,writes := some []}
++    let rebound := members.foldl (fun sites line => sites.insert line.pc) previous.rebound
++    let regionRebound := regionSlots.foldl (fun refs slot =>
++      if slot.reference.header == block.pc then refs.insert slot.reference else refs) previous.regionRebound
++    let writes := do return (← previous.writes) ++ (← ByteFrame.footprint rows members)
++    frames := frames.insert component {rebound,regionRebound,sourceSize,writes}
++  return frames
++
++private theorem fold_eq_forIn {α β : Type} (items : List α) (initial : β)
++    (advance : β → α → β) (body : α → β → Id (ForInStep β))
++    (same : ∀ item acc, body item acc = .yield (advance acc item)) :
++    items.foldl advance initial = forIn (m := Id) items initial body := by
++  have step : body = fun item acc => pure (.yield (advance acc item)) := funext fun item => funext (same item)
++  rw [step, List.forIn_pure_yield_eq_foldl]
++  rfl
++
++private theorem reference_eq_fold (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
++    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (ranges : Option MemoryRangeFlow.Plan) (slots : List ByteRegionPhi.Slot) :
++    reference sourceSize blocks lines components summaries ranges slots =
++      blocks.toList.zipIdx.foldl (direct sourceSize (ranges.map (·.rows)) lines components summaries slots) {} := by
++  unfold reference
++  dsimp only [Id.run, pure, Bind.bind]
++  symm
++  apply fold_eq_forIn
++  intro (block,id) frames
++  cases found : (components[id]?).join <;> simp only [direct, found] <;> rfl
++
++private structure Recipe where
++  fixed : ByteFrame.Frame
++  /-- Newest first. Replay oldest first so even duplicate contextual headers
++      and hash collisions receive exactly the original sequence of insertions. -/
++  headers : List Nat
++
++private def Recipe.instantiate (slots : List ByteRegionPhi.Slot) (recipe : Recipe) : ByteFrame.Frame :=
++  if slots.isEmpty then recipe.fixed else
++    {recipe.fixed with regionRebound := recipe.headers.foldr (addRegions slots) recipe.fixed.regionRebound}
++
++private def prepareOne (sourceSize : Nat) (rows : Option (Array MemoryRangeFlow.Row))
++    (lines : Array Line) (components : Array (Option Nat))
++    (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (recipes : Std.HashMap Nat Recipe) (item : Graph.Block × Nat) :=
++  match (components[item.2]?).join with
++  | none => recipes
++  | some component =>
++    let prior := recipes.getD component ⟨emptyFrame sourceSize,[]⟩
++    let frame := extend sourceSize rows (members lines summaries item.1) prior.fixed.regionRebound prior.fixed
++    recipes.insert component ⟨frame,item.1.pc :: prior.headers⟩
++
++/-- The immutable footprint is tied to the graph, macros and the admitted source
++    range plan. Cooperative scalar tables never enter this preparation. -/
++structure Prepared where
++  private recipes : Std.HashMap Nat Recipe
++
++def prepare (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
++    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (ranges : Option MemoryRangeFlow.Plan) : Prepared :=
++  ⟨blocks.toList.zipIdx.foldl (prepareOne sourceSize (ranges.map (·.rows)) lines components summaries) {}⟩
++
++/-- Per-attempt work adds only the selected region versions. A missing writer
++    row remains `none` across all rounds, including the no-slot baseline. -/
++def Prepared.frames (prepared : Prepared) (slots : List ByteRegionPhi.Slot) : Std.HashMap Nat ByteFrame.Frame :=
++  prepared.recipes.map fun _ recipe => recipe.instantiate slots
++
++private theorem instantiate_empty (slots : List ByteRegionPhi.Slot) (size : Nat) :
++    (Recipe.mk (emptyFrame size) []).instantiate slots = emptyFrame size := by
++  cases slots <;> rfl
++
++private theorem instantiate_extend (sourceSize : Nat) (rows : Option (Array MemoryRangeFlow.Row))
++    (code : List Line) (slots : List ByteRegionPhi.Slot) (header : Nat) (prior : Recipe) :
++    (Recipe.mk (extend sourceSize rows code prior.fixed.regionRebound prior.fixed)
++      (header :: prior.headers)).instantiate slots =
++      extend sourceSize rows code (addRegions slots header (prior.instantiate slots).regionRebound)
++        (prior.instantiate slots) := by
++  cases slots <;> rfl
++
++private theorem fold_lookup (sourceSize : Nat) (rows : Option (Array MemoryRangeFlow.Row))
++    (lines : Array Line) (components : Array (Option Nat))
++    (summaries : Std.HashMap Nat MemoryByteLoops.Summary) (slots : List ByteRegionPhi.Slot)
++    (items : List (Graph.Block × Nat)) (recipes : Std.HashMap Nat Recipe)
++    (frames : Std.HashMap Nat ByteFrame.Frame)
++    (agrees : ∀ key : Nat, recipes[key]?.map (Recipe.instantiate slots) = frames[key]?) :
++    ∀ key : Nat, ((items.foldl (prepareOne sourceSize rows lines components summaries) recipes)[key]?).map
++      (Recipe.instantiate slots) =
++      (items.foldl (direct sourceSize rows lines components summaries slots) frames)[key]? := by
++  induction items generalizing recipes frames with
++  | nil => exact agrees
++  | cons item rest ih =>
++    simp only [List.foldl_cons]
++    apply ih
++    intro key
++    unfold prepareOne direct
++    cases found : (components[item.2]?).join with
++    | none => exact agrees key
++    | some component =>
++      simp only [Std.HashMap.getElem?_insert]
++      by_cases same : component == key
++      · simp only [same,ite_true,Option.map_some,instantiate_extend]
++        have prior := agrees component
++        rw [Std.HashMap.getD_eq_getD_getElem?,Std.HashMap.getD_eq_getD_getElem?,← prior]
++        cases h : recipes[component]? <;> simp [instantiate_empty]
++      · simpa [same] using agrees key
++
++/-- Every consumer lookup returns exactly the complete original optional frame,
++    including both concrete hash sets and the ordered optional write windows. -/
++theorem frames_lookup_eq (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
++    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
++    (ranges : Option MemoryRangeFlow.Plan) (slots : List ByteRegionPhi.Slot) (component : Nat) :
++    ((prepare sourceSize blocks lines components summaries ranges).frames slots)[component]? =
++      (reference sourceSize blocks lines components summaries ranges slots)[component]? := by
++  rw [Prepared.frames,Std.HashMap.getElem?_map,reference_eq_fold]
++  exact fold_lookup _ _ _ _ _ _ _ _ _ (fun _ => by simp) component
++
++end Decompiler.MemoryBytes.ByteComponentFrames
+diff --git a/Decompiler/Memory/ByteFlow.lean b/Decompiler/Memory/ByteFlow.lean
+index 8f85bd2..4a4fcb1 100644
+--- a/Decompiler/Memory/ByteFlow.lean
++++ b/Decompiler/Memory/ByteFlow.lean
+@@ -18,6 +18,7 @@ import Decompiler.Memory.ByteAvailability
+ import Decompiler.Memory.ByteLoops
+ import Decompiler.Memory.ByteSchedule
+ import Decompiler.Memory.ByteFrameFacts
++import Decompiler.Memory.ByteComponentFrames
+ import Decompiler.Memory.ByteIndexedRegionFacts
+ import Decompiler.Memory.ByteScheduleCutFacts
+ import Decompiler.Memory.ByteControlFacts
+@@ -233,33 +234,35 @@ private theorem sameSharedField_iff {α : Type} [DecidableEq α] (left right : 
+     rebuilt by one instruction. Test that sharing separately for each field;
+     an unequal field still takes its full structural comparison. -/
+ private def sameStateFields (left right : FlowState) : Bool :=
+-  sameSharedField left.heap right.heap &&
+-  sameSharedField left.carriedRegions right.carriedRegions &&
+-  sameSharedField left.boundRegions right.boundRegions &&
++  -- Different incoming control paths and sampling histories can reject a
++  -- comparison before traversing their immutable byte trees and stacks.
++  sameSharedField left.unknownExit right.unknownExit &&
++  sameSharedField left.jump right.jump &&
++  sameSharedField left.returnData right.returnData &&
++  sameSharedField left.guards right.guards &&
++  sameSharedField left.reads right.reads &&
++  sameSharedField left.samples right.samples &&
+   sameSharedField left.entryScopes right.entryScopes &&
++  sameSharedField left.boundRegions right.boundRegions &&
++  sameSharedField left.branch right.branch &&
++  sameSharedField left.cells right.cells &&
++  sameSharedField left.provenFacts right.provenFacts &&
++  sameSharedField left.readNames right.readNames &&
++  sameSharedField left.accesses right.accesses &&
++  sameSharedField left.carriedRegions right.carriedRegions &&
++  sameSharedField left.heap right.heap &&
+   sameSharedField left.image right.image &&
+   sameSharedField left.stack right.stack &&
+   sameSharedField left.storage right.storage &&
+-  sameSharedField left.returnData right.returnData &&
+   sameSharedField left.returnedWindows right.returnedWindows &&
+   sameSharedField left.scalarNames right.scalarNames &&
+-  sameSharedField left.readNames right.readNames &&
+-  sameSharedField left.cells right.cells &&
+-  sameSharedField left.provenFacts right.provenFacts &&
+-  sameSharedField left.saved right.saved &&
+-  sameSharedField left.reads right.reads &&
+-  sameSharedField left.samples right.samples &&
+-  sameSharedField left.accesses right.accesses &&
+-  sameSharedField left.guards right.guards &&
+-  sameSharedField left.branch right.branch &&
+-  sameSharedField left.jump right.jump &&
+-  sameSharedField left.unknownExit right.unknownExit
++  sameSharedField left.saved right.saved
+ 
+ private theorem sameStateFields_iff (left right : FlowState) :
+     sameStateFields left right = true ↔ left = right := by
+   cases left
+   cases right
+-  simp only [sameStateFields,Bool.and_eq_true,sameSharedField_iff,FlowState.mk.injEq,and_assoc]
++  simp only [sameStateFields,Bool.and_eq_true,sameSharedField_iff,FlowState.mk.injEq,and_assoc,and_comm,and_left_comm]
+ 
+ /-- This instance changes the execution cost of equality only. Its result
+     remains Lean's decidable equality proposition for the entire state, so
+@@ -1877,7 +1880,7 @@ private theorem commonState_eq (pc : Nat) (a b : FlowState) :
+       (fun left right => left.filter right.contains) pc a b := by
+   simp only [commonState, commonStateWith, commonStack_eq, commonSites_eq]
+ 
+-private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
++private def addAlternativeReference (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
+   | 0,_,_ => [unknown pc]
+   | fuel+1,states,incoming =>
+       if states.contains incoming then states else
+@@ -1885,36 +1888,73 @@ private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState →
+       | some prior =>
+           let merged := commonState pc prior incoming
+           if merged == prior then states else
+-          addAlternative pc fuel (states.filter (· != prior)) merged
++          addAlternativeReference pc fuel (states.filter (· != prior)) merged
+       | none => if states.length < 16 then states ++ [incoming] else [unknown pc]
+ 
++private inductive AlternativeMatch where
++  | present
++  | overlap (prior : FlowState)
++  | fresh
++
++/-- A later exact match has priority over an earlier overlapping state. Once
++    the first overlap is known, the remaining suffix requires only the exact
++    membership test. Disjointness may hold inside inconsistent guard lists,
++    so it never substitutes for the equality check on a candidate state. -/
++private def scanAlternatives (incoming : FlowState) : List FlowState → AlternativeMatch
++  | [] => .fresh
++  | prior :: rest =>
++    if incoming == prior then .present else
++    if disjointPaths prior incoming then scanAlternatives incoming rest else
++    if rest.contains incoming then .present else .overlap prior
++
++private theorem scanAlternatives_eq (states : List FlowState) (incoming : FlowState) :
++    scanAlternatives incoming states =
++      if states.contains incoming then .present else
++      match states.find? (fun prior => !disjointPaths prior incoming) with
++      | some prior => .overlap prior
++      | none => .fresh := by
++  induction states with
++  | nil => rfl
++  | cons prior rest ih =>
++    cases same : incoming == prior <;> cases apart : disjointPaths prior incoming <;>
++      cases contained : rest.contains incoming <;>
++      simp only [scanAlternatives,List.contains_cons,List.find?_cons,same,apart,ih,contained,
++        Bool.false_or,Bool.true_or,Bool.not_true,Bool.not_false,Bool.false_eq_true,
++        ↓reduceIte]
++
++private def addAlternative (pc : Nat) : Nat → List FlowState → FlowState → List FlowState
++  | 0,_,_ => [unknown pc]
++  | fuel+1,states,incoming =>
++    match scanAlternatives incoming states with
++    | .present => states
++    | .fresh => if states.length < 16 then states ++ [incoming] else [unknown pc]
++    | .overlap prior =>
++      let merged := commonState pc prior incoming
++      if merged == prior then states else
++        addAlternative pc fuel (states.filter (· != prior)) merged
++
++/-- All cases of the original join, including zero fuel, exact duplicates,
++    ordered overlap selection, recursive retirement, and the capacity refusal. -/
++private theorem addAlternative_eq (pc fuel : Nat) (states : List FlowState) (incoming : FlowState) :
++    addAlternative pc fuel states incoming = addAlternativeReference pc fuel states incoming := by
++  induction fuel generalizing states incoming with
++  | zero => rfl
++  | succ fuel ih =>
++    rw [addAlternative,addAlternativeReference,scanAlternatives_eq]
++    by_cases present : states.contains incoming = true
++    · simp only [if_pos present]
++    · simp only [if_neg present]
++      cases found : states.find? (fun prior => !disjointPaths prior incoming) with
++      | none => rfl
++      | some prior => simp only [ih]
++
++private theorem addAlternative_present (pc fuel : Nat) (states : List FlowState) (incoming : FlowState)
++    (found : states.contains incoming = true) : addAlternative pc (fuel+1) states incoming = states := by
++  rw [addAlternative_eq,addAlternativeReference,if_pos found]
++
+ private def joinAlternatives (pc : Nat) (old incoming : List FlowState) : List FlowState :=
+   incoming.foldl (fun states next => addAlternative pc 17 states next) old
+ 
+-/-- Build the real remaining-component footprint after checked copy loops
+-    have become macro edges. A macro inside an outer component contributes
+-    every hidden producer and writer, not only its exposed header. Missing
+-    range rows make the footprint unknown instead of silently write-free. -/
+-private def componentFrames (sourceSize : Nat) (blocks : Array Graph.Block) (lines : Array Line)
+-    (components : Array (Option Nat)) (summaries : Std.HashMap Nat MemoryByteLoops.Summary)
+-    (ranges : Option MemoryRangeFlow.Plan) (regionSlots : List ByteRegionPhi.Slot := []) :
+-    Std.HashMap Nat ByteFrame.Frame := Id.run do
+-  let mut frames := {}
+-  let rows := ranges.map (·.rows)
+-  for (block,id) in blocks.toList.zipIdx do
+-    let some component := (components[id]?).join | continue
+-    let members := match summaries[block.pc]? with
+-      | some summary => lines.toList.filter fun line =>
+-          summary.header ≤ line.pc && line.pc < summary.exitPC
+-      | none => block.lines.toList
+-    let previous := frames.getD component {sourceSize,writes := some []}
+-    let rebound := members.foldl (fun sites line => sites.insert line.pc) previous.rebound
+-    let regionRebound := regionSlots.foldl (fun refs slot =>
+-      if slot.reference.header == block.pc then refs.insert slot.reference else refs) previous.regionRebound
+-    let writes := do return (← previous.writes) ++ (← ByteFrame.footprint rows members)
+-    frames := frames.insert component {rebound,regionRebound,sourceSize,writes}
+-  return frames
+-
+ /-- Keep only facts that can survive any number of component iterations.
+     Mutable stack positions acquire this destination's real entry symbols.
+     Captured values from outside the component keep their original identity;
+@@ -3957,6 +3997,7 @@ private structure PreparedControl where
+   graph : Schedule.Graph
+   components : Array (Option Nat)
+   cuts : Schedule.CutPlan
++  frames : ByteComponentFrames.Prepared
+   cyclic : Array Bool
+   entry : Option Nat
+   spent : Nat
+@@ -4076,6 +4117,7 @@ private def prepareControl (tree : Region) (source : ByteArray) (lines : Array L
+     image := img
+     summaries := byHeader
+     contextual,blocks,graph,components,cuts,cyclic
++    frames := ByteComponentFrames.prepare source.size blocks lines components byHeader ranges
+     entry := controlEntry
+     spent }
+ 
+@@ -4121,7 +4163,10 @@ private def analyzePrepared (source : ByteArray) (lines : Array Line)
+   let cyclic := control.cyclic
+   let controlEntry := control.entry
+   let mut spent := control.spent
+-  let frames := componentFrames source.size blocks lines components byHeader ranges regionSlots
++  -- Keep the concrete map outside the worklist. A partially applied lookup
++  -- can be eta-expanded by the native compiler and rebuild this map at every
++  -- component query. `frames_lookup_eq` covers every use of the stored map.
++  let frames := control.frames.frames regionSlots
+   let some entry := controlEntry | return {complete := false,analysisCost := spent,failure := some "control construction or graph budget"}
+   let initial := if cyclic[entry]?.getD true then unknown 0 else
+     {unknown 0 with image := some ByteImage.empty}

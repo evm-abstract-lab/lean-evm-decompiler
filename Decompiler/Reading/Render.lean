@@ -33,6 +33,19 @@ private structure Listing where
   joins : Std.HashMap Nat Arguments
   namedJoins : Std.HashMap Nat Arguments
 
+/-- The last instruction actually taken on a straight piece. Complex local
+    control starts its successor with all certified contexts. Switch arms
+    supply their own last comparison, including the final fallthrough. -/
+private def lastEdge (s : Piece) : Option Nat :=
+  match s.exit with
+  | .branch pc .. | .guard_ pc .. | .openJump pc .. => some pc
+  | .fixed _ => some (s.endPC-1)
+  | .fall _ => match s.body with
+    | .ops ops => ops.back?.map fun last => s.endPC-last.size
+    | .require_ k _ => some (s.pc+k.bytes)
+    | _ => none
+  | _ => none
+
 /-- A placed arm prints the real body at its source PC. A label is used only
     for an actual unfollowed edge and always has an independent checked entry. -/
 private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String)
@@ -56,7 +69,11 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         else if l.labels.contains id then l.view
         else if incomingView.assigned == some p.pc then incomingView
         else incomingView.atOrigins p.pc from_
-      let v := {v with regionSources := l.evidence.interior.getD id {}}
+      let path := if p.binder.isSome || l.labels.contains id then none else incomingView.memoryPath
+      let v := {v with
+        regionSources := l.evidence.interior.getD id {}
+        memoryPath := path
+        memoryEntry := some (p.pc,l.evidence.entries.getD id #[])}
       let v := v.withSources p.pc (l.evidence.entries.getD id #[])
       let outgoing := match s.body with
         | .single .. | .diamond .. => v.afterMoves s.endPC (normalOrigins s.pc s.body)
@@ -67,8 +84,15 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
       let silent (r : Route) := r == .joined && localJoin.isNone
       let rs := p.arms.toArray
       let arm (i : Nat) := rs[i]?.getD .joined
-      let nested (i d : Nat) (o : Array String) := draw l (arm i) d o (normalOrigins s.pc s.body) outgoing localJoin
-        (l.evidence.arms.getD (id,i) #[]) fuel
+      let entered (i : Nat) (edge : Option Nat) (base : View) : View := Id.run do
+        let .placed child := arm i | return {base with memoryPath := none}
+        let some placed := l.layout.nodes[child]? | return {base with memoryPath := none}
+        let next := do
+          let t ← v.memoryDisplay.contextWindows
+          t.follow path s.pc (← edge) placed.pc (switchArm := s.exit matches .table ..)
+        return {base with memoryPath := next}
+      let nested (i d : Nat) (o : Array String) := draw l (arm i) d o (normalOrigins s.pc s.body)
+        (entered i (lastEdge s) outgoing) localJoin (l.evidence.arms.getD (id,i) #[]) fuel
       let mut out := out
       if let some pc := l.labels[id]? then out := emit out depth s!"L{pc}:"
       let outerDepth := depth
@@ -117,10 +141,10 @@ private def draw (l : Listing) (route : Route) (depth : Nat) (out : Array String
         for (c,i) in cs.toList.zipIdx do
           testPC := testPC+c.size
           out := emit out (depth+1) (displayKey c ++ " => {")
-          out := emit (draw l (arm i) (depth+2) out (.known [testPC-1]) caseView localJoin (l.evidence.arms.getD (id,i) #[]) fuel) (depth+1) "}"
+          out := emit (draw l (arm i) (depth+2) out (.known [testPC-1]) (entered i (some (testPC-1)) caseView) localJoin (l.evidence.arms.getD (id,i) #[]) fuel) (depth+1) "}"
           if i+1 < cs.size then caseView := caseView.atEdge testPC (some (testPC-1))
         out := emit out (depth+1) "_ => {"
-        out := emit (draw l (arm cs.size) (depth+2) out (.known [testPC-1]) caseView localJoin (l.evidence.arms.getD (id,cs.size) #[]) fuel) (depth+1) "}"
+        out := emit (draw l (arm cs.size) (depth+2) out (.known [testPC-1]) (entered cs.size (some (testPC-1)) caseView) localJoin (l.evidence.arms.getD (id,cs.size) #[]) fuel) (depth+1) "}"
         out := emit out depth "}"
       | .openJump site cond _ _ =>
         out := argsAt v p.pc depth out
@@ -228,6 +252,28 @@ def listing (src : Source) (checked : {plan : Layout // plan.check src = true}) 
   let rows := plan.raw.foldl (fun acc (first,stop) => residual src view acc first stop) rows
   String.intercalate "\n" rows.toList
 
+/-- Control placement and its operand evidence depend only on the source
+    and recovered control tree. The word and byte passes can run concurrently. -/
+structure StructuredSource where
+  source : Source
+  layout : { plan : Layout // plan.check source = true }
+  evidence : OperandEvidence
+  folded : Std.HashSet Nat
+  edges : Graph.Hints
+
+def structuredSource (tree : Region) (lines : Array SSA.Line) : Option StructuredSource := do
+  let source ← source? tree lines
+  let layout ← layout? source
+  let evidence := layout.val.operandEvidence source
+  return ⟨source,layout,evidence,layout.val.dischargedSites source evidence.targets,layout.val.argumentEdges source⟩
+
+structure StructureJob (tree : Region) (lines : Array SSA.Line) where
+  task : Task (Option StructuredSource)
+  correct : task.get = structuredSource tree lines
+
+@[noinline] def prepareStructure (tree : Region) (lines : Array SSA.Line) : StructureJob tree lines :=
+  ⟨Task.spawn (fun _ => structuredSource tree lines),rfl⟩
+
 end Decompiler.Reading
 
 namespace Decompiler
@@ -235,13 +281,16 @@ namespace Decompiler
 def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode := .concrete) (flow : IR.DefUse := {})
     (ranges : Option MemoryRangeFlow.Plan := none)
     (display : Option (MemoryPresentation.Plan × IR.DefUse) := none)
-    (profile : Reading.Profile := .unrestricted) : String := Id.run do
-  if let some src := Reading.source? tree lines then
-    if let some layout := Reading.layout? src then
-      let evidence := layout.val.operandEvidence src
-      let known := evidence.targets
-      let folded := layout.val.dischargedSites src known
-      let view := Projection.build tree lines (layout.val.argumentEdges src) folded mode flow ranges display profile
+    (profile : Reading.Profile := .unrestricted) (job : Option (Reading.StructureJob tree lines) := none) : String := Id.run do
+  let prepared := match job with
+    | some stored => stored.task.get
+    | none => Reading.structuredSource tree lines
+  if let some ⟨src,layout,evidence,folded,edges⟩ := prepared then
+      -- Collapsing a byte-builder loop can retire a whole formal interface.
+      -- Its pins must be recomputed from the previously finalized occurrence.
+      let collapses := display.any fun data => !data.1.content.loops.isEmpty
+      let view := if collapses then Projection.build tree lines edges folded mode flow ranges display profile
+        else Projection.sourceView tree lines edges folded mode flow ranges display profile
       let prepare (view : Projection.View) := Id.run do
         if view.readingFallback then return view
         -- Recompute layout pins from the surviving interfaces. Old pins are
@@ -286,7 +335,7 @@ def renderRegion (tree : Region) (lines : Array SSA.Line) (mode : IR.MemoryMode 
         let document := BlockArguments.fragments (Reading.listing src layout result evidence (prepared := true))
         return document
       let view := view.withReadingNames lines
-      return view.emitArguments emit (prepare := prepare)
+      return if collapses then view.emitArguments emit prepare else view.emitCanonicalArguments emit prepare
   return renderSourceRegion tree lines true mode flow ranges display profile
 
 end Decompiler

@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-10",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "logical_cpu_count": 9,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "dependencies": [
+    {
+      "name": "lean_evm_decompiler_base",
+      "url": "https://github.com/evm-abstract-lab/lean-evm-decompiler-base",
+      "rev": "e2417c1ca8b8e23a2db3a2c1cf676533c5259060",
+      "inputRev": "e2417c1ca8b8e23a2db3a2c1cf676533c5259060"
+    },
+    {
+      "name": "lean_evm_ir",
+      "url": "https://github.com/evm-abstract-lab/lean-evm-ir",
+      "rev": "4a7d17c10486915f75962387745d190f0db76bca",
+      "inputRev": "4a7d17c10486915f75962387745d190f0db76bca"
+    },
+    {
+      "name": "evm_semantics",
+      "url": "https://github.com/evm-abstract-lab/evm-semantics",
+      "rev": "2f8714d6ba960a3de67720019b54513f5bc1a2e3",
+      "inputRev": "2f8714d6ba960a3de67720019b54513f5bc1a2e3"
+    },
+    {
+      "name": "batteries",
+      "url": "https://github.com/leanprover-community/batteries",
+      "rev": "4488d40d070b9700d4d5a6aa342f0d40c31b2a2d",
+      "inputRev": "v4.33.0"
+    }
+  ],
+  "timing_lock": "/workspace/scratch/980712a41862/lean-heavy.lock",
+  "measurement": "Unmodified Tests/bench_memory_reading.py sampler, one fresh native process per sample; all known workers pause compilation and diagnostics during exclusive lock."
+}

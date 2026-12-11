@@ -1,0 +1,278 @@
+{
+  "method": "Every paired process runs a fresh actual HTTP service under user systemd, fetches Router02 code through the local Ethereum RPC and materializes all three views. Baseline is the earlier web schedule in this PR. RPC, HTTP and encoding are outside analysisMs. Eight additional cold process samples exercised the earlier schedule and different worker/CPU choices.",
+  "binary_sha256": {
+    "baseline": "a903c2a62b26d3ca8e2f011fd5a0388adb1c03d99e0857889d458c5c9c93c12a",
+    "candidate": "3eda35e8cfdc69188067e1cd994697929a63b5eeed11f213b66cefd5e38c73d3",
+    "release_with_abi_highlighting": "6b50a73dde6c2edf6d4b5d391408e4716ef92b0bc77a4fd6f72dd85ad957c558"
+  },
+  "output_sha256": {
+    "structured": "f085449fbdd96a73d3440f1b81dd0d3fa75343153e6f0fb93a5393d49eab9fe1",
+    "source": "5e546e986972a260d9bf04e17499a9f3170c2f269b1853da84ea6b0a74e65e7f",
+    "ssa": "597d5ca46529a5e36e3b79ed6413629b7cca5097f37e380804f590220b489b90"
+  },
+  "memory_report": {
+    "budget": 384000,
+    "directByteSites": 130,
+    "directLoads": 64,
+    "discovered": 215118,
+    "instructionVisits": 199209,
+    "loads": 347,
+    "processed": 215118,
+    "sites": 10743,
+    "status": "complete",
+    "summaryHits": 199997
+  },
+  "paired_fresh_servers": [
+    {
+      "version": "baseline",
+      "i": 0,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 8922,
+      "http": 9.198
+    },
+    {
+      "version": "candidate",
+      "i": 1,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 8863,
+      "http": 9.132
+    },
+    {
+      "version": "candidate",
+      "i": 2,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 8970,
+      "http": 9.258
+    },
+    {
+      "version": "baseline",
+      "i": 3,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 8927,
+      "http": 9.198
+    },
+    {
+      "version": "baseline",
+      "i": 4,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 9121,
+      "http": 9.391
+    },
+    {
+      "version": "candidate",
+      "i": 5,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 9109,
+      "http": 9.377
+    },
+    {
+      "version": "candidate",
+      "i": 6,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 8462,
+      "http": 8.721
+    },
+    {
+      "version": "baseline",
+      "i": 7,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 9046,
+      "http": 9.309
+    }
+  ],
+  "thread_and_affinity_samples": [
+    {
+      "i": 0,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 8828,
+      "http": 9.083
+    },
+    {
+      "i": 1,
+      "threads": 12,
+      "affinity": "32-47",
+      "analysisMs": 9150,
+      "http": 9.435
+    },
+    {
+      "i": 2,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 8922,
+      "http": 9.187
+    },
+    {
+      "i": 3,
+      "threads": 16,
+      "affinity": "32-47",
+      "analysisMs": 8928,
+      "http": 9.192
+    },
+    {
+      "i": 4,
+      "threads": 16,
+      "affinity": "32-47",
+      "analysisMs": 9030,
+      "http": 9.301
+    },
+    {
+      "i": 5,
+      "threads": 8,
+      "affinity": "32-47",
+      "analysisMs": 8810,
+      "http": 9.095
+    },
+    {
+      "i": 6,
+      "threads": 12,
+      "affinity": "32-47",
+      "analysisMs": 8892,
+      "http": 9.171
+    },
+    {
+      "i": 7,
+      "threads": 8,
+      "affinity": "32-40",
+      "analysisMs": 8858,
+      "http": 9.124
+    }
+  ],
+  "deployment_requests": {
+    "staging_before": [
+      {
+        "case": "router",
+        "analysisMs": 9462,
+        "httpSeconds": 9.732,
+        "cacheHit": false,
+        "runtimeBytes": 21943,
+        "block": "26600057",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 9462,
+        "httpSeconds": 0.308,
+        "cacheHit": true,
+        "runtimeBytes": 21943,
+        "block": "26600057",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 2857,
+        "httpSeconds": 3.315,
+        "cacheHit": false,
+        "runtimeBytes": 3124,
+        "block": "26600057",
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
+      }
+    ],
+    "lan_before": [
+      {
+        "case": "router",
+        "analysisMs": 10908,
+        "httpSeconds": 11.269,
+        "cacheHit": false,
+        "runtimeBytes": 21943,
+        "block": "26600057",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 10908,
+        "httpSeconds": 0.316,
+        "cacheHit": true,
+        "runtimeBytes": 21943,
+        "block": "26600057",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 3042,
+        "httpSeconds": 3.318,
+        "cacheHit": false,
+        "runtimeBytes": 3124,
+        "block": "26600057",
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
+      }
+    ],
+    "lan_after": [
+      {
+        "case": "router",
+        "analysisMs": 8923,
+        "httpSeconds": 9.19,
+        "cacheHit": false,
+        "runtimeBytes": 21943,
+        "block": "26600116",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 8923,
+        "httpSeconds": 0.288,
+        "cacheHit": true,
+        "runtimeBytes": 21943,
+        "block": "26600116",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 2724,
+        "httpSeconds": 2.982,
+        "cacheHit": false,
+        "runtimeBytes": 3124,
+        "block": "26600116",
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
+      }
+    ],
+    "lan_release": [
+      {
+        "case": "router",
+        "analysisMs": 8827,
+        "httpSeconds": 9.106,
+        "cacheHit": false,
+        "runtimeBytes": 21943,
+        "block": "26600157",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "router_cached",
+        "analysisMs": 8827,
+        "httpSeconds": 0.303,
+        "cacheHit": true,
+        "runtimeBytes": 21943,
+        "block": "26600157",
+        "codeHash": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2"
+      },
+      {
+        "case": "weth",
+        "analysisMs": 2904,
+        "httpSeconds": 3.171,
+        "cacheHit": false,
+        "runtimeBytes": 3124,
+        "block": "26600157",
+        "codeHash": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23"
+      }
+    ]
+  },
+  "release_browser": {
+    "elapsed": "分析耗时 8.83 秒（缓存结果）",
+    "analysisMs": 8827,
+    "cacheHit": true,
+    "branch": [
+      "require(v535 != 0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2, on_fail {",
+      "revert Error(\"UniswapV2Library: IDENTICAL_ADDRESSES\")",
+      "})"
+    ],
+    "help": "从入口内存和编码器的相对写入计算真实回滚字节。游标可能被覆盖，未写的填充保留原值。"
+  }
+}

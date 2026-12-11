@@ -26,7 +26,7 @@ h1, h2, p { margin: 0; }
 h1 { margin-bottom: 22px; font-size: clamp(29px, 3.3vw, 41px); font-weight: 700; letter-spacing: -.05em; line-height: 1.2; }
 form label { display: block; margin-bottom: 7px; color: var(--subtle); font-size: 13px; font-weight: 600; }
 .input-row { display: flex; gap: 10px; }
-.reading-context { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; }
+.reading-context { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; }
 .reading-context label { margin: 0; }
 .reading-context select { max-width: 100%; padding: 5px 8px; border: 1px solid #c9d0dd; border-radius: 5px; background: white; color: #273348; font: inherit; }
 #address { width: 100%; min-width: 0; height: 48px; padding: 0 15px; border: 1px solid #bec7d6; border-radius: 7px; background: white; color: #27374c; font: 15px/1 var(--mono); }

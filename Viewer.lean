@@ -81,19 +81,51 @@ structure Listing where
   codeHash : String
   memoryAnalysis : Json
   readingContext : String
+  memoryDetail : String
   deriving ToJson
 
-private def listing (runtime : ByteArray) (profile : Reading.Profile) : Listing :=
-  let program := decompile fullTrace runtime
-  let reading := prepareReading program (profile := profile)
-  ⟨reading.render,reading.renderSourceOrder,renderSSA program,
-    "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash runtime), memoryAnalysis program,profile.name⟩
+/-- SSA, code identity and the materialized analysis counters share the same
+    program. They can be produced while the two reading views are rendering. -/
+private def physicalListing (p : Program) : String × String × Json :=
+  ⟨renderSSA p,"0x" ++ Hex.bytesToHex (Crypto.Keccak.hash p.source),memoryAnalysis p⟩
+
+@[noinline] private def finishListing (sourceOrder : Task String) (physical : Task (String × String × Json))
+    (reading : Reading.Prepared) : Listing :=
+  let structured := reading.render
+  let (ssa,digest,analysis) := physical.get
+  ⟨structured,sourceOrder.get,ssa,digest,analysis,reading.profile.name,reading.detail.name⟩
+
+private def listing (runtime : ByteArray) (profile : Reading.Profile) (detail : Reading.MemoryDetail) : Listing :=
+  let reading := decompileForReading runtime profile (detail := detail)
+  finishListing (Task.spawn fun _ => reading.renderSourceOrder)
+    (Task.spawn fun _ => physicalListing reading.program) reading
+
+/-- Scheduling the independent products preserves all three complete views
+    and the report for the very same decompiled program. -/
+private theorem listing_fields (runtime : ByteArray) (profile : Reading.Profile) (detail : Reading.MemoryDetail) :
+    let r := decompileForReading runtime profile (detail := detail)
+    listing runtime profile detail = ⟨r.render,r.renderSourceOrder,renderSSA r.program,
+      "0x" ++ Hex.bytesToHex (Crypto.Keccak.hash r.program.source),memoryAnalysis r.program,
+      profile.name,detail.name⟩ := by
+  rfl
+
+private structure Measured where
+  output : Listing
+  bytes : Nat
+  analysisMs : Nat
+
+/-- Accept all three materialized strings and their size before reading the
+    monotonic clock. RPC acquisition, waiting for a slot, JSON encoding and
+    the browser's syntax highlighting are outside the measurement. -/
+@[noinline] private def finishMeasurement (start : Nat) (output : Listing) (bytes : Nat) : IO Measured := do
+  let stop ← IO.monoNanosNow
+  return ⟨output,bytes,(stop-start)/1000000⟩
 
 private structure Entry where
   code : ByteArray
   profile : Reading.Profile
-  output : Listing
-  bytes : Nat
+  detail : Reading.MemoryDetail
+  measured : Measured
 
 structure Service where
   rpc : Rpc
@@ -104,34 +136,35 @@ def Service.new (rpc : Rpc) : IO Service := do
   return ⟨rpc,← Std.Mutex.new [],← Std.Semaphore.new 2⟩
 
 private def Service.readListing (service : Service) (code : ByteArray)
-    (profile : Reading.Profile) : IO Listing := do
-  let hit ← service.cache.atomically do
-    return (← get).find? (fun entry => entry.code == code && entry.profile == profile)
-  if let some e := hit then return e.output
-  let output := listing code profile
-  let size := code.size + output.structured.utf8ByteSize + output.sourceOrder.utf8ByteSize +
-    output.ssa.utf8ByteSize + output.memoryAnalysis.compress.utf8ByteSize
+    (profile : Reading.Profile) (detail : Reading.MemoryDetail) : IO (Measured × Bool) := do
+  let same := fun (entry : Entry) => entry.code == code && entry.profile == profile && entry.detail == detail
+  let hit ← service.cache.atomically do return (← get).find? same
+  if let some e := hit then return (e.measured,true)
+  let start ← IO.monoNanosNow
+  let output := listing code profile detail
+  let size := code.size + output.structured.utf8ByteSize + output.sourceOrder.utf8ByteSize + output.ssa.utf8ByteSize
+  let measured ← finishMeasurement start output size
   let budget := 32*1024*1024
   if size ≤ budget then
     service.cache.atomically do
-      let mut kept := [Entry.mk code profile output size]
+      let mut kept := [Entry.mk code profile detail measured]
       let mut used := size
       for e in (← get).take 15 do
-        if e.code == code && e.profile == profile then continue
-        if used+e.bytes > budget then break
-        used := used+e.bytes
+        if same e then continue
+        if used+e.measured.bytes > budget then break
+        used := used+e.measured.bytes
         kept := e :: kept
       set kept.reverse
-  return output
+  return (measured,false)
 
 /-- All three views in a response share one physical image and one DSL program. -/
 def Service.lookup (service : Service) (address : String)
-    (profile : Reading.Profile := .evm64) : IO (Option Json) := do
+    (profile : Reading.Profile := .evm64) (detail : Reading.MemoryDetail := .adaptive) : IO (Option Json) := do
   let s ← snapshot service.rpc address
   if s.runtime.isEmpty then return none
-  let result ← service.readListing s.runtime profile
+  let (result,hit) ← service.readListing s.runtime profile detail
   return some (Json.mkObj [("address",toJson address),("blockNumber",toJson (toString s.blockNumber)),
     ("blockHash",toJson s.blockHash),("runtimeBytes",toJson s.runtime.size),("model","Osaka"),
-    ("listing",toJson result)])
+    ("analysisMs",toJson result.analysisMs),("cacheHit",toJson hit),("listing",toJson result.output)])
 
 end Viewer

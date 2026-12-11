@@ -1,0 +1,290 @@
+{
+  "upstream_revision": "96a8bb7a419851396835f0f568bc8070c1dd18b7",
+  "candidate_source_revision": "08231f7cae5c8fa0d9233de64a724e00506ed7a5",
+  "view": "source/evm64",
+  "indexed_reads": [
+    4411,
+    4690,
+    4842,
+    4948,
+    5571,
+    6229,
+    8915,
+    9083,
+    9281,
+    9754,
+    14494,
+    14860,
+    15099,
+    16476,
+    16499,
+    16531,
+    17319,
+    17342,
+    17386,
+    17537,
+    18213,
+    18252,
+    18364,
+    18387
+  ],
+  "upstream_indexed_reads": [
+    4411,
+    4690,
+    4842,
+    4948,
+    5571,
+    6229,
+    8915,
+    9083,
+    9281,
+    9754,
+    14494,
+    14662,
+    14860,
+    15099,
+    15131,
+    16476,
+    16499,
+    16531,
+    17319,
+    17342,
+    17386,
+    17537,
+    17788,
+    18213,
+    18252,
+    18364,
+    18387
+  ],
+  "calls": [
+    {
+      "pc": 3852,
+      "mode": "match_static",
+      "selector": "0x2e1a7d4d",
+      "upstream_names": [
+        "withdraw(uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 4899,
+      "mode": "match_static",
+      "selector": "0x2e1a7d4d",
+      "upstream_names": [
+        "withdraw(uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 5274,
+      "mode": "encodeWithSelector",
+      "selector": "0xd505accf",
+      "upstream_names": [
+        "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 6602,
+      "mode": "encodeWithSelector",
+      "selector": "0xd505accf",
+      "upstream_names": [
+        "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 7113,
+      "mode": "match_static",
+      "selector": "0x70a08231",
+      "upstream_names": [
+        "balanceOf(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 8422,
+      "mode": "match_static",
+      "selector": "0x2e1a7d4d",
+      "upstream_names": [
+        "withdraw(uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 9129,
+      "mode": "match_static",
+      "selector": "0xd0e30db0",
+      "upstream_names": [
+        "deposit()"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 9389,
+      "mode": "match_static",
+      "selector": "0xa9059cbb",
+      "upstream_names": [
+        "transfer(address,uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 10175,
+      "mode": "encodeWithSelector",
+      "selector": "0x70a08231",
+      "upstream_names": [
+        "balanceOf(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 10339,
+      "mode": "match_static",
+      "selector": "0x2e1a7d4d",
+      "upstream_names": [
+        "withdraw(uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 10821,
+      "mode": "encodeWithSelector",
+      "selector": "0xd0e30db0",
+      "upstream_names": [
+        "deposit()"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 11061,
+      "mode": "encodeWithSelector",
+      "selector": "0xa9059cbb",
+      "upstream_names": [
+        "transfer(address,uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 11312,
+      "mode": "encodeWithSelector",
+      "selector": "0x70a08231",
+      "upstream_names": [
+        "balanceOf(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 12070,
+      "mode": "encodeWithSelector",
+      "selector": "0x89afcb44",
+      "upstream_names": [
+        "burn(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 12768,
+      "mode": "encodeWithSelector",
+      "selector": "0xd505accf",
+      "upstream_names": [
+        "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 13161,
+      "mode": "match_static",
+      "selector": "0x6a627842",
+      "upstream_names": [
+        "mint(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 13589,
+      "mode": "match_static",
+      "selector": "0xd0e30db0",
+      "upstream_names": [
+        "deposit()"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 13781,
+      "mode": "match_static",
+      "selector": "0xa9059cbb",
+      "upstream_names": [
+        "transfer(address,uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 13958,
+      "mode": "match_static",
+      "selector": "0x6a627842",
+      "upstream_names": [
+        "mint(address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 14708,
+      "mode": "match_static",
+      "selector": "0xd0e30db0",
+      "upstream_names": [
+        "deposit()"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 14968,
+      "mode": "match_static",
+      "selector": "0xa9059cbb",
+      "upstream_names": [
+        "transfer(address,uint256)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 18532,
+      "mode": "match_static",
+      "selector": "0x0902f1ac",
+      "upstream_names": [
+        "getReserves()"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 20373,
+      "mode": "encodeWithSelector",
+      "selector": "0xe6a43905",
+      "upstream_names": [
+        "getPair(address,address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 20600,
+      "mode": "encodeWithSelector",
+      "selector": "0xc9c65396",
+      "upstream_names": [
+        "createPair(address,address)"
+      ],
+      "matched": true
+    },
+    {
+      "pc": 21331,
+      "mode": "match_static",
+      "selector": "0x0902f1ac",
+      "upstream_names": [
+        "getReserves()"
+      ],
+      "matched": true
+    }
+  ],
+  "fixture_file_sha256": "873d992dbe66ae18fadd79e654f58b30fb65b75b6fc4ac1bfc4019f19281feae",
+  "candidate_stdout_sha256": "dd59db478a11c4d4b255476b43dcdcf49cb536c6a0ec6fb2470d4a4d22d9e65f",
+  "method": "Map Gigahorse ArrayLoadAtIndex and CallToSignature through TAC_Statement_OriginalStatement on the same runtime. Compare original PCs and the first four bytes of exact or explicitly guarded source-order call inputs. Upstream names come from the pinned signature dictionary."
+}

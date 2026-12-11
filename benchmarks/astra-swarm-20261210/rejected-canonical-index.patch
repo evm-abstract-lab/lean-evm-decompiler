@@ -1,0 +1,106 @@
+diff --git a/Decompiler/Reading/ByteCanonicalRangeCache.lean b/Decompiler/Reading/ByteCanonicalRangeCache.lean
+index 0456c2c..1c59b50 100644
+--- a/Decompiler/Reading/ByteCanonicalRangeCache.lean
++++ b/Decompiler/Reading/ByteCanonicalRangeCache.lean
+@@ -1,4 +1,5 @@
+ import Decompiler.Reading.ByteCanonicalRanges
++import Decompiler.Memory.ByteFactIndex
+ 
+ namespace Decompiler.Reading.ByteCanonical.RangeCache
+ 
+@@ -10,20 +11,92 @@ open MemoryBytes
+ structure Prepared (facts : List Fact) where
+   scalarFacts : List Fact
+   checked : scalarFacts = Scalars.facts facts
++  /-- Most scalar leaves need no range lookup. Build the certified index only
++      at the first actual mask/tail query, then share it for this context. -/
++  index : Thunk (FactIndex.Index scalarFacts)
+ 
+ def prepare (facts : List Fact) : Prepared facts :=
+-  ⟨Scalars.facts facts,rfl⟩
++  let expanded := Scalars.facts facts
++  ⟨expanded,rfl,⟨fun _ => FactIndex.Index.ofFacts expanded⟩⟩
++
++private def Prepared.boundedMask {facts : List Fact} (context : Prepared facts)
++    (value mask : Expr) : Bool :=
++  match mask with
++  | .lit m => MemoryRange.Range.lowMask m.toNat && (context.index.get.bounds value).hi ≤ m.toNat
++  | _ => false
++
++private theorem Prepared.boundedMask_eq {facts : List Fact} (context : Prepared facts)
++    (value mask : Expr) : context.boundedMask value mask = MemoryBytes.boundedMask context.scalarFacts value mask := by
++  cases mask <;> simp only [Prepared.boundedMask,MemoryBytes.boundedMask,FactIndex.Index.bounds_eq]
++
++private def Prepared.mask {facts : List Fact} (context : Prepared facts)
++    (left right : Expr) : Expr :=
++  if context.boundedMask left right then left
++  else if context.boundedMask right left then right
++  else Expr.foldBinary 0x16 left right
++
++private theorem Prepared.mask_eq {facts : List Fact} (context : Prepared facts)
++    (left right : Expr) : context.mask left right = maskUnder context.scalarFacts left right := by
++  simp only [Prepared.mask,Prepared.boundedMask_eq,maskUnder]
++
++private def Prepared.partialKnown {facts : List Fact} (context : Prepared facts)
++    (length : Expr) : Bool :=
++  0 < max (context.index.get.bounds (.binary 0x16 length (.lit 31))).lo
++    (context.index.get.bounds (.binary 0x16 (.lit 31) length)).lo
++
++private theorem Prepared.partialKnown_eq {facts : List Fact} (context : Prepared facts)
++    (length : Expr) : context.partialKnown length = LayoutArithmetic.partialKnown context.scalarFacts length := by
++  simp only [Prepared.partialKnown,LayoutArithmetic.partialKnown,FactIndex.Index.bounds_eq]
++
++private def Prepared.tail {facts : List Fact} (context : Prepared facts)
++    (expression : Expr) : Expr :=
++  let candidate := match expression with
++    | .binary _ (.binary _ (.binary _ (.binary _ length _) _) _) _ => some length
++    | _ => none
++  match candidate with
++  | none => expression
++  | some length =>
++      if expression = Ranges.roundedTail length ∧ (context.index.get.bounds length).hi ≤ 2^255-1 ∧
++          context.partialKnown length = true then
++        Ranges.prefixLength length
++      else expression
++
++private theorem Prepared.tail_eq {facts : List Fact} (context : Prepared facts)
++    (expression : Expr) : context.tail expression = Ranges.tail context.scalarFacts expression := by
++  simp only [Prepared.tail,Ranges.tail,FactIndex.Index.bounds_eq,Prepared.partialKnown_eq]
++  rfl
++
++/-- Keep the original traversal and all refusal predicates. The only change
++    is replacing repeated scans of the same ordered facts by a lazy certified
++    index; duplicate and conflicting bounds retain their original meet. -/
++private def Prepared.pass {facts : List Fact} (context : Prepared facts) : Expr → Expr
++  | .unary op value => .unary op (context.pass value)
++  | .binary op left right =>
++      let left := context.pass left
++      let right := context.pass right
++      context.tail (if op = 0x16 then context.mask left right else .binary op left right)
++  | .ternary op a b c => .ternary op (context.pass a) (context.pass b) (context.pass c)
++  | other => other
++
++private theorem Prepared.pass_eq {facts : List Fact} (context : Prepared facts)
++    (expression : Expr) : context.pass expression = Ranges.pass context.scalarFacts expression := by
++  induction expression with
++  | unary op value ih => simp only [Prepared.pass,Ranges.pass,ih]
++  | binary op left right ih jh =>
++      simp only [Prepared.pass,Ranges.pass,ih,jh,Prepared.tail_eq,Prepared.mask_eq]
++  | ternary op a b c ih jh kh => simp only [Prepared.pass,Ranges.pass,ih,jh,kh]
++  | ref | lit | sampledHash | sampledUnary => rfl
+ 
+ /-- Reuse the expanded facts across all expressions in this byte value. The
+     scalar normalizer, range-sensitive pass, and final normalizer retain their
+     original order and their original refusal budgets. -/
+ def Prepared.normalize {facts : List Fact} (context : Prepared facts)
+     (expression : Expr) : Expr :=
+-  Scalars.normalize (Ranges.pass context.scalarFacts (Scalars.normalize expression))
++  Scalars.normalize (context.pass (Scalars.normalize expression))
+ 
+ theorem Prepared.normalize_eq {facts : List Fact} (context : Prepared facts)
+     (expression : Expr) : context.normalize expression = Ranges.normalize facts expression := by
+-  simp only [Prepared.normalize,context.checked,Ranges.normalize]
++  simp only [Prepared.normalize,Prepared.pass_eq,context.checked,Ranges.normalize]
+ 
+ /-- Every transported range uses the same scalar-fact expansion. Order and
+     duplicates are intentional: this is the original complete fact list. -/

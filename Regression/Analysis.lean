@@ -1,6 +1,8 @@
 import Decompiler
 import Decompiler.Proof.Debug
 import Regression.Memory
+import Regression.MemoryObjectReading
+import Regression.PackedHashReading
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -28,6 +30,20 @@ run_cmd do
       ``MemoryRange.Range.refineLt_sound, ``MemoryRange.Range.refineLe_sound,
       ``MemoryRange.Range.disjoint_sound, ``MemoryRange.Range.widen_contains,
       ``MemoryRange.allocation32_value, ``MemoryRange.allocation32_header_disjoint,
+      ``Reading.ConstantBytes.materialize?, ``MemoryPresentation.ConstantWindow.errorString?_exact,
+      ``MemoryObjects.Copy.apply_source,
+      ``MemoryObjects.WordFrame.apply_source,
+      ``MemoryObjects.WordFrame.ordinary_data,
+      ``MemoryObjects.Forward.disjoint_sound,
+      ``MemoryObjects.Forward.skip_write,
+      ``MemoryObjects.Sum.same_eval,
+      ``MemoryObjects.ReturnWords.Output.decode_source,
+      ``MemoryObjects.WordMoves.apply_source,
+      ``MemoryObjects.WordArrays.Reserve.apply_source,
+      ``MemoryObjects.DynamicABI.Packet.apply_source,
+      ``MemoryObjects.OutputBuffer.Value.read_source,
+      ``MemoryObjects.OutputBuffer.Value.cursor_source,
+      ``MemoryObjects.JoinedBytes.word_source,
       ``MemoryRangeFlow.Plan.entry, ``MemoryRangeFlow.Plan.closed, ``prepareReading_hir] do
     let deps ← collectAxioms name
     unless deps.all allowed.contains do throwError "unexpected axioms in {name}: {deps}"
@@ -177,6 +193,29 @@ private def capturedMemoryReads (listing : String) : Std.HashSet Nat := Id.run d
     if let some pc := lhs.drop 1 |>.toString.toNat? then sites := sites.insert pc
   return sites
 
+/-- Verify the replacement at its original physical load. The frame/cursor
+    pairs come from the checked source plan, and every printed literal must
+    be one of this PC's actual singleton context values. -/
+private def objectReadSites (view : Projection.View) (listing : String) : Std.HashSet Nat := Id.run do
+  let plan := view.memoryDisplay
+  let mut out : Std.HashSet Nat := {}
+  let mut invalid : Std.HashSet Nat := {}
+  for line in listing.splitOn "\n" do
+    let [lhs,rhs] := line.trimAscii.toString.splitOn " = " | continue
+    if !lhs.startsWith "v" then continue
+    let some pc := (lhs.drop 1).toString.toNat? | continue
+    if !(view.rows[pc]?).any (fun l => l.instruction.opcode == 0x51) then continue
+    let nums := plan.packedHashes.fixedBases[pc]?
+    let literal := nums.any (fun bs => bs.toList.any fun (_,n) =>
+      rhs == (if n < 10 then toString n else "0x" ++ (String.ofList (Nat.toDigits 16 n)).toLower))
+    let frame := (plan.wordFrames.atSite pc).any (fun (f,r) => r == .reload && rhs == s!"frame{f.consumer}.start")
+    let packet := (plan.dynamicABI.roles[pc]?).any (fun (k,r) => r == .reload && rhs == s!"packet{k}.header")
+    if literal || frame || packet then out := out.insert pc
+    else if rhs != "mem64" then invalid := invalid.insert pc
+  for (pc,f) in plan.wordFrames.frames.toList do
+    if !listing.contains s!"v{pc} " && listing.contains s!"frame{f.consumer} = memory." then out := out.insert pc
+  return out.filter (!invalid.contains ·)
+
 /-- Preserve each original MLOAD's recovery, rather than its temporary's
     spelling. A materialized capture must agree with the actual projection.
     An eliminated read must retain either its original scalar-field claim
@@ -198,6 +237,7 @@ private def preservedMemoryRead (view : Projection.View)
   | _, _ => return false
 
 def corpus : IO Unit := do
+  Regression.MemoryObjectReading.boundaries
   check "source-word audit rejected a simultaneous call or block binding"
     (definedWords "(v1, returndata1) = evm.call()\n(v2, v3) = pair(v1)\nuse(v1, v2, v3)")
   check "source-word audit accepted an undefined tuple member or RHS input"
@@ -229,7 +269,8 @@ def corpus : IO Unit := do
     check (name ++ " recovered fail paths") (n.guards ≥ minimumGuards)
     let prepared := prepareReading p
     let listing := prepared.render
-    let sourceListing := listingCounts prepared.renderSourceOrder
+    let sourceText := prepared.renderSourceOrder
+    let sourceListing := listingCounts sourceText
     let visible := listingCounts listing
     -- A completed soundness check does not establish reading precision.
     -- Router's old 1298 be32 occurrences included 1296 conditional preimage
@@ -249,8 +290,14 @@ def corpus : IO Unit := do
     check (name ++ " spent the reading budget without a closed range plan")
       (prepared.program.memoryRangeReport.any fun r => r.status == .complete && r.linkedLoads > 0)
     if name == "router02" then
+      let some (published,_) := prepared.display | throw (IO.userError "missing adaptive Router display")
+      Regression.MemoryObjectReading.routerBuffers p published
+      Regression.MemoryObjectReading.router p displayView
+      Regression.MemoryObjectReading.routerIdentical p published
+      Regression.PackedHashReading.router p published.packedHashes
       let oldCaptures := [5119,6447,9284,10956,11785,12613,14863,17622,17665,18490,21289]
       let captures := capturedMemoryReads listing
+      let recoveredObjects := objectReadSites displayView listing
       let words := printedWords listing
       -- The earlier 49-site baseline included 11937, whose six duplicated
       -- definitions had no consumers. Check every other recovered read by
@@ -261,14 +308,23 @@ def corpus : IO Unit := do
         11037,11085,11216,11290,11336,11357,11637,11726,11865,11958,12024,
         12094,12215,12287,12304,12376,12699,15142,15181,15270,19659,19731,
         19760,19832,20755,20827,20880,20952]
-      check "Router lost an existing or newly recovered live read-point substitution"
-        ((oldCaptures ++ newLiveCaptures).all (preservedMemoryRead displayView captures words))
+      -- The source-order interface still carries the cursor. In this
+      -- structured scope both consumers use the same guarded CALL snapshot.
+      let returnPair := !words.contains 12094 && published.loads[12094]? == some 64 &&
+        (capturedMemoryReads sourceText).contains 12094 && [12112,12118].all published.content.loads.contains &&
+        listing.contains "return_data_slice(returndata12070, 0, 0x20)" &&
+        listing.contains "return_data_slice(returndata12070, 0x20, 0x20)" &&
+        listing.contains "require(uint256(length(returndata12070)) >= 0x40, failure_data = empty)"
+      let missing := (oldCaptures ++ newLiveCaptures).filter (fun pc =>
+        !(pc == 12094 && returnPair) && !recoveredObjects.contains pc && !preservedMemoryRead displayView captures words pc)
+      check s!"Router lost read-point substitutions at {missing}" missing.isEmpty
       check "Router retained the unconsumed read at 11937 after final dependency cleanup"
         (!captures.contains 11937 && !listing.contains "v11937")
-      let liveReadUses := (listing.splitOn "v11958 = mem64").drop 1
-      check "Router lost the live 11958 snapshot before its memory-writing consumer"
-        (!liveReadUses.isEmpty && liveReadUses.all fun following =>
-          following.trimAscii.toString.startsWith "mstore(v11958,")
+      let frame := published.wordFrames.frames[12024]?
+      check "Router lost the live 11958 snapshot before its ABI field writes"
+        (frame.any (fun f => f.base == .word 11958 && f.consumer == 12070 && f.slot == 64) &&
+         (captures.contains 11958 || recoveredObjects.contains 11958) &&
+         listing.contains "frame12070 = memory." && listing.contains "abi.encodeWithSelector(0x89afcb44,")
       -- Exercise actual failure as well: even without any new range facts,
       -- the old byte-expression and scalar-argument evidence must survive.
       let fallback := prepareReading p (rangeBudget := 0)
@@ -278,10 +334,11 @@ def corpus : IO Unit := do
         (ranges := fallback.program.memoryRanges) (display := fallback.display) (profile := fallback.profile)
       let fallbackCaptures := capturedMemoryReads fallbackText
       let fallbackWords := printedWords fallbackText
+      let fallbackObjects := objectReadSites fallbackView fallbackText
       check "Router range-budget failure erased existing precision"
         (fallback.program.memoryRanges.isNone &&
          (fallbackText.splitOn "be32(").length - 1 ≥ 2 &&
-         oldCaptures.all (preservedMemoryRead fallbackView fallbackCaptures fallbackWords) &&
+         oldCaptures.all (fun pc => fallbackObjects.contains pc || preservedMemoryRead fallbackView fallbackCaptures fallbackWords pc) &&
          definedMemoryFields fallbackText)
     check (name ++ " misplaced source transfer count") (sourceListing.printedGotos == (if name == "weth9" then 38 else 188))
     check (name ++ " entry-ordered view retained nominal transfers") (visible.printedGotos == 0)

@@ -18,8 +18,63 @@ def emit (out : Array String) (depth : Nat) (s : String) : Array String :=
 def argsAt (v : View) (pc depth : Nat) (out : Array String) : Array String :=
   (regionParameters v pc ++ parameters v pc).foldl (emit · depth ·) out
 
+/-- A straight source fragment, ending at its actual REVERT. Only stack
+    arithmetic and memory construction may be folded into the terminal bytes.
+    A jump destination inside the fragment can have an independent caller. -/
+private def terminalValue (v : View) (pc : Nat) (ops : Array Instr) : Option String := do
+  guard (ops.back?.any (·.opcode == 0xfd) && ops.size > 1)
+  let prefixOps := ops.extract 0 (ops.size-1)
+  guard (prefixOps.all fun i =>
+    let op := i.opcode
+    (1 ≤ op && op ≤ 0x1d) || (0x5f ≤ op && op ≤ 0x9f) ||
+      [0x39,0x50,0x51,0x52,0x53].contains op)
+  let halt := pc+instrBytes prefixOps
+  if let some msg := v.memoryDisplay.terminalBytes[halt]?.bind MemoryPresentation.ConstantWindow.errorString? then
+    return "revert Error(" ++ reprStr msg ++ ")"
+  let table ← v.memoryDisplay.contextWindows
+  guard (table.messages.contains halt || table.ranges.contains halt)
+  let edge := halt-(← prefixOps.back?).size
+  let within ← table.follow v.memoryPath pc edge halt
+  if let some msg := table.message (some within) halt then return "revert Error(" ++ reprStr msg ++ ")"
+  let group ← table.ranges[halt]?
+  let fixed ← MemoryPresentation.ContextWindow.agreed group within.nodes
+  let (start,width) := fixed.val
+  let owner ← v.owners[halt]?
+  let frame ← v.memoryDisplay.errorFrames[owner]?
+  guard (frame.entry == pc && width == frame.encoding.width && start < EvmSemantics.UInt256.size)
+  let k := (← frame.encoding.prefixAt start).val
+  if k == width then return "revert Error(" ++ reprStr frame.encoding.message ++ ")"
+  let address := "0x" ++ (String.ofList (Nat.toDigits 16 (start+k))).toLower
+  return s!"revert_bytes(concat(slice(abi.encodeWithSignature(\"Error(string)\", {reprStr frame.encoding.message}), 0, {k}), memory[{address}, length={width-k}]))"
+
+def memoryEdge (v : View) (pc edge target : Nat) : View :=
+  {v with memoryPath := v.memoryDisplay.contextWindows.bind fun t =>
+    t.follow v.memoryPath pc edge target}
+
+/-- A fully known packet may have dirty padding. Spell the exact suffix;
+    decoding the string alone would change the value observed by the caller. -/
+private def knownFrame (f : MemoryPresentation.ErrorFrame.Frame) (data : ByteArray) : String := Id.run do
+  if let some name := MemoryPresentation.ConstantWindow.errorString? data then
+    return "revert Error(" ++ reprStr name ++ ")"
+  let dataEnd := 68+f.encoding.message.utf8ByteSize
+  let clean := EvmSemantics.MachineState.readPadded
+    (MemoryPresentation.ErrorFrame.applyWrites 0 .empty f.encoding.writes) 0 f.encoding.width
+  if data.size == clean.size && data.extract 0 dataEnd == clean.extract 0 dataEnd then
+    let tail := hex (data.extract dataEnd data.size).toList
+    return s!"revert_bytes(concat(slice(abi.encodeWithSignature(\"Error(string)\", {reprStr f.encoding.message}), 0, {dataEnd}), {tail}))"
+  return "revert_bytes(" ++ hex data.toList ++ ")"
+
+private def frameText (v : View) (f : MemoryPresentation.ErrorFrame.Frame) : String := Id.run do
+  if let some data := v.memoryDisplay.terminalBytes[f.halt]? then return knownFrame f data
+  let slot := "0x" ++ (String.ofList (Nat.toDigits 16 f.slot)).toLower
+  let body := match f.encoding.body with
+    | .copied => s!"copy, padding=preserve({f.encoding.padding})"
+    | .words => "words, padding=zero"
+  return s!"revert_bytes(abi.errorFrame({reprStr f.encoding.message}, cursor_slot={slot}, body={body}, background=memory))"
+
 private def bodyRows (v : View) (pc depth : Nat) (ops : Array Instr) (out : Array String) :
     Array String := Id.run do
+  if let some rendered := terminalValue v pc ops then return emit out depth rendered
   let mut pos := pc
   let mut result := out
   for i in ops do
@@ -27,6 +82,10 @@ private def bodyRows (v : View) (pc depth : Nat) (ops : Array Instr) (out : Arra
       if i.opcode == 0x5b then
         if v.sourceLabels then result := emit result depth s!"L{pos}:"
         result := argsAt v pos depth result
+      else if let some f := (v.owners[pos]?.bind (v.memoryDisplay.errorFrames[·]?)).filter (fun f =>
+          f.entry ≤ pos && (v.memoryDisplay.terminalBytes.contains f.halt ||
+            (!v.memoryDisplay.content.consumers.contains f.halt && (v.memoryRule f.halt).bytes.isNone))) then
+        if pos == f.halt then result := emit result depth (frameText v f)
       else
         result := argsAt v pos depth result
         if let some line := instruction v row then result := emit result depth line
@@ -458,7 +517,8 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
   | .failPath k fail => Id.run do
     let j := pc+k.bytes
     let mut out := emit (argsAt v pc depth out) depth ("require(" ++ condition v j true ++ ", on_fail {")
-    out := renderAt (edgeView v (j+1) (some j)) (j+1) (depth+1) out fail
+    let entry := {(edgeView v (j+1) (some j)) with memoryPath := (memoryEdge v pc j (j+1)).memoryPath}
+    out := renderAt entry (j+1) (depth+1) out fail
     out := emit out depth "})"
     return otherTarget v j (j+1+fail.size) depth k out
   | .require_ k fail => Id.run do
@@ -470,7 +530,8 @@ def renderAt (v : View) (pc depth : Nat) (out : Array String) : Region → Array
       out := emit out depth s!"require({cond}, failure_data = {literal})"
     else
       out := emit out depth ("require(" ++ cond ++ ", on_fail {")
-      out := bodyRows (edgeView v failPC (some j)) failPC (depth+1) (fail.push (op 0xfd)) out
+      let entry := {(edgeView v failPC (some j)) with memoryPath := (memoryEdge v pc j failPC).memoryPath}
+      out := bodyRows entry failPC (depth+1) (fail.push (op 0xfd)) out
       out := emit out depth "})"
     return otherTarget v j (failPC+instrBytes fail+1) depth k out
   | .single k body => Id.run do

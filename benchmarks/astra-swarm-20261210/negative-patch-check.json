@@ -1,0 +1,44 @@
+[
+  {
+    "name": "address",
+    "base": "7b0dc24eb7c2810871adf35d708e273da9988835",
+    "local_revision": "ca75276bcc0ec783be1928854fbada2d1f1ce27a",
+    "tree": "78d84a7a4b612a58b88f6a119135f84924d62255",
+    "reconstructed_from_patch": true
+  },
+  {
+    "name": "edge",
+    "base": "7b0dc24eb7c2810871adf35d708e273da9988835",
+    "local_revision": "75c05ec9fa42a58e9cbec8c4f069717b3fc9c97c",
+    "tree": "be7f2836f0183196a452914b6214ce3673d72784",
+    "reconstructed_from_patch": true
+  },
+  {
+    "name": "signature",
+    "base": "7b0dc24eb7c2810871adf35d708e273da9988835",
+    "local_revision": "7427ad1df57228cc0c8ffb305492d6f006192610",
+    "tree": "2552e5fe779a000b253596552970d29c331266b7",
+    "reconstructed_from_patch": true
+  },
+  {
+    "name": "guard-index",
+    "base": "7b0dc24eb7c2810871adf35d708e273da9988835",
+    "local_revision": "5f8bfea0f0656f93cbcde21d7e3a55cfc840e862",
+    "tree": "c70096366790ee0580d480ea7d2b3da5f0d2d818",
+    "reconstructed_from_patch": true
+  },
+  {
+    "name": "frames-join",
+    "base": "7b0dc24eb7c2810871adf35d708e273da9988835",
+    "local_revision": "42eb23dceb082183c19d0592dfdee60926bd2122",
+    "tree": "14bfc008987d5f362b476b4d0b12b27c0bf46a9e",
+    "reconstructed_from_patch": true
+  },
+  {
+    "name": "canonical-index",
+    "base": "a77bb8bb276ee277bb8c211ef23830194ffd06fa",
+    "local_revision": "dd3b734f308b6ccbfe1a8179caf44b4e77d6397e",
+    "tree": "e0f698ef278039d4aa668cdad34a7ac8337ddeed",
+    "reconstructed_from_patch": true
+  }
+]
