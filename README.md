@@ -139,41 +139,28 @@ stop
 
 在 Lean 中，`p := decompile fullTrace code` 生成同一份 `Program`。`p.successors pc` 给出帧内的正常后继偏移。`prepare p` 检查源布局并返回执行器，`m.start input` 将调用环境绑定到入口，`r.step` 执行一个源检查点，`r.observe` 可读取对应的完整状态。对上面的样例，切换 `--ir` 可以看到实际的 SSA 操作、基准 gas 和操作数要求；总 gas 还包括内存扩展等动态费用。[解释器接口](Decompiler/Semantics.lean) · [IR 运行状态](Decompiler/IR/Run.lean)
 
-## 在浏览器按地址反编译
-
-构建并启动 Lean HTTP 服务，然后打开 [本机浏览器入口](http://127.0.0.1:8787/)。
+## 正式文本与离线核验
 
 ```sh
-lake build decompile-web
-.lake/build/bin/decompile-web
+lake build decompile decompile-web
+.lake/build/bin/decompile --artifact 60015f5260205ff3 > return-one.json
+.lake/build/bin/decompile verify return-one.json --source 60015f5260205ff3
 ```
 
-首页加载主网 WETH9。输入合约地址后，三个标签页可以切换高亮伪代码、源顺序和逐指令 SSA。每次查询用 Reth 返回的规范区块哈希读取运行时字节码，三个视图来自同一次反编译。页面可查看区块号、代码哈希、字节数和执行模型。带地址的链接也可直接打开，例如 [WETH9 的 SSA](http://127.0.0.1:8787/?address=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2&view=ssa)。
+这个例子返回一个 32 字节大端整数 1。正式正文保留每个 gas 检查点；首次 MSTORE 的费用为 6，含内存扩展。产物同时包含输入字节、版本、实际 HIR 的全部运行时字段、反汇编、类型化正文的行、UTF-8 位置、来源关系和证书。HIR 的代码模板按字节 PC 索引，反汇编按实际指令分段。离线核验会重新生成固定版本的 HIR，检查完整文档及证书，并单独比对来源映射。退出码 0 表示整个包通过，1 表示内容不一致。可用 `--source` 绑定外部提供的预期字节。
 
-结果上方显示反编译和内存值分析的状态。内存值分析完成后可看到已处理的入口上下文数，以及多少个 MLOAD 能直接使用已证明的值。若遇到预算、动态目标数等限制，页面会标明原因和对应的 PC（若有），三个视图仍可查看。CLI 可用 `--stats` 查看同一次分析的计数，用 `--memory-contexts N` 改变入口上下文预算。[精度与 Router02 对照实验](Memory.md)
+正式语言 v1 支持直线程序的常量 PUSH、POP、MSTORE、MSTORE8 和末尾显式 STOP、RETURN、REVERT。遇到其他构造会返回 `hir-only`、首个失败 PC 和原因，原有 HIR 的全路径保证仍适用。输入 `00` 与 `5f5000` 会产生不同的正文。旧的伪代码、源顺序和 SSA 继续用于阅读完整 Router。
 
-点击行号旁的箭头可以折叠缩进代码块。用键盘聚焦箭头后也可以按 Enter 或空格。切换标签页会保留各视图的折叠状态，「复制代码」始终复制当前视图的全文。
+## 浏览器与 HTTP API
 
-服务默认使用 `http://127.0.0.1:8545` 的以太坊主网 RPC，通过系统的 `curl` 调用节点。前端资源随二进制一起编译。在局域网提供服务时可以指定监听地址和端口。
+前端、静态资源和 Chromium 回归测试独立维护在同组织的 [lean-evm-decompiler-web](https://github.com/evm-abstract-lab/lean-evm-decompiler-web)。Lean 服务提供 JSON。以下命令在反编译器目录启动后端。
 
 ```sh
-ETH_RPC_URL=http://127.0.0.1:8545 .lake/build/bin/decompile-web 0.0.0.0 8789
+ETH_RPC_URL=http://127.0.0.1:8545 .lake/build/bin/decompile-web 127.0.0.1 8790
 ```
 
-页面显示服务端生成三个完整视图所用的分析时间，RPC 取码和页面绘制另计。再次使用相同字节码、阅读上下文和内存分析模式时，会显示首次分析耗时并标注「缓存结果」。
+在前端仓库执行 `HOST=0.0.0.0 PORT=8789 DECOMPILER_API=http://127.0.0.1:8790 node server.mjs`。打开 [本机前端](http://127.0.0.1:8789/decompiler)。通过 `GET /api/decompile?address=0x…` 可读取指定主网地址的阅读视图、区块及分析耗时。`GET /api/artifact?source=0x60015f5260205ff3` 返回独立于耗时的完整包和 `analysisMs`。地址模式使用 `address` 加已显示的 `blockHash`，按规范链上的该区块读取同一份字节码。
 
-可用用户级 systemd 单元保持服务运行。安装前先执行上面的构建命令。
-
-```sh
-install -Dm755 .lake/build/bin/decompile-web ~/.local/bin/decompile-web
-install -Dm644 deploy/lean-evm-viewer.service ~/.config/systemd/user/lean-evm-viewer.service
-systemctl --user daemon-reload
-systemctl --user enable --now lean-evm-viewer
-```
-
-部署单元默认监听回环地址。可在 `~/.config/lean-evm-decompiler/viewer.env` 设置 `DECOMPILER_BIND`、`DECOMPILER_PORT` 或 `ETH_RPC_URL`，然后执行 `systemctl --user restart lean-evm-viewer`。
-
-浏览器回归测试会启动本地测试节点和 Lean 服务，在 Chromium 中核对三个标签页与 CLI 的完整输出。运行前构建仓库，在 `Tests/browser` 执行 `npm ci` 和 `npx playwright-core install --only-shell chromium`，然后执行 `npm test`。也可以用 `CHROMIUM_PATH` 指向已安装的 Chromium。[浏览器回归](Tests/browser/viewer.test.mjs)
 
 ## 为什么分支正文可以移到选择器下面
 

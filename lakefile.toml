@@ -10,7 +10,7 @@ warningAsError = true
 [[require]]
 name = "lean_evm_decompiler_base"
 git = "https://github.com/evm-abstract-lab/lean-evm-decompiler-base"
-rev = "e2417c1ca8b8e23a2db3a2c1cf676533c5259060"
+rev = "404b549d41e681eca6306a7222c1c8d7394ce7ca"
 
 [[lean_lib]]
 name = "Decompiler"
@@ -47,15 +47,9 @@ roots = ["Regression.ByteCellInvariant", "Regression.ByteCoordinates", "Regressi
 [[lean_lib]]
 name = "Viewer"
 
-[[input_dir]]
-name = "webAssets"
-path = "web"
-text = true
-
 [[lean_exe]]
 name = "decompile-web"
 root = "WebMain"
-needs = ["webAssets"]
 
 [[lean_exe]]
 name = "router_region_checks"

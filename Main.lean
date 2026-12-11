@@ -1,5 +1,6 @@
 import Decompiler
 import BatchWorker
+import Decompiler.Formal.Artifact
 import Decompiler.Memory.Diagnostics
 
 open Decompiler
@@ -17,7 +18,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile batch-worker"
+private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile --artifact (HEX | --file PATH | --stdin)\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
 
 private structure Options where
   view : String := "structured"
@@ -51,7 +52,21 @@ private def options (o : Options) : List String → Except String (Options × Li
 
 def main (args : List String) : IO UInt32 := do
   if args == ["batch-worker"] then return ← BatchWorker.run
-  let .ok (o,input) := options {} args | IO.eprintln usage; return 2
+  if let "verify"::rest := args then
+    let (path,source) ← match rest with
+      | [path] => pure (path,none)
+      | [path,"--source",bytes] =>
+        let .ok raw := parseHex bytes | IO.eprintln "invalid expected bytecode"; return 2
+        pure (path,some raw)
+      | _ => IO.eprintln usage; return 2
+    try
+      let parsed := Lean.Json.parse (← IO.FS.readFile path)
+      match parsed >>= fun json => Formal.verifyArtifact json source with
+      | .ok (ok,report) => IO.println report.compress; return (if ok then 0 else 1)
+      | .error err => IO.eprintln err; return 1
+    catch err => IO.eprintln (toString err); return 1
+  let formal := args.head? == some "--artifact"
+  let .ok (o,input) := options {} (if formal then args.drop 1 else args) | IO.eprintln usage; return 2
   let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0
     | ["--stdin"] => (← IO.getStdin).readToEnd
@@ -61,6 +76,10 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
+    if formal then
+      unless input == args.drop 1 do IO.eprintln "artifact uses fixed unrestricted settings"; return 2
+      IO.println (Formal.artifact runtime).compress
+      return 0
     let physical := fun _ : Unit => decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
     let (p,text,display) := match o.view with
       | "ir" => let p := physical (); (p,renderIR p,none)

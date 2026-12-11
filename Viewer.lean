@@ -41,21 +41,38 @@ structure Snapshot where
   blockHash : String
   runtime : ByteArray
 
-/-- Pin the code read to the canonical header we display, including across a chain reorg. -/
-def snapshot (rpc : Rpc) (address : String) : IO Snapshot := do
+def requireMainnet (rpc : Rpc) : IO Unit := do
   let chain ← rpc "eth_chainId" []
   unless chain == "0x1" do throw (IO.userError "RPC is not Ethereum mainnet")
+
+def blockHash? (s : String) : Option String := do
+  let digits ← hexDigits? s
+  guard (digits.length == 64)
+  return "0x" ++ digits.toLower
+
+def codeAt (rpc : Rpc) (address hash : String) : IO ByteArray := do
+  let pinned := Json.mkObj [("blockHash",toJson hash),("requireCanonical",toJson true)]
+  let raw ← rpc "eth_getCode" [toJson address,pinned]
+  let some code := raw.getStr?.toOption.bind hexDigits? | throw (IO.userError "invalid runtime bytes")
+  unless code.length % 2 == 0 do throw (IO.userError "odd-length runtime bytes")
+  return Hex.hexToBytes code
+
+/-- Force completion of the JSON export before sampling the clock. -/
+@[noinline] def measureArtifact (start : Nat) (body : String) : IO Nat := do
+  if body.isEmpty then throw (IO.userError "empty artifact")
+  return ((← IO.monoNanosNow)-start)/1000000
+
+/-- Pin the code read to the canonical header we display, including across a chain reorg. -/
+def snapshot (rpc : Rpc) (address : String) : IO Snapshot := do
+  requireMainnet rpc
   let block ← rpc "eth_getBlockByNumber" ["latest",toJson false]
   let some number := ((block.getObjValD "number").getStr?.toOption).bind hexDigits? |
     throw (IO.userError "invalid block number")
   unless 0 < number.length && number.length ≤ 64 do throw (IO.userError "invalid block number")
   let .ok hash := (block.getObjValD "hash").getStr? | throw (IO.userError "missing block hash")
   unless (hexDigits? hash).any (·.length == 64) do throw (IO.userError "invalid block hash")
-  let pinned := Json.mkObj [("blockHash",toJson hash),("requireCanonical",toJson true)]
-  let raw ← rpc "eth_getCode" [toJson address,pinned]
-  let some code := raw.getStr?.toOption.bind hexDigits? | throw (IO.userError "invalid runtime bytes")
-  unless code.length % 2 == 0 do throw (IO.userError "odd-length runtime bytes")
-  return ⟨Hex.hexToNat number,hash,Hex.hexToBytes code⟩
+  let runtime ← codeAt rpc address hash
+  return ⟨Hex.hexToNat number,hash,runtime⟩
 
 /-- Report the outcome of the pass that produced the displayed program. -/
 def memoryAnalysis (program : Program) : Json := Id.run do

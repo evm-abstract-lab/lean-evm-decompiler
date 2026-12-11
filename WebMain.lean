@@ -1,11 +1,8 @@
 import Viewer
+import Decompiler.Formal.Artifact
 import Std.Http.Server
 
 open Lean Std Std.Http Std.Async
-
-private def home := include_str "web" / "index.html"
-private def style := include_str "web" / "viewer.css"
-private def script := include_str "web" / "viewer.js"
 
 private def respond (status : Status) (mime body : String) : ContextAsync (Response Body.Any) :=
   (Response.new.status status |>.header! "Content-Type" mime |>.header! "Cache-Control" "no-store"
@@ -19,9 +16,34 @@ private def handle (service : Viewer.Service) (req : Request Body.Stream) : Cont
   unless req.line.method == .get do
     return ← (Response.new.status .methodNotAllowed |>.header! "Allow" "GET" |>.text "Method not allowed")
   match toString req.line.uri.path with
-  | "/" | "/decompiler" => respond .ok "text/html; charset=utf-8" home
-  | "/viewer.css" => respond .ok "text/css; charset=utf-8" style
-  | "/viewer.js" => respond .ok "text/javascript; charset=utf-8" script
+  | "/api/artifact" =>
+    let query := req.line.uri.query
+    let raw := query.get "source"
+    let address := (query.get "address").bind Viewer.address?
+    let blockHash := (query.get "blockHash").bind Viewer.blockHash?
+    unless (raw.isSome && (query.get "address").isNone && (query.get "blockHash").isNone) ||
+        (raw.isNone && address.isSome && blockHash.isSome) do
+      return ← problem .badRequest "invalid_artifact_input" "请提供原始字节码，或地址与区块哈希。"
+    if raw.any (·.length > 98306) then return ← problem .badRequest "input_size" "字节码过长。"
+    let source := raw.map Decompiler.Formal.source?
+    if let some (.error message) := source then return ← problem .badRequest "invalid_source" message
+    unless ← service.slots.tryAcquire do return ← problem .serviceUnavailable "busy" "反编译任务正在运行，请稍后重试。"
+    try
+      let work ← IO.asTask (prio := .dedicated) (do
+        let bytes ← match source,address,blockHash with
+          | some (.ok bytes),_,_ => pure bytes
+          | _,some a,some h => do Viewer.requireMainnet service.rpc; Viewer.codeAt service.rpc a h
+          | _,_,_ => throw (IO.userError "invalid source")
+        let start ← IO.monoNanosNow
+        let data := (Decompiler.Formal.artifact bytes).compress
+        let elapsed ← Viewer.measureArtifact start data
+        return "{\"analysisMs\":" ++ toString elapsed ++ ",\"artifact\":" ++ data ++ "}")
+      let body ← Async.ofAsyncTask work
+      respond .ok "application/json; charset=utf-8" body
+    catch e =>
+      IO.eprintln s!"artifact request failed: {e}"
+      problem .badGateway "artifact_failed" "无法读取指定区块的字节码或生成产物。"
+    finally service.slots.release
   | "/api/decompile" =>
     let context := (req.line.uri.query.get "context").getD "evm64"
     let some profile := Decompiler.Reading.Profile.parse context |
