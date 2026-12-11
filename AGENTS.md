@@ -23,7 +23,7 @@ recovery, optimization, runtime representations, metadata, and their proofs.
 - Keep the public runtime entry aligned with the proved functions. Unverified
   native/runtime substitutions need separate review of that boundary.
 - Run `lake build` and `lake test` locally for substantive implementation changes
-  and the existing browser regression when rendering/runtime behavior could be
+  and the browser regression in the sibling lean-evm-decompiler-web repository when rendering/runtime behavior could be
   affected. Do not add or restore automatic GitHub Actions CI unless explicitly
   requested. Use the base-owned verifier with an independently approved base
   revision for acceptance; local development checks do not replace independent

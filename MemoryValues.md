@@ -339,7 +339,7 @@ Router 的重复变量则由统一阅读依赖图处理：`DefUse.operationInput
 - 条件化布局的独立有限写入 oracle，覆盖回绕、字内越过模数、源缓冲恰与返回字段相邻、旧字段保留、尾字覆盖、空值及失败源。
 - 可用纯表达式在单臂分支、共同分支、storage 更新、DELEGATECALL、向低 PC 的 helper 和动态循环中的对照。
 
-运行入口为 `lake build`、`lake test` 和 `CHROMIUM_PATH=... npm --prefix Tests/browser test`。
+运行入口为 `lake build`、`lake test` 和 `CHROMIUM_PATH=... npm --prefix ../lean-evm-decompiler-web/Tests/browser test`。
 `lake env leanchecker --fresh Decompiler` 额外复查公共模块及新增局部证明的完整依赖。
 固定 base 的验收只检查固定执行契约的依赖闭包，与这条新增证明复查分别记录；
 验收方式见 [SoundnessBase.md](SoundnessBase.md)。

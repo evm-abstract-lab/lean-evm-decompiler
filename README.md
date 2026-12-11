@@ -1,6 +1,6 @@
 # Lean EVM Decompiler
 
-用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、网页和批量 worker 使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
+用 Lean 4 把任意 EVM 字节码反编译成可独立执行的无栈 SSA IR。程序包含只读的原始代码镜像、具名值的操作和控制区域。CLI、批量 worker 和外部阅读器使用同一个 `decompile` 入口。[程序类型](Decompiler/DSL.lean) · [可执行指令](Decompiler/IR/Body.lean)
 
 ## 独立的 soundness 基础层
 
@@ -38,7 +38,7 @@ IR 的语法、结构化区域和参考执行语义由
 
 默认 pass 将整字写入提升为 SSA 值，将打包内存恢复成字节串。WETH9 的 PC 1469 能直接使用两个大端字构造哈希输入。Router02 的 PC 16682 拼接两个 20 字节地址，PC 21331 还可以跨块恢复外部调用的 4 字节输入。终结、调用和内存扩展仍按原始检查点计费并产生异常。静态候选不匹配时，执行器读取真实内存版本。[方法、实测和范围](Memory.md) · [独立证明](Decompiler/Proof/Activation.lean)
 
-阅读版中的 `evm.call`、`evm.callcode`、`evm.delegatecall` 和 `evm.staticcall` 按名字列出 gas、目标和输入输出窗口。前两种另有显式 `value`。网页可以折叠调用参数。通用字节查询恢复完整输入后，直接显示 `input_data=...`；仍保留输出偏移与容量，不能将容量当作必定写满的字节数。[调用窗口与 WETH9 取款示例](Memory.md#什么时候可以直接使用一个值)
+阅读版中的 `evm.call`、`evm.callcode`、`evm.delegatecall` 和 `evm.staticcall` 按名字列出 gas、目标和输入输出窗口。前两种另有显式 `value`。通用字节查询恢复完整输入后，直接显示 `input_data=...`；仍保留输出偏移与容量，不能将容量当作必定写满的字节数。[调用窗口与 WETH9 取款示例](Memory.md#什么时候可以直接使用一个值)
 
 ### 内存读写采用一致的表示
 
@@ -69,7 +69,7 @@ Router 的后续内存工作分别处理共享 helper 的控制上下文、符�
 阅读准备现在通过带版本依赖的协作调度器交换数值范围、字节内容和结构化布局事实。布局恢复后的依赖、单次使用与循环接口随后共同关闭；归一化会检查实际不动点，预算耗尽与闭包状态分别报告。`--stats` 的 `Reading cooperation` 显示本次协作状态。[协作机制、定理覆盖与验证边界](CooperativeReading.md)
 WETH9 的 PC 774、783 能关联回 PC 2914，并实际显示为该写入处捕获的值，即使中间有动态分配写入和长字符串循环。
 无法精确求值且不能排除 256 位地址回绕时，保守退回完整字范围；未完成固定点检查时丢弃本次计划。
-失败仍保留原有认证读值和字节表达式。`--ssa`、`--ir` 跳过这项阅读专用分析；网页一次查询的两个阅读视图共享准备结果。
+失败仍保留原有认证读值和字节表达式。`--ssa`、`--ir` 跳过这项阅读专用分析。
 阅读视图的 `--stats` 用 `Reading memory ranges` 单独报告这项分析，原有执行优化的统计仍单独保留。
 
 范围运算和区间不相交有 Lean 证明，固定点证书检查入口与所有抽象后继。
@@ -99,7 +99,7 @@ WETH9 的 PC 774、783 能关联回 PC 2914，并实际显示为该写入处捕�
 
 ## 内存操作的高级表示
 
-默认阅读模式会按范围证书的规模选择字节分析，并对具体读点补做有界的上下文查询。数组元素、按序 ABI 字段和完整错误字符串直接显示在伪代码和源顺序中。需要追踪跨循环的完整区域版本时，可在网页选择「完整调用上下文」，或使用 `decompile --contextual-memory`。两种分析都支持 `evm64` 和 `unrestricted`。[算法、表示含义和冷进程实测](MemoryObjects.md) · [Router 回滚缓冲区、未写填充与剩余内存操作](MemoryFrames.md) · [两个打包哈希、游标重叠与分配效果](PackedMemory.md)
+默认阅读模式会按范围证书的规模选择字节分析，并对具体读点补做有界的上下文查询。数组元素、按序 ABI 字段和完整错误字符串直接显示在伪代码和源顺序中。需要追踪跨循环的完整区域版本时，可使用 `decompile --contextual-memory`。两种分析都支持 `evm64` 和 `unrestricted`。[算法、表示含义和冷进程实测](MemoryObjects.md) · [Router 回滚缓冲区、未写填充与剩余内存操作](MemoryFrames.md) · [两个打包哈希、游标重叠与分配效果](PackedMemory.md)
 
 Router02 的 calldata 数组、跨块调用帧、短返回与循环输出带有逐 PC 诊断、参考执行和双版本冷启动测量。详见 [Router02 内存恢复](RouterMemoryRecovery.md)。
 
@@ -107,7 +107,7 @@ Router02 的 calldata 数组、跨块调用帧、短返回与循环输出带有�
 
 要按代码哈希并行测试整个合约清单，可将本仓库构建的 Lean worker 交给共享调度器。[批量测试与断点续跑](Corpus.md)
 
-构建、测试和浏览器回归在本地执行；本仓库不配置自动运行的 GitHub Actions CI。
+构建和测试在本地执行；本仓库不配置自动运行的 GitHub Actions CI。
 
 需要安装 elan，Lake 会根据仓库中的 `lean-toolchain` 和 `lake-manifest.json` 使用固定版本。
 
@@ -139,41 +139,57 @@ stop
 
 在 Lean 中，`p := decompile fullTrace code` 生成同一份 `Program`。`p.successors pc` 给出帧内的正常后继偏移。`prepare p` 检查源布局并返回执行器，`m.start input` 将调用环境绑定到入口，`r.step` 执行一个源检查点，`r.observe` 可读取对应的完整状态。对上面的样例，切换 `--ir` 可以看到实际的 SSA 操作、基准 gas 和操作数要求；总 gas 还包括内存扩展等动态费用。[解释器接口](Decompiler/Semantics.lean) · [IR 运行状态](Decompiler/IR/Run.lean)
 
-## 在浏览器按地址反编译
-
-构建并启动 Lean HTTP 服务，然后打开 [本机浏览器入口](http://127.0.0.1:8787/)。
+## 正式文本与离线核验
 
 ```sh
-lake build decompile-web
-.lake/build/bin/decompile-web
+lake build decompile
+.lake/build/bin/decompile --artifact 60015f5260205ff3 > return-one.json
+.lake/build/bin/decompile verify return-one.json --source 60015f5260205ff3
 ```
 
-首页加载主网 WETH9。输入合约地址后，三个标签页可以切换高亮伪代码、源顺序和逐指令 SSA。每次查询用 Reth 返回的规范区块哈希读取运行时字节码，三个视图来自同一次反编译。页面可查看区块号、代码哈希、字节数和执行模型。带地址的链接也可直接打开，例如 [WETH9 的 SSA](http://127.0.0.1:8787/?address=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2&view=ssa)。
+这个例子返回一个 32 字节大端整数 1。正式正文保留每个 gas 检查点；首次 MSTORE 的费用为 6，含内存扩展。产物同时包含输入字节、版本、实际 HIR 的全部运行时字段、反汇编、类型化正文的行、UTF-8 位置、来源关系和证书。HIR 的代码模板按字节 PC 索引，反汇编按实际指令分段。离线核验会重新生成固定版本的 HIR，检查完整文档及证书，并单独比对来源映射。退出码 0 表示整个包通过，1 表示内容不一致。可用 `--source` 绑定外部提供的预期字节。
 
-结果上方显示反编译和内存值分析的状态。内存值分析完成后可看到已处理的入口上下文数，以及多少个 MLOAD 能直接使用已证明的值。若遇到预算、动态目标数等限制，页面会标明原因和对应的 PC（若有），三个视图仍可查看。CLI 可用 `--stats` 查看同一次分析的计数，用 `--memory-contexts N` 改变入口上下文预算。[精度与 Router02 对照实验](Memory.md)
-
-点击行号旁的箭头可以折叠缩进代码块。用键盘聚焦箭头后也可以按 Enter 或空格。切换标签页会保留各视图的折叠状态，「复制代码」始终复制当前视图的全文。
-
-服务默认使用 `http://127.0.0.1:8545` 的以太坊主网 RPC，通过系统的 `curl` 调用节点。前端资源随二进制一起编译。在局域网提供服务时可以指定监听地址和端口。
+### 直接核验用户收到的全文
 
 ```sh
-ETH_RPC_URL=http://127.0.0.1:8545 .lake/build/bin/decompile-web 0.0.0.0 8789
+cli=.lake/build/bin/decompile
+src=60026003015f5360015ff3
+"$cli" --formal "$src" > sum.evm
+"$cli" --expression "$src" > sum.expr.evm
+"$cli" verify-text sum.evm --source "$src"
+"$cli" verify-text sum.expr.evm --source "$src"
+python3 scripts/replay_formal.py sum.evm --source "$src" --save-proof Sum.lean
+python3 scripts/replay_formal.py sum.expr.evm --source "$src" --save-proof SumExpression.lean
+python3 Tests/formal_artifact.py
 ```
 
-页面显示服务端生成三个完整视图所用的分析时间，RPC 取码和页面绘制另计。再次使用相同字节码、阅读上下文和内存分析模式时，会显示首次分析耗时并标注「缓存结果」。
+以上示例的 v1 正文以 `return gas 0 0x05` 结束。v2 表达式文档保留计算：
 
-可用用户级 systemd 单元保持服务运行。安装前先执行上面的构建命令。
-
-```sh
-install -Dm755 .lake/build/bin/decompile-web ~/.local/bin/decompile-web
-install -Dm644 deploy/lean-evm-viewer.service ~/.config/systemd/user/lean-evm-viewer.service
-systemctl --user daemon-reload
-systemctl --user enable --now lean-evm-viewer
+```text
+evm-lang/2 osaka pure
+charge 3
+charge 3
+charge 3
+charge 2
+charge 6
+charge 3
+charge 2
+return gas 0 pack_bytes<uint8>((3 + 2))
 ```
 
-部署单元默认监听回环地址。可在 `~/.config/lean-evm-decompiler/viewer.env` 设置 `DECOMPILER_BIND`、`DECOMPILER_PORT` 或 `ETH_RPC_URL`，然后执行 `systemctl --user restart lean-evm-viewer`。
+两种下载都不在文件末尾添加换行。`verify-text` 对 v1 要求字节一致，对 v2 先按独立语言的语义解析、检查、求值，再核对完整的费用和退出程序。不同表达式可以通过同一语义检查。要检查是不是这一版工具实际发出的原件，请使用带外部源字节的 `verify` 核验整个 JSON。拿到包时务必另行确定源字节，不能仅凭包内的自述认定它属于某个链上地址。
 
-浏览器回归测试会启动本地测试节点和 Lean 服务，在 Chromium 中核对三个标签页与 CLI 的完整输出。运行前构建仓库，在 `Tests/browser` 执行 `npm ci` 和 `npx playwright-core install --only-shell chromium`，然后执行 `npm test`。也可以用 `CHROMIUM_PATH` 指向已安装的 Chromium。[浏览器回归](Tests/browser/viewer.test.mjs)
+`replay_formal.py` 将外部提供的源字节和文档嵌入一个具体命题，交由 Lean 内核判定并检查公理依赖。脚本不会用原生程序的布尔值当作证明。复核失败或资源用尽都不会产生已验证文件。旧的阅读视图仍可展示复杂合约，不属于该定理。
+
+### 范围和来源
+
+当前证明支持直线执行的 PUSH、POP、DUP、SWAP、算术、比较、位运算、PC、JUMPDEST、MLOAD、MSTORE、MSTORE8、MSIZE、MCOPY、KECCAK256 和显式 STOP、RETURN、REVERT。工具限额和完整条件以 [Base](https://github.com/evm-abstract-lab/lean-evm-decompiler-base) 的固定检查器为准。遇到暂不支持的跳转、外部交互或状态访问等，产物给出 `hir-only`、首个失败 PC 和原因，并保留 HIR。STOP 有 v1 正文；v2 仅用于能生成并验收字节表达式的 RETURN 或 REVERT。没有对应正文时，单独导出会返回非零退出码。
+
+`formal.text`、可空的 `expressionText` 和 `mapping` 分别表示规范程序、计算表达式和导航数据。直接来源由指令证书覆盖；返回值来源按最后一次写入回溯，重叠 MCOPY 读取复制前快照。`precision` 区分直接关联、保守关联和不可用。浏览器使用的辅助关联可由原生程序重放，尚无最小依赖集或每个子表达式的来源证明。详见 [正式契约](SoundnessBase.md#正式输出的额外契约)。
+
+## 独立阅读器
+
+[lean-evm-decompiler-web](https://github.com/evm-abstract-lab/lean-evm-decompiler-web) 负责网页、HTTP 服务、部署与浏览器测试。它作为下游依赖本仓库；只构建反编译器无需安装浏览器或前端依赖。
 
 ## 为什么分支正文可以移到选择器下面
 
@@ -194,7 +210,7 @@ WETH 的 `approve` 经过 PC 1644 回到调用点时带回常量 `1`。阅读版
 
 默认视图跟踪每次实际到达跳转点时的栈值。例如 WETH 的 `approve` 在 PC 339 压入 `0x0187`，随后跳到 PC 1403，在 PC 1644 取栈顶作为跳转目标。这条路径上的值是十进制 391，阅读版直接接上 PC 391 的成功返回代码。多个调用点复用同一段代码时，分别核对各自的返回地址。由 calldata 或存储提供的未知目标仍按真实操作数转移。
 
-`stack@1644[0]` 表示执行 PC 1644 前的栈顶。`in@313[1]` 表示进入 PC 313 所在基本块时，从栈顶数第二个值。WETH 的 `name()` 在两条分支中计算这个值，随后以它减去起点作为 `RETURN` 的长度，所以默认视图把它命名为 `returnEnd`。偏移差遵循 EVM 的 256 位算术。其他块参数可显示为普通局部变量。在浏览器中点按变量可以查看含义，源顺序和逐指令 SSA 保留源地址与原始栈记法。
+`stack@1644[0]` 表示执行 PC 1644 前的栈顶。`in@313[1]` 表示进入 PC 313 所在基本块时，从栈顶数第二个值。WETH 的 `name()` 在两条分支中计算这个值，随后以它减去起点作为 `RETURN` 的长度，所以默认视图把它命名为 `returnEnd`。偏移差遵循 EVM 的 256 位算术。其他块参数可显示为普通局部变量。源顺序和逐指令 SSA 保留源地址与原始栈记法。
 
 Lean 单步证明核对普通指令的入栈、出栈、复制和交换。CALL、CALLCODE、DELEGATECALL 和 STATICCALL 分别核对调用者立即继续，以及嵌套执行完毕后恢复同一栈帧这两种情况。汇合只保留共同的常量，循环的入口和整个回边都需要满足候选不变量。可执行 IR 保留正常入口可达的源步骤、gas 和异常。[源指令栈效果](Decompiler/Reading/Operand.lean) · [调用者栈帧与路径证明](Decompiler/Reading/CallFrames.lean) · [跳转判定](Decompiler/Reading/ProvenTargets.lean)
 

@@ -104,7 +104,7 @@ lake build
 lake test
 lake exe decompile --file Tests/Fixtures/weth9.hex
 lake exe decompile --stats --file Tests/Fixtures/weth9.hex
-CHROMIUM_PATH=/path/to/chromium npm --prefix Tests/browser test
+CHROMIUM_PATH=/path/to/chromium npm --prefix ../lean-evm-decompiler-web/Tests/browser test
 python Tests/bench_memory_reading.py --baseline /path/to/pr18/decompile --candidate .lake/build/bin/decompile --rounds 3 --output /tmp/memory-reading-benchmark.json
 ```
 
