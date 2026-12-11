@@ -1,0 +1,111 @@
+import Decompiler.High.Flow.Primitive
+
+namespace Decompiler.High.Flow
+
+open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
+open Dispatcher (Valid)
+
+inductive Exit where | returned | reverted
+  deriving Repr, DecidableEq
+
+def Exit.op : Exit → Operation
+  | .returned => .RETURN | .reverted => .REVERT
+
+def Exit.name : Exit → String
+  | .returned => "evm.return.memory" | .reverted => "evm.revert.memory"
+
+def Exit.halt : Exit → HaltKind
+  | .returned => .Returned | .reverted => .Reverted
+
+private def complete (action : Exit) (s : State) (p n : UInt256) (rest : List UInt256) : State :=
+  if h : s.canExpandMemory p.toNat n.toNat then
+    {s.consumeMemExp p.toNat n.toNat h with
+      halt := action.halt
+      stack := rest
+      hReturn := MachineState.readPadded s.memory p.toNat n.toNat}
+  else fault s
+
+private theorem Exit.low (a : Exit) (s : State) (pc p n : UInt256) (rest : List UInt256) :
+    runOp a.op (raw s pc (p::n::rest)) none = complete a (raw s pc (p::n::rest)) p n rest := by
+  cases a <;> unfold runOp <;>
+    simp only [Exit.op,show Gas.baseCost .Osaka .RETURN = 0 from rfl,
+      show Gas.baseCost .Osaka .REVERT = 0 from rfl,Nat.zero_le,dif_pos,callOperation,stepF.system,
+      show (raw s pc (p::n::rest)).stack = p::n::rest from rfl]
+  all_goals unfold chargeMem complete
+  all_goals
+    by_cases fit : s.canExpandMemory p.toNat n.toNat
+    · rw [dif_pos (show ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
+        dif_pos (show (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
+      rfl
+    · rw [dif_neg (show ¬ ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
+        dif_neg (show ¬ (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
+      rfl
+
+private theorem Exit.high (a : Exit) {src s} (r : Ready src s) (p n : UInt256) :
+    let input := {s with stack := [p,n]}
+    let output := complete a input p n []
+    native a.name [.uint p,.uint n] s = some (output,[],observeExit output) := by
+  let input := raw s s.pc [p,n]
+  have stage : native a.name [.uint p,.uint n] s =
+      let t := applyOperation a.op input
+      collect a.op t (operationEvents a.op input t ++ observeExit t) := by
+    have live := r.running; have top := r.top
+    cases s; simp only at live top; subst_vars; cases a <;> rfl
+  have applied : applyOperation a.op input = runOp a.op input none := by
+    unfold applyOperation runOp
+    have fork : input.fork = .Osaka := r.osaka
+    rw [fork]; cases a <;> rfl
+  have low := a.low s s.pc p n []
+  dsimp only
+  rw [stage,applied,low]
+  change collect a.op (complete a input p n [])
+    (operationEvents a.op input (complete a input p n []) ++ observeExit (complete a input p n [])) = _
+  have quiet : ∀ x y, operationEvents a.op x y = [] := by cases a <;> exact fun _ _ => rfl
+  have no : (complete a input p n []).isRunning = false := by
+    unfold complete; split <;> cases a <;> rfl
+  rw [quiet,List.nil_append]
+  simp only [collect,no,Bool.and_false,Bool.false_eq_true,if_false]
+  rfl
+
+private theorem Exit.enters (a : Exit) : EntersPrimitive a.name := by
+  intro d s env ks rev; cases a <;> rfl
+
+def window {src pc} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)
+    (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) : Region src pc (p::n::rest) where
+  body := .apply a.name [] [p.expr,n.expr]
+  closes := by
+    intro d s env ks vs r contents
+    have all := contents
+    rw [arguments_cons,arguments_cons] at contents
+    cases wp : p.word env <;> simp [wp] at contents
+    cases wn : n.word env <;> simp [wn] at contents
+    cases tail : arguments env rest <;> simp [tail] at contents
+    rename_i pval nval rem
+    subst vs
+    have inputs : arguments env [p,n] = some [pval,nval] := by simp [arguments,List.mapM_cons,wp,wn]
+    let lo := raw s pc (pval::nval::rem)
+    let hi := raw s s.pc [pval,nval]
+    let x := complete a lo pval nval rem
+    let y := complete a hi pval nval []
+    have step := lowStep r ((instruction r site (argLength all ▸ cap)).trans (a.low s pc pval nval rem))
+    have exactEvents : observe lo x = observeExit y := by
+      rw [instructionEvents r site]
+      have quiet : operationEvents a.op lo x = [] := by cases a <;> rfl
+      rw [quiet,List.nil_append]
+      dsimp only [x,y,complete]
+      by_cases fits : s.canExpandMemory pval.toNat nval.toNat
+      · rw [dif_pos (show lo.canExpandMemory _ _ from fits),dif_pos (show hi.canExpandMemory _ _ from fits)]
+        rfl
+      · rw [dif_neg (show ¬ lo.canExpandMemory _ _ from fits),dif_neg (show ¬ hi.canExpandMemory _ _ from fits)]
+        rfl
+    have top : y.callStack = [] := by dsimp only [y,complete]; split <;> exact r.top
+    have done : ∀ (e : State) (tail : List UInt256), e.callStack = [] → (complete a e pval nval tail).isDone = true := by
+      intro e args ht; unfold complete; split <;> cases a <;> simp [State.isDone,State.isHalted,State.isRunning,ht,fault,State.consumeMemExp,State.consumeGas,Exit.halt]
+    have high := nativeStep (d := d) (env := env) (ks := ks) r a.enters (a.high r pval nval) top
+    change reference.step lo = some (x,observe lo x) at step
+    rw [exactEvents] at step
+    exact Linked.join ⟨0,Steps.one step⟩
+      ((primArgs (d := d) (ks := ks) r a.name inputs).finish ⟨0,Steps.one high⟩)
+      (Linked.done (done lo rem r.top) (done hi [] r.top))
+
+end Decompiler.High.Flow

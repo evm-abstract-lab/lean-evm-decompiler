@@ -1,0 +1,372 @@
+import Decompiler.High.Flow.Calls
+import Decompiler.Proof.System
+
+namespace Decompiler.High.Flow
+open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
+
+def Message.system : Message → Operation.SystemOps
+  | .call => .CALL | .callcode => .CALLCODE | .delegate => .DELEGATECALL | .staticCall => .STATICCALL
+
+private def kernel (k : Message) (s : State) (xs : List UInt256) : Except ExecutionException IR.SystemResult :=
+  let fee := Gas.baseCost .Osaka k.op
+  if paid : fee ≤ s.gasAvailable then IR.system k.system s.toSharedState (s.consumeGas _ paid).toSharedState xs
+  else .error .OutOfGas
+
+private theorem Message.model (k : Message) (s : State) (pc : UInt256) (args rest : List UInt256)
+    (arity : args.length = k.op.popArity) :
+    let t := raw s pc (args++rest)
+    runOp k.op t none = DecompilerBase.Formal.finish t (Proof.systemFrame t k.op.popArity (kernel k s args)) := by
+  let t := raw s pc (args++rest)
+  let fee := Gas.baseCost .Osaka k.op
+  have slice : t.stack.take k.op.popArity = args := by
+    change (args++rest).take k.op.popArity = args; rw [← arity,List.take_left]
+  by_cases paid : fee ≤ s.gasAvailable
+  · have eq : callOperation k.op t (t.consumeGas fee paid) none =
+        Proof.systemFrame t k.op.popArity
+          (IR.system k.system t.toSharedState (t.consumeGas fee paid).toSharedState (t.stack.take k.op.popArity)) := by
+      cases k with
+      | call => exact (Proof.system_eq t .CALL fee paid).symm
+      | callcode => exact (Proof.system_eq t .CALLCODE fee paid).symm
+      | delegate => exact (Proof.system_eq t .DELEGATECALL fee paid).symm
+      | staticCall => exact (Proof.system_eq t .STATICCALL fee paid).symm
+    rw [slice] at eq
+    simp only [runOp,kernel,dif_pos (show Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
+      dif_pos (show Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+    exact congrArg (DecompilerBase.Formal.finish t) eq
+  · simp only [runOp,kernel,dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
+      dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+    rfl
+
+private theorem six (xs : List UInt256) (len : xs.length = 6) :
+    ∃ a b c d e f, xs = [a,b,c,d,e,f] := by
+  rcases xs with _|⟨a,_|⟨b,_|⟨c,_|⟨d,_|⟨e,_|⟨f,tail⟩⟩⟩⟩⟩⟩ <;> simp_all
+
+private theorem seven (xs : List UInt256) (len : xs.length = 7) :
+    ∃ a b c d e f g, xs = [a,b,c,d,e,f,g] := by
+  rcases xs with _|⟨a,tail⟩ <;> simp at len
+  obtain ⟨_,_,_,_,_,_,rfl⟩ := six tail len
+  exact ⟨_,_,_,_,_,_,_,rfl⟩
+
+private theorem Message.stage (k : Message) {src s} (r : Ready src s) (xs : List UInt256)
+    (arity : xs.length = k.op.popArity) :
+    let input := raw s s.pc xs
+    let t := runOp k.op input none
+    native k.name (xs.map Scalar.uint) s = collect k.op t (operationEvents k.op input t ++ observeExit t) := by
+  let input := raw s s.pc xs
+  have nativeEq : native k.name (xs.map Scalar.uint) s =
+      let t := applyOperation k.op input
+      collect k.op t (operationEvents k.op input t ++ observeExit t) := by
+    have run := r.running; have top := r.top
+    cases s; simp only at run top; subst_vars
+    cases k <;> first
+      | (obtain ⟨_,_,_,_,_,_,rfl⟩ := six xs arity; rfl)
+      | (obtain ⟨_,_,_,_,_,_,_,rfl⟩ := seven xs arity; rfl)
+  have same : applyOperation k.op input = runOp k.op input none := by
+    unfold applyOperation runOp
+    rw [show input.fork = .Osaka from r.osaka]
+    dsimp only
+    by_cases paid : Gas.baseCost .Osaka k.op ≤ input.gasAvailable
+    · simp only [dif_pos paid]; cases k <;> rfl
+    · simp only [dif_neg paid]; rfl
+  dsimp only at nativeEq
+  rw [same] at nativeEq; exact nativeEq
+
+private def Allowed (env : ExecutionEnv) : IR.SystemResult → Prop
+  | .halt .. => False
+  | .bind w v => w.executionEnv = env ∧ v = 0
+  | .invoke w req => w.executionEnv = env ∧ match req with
+      | .create .. => False | _ => True
+
+private theorem bind_ok {α β : Type} {r : Except ExecutionException α} {f : α → Except ExecutionException β} {out}
+    (got : (r >>= f) = .ok out) : ∃ x, r = .ok x ∧ f x = .ok out := by
+  cases r with
+  | error => contradiction
+  | ok x => exact ⟨x,rfl,got⟩
+
+private theorem chargeEnv (w : IR.World) (c : Nat) {z} (ok : w.charge c = .ok z) :
+    z.executionEnv = w.executionEnv := by unfold IR.World.charge at ok; split at ok <;> cases ok; rfl
+
+private theorem touchEnv (w : IR.World) (a n b m : UInt256) {z} (ok : w.touchTwo a n b m = .ok z) :
+    z.executionEnv = w.executionEnv := by
+  obtain ⟨paid,charged,out⟩ := bind_ok ok
+  cases out
+  exact chargeEnv w _ (z := paid) charged
+
+private abbrev plainCall : CallKind → Bool | .Call => true | _ => false
+private abbrev pricedCall : CallKind → Bool | .Call | .CallCode => true | _ => false
+
+private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas dest val i n o m : UInt256)
+    (read : Nat → Nat → ByteArray) {out} (ok : IR.invokeCall kind before paid gas dest val i n o m read = .ok out) :
+    Allowed paid.executionEnv out := by
+  unfold IR.invokeCall at ok
+  extract_lets env proceed at ok
+  change (if plainCall kind = true ∧ ¬env.permitStateMutation ∧ val.toNat ≠ 0 then _ else _) = _ at ok
+  by_cases restricted : plainCall kind = true ∧
+      ¬env.permitStateMutation ∧ val.toNat ≠ 0
+  · rw [if_pos restricted] at ok; contradiction
+  rw [if_neg restricted] at ok
+  change (paid.touchTwo i n o m >>= _) = .ok out at ok
+  obtain ⟨mem,touch,ok⟩ := bind_ok (r := paid.touchTwo i n o m) ok
+  obtain ⟨w,priced,ok⟩ := bind_ok (r := IR.World.charge mem _) ok
+  obtain ⟨budget,forwarded,ok⟩ := bind_ok (r := IR.World.charge w _) ok
+  have mw := touchEnv paid _ _ _ _ touch
+  have ww := (chargeEnv mem _ priced).trans mw
+  have bw := (chargeEnv w _ forwarded).trans ww
+  try dsimp only at ok
+  change (if before.executionEnv.depth ≥ 1024 ∨
+      (pricedCall kind = true ∧ (w.accountMap before.executionEnv.address).balance < val)
+    then _ else _) = (Except.ok out : Except ExecutionException IR.SystemResult) at ok
+  by_cases declined : before.executionEnv.depth ≥ 1024 ∨
+      (pricedCall kind = true ∧
+        (w.accountMap before.executionEnv.address).balance < val)
+  · rw [if_pos declined] at ok; cases ok; exact ⟨ww,rfl⟩
+  · rw [if_neg declined] at ok; cases kind <;> cases ok <;> exact ⟨bw,True.intro⟩
+
+private theorem Message.allowed {k : Message} {s : State} {xs out}
+    (len : xs.length = k.op.popArity) (ok : kernel k s xs = .ok out) : Allowed s.executionEnv out := by
+  unfold kernel at ok; dsimp only at ok
+  split at ok <;> try contradiction
+  rename_i paid
+  let before := s.toSharedState
+  let w := (s.consumeGas _ paid).toSharedState
+  let read := MachineState.readPadded w.memory
+  cases k with
+  | call =>
+    obtain ⟨g,x,v,i,n,o,m,rfl⟩ := seven xs len
+    exact invokeAllowed .Call before w g x v i n o m read ok
+  | callcode =>
+    obtain ⟨g,x,v,i,n,o,m,rfl⟩ := seven xs len
+    exact invokeAllowed .CallCode before w g x v i n o m read ok
+  | delegate =>
+    obtain ⟨g,x,i,n,o,m,rfl⟩ := six xs len
+    exact invokeAllowed .DelegateCall before w g x 0 i n o m read ok
+  | staticCall =>
+    obtain ⟨g,x,i,n,o,m,rfl⟩ := six xs len
+    exact invokeAllowed .StaticCall before w g x 0 i n o m read ok
+
+private theorem Message.request (k : Message) (s t : State) :
+    operationEvents k.op s t = callHistory s t k.system s.callStack.length t.callStack.length := by cases k <;> rfl
+
+private theorem Message.events (k : Message) (s : State) (pc : UInt256) (inputs rest : List UInt256)
+    (arity : inputs.length = k.op.popArity) (lo hi : State) (world : lo.toSharedState = hi.toSharedState)
+    (halt : lo.halt = hi.halt) (depth : lo.callStack.length = hi.callStack.length) :
+    operationEvents k.op (raw s pc (inputs++rest)) lo = operationEvents k.op (raw s s.pc inputs) hi := by
+  obtain ⟨a,p,xs,n,h,fs⟩ := lo; obtain ⟨b,q,ys,m,j,gs⟩ := hi
+  change a = b at world; change h = j at halt; change fs.length = gs.length at depth
+  subst b; subst j
+  rw [k.request,k.request]
+  change callHistory (raw s pc (inputs++rest)) _ _ s.callStack.length fs.length =
+    callHistory (raw s s.pc inputs) _ _ s.callStack.length gs.length
+  rw [depth]
+  cases k with
+  | call | callcode =>
+    obtain ⟨x,y,z,i,o,offset,size,rfl⟩ := seven inputs arity
+    rfl
+  | delegate | staticCall =>
+    obtain ⟨x,y,z,i,o,size,rfl⟩ := six inputs arity
+    rfl
+
+private def callerState (s : State) (w : IR.World) (pc : UInt256) (xs : List UInt256) : State :=
+  {s with toSharedState := w,pc,stack := xs}
+
+/-- A real child sees the same active environment in both executions. The
+    suspended caller differs only in the PC and its live operand binding. -/
+private theorem launchPair (s : State) (w : IR.World) (pc : UInt256) (xs rest : List UInt256)
+    (empty : s.callStack = []) (req : IR.CallRequest)
+    (message : match req with | .create .. => False | _ => True) :
+    let hi := req.launch (callerState s w s.pc xs) []
+    let lo := req.launch (callerState s w pc (xs++rest)) rest
+    let f := hi.callStack.head!
+    let child := {hi with callStack := []}
+    f.executionEnv = w.executionEnv ∧ f.createAddr = none ∧
+      lo = appendFrames child [parent f (pc+1) rest] ∧ hi = appendFrames child [parent f (s.pc+1) []] := by
+  cases s; simp only at empty; subst_vars
+  cases req <;> first | contradiction | exact ⟨rfl,rfl,rfl,rfl⟩
+
+private def flagExpr (id : Nat) : Expr := .branch (.var id) (.literal (.uint 1)) (.literal (.uint 0))
+
+private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
+  (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
+
+private theorem resumeCode {src pc rest n} (tail : Region src pc (.local n::rest)) (d : Document)
+    (s : State) (env : Locals) (ks : List Kont) (remaining : List UInt256) (r : Ready src s)
+    (h : arguments env rest = some remaining) (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest)
+    (v : UInt256) (flag : v = 0 ∨ v = 1) :
+    let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
+    let save := Kont.bind [some (n+1),none] convert
+    Linked d (raw s pc (v::remaining)) (machine s env (save::ks) (.values (resultValues s v))) := by
+  let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
+  let save := Kont.bind [some (n+1),none] convert
+  let b := v.toNat != 0
+  let withFlag : Locals := (n+1,.boolean b)::env
+  let outer := Kont.pop 1::ks
+  let inner := Kont.bind [some n] tail.body :: outer
+  let yes := Expr.literal (.uint 1); let no := Expr.literal (.uint 0)
+  let test := Kont.choose yes no::inner
+  have a : d.step (machine s env (save::ks) (.values (resultValues s v))) =
+      some (machine s withFlag outer (.eval convert),[]) := liveStep r rfl
+  have b1 : d.step (machine s withFlag outer (.eval convert)) =
+      some (machine s withFlag inner (.eval (flagExpr (n+1))),[]) := liveStep r rfl
+  have c : d.step (machine s withFlag inner (.eval (flagExpr (n+1)))) =
+      some (machine s withFlag test (.eval (.var (n+1))),[]) := liveStep r rfl
+  have e : d.step (machine s withFlag test (.eval (.var (n+1)))) =
+      some (machine s withFlag test (.values [.boolean b]),[]) := by
+    apply liveStep r
+    change (do let z ← List.lookup (n+1) withFlag; some (machine s withFlag test (.values [z]),[])) = _
+    simp [withFlag,List.lookup]
+  have f : d.step (machine s withFlag test (.values [.boolean b])) =
+      some (machine s withFlag inner (.eval (.literal (.uint v))),[]) := by
+    apply liveStep r; rcases flag with rfl|rfl <;> rfl
+  have g : d.step (machine s withFlag inner (.eval (.literal (.uint v)))) =
+      some (machine s withFlag inner (.values [.uint v]),[]) := liveStep r rfl
+  have bind : d.step (machine s withFlag inner (.values [.uint v])) =
+      some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
+  have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
+  have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
+    (pushLocal fresh kept (v := v))
+  have live := (r.raw pc (v::remaining)).live
+  exact Linked.before live a (Linked.before live b1 (Linked.before live c (Linked.before live e
+    (Linked.before live f (Linked.before live g (Linked.before live bind linked))))))
+
+private def resultState (s : State) (pc : UInt256) (xs rest : List UInt256) :
+    Except ExecutionException IR.SystemResult → State
+  | .error e => {raw s pc (xs++rest) with halt := .Exception e}
+  | .ok (.bind w v) => callerState s w (pc+1) (v::rest)
+  | .ok (.invoke w req) => req.launch (callerState s w pc (xs++rest)) rest
+  | .ok (.halt w kind keep) => {callerState s w pc (if keep then xs++rest else rest) with halt := kind}
+
+private theorem Message.result (k : Message) (s : State) (pc : UInt256) (xs rest : List UInt256)
+    (arity : xs.length = k.op.popArity) :
+    runOp k.op (raw s pc (xs++rest)) none = resultState s pc xs rest (kernel k s xs) := by
+  apply (k.model s pc xs rest arity).trans
+  have drop : (xs++rest).drop k.op.popArity = rest := by rw [← arity,List.drop_left]
+  cases kernel k s xs with
+  | error => rfl
+  | ok a =>
+    cases a <;> dsimp only [Proof.systemFrame,resultState,callerState,raw,Bind.bind,Except.bind,Pure.pure,
+      Except.pure,DecompilerBase.Formal.finish] <;> rw [drop] <;> rfl
+
+private theorem sameExit (s t : State) (world : s.toSharedState = t.toSharedState) (halt : s.halt = t.halt)
+    (depth : s.callStack.length = t.callStack.length) : observeExit s = observeExit t := by
+  obtain ⟨w,pc,stack,n,h,fs⟩ := s; obtain ⟨w',pc',stack',n',h',gs⟩ := t
+  change w = w' at world; change h = h' at halt; change fs.length = gs.length at depth
+  subst w'; subst h'
+  cases fs <;> cases gs <;> first | rfl | simp at depth
+
+private theorem Message.enters (k : Message) : EntersPrimitive k.name := by
+  intro d s env ks rev; cases k <;> rfl
+
+private theorem afterResult (m : Machine) (name : String) (s : State) (values : List Scalar) (es : List Event) :
+    afterNative m name (some (s,values,es)) =
+      some ({m with evm := s,control := if s.callStack.isEmpty then .values values else .child name},es) := rfl
+
+def message {src pc} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
+    (arity : args.length = k.op.popArity)
+    (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
+    (n : Nat) (free : Fresh n rest) (flagFree : Fresh (n+1) rest)
+    (tail : Region src (pc+1) (.local n::rest)) : Region src pc (args++rest) where
+  body := .bind false [some (n+1),none] (.apply k.name [] (args.map Arg.expr))
+    (.bind false [some n] (flagExpr (n+1)) tail.body)
+  closes := by
+    intro d s env ks vs r vals
+    have original := vals
+    rw [arguments_append] at vals
+    cases inputsOK : arguments env args <;> simp [inputsOK] at vals
+    cases restOK : arguments env rest <;> simp [restOK] at vals
+    rename_i xs remaining
+    subst vs
+    let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
+    let save := Kont.bind [some (n+1),none] convert
+    let hiArgs := machine s env (save::ks) (.args (.prim k.name []) (xs.map Scalar.uint).reverse [])
+    let lo := raw s pc (xs++remaining)
+    let hi := raw s s.pc xs
+    have len := (argLength inputsOK).trans arity
+    have head : d.step (machine s env ks (.eval (.bind false [some (n+1),none] (.apply k.name [] (args.map Arg.expr)) convert))) =
+        some (machine s env (save::ks) (.eval (.apply k.name [] (args.map Arg.expr))),[]) := liveStep r rfl
+    have prepare := (Silent.one head).then (primArgs (d := d) (ks := save::ks) r k.name inputsOK)
+    have srcStep := (instruction r site (argLength original ▸ cap)).trans (k.result s pc xs remaining len)
+    have model := k.result s s.pc xs [] len
+    rw [List.append_nil] at model
+    have actual := k.stage r xs len
+    dsimp only at actual
+    rw [model] at actual
+    let res := kernel k s xs
+    let x := resultState s pc xs remaining res
+    let y := resultState s s.pc xs [] res
+    have low : reference.step lo = some (x,operationEvents k.op lo x ++ observeExit x) := by
+      have next := lowStep r srcStep
+      rw [instructionEvents r site] at next; exact next
+    let ev := operationEvents k.op hi y ++ observeExit y
+    have high : d.step hiArgs = afterNative hiArgs k.name (collect k.op y ev) := by
+      apply liveStep r
+      rw [k.enters,List.reverse_reverse,actual]
+    have same (world : x.toSharedState = y.toSharedState) (halt : x.halt = y.halt)
+        (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
+      rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
+    have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
+      resumeCode tail d st env ks remaining valid restOK free flagFree v flag
+    cases out : kernel k s xs with
+    | error e =>
+      have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]
+      have hy : y = {hi with halt := .Exception e} := by simp [y,res,out,resultState,hi]
+      have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]) (by rw [lx,hy]; rfl)
+      have ytop : y.callStack = [] := hy ▸ r.top
+      have off : y.isRunning = false := by rw [hy]; rfl
+      have get : collect k.op y ev = some (y,[],ev) := by simp [collect,off]
+      rw [get] at high
+      have step : d.step hiArgs = some (machine y env (save::ks) (.values []),ev) := by
+        simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+      have doneX : x.isDone = true := by rw [lx]; simp [lo,raw,State.isDone,State.isHalted,State.isRunning,r.top]
+      have doneY : y.isDone = true := by simp [State.isDone,State.isHalted,off,ytop]
+      exact Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Linked.done doneX doneY)
+    | ok result =>
+      have allowed := k.allowed len out
+      cases result with
+      | halt => contradiction
+      | bind w v =>
+        obtain ⟨envOK,rfl⟩ := allowed
+        have lx : x = callerState s w (pc+1) (0::remaining) := by simp [x,res,out,resultState]
+        have hy : y = callerState s w (s.pc+1) [0] := by simp [y,res,out,resultState]
+        have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
+        let st := {y with stack := []}
+        have ready : Ready src st := by
+          rw [show st = callerState s w (s.pc+1) [] from by simp [st,hy,callerState]]
+          refine ⟨r.running,r.top,(congrArg ExecutionEnv.code envOK).trans r.code,?_,?_⟩
+          · change w.executionEnv.fork = .Osaka; rw [envOK,r.osaka]
+          · change Precompile.isPrecompileWithConfig w.executionEnv.precompileConfig w.executionEnv.fork w.executionEnv.codeAddr = false
+            rw [envOK]; exact r.inactive
+        have ytop : y.callStack = [] := ready.top
+        have get := collectFlag k y 0 ev (by rw [hy]; rfl) ytop ready.running
+        rw [get] at high
+        have step : d.step hiArgs = some (machine st env (save::ks) (.values (resultValues st 0)),ev) := by
+          change d.step hiArgs = some (machine {y with stack := []} env (save::ks) (.values (resultValues y 0)),ev)
+          simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+        apply Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+        have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
+        rw [eq]; exact resume st ready 0 (.inl rfl)
+      | invoke w req =>
+        obtain ⟨envOK,call⟩ := allowed
+        obtain ⟨envF,kind,l,h⟩ := launchPair s w pc xs remaining r.top req call
+        let entered := req.launch (callerState s w s.pc xs) []
+        let f := entered.callStack.head!
+        let c : State := {entered with callStack := []}
+        have lx : x = appendFrames c [parent f (pc+1) remaining] := by
+          change resultState s pc xs remaining (kernel k s xs) = _; rw [out]; exact l
+        have hy : y = appendFrames c [parent f (s.pc+1) []] := by
+          change resultState s s.pc xs [] (kernel k s xs) = _; rw [out]; simp only [resultState,List.append_nil]; exact h
+        have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
+          (by rw [lx,hy]; simp [appendFrames])
+        have openY : y.callStack.isEmpty = false := by simp [hy,appendFrames]
+        have pending : collect k.op y ev = some (y,[],ev) := by simp [collect,openY]
+        rw [pending] at high
+        have step : d.step hiArgs = some (machine y env (save::ks) (.child k.name),ev) := by
+          simpa only [afterResult,openY,Bool.false_eq_true,if_false] using high
+        apply Linked.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+        rw [lx,hy]
+        apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c
+        intro st caller running top v flag
+        have restored : st.executionEnv = s.executionEnv := caller.trans (envF.trans envOK)
+        exact resume st ⟨running,top,(congrArg ExecutionEnv.code restored).trans r.code,by rw [restored,r.osaka],
+          by change Precompile.isPrecompileWithConfig st.executionEnv.precompileConfig st.executionEnv.fork st.executionEnv.codeAddr = false; rw [restored]; exact r.inactive⟩ v flag
+
+end Decompiler.High.Flow

@@ -233,9 +233,8 @@ def check_tampering(path):
 
 
 def check_unsupported(path):
-    for src, pc, reason in [("f1", 0, "opcode outside"), ("61ab", 0, "truncated PUSH"),
-                            ("5f", 1, "missing explicit"), ("5000", 0, "underflow"),
-                            ("005b", 0, "unmapped bytes")]:
+    for src, pc, reason in [("f1", 0, "underflow"), ("61ab", 0, "truncated PUSH"),
+                            ("5f", 1, "missing explicit"), ("5000", 0, "underflow")]:
         data = artifact(src)
         formal = data["formal"]
         assert formal["status"] == "hir-only" and formal["guard"] is None
@@ -284,7 +283,7 @@ def check_dispatcher(path):
                              (weth, 175, 13)]:
         partial = artifact(src)
         diag = partial["formal"]
-        assert diag["status"] == "hir-only" and diag["pc"] == long - 1, diag
+        assert diag["status"] == "hir-only" and isinstance(diag["pc"], int), diag
         guard = diag["guard"].copy()
         selectors = guard.pop("selectors")
         assert guard == {"limit": 4, "free": "0x60", "short": short, "long": long}
@@ -297,15 +296,56 @@ def check_dispatcher(path):
             assert verify(path, changed, 1, src)["behavior"] == "rejected"
         else:
             assert selectors is None
-        assert "continuation proof incomplete" in diag["reason"]
+        if src == weth:
+            assert "budget" in diag["reason"] or "backedge" in diag["reason"], diag
+        else:
+            assert diag["pc"] == (12 if src == prefix + "f15b00" else 14) and "underflow" in diag["reason"], diag
         assert {"reading", "text", "certificate"}.isdisjoint(diag) and not partial["mapping"]
         assert cli(src, code=1) == cli("--formal", src, code=1) == b""
         assert verify(path, partial, source=src)["behavior"] == "hir-only"
 
 
+def structured_contracts(temp):
+    # Exercise native serialization and independent replay of the publicly
+    # returned tree. The compositional Lean proofs quantify over all worlds.
+    path = temp / "structured.json"
+    trailing = artifact("005b")
+    assert trailing["formal"]["reading"] == "stop"
+    assert [r["pc"] for r in trailing["formal"]["certificate"]["rows"]] == [0]
+    assert [r["pc"] for r in trailing["disassembly"]] == [0, 1]
+    assert verify(path, trailing, source="005b")["ok"]
+
+    proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
+    for source, uses in [
+        ("5f5400", ["evm.sload(0)", "stop"]),
+        ("345f555f545f5260205ff3", ["evm.callvalue()", "evm.sstore(", "evm.sload(", "evm.mstore(", "evm.return.memory("]),
+        ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "evm.return.memory("]),
+        (proxy, ["evm.calldatacopy(", "evm.gas()", "evm.delegatecall.memory(", "evm.returndatacopy(", "if ", "evm.revert.memory(", "evm.return.memory("]),
+    ]:
+        data = artifact(source)
+        formal = data["formal"]
+        assert formal["status"] == "certified" and formal["certificate"]["kind"] == "structured", formal
+        assert all(use in formal["reading"] for use in uses), formal["reading"]
+        assert cli(source).decode().rstrip("\n") == formal["reading"]
+        assert formal["text"] == cli("--formal", source).decode()
+        assert formal["text"].startswith(HEADER + '@code(hex"' + source + '")\n')
+        assert verify(path, data, source=source)["ok"]
+        for loc in data["mapping"]:
+            assert 0 <= loc["readingStart"] <= loc["readingEnd"] <= len(formal["reading"].encode())
+            assert loc["origins"][0]["pc"] == formal["certificate"]["rows"][loc["step"]]["pc"]
+        if source == proxy:
+            bad = copy.deepcopy(data)
+            bad["formal"]["text"] = bad["formal"]["text"].replace("evm.delegatecall.memory", "evm.staticcall.memory")
+            assert verify(path, bad, 1, source)["behavior"] == "rejected"
+            modified = copy.deepcopy(data)
+            modified["mapping"][-1]["origins"][0]["pc"] += 1
+            replay = verify(path, modified, 1, source)
+            assert replay["behavior"] == "certified" and replay["mapping"] == "rejected"
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "artifact.json"
+        structured_contracts(path.parent)
         check_exports(path)
         check_origins(path)
         check_tampering(path)

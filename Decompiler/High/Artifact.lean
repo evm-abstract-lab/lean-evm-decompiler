@@ -124,13 +124,50 @@ private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
       links := links.push loc
   return ("guard",rows ++ yes ++ no,links)
 
+/-- Visit the producer's actual syntax tree. A branch lists both sets of
+    static occurrences, including separate copies of a shared suffix. -/
+private def flowSites (out : Output) (path : List Nat) (rows : Array Row) (links : Array Json) :
+    Flow.Sites → Array Row × Array Json
+  | .terminal r =>
+    let direct := node out path rows.size "statement" "direct" [siteOrigin r "operation"]
+    (rows.push r,direct.elim links links.push)
+  | .wire r tail =>
+    let link : Option Json := do
+      let f ← out.formalSpans.find? (·.path == path)
+      let v ← out.readingSpans.find? (·.path == path)
+      let first := f.first+5
+      return location rows.size "resource" "direct" first (first+r.cost.repr.utf8ByteSize) v.first v.past
+        [siteOrigin r "gas-checkpoint"]
+    flowSites out (path++[0]) (rows.push r) (link.elim links links.push) tail
+  | .bind r tail =>
+    let direct := node out (path++[0]) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites out (path++[1]) (rows.push r) (direct.elim links links.push) tail
+  | .calculate r tail =>
+    let direct := node out (path++[0,0]) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites out (path++[0,1]) (rows.push r) (direct.elim links links.push) tail
+  | .message r tail =>
+    let direct := node out (path++[0]) rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites out (path++[1,1]) (rows.push r) (direct.elim links links.push) tail
+  | .branch r yes no =>
+    let condition := node out (path++[0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
+    let (rows,links) := flowSites out (path++[0,1]) (rows.push r) (condition.elim links links.push) yes
+    flowSites out (path++[0,2]) rows links no
+
 private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json :=
   match DecompilerBase.Formal.analyze src with
   | .ok a => ("linear",a.rows,mapping src a.rows out)
   | .error _ =>
     match Dispatcher.recognize src, Dispatcher.rows? src with
     | some q, some (yes,no) => branching src out q yes no
-    | _, _ => ("unavailable",[],#[])
+    | _, _ =>
+      match Dispatcher.entryRows? src with
+      | some rows => ("linear",rows,mapping src rows out)
+      | none =>
+        match Flow.compile src with
+        | some plan =>
+          let (rows,links) := flowSites out [0] #[] #[] plan.sites
+          ("structured",rows.toList,links)
+        | none => ("unavailable",[],#[])
 
 private def formalJson (src : ByteArray) (out : Output) : Json × Json :=
   let (kind,rows,links) := traceData src out

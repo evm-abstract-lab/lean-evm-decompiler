@@ -1,4 +1,4 @@
-import Decompiler.High.Dispatcher
+import Decompiler.High.Flow.Compile
 import Decompiler.Soundness
 import Decompiler.High.Recovery
 import DecompilerBase.Formal.Contract
@@ -32,14 +32,13 @@ private def recover {src : ByteArray} (a : DecompilerBase.Formal.Checked src {})
 
 def producer : Producer := fun src =>
   match DecompilerBase.Formal.analyze src with
-  | .error err =>
-    match Dispatcher.evidence? src with
+  | .error _ =>
+    match Dispatcher.evidence? src <|> Dispatcher.entryEvidence? src with
     | some evidence => .ok evidence
     | none =>
-      match Dispatcher.recognize src with
-      | some q => .error ⟨some (q.fallthrough.toNat - 1),none,
-          "guard recognized, continuation proof incomplete"⟩
-      | none => .error ⟨some err.pc,none,err.reason⟩
+      match Flow.analyze src with
+      | .ok block => .ok block.evidence
+      | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a => .ok <| (recover a).getD
       ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
 
