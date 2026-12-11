@@ -168,7 +168,7 @@ heap 的每个区域事实都忠实于当前 memory
 lake build
 lake test
 lake exe decompile 36805f6080376080f3
-lake exe decompile --stats --file Tests/Fixtures/weth9.hex
+lake exe decompile --reading --stats --file Tests/Fixtures/weth9.hex
 CHROMIUM_PATH=/path/to/chromium npm --prefix ../lean-evm-decompiler-web/Tests/browser test
 python Tests/bench_memory_reading.py --baseline /path/to/pr19/decompile --candidate .lake/build/bin/decompile --rounds 3 --output /tmp/generic-byte-content.json
 ```

@@ -55,7 +55,7 @@ PC 16662 随后重新读取 `[64,96)`。旧阅读版必须判断字段写入是�
 
 ```sh
 lake build
-.lake/build/bin/decompile --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --file Tests/Fixtures/router02.hex
 .lake/build/bin/decompile --source-order --memory-diagnostics /tmp/packed-router.json --file Tests/Fixtures/router02.hex
 env LEAN_NUM_THREADS=8 taskset -c 32-40 python3 Tests/bench_memory_reading.py \
   --baseline /path/to/pr47/decompile --candidate .lake/build/bin/decompile \

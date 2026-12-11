@@ -71,7 +71,7 @@ WETH9 的 PC 774、783 因此恢复到写入 PC 2914。PC 770 的写址下界为
 
 新回归覆盖两个不同字段地址、跨块分配、按比较约束的复制循环、256 位回绕覆盖、单字节覆盖、CALL 输出、未知跳转绕过定义、重复源 PC 的过期谓词、修改 HIR 后拒绝旧计划和预算失败。WETH 的 `name()`、`symbol()` 分别执行 0、4、31、32、65 字节输入：小于 32 字节使用短编码，其余使用长编码。每次逐源检查点与参考执行比较，最后核对完整 ABI 返回字节。[分析回归](Regression/MemoryRanges.lean) · [表示回归](Regression/MemoryPresentation.lean)
 
-阅读视图的 `decompile --stats` 单独输出 `Reading memory ranges`。预算不足时不发布未闭合的来源表，也不删除原有分析已经认证的读值或字节表达式。`--ssa`、`--ir` 跳过本项分析。网页一次冷查询共享准备好的范围摘要和展示计划，后续切换标签页继续使用已有 Listing 缓存。下节已有内存执行证书的完成状态、计数和性能数据属于另一项分析。
+阅读视图的 `decompile --reading --stats` 单独输出 `Reading memory ranges`。预算不足时不发布未闭合的来源表，也不删除原有分析已经认证的读值或字节表达式。`--ssa`、`--ir` 跳过本项分析。网页一次冷查询共享准备好的范围摘要和展示计划，后续切换标签页继续使用已有 Listing 缓存。下节已有内存执行证书的完成状态、计数和性能数据属于另一项分析。
 
 ### 范围分析的收敛与实际读取收益
 
@@ -99,7 +99,7 @@ Router 默认阅读视图的耗时与 PR #18 初版基本持平，获得了实�
 
 ## 已有执行内存计划的实测结果
 
-以下静态数据来自 `decompile --stats`。每条物理源指令计一次，包含保留的不可达字节。一个读点可以同时拥有固定地址、字节片段和常量候选，各列有交集。
+以下静态数据来自 `decompile --reading --stats`。每条物理源指令计一次，包含保留的不可达字节。一个读点可以同时拥有固定地址、字节片段和常量候选，各列有交集。
 
 | 样本 | MLOAD | 具有地址候选的读点 | 具有字节拼接候选的读点 | 具有输入拼接候选的消息指令 |
 | --- | ---: | ---: | ---: | ---: |
@@ -129,8 +129,8 @@ Router02 的 PC 16682 拼出两个 20 字节地址，PC 16808 拼出 1、20、32
 ```sh
 lake build
 lake test
-.lake/build/bin/decompile --stats --file Tests/Fixtures/router02.hex
-.lake/build/bin/decompile --stats --memory-contexts 48000 --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --stats --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --stats --memory-contexts 48000 --file Tests/Fixtures/router02.hex
 .lake/build/bin/decompile --ir --file Tests/Fixtures/router02.hex
 lake env leanchecker --fresh --verbose Decompiler.Soundness
 ```

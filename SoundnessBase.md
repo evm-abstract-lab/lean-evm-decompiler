@@ -109,15 +109,13 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 
 ## 正式输出的额外契约
 
-在保留上述全部 HIR 义务的基础上，`Decompiler.Formal.generate_correct` 对实际生产入口的
-每个成功结果使用 base 的 `Formal.decompile_sound`。固定检查器结合源字节、版本、每步费用
-和正式全文重建有限证明。可接受片段的 `ExactRun` 排除隐藏的世界交互，固定执行轨迹也
-覆盖 gas 不足的失败前缀。不能证明的操作返回带 PC 的诊断和同一份 HIR，不给旧阅读视图
-附加高级认证。源码绑定、来源重放和高级语义保证是不同的核验项。
+[生产入口](Decompiler/High.lean) 的 `generate_correct` 将实际 HIR 与高级文档同时绑定到源字节码。HIR 的完整轨迹要求对任意输入成立。高级程序只在成功时发布，`DecompilerBase.Structured.FinalTextCorrect` 要求对同一个字符串完整解析、通过静态检查、规范重印，并对所有调用环境和初始 Gas 证明事件与进展等价。完整内部状态仍由 HIR 提供。
 
-在 [生产接口](Decompiler/Formal/Artifact.lean) 上，`artifact_correct` 绑定 JSON 值中的源、状态、v1 文本或拒绝信息。恢复器可以合并内存写入、保留纯计算，或在无法简洁表示时生成已求值的字节。候选表达式经固定的 `checkExpression` 重新解析、求值和验证后才允许输出。独立的 `expression_wire_correct` 约束可选 `expressionText` 字段，`expressionText_sound` 将完整文本关联到所有调用输入的 `ExactRun`。这些证明不要求解析器访问 HIR、来源表或原始代码来执行高级文本。
+`high_command_correct` 约束默认正文和完整文件两种投影。[产物定理](Decompiler/High/Artifact.lean) `artifact_correct` 同时约束 Lean JSON 值中的源、认证状态、两种文本和失败诊断。独立验收对三项高级语言目标及三项 HIR 和执行器目标检查精确命题与传递公理。
 
-同一份输出的 HIR 仍满足 `fullTrace`。高级语言的 `ExactRun` 使用自己的观察，检查交互、资源检查点、退出与结果，不能从中推导文本保留了每个内部栈和内存快照。直接指令覆盖由 Base 的 `check_located` 给出；值的辅助依赖、JSON 到字节的原生序列化、终端和网页显示需要分别验证。只核对下载的原文时可使用 [具体文档证明脚本](scripts/replay_formal.py)。
+计算表达式经 [纯计算证明](Decompiler/High/Pure.lean) 与源程序的确定结果相连。[输入长度判断](Decompiler/High/Dispatcher.lean) 必须证明所有可选后继才能构成完整文档。[分派证明](Decompiler/High/Selector.lean) 在普通执行入口将字节码执行关联到实际选择器比较、可达目标、剩余资源或异常退出。预编译合约入口由完整证书单独处理。局部定理不会使未验证的后继获得认证。
+
+高层位置和 HIR、指令、字节之间的导航可由原生程序重新生成。辅助映射、最小依赖集、网页渲染、文件系统读写和原生序列化不在上述六个目标内。
 
 ## 验证与发布
 

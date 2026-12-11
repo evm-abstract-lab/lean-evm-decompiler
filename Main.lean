@@ -1,6 +1,6 @@
 import Decompiler
 import BatchWorker
-import Decompiler.Formal.Artifact
+import Decompiler.High.Artifact
 import Decompiler.Memory.Diagnostics
 
 open Decompiler
@@ -18,10 +18,10 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--source-order|--ssa|--ir] [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile --artifact (HEX | --file PATH | --stdin)\ndecompile --formal|--expression (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
+private def usage := "decompile [--formal|--artifact] (HEX | --file PATH | --stdin)\ndecompile (--reading|--source-order|--ssa|--ir) [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
 
 private structure Options where
-  view : String := "structured"
+  view : String := "high"
   stats : Bool := false
   memoryContexts : Option Nat := none
   memoryDiagnostics : Option String := none
@@ -30,6 +30,7 @@ private structure Options where
   memoryDetail : Reading.MemoryDetail := .adaptive
 
 private def options (o : Options) : List String → Except String (Options × List String)
+  | "--reading" :: rest => options {o with view := "structured"} rest
   | "--ir" :: rest => options {o with view := "ir"} rest
   | "--ssa" :: rest => options {o with view := "ssa"} rest
   | "--source-order" :: rest => options {o with view := "source"} rest
@@ -57,9 +58,7 @@ def main (args : List String) : IO UInt32 := do
     let .ok source := parseHex bytes | IO.eprintln "invalid expected bytecode"; return 2
     try
       let document ← IO.FS.readFile path
-      let valid := if document.startsWith EvmLang.Pure.header then
-          DecompilerBase.Formal.checkExpression source document
-        else Formal.verifyText source document
+      let valid := High.verifyText source document
       unless valid do
         IO.eprintln "rejected: document differs from the certified output or the source is unsupported"
         return 1
@@ -75,14 +74,19 @@ def main (args : List String) : IO UInt32 := do
       | _ => IO.eprintln usage; return 2
     try
       let parsed := Lean.Json.parse (← IO.FS.readFile path)
-      match parsed >>= fun json => Formal.verifyArtifact json source with
+      match parsed >>= fun json => High.verifyArtifact json source with
       | .ok (ok,report) => IO.println report.compress; return (if ok then 0 else 1)
       | .error err => IO.eprintln err; return 1
     catch err => IO.eprintln (toString err); return 1
-  let textOnly := args.head? == some "--formal"
-  let expressionOnly := args.head? == some "--expression"
-  let formal := args.head? == some "--artifact" || textOnly || expressionOnly
-  let .ok (o,input) := options {} (if formal then args.drop 1 else args) | IO.eprintln usage; return 2
+  let full := args.head? == some "--formal"
+  let artifact := args.head? == some "--artifact"
+  let rest := if full || artifact then args.drop 1 else args
+  let .ok (o,input) := options {} rest | IO.eprintln usage; return 2
+  -- Analysis settings belong only to explicit diagnostic views. They must
+  -- never narrow the invocation class of a public language certificate.
+  if (full || artifact || o.view == "high") && input != rest then
+    IO.eprintln usage
+    return 2
   let text ← match input with
     | ["--help"] | ["-h"] => IO.println usage; return 0
     | ["--stdin"] => (← IO.getStdin).readToEnd
@@ -92,25 +96,19 @@ def main (args : List String) : IO UInt32 := do
   match parseHex text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
-    if formal then
-      unless input == args.drop 1 do IO.eprintln "formal output uses fixed unrestricted settings"; return 2
-      if expressionOnly then
-        let some document := Formal.expressionText runtime | do
-          IO.eprintln "No certified expression document. Use --artifact for the complete report."
-          return 1
-        (← IO.getStdout).putStr document
-        return 0
-      if textOnly then
-        match Formal.formalText runtime with
-        | .ok document =>
-          -- The parser consumes the complete file; adding a newline changes it.
-          (← IO.getStdout).putStr document
-          return 0
-        | .error err =>
-          IO.eprintln s!"HIR only at PC {err.pc}: {err.reason}. Use --artifact for the complete report."
-          return 1
-      IO.println (Formal.artifact runtime).compress
+    if artifact then
+      IO.println (High.artifact runtime).compress
       return 0
+    if o.view == "high" then
+      match High.command full runtime with
+      | .ok document =>
+        -- Canonical files are consumed as a whole, including any final LF.
+        if full then (← IO.getStdout).putStr document else IO.println document
+        return 0
+      | .error err =>
+        let pos := err.pc.map (fun pc => s!" at PC {pc}") |>.getD ""
+        IO.eprintln s!"HIR only{pos}: {err.reason}. Use --artifact for the complete report."
+        return 1
     let physical := fun _ : Unit => decompile fullTrace runtime (strategy := o.strategy) (memoryContexts := o.memoryContexts)
     let (p,text,display) := match o.view with
       | "ir" => let p := physical (); (p,renderIR p,none)

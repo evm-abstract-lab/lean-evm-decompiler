@@ -184,8 +184,8 @@ private def testBrokenRequest (executable : String) : IO Unit := do
     check s!"{name}: missing stderr diagnostic" ((← finish process 2).contains "protocol error")
 
 private def testExistingCli (executable : String) : IO Unit := do
-  for args in [#["00"],#["--ssa","00"],#["--source-order","00"],#["--stats","00"],
-      #["--strategy","code-duplication","00"],#["--help"]] do
+  for args in [#["00"],#["--ssa","00"],#["--source-order","00"],#["--reading","--stats","00"],
+      #["--reading","--strategy","code-duplication","00"],#["--help"]] do
     let result ← IO.Process.output {cmd := executable,args}
     check s!"existing CLI failed: {args}" (result.exitCode == 0 && !result.stdout.isEmpty && result.stderr.isEmpty)
 

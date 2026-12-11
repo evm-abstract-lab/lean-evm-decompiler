@@ -153,12 +153,12 @@ WETH 和 Router 的最终 `--stats` 均报告协作 `closure = closed`、`limite
 
 ```sh
 lake build
-.lake/build/bin/decompile --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --reading --file Tests/Fixtures/weth9.hex
 .lake/build/bin/decompile --source-order --file Tests/Fixtures/weth9.hex
-.lake/build/bin/decompile --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --file Tests/Fixtures/router02.hex
 .lake/build/bin/decompile --source-order --file Tests/Fixtures/router02.hex
-.lake/build/bin/decompile --stats --file Tests/Fixtures/weth9.hex
-.lake/build/bin/decompile --stats --file Tests/Fixtures/router02.hex
+.lake/build/bin/decompile --reading --stats --file Tests/Fixtures/weth9.hex
+.lake/build/bin/decompile --reading --stats --file Tests/Fixtures/router02.hex
 ```
 
 发布验证包括 `lake test`、`lake env leanchecker --fresh Decompiler` 和既有浏览器回归，浏览器的 60,000 ms 门槛保持不变。独立验收使用已批准的 base `e2417c1ca8b8e23a2db3a2c1cf676533c5259060` 及其自有验证脚本，从 Git 提交重新导出源文件、解析固定依赖并重建证明审计器；不借用候选工作区的编译缓存。具体候选提交与验收结果记录在 [PR #24](https://github.com/evm-abstract-lab/lean-evm-decompiler/pull/24)。

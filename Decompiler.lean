@@ -1,3 +1,4 @@
+import Decompiler.High.Artifact
 import Decompiler.Contract
 import Decompiler.Render
 import Decompiler.Statistics

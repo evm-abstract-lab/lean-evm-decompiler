@@ -1,4 +1,6 @@
 import Decompiler
+import Regression.HighDispatcher
+import Regression.HighSelector
 import Regression.Analysis
 import Regression.Stackless
 import Regression.MemoryDomains
