@@ -38,24 +38,24 @@ def meterInOperand : Expr → Bool
   | .bind .. | .seq .. => true
   | _ => false
 
-private def feeOperand : Expr → Expr
+def feeOperand : Expr → Expr
   | .bind _ _ value _ | .seq value _ => value
   | other => other
 
-private def feeStack (body : Expr) (ks : List Kont) : List Kont :=
+def feeStack (body : Expr) (ks : List Kont) : List Kont :=
   match body with
   | .bind _ names _ next => .bind names next::ks
   | .seq _ next => .next next::ks
   | _ => ks
 
-private def metered (cost : Nat) : Expr → Expr
-  | .bind writable names v next => .bind writable names (.meter [.fixed cost] v) next
-  | .seq v next => .seq (.meter [.fixed cost] v) next
-  | other => .meter [.fixed cost] other
+def meterFirst (fee : Fee) : Expr → Expr
+  | .bind writable names v next => .bind writable names (.meter [fee] v) next
+  | .seq v next => .seq (.meter [fee] v) next
+  | other => .meter [fee] other
 
-private theorem enterFee {d src s env ks} (ready : Ready src s) (cost : Nat) (e : Expr) :
-    Silent d (machine s env ks (.eval (metered cost e)))
-      (machine s env (feeStack e ks) (.eval (.meter [.fixed cost] (feeOperand e)))) := by
+theorem enterFee {d src s env ks} (ready : Ready src s) (fee : Fee) (e : Expr) :
+    Silent d (machine s env ks (.eval (meterFirst fee e)))
+      (machine s env (feeStack e ks) (.eval (.meter [fee] (feeOperand e)))) := by
   cases e <;> first | exact ⟨0,Steps.nil _⟩ | exact Silent.one (liveStep ready rfl)
 
 private theorem sameFirst {d : Document} {a b z endAt n es}
@@ -77,7 +77,7 @@ private theorem replaceFirst {d : Document} {cut x a b z} (live : State.isDone x
   · simp_all
   · exact Open.join l ⟨n,sameFirst before after r⟩ more
 
-private theorem resumeFee {d src port s env ks x} (ready : Ready src s) (sc : Scope src port d)
+theorem resumeFee {d src port s env ks x} (ready : Ready src s) (sc : Scope src port d)
     (lowLive : State.isDone x = false) (e : Expr)
     (body : Open d sc.cut x (machine s env ks (.eval e))) :
     Open d sc.cut x (machine s env (feeStack e ks) (.eval (.meter [] (feeOperand e)))) := by
@@ -88,6 +88,53 @@ private theorem resumeFee {d src port s env ks x} (ready : Ready src s) (sc : Sc
   cases e <;> first
     | exact Open.before lowLive (afterFee ready) body
     | exact replaceFirst lowLive initial (liveStep ready rfl) (afterFee ready) body
+
+theorem enterWiring {src pc slots next after op imm port}
+    (site : Valid src pc op imm)
+    (cap : slots.length+op.pushArity ≤ 1024+op.popArity)
+    (quiet : ∀ x y, operationEvents op x y = [])
+    (execute : ∀ s env vs, Ready src s → arguments env slots = some vs →
+      ∀ h : Gas.baseCost .Osaka op ≤ s.gasAvailable, ∃ ws,
+        arguments env after = some ws ∧
+        callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
+          .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
+    {d s env ks vs aliases} (mem : ByteArray) (r : Ready src s) (vals : arguments aliases slots = some vs)
+    (sc : Scope src port d) (body : Expr)
+    (tail : ∀ ws, arguments aliases after = some ws →
+      let t := deduct s (Gas.baseCost .Osaka op)
+      Open d sc.cut (raw {t with memory := mem} next ws) (machine t env ks (.eval body))) :
+    Open d sc.cut (raw {s with memory := mem} pc vs)
+      (machine s env ks (.eval (meterFirst (.fixed (Gas.baseCost .Osaka op)) body))) := by
+    let cost := Gas.baseCost .Osaka op
+    let lowState := {s with memory := mem}
+    have rd : Ready src lowState := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+    let lo := raw lowState pc vs
+    have fits : vs.length+op.pushArity ≤ 1024+op.popArity := argLength vals ▸ cap
+    have srcStep := instruction rd site fits
+    have enter := enterFee (d := d) (env := env) (ks := ks) r (.fixed cost) body
+    have high := feeStep (d := d) (env := env) (ks := feeStack body ks) r cost (feeOperand body)
+    by_cases enough : cost ≤ s.gasAvailable
+    · obtain ⟨ws,eq,act⟩ := execute lowState aliases vs rd vals enough
+      let s' := deduct s cost
+      have live : Ready src s' := r.deduct cost
+      have low : Osaka.next lo = raw (deduct lowState cost) next ws := by
+        apply srcStep.trans
+        simp only [runOp,dif_pos (show Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
+        rw [act]; rfl
+      have head := lowStep rd low
+      simp only [instructionEvents rd site,quiet,observeLive ((rd.deduct cost).raw next ws)] at head
+      dsimp only at high
+      rw [if_pos enough,observeLive (r.deduct cost)] at high
+      exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩)
+        (resumeFee live sc ((rd.deduct cost).raw next ws).live body (tail ws eq))
+    · have low : Osaka.next lo = fault lo := by
+        apply srcStep.trans
+        simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
+        rfl
+      have head := lowStep rd low
+      rw [instructionEvents rd site,quiet,List.nil_append,rawFault] at head
+      rw [if_neg enough] at high
+      exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩) (Open.done (r.raw pc vs).faultDone r.faultDone)
 
 /-- Wiring is paid at the source checkpoint even when its only visible
     effect is an alias or a statically resolved control transfer. -/
@@ -101,37 +148,11 @@ def wiring {src pc slots next after op imm port}
         callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
           .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
     (tail : Region src next after port) : Region src pc slots port where
-  body := metered (Gas.baseCost .Osaka op) tail.body
+  body := meterFirst (.fixed (Gas.baseCost .Osaka op)) tail.body
   closes := by
     intro d s env ks vs r vals sc inside
-    let cost := Gas.baseCost .Osaka op
-    let lo := raw s pc vs
-    have fits : vs.length+op.pushArity ≤ 1024+op.popArity := argLength vals ▸ cap
-    have srcStep := instruction r site fits
-    have enter := enterFee (d := d) (env := env) (ks := ks) r cost tail.body
-    have high := feeStep (d := d) (env := env) (ks := feeStack tail.body ks) r cost (feeOperand tail.body)
-    by_cases enough : cost ≤ s.gasAvailable
-    · obtain ⟨ws,eq,act⟩ := execute s env vs r vals enough
-      let s' := deduct s cost
-      have live : Ready src s' := r.deduct cost
-      have low : Osaka.next lo = raw s' next ws := by
-        apply srcStep.trans
-        simp only [runOp,dif_pos (show Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from enough)]
-        rw [act]; rfl
-      have head := lowStep r low
-      simp only [instructionEvents r site,quiet,observeLive (live.raw next ws)] at head
-      dsimp only at high
-      rw [if_pos enough,observeLive (r.deduct cost)] at high
-      exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩)
-        (resumeFee live sc (live.raw next ws).live tail.body (tail.closes d s' env ks ws live eq sc inside))
-    · have low : Osaka.next lo = fault lo := by
-        apply srcStep.trans
-        simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from enough)]
-        rfl
-      have head := lowStep r low
-      rw [instructionEvents r site,quiet,List.nil_append,rawFault] at head
-      rw [if_neg enough] at high
-      exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩) (Open.done (r.raw pc vs).faultDone r.faultDone)
+    exact enterWiring site cap quiet execute s.memory r vals sc tail.body (fun ws eq =>
+      tail.closes d _ env ks ws (r.deduct _) eq sc inside)
 
 inductive Halt where | stop | invalid
 

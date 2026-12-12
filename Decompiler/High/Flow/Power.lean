@@ -4,12 +4,15 @@ namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 
 private def operand : Arg → Operand
-  | .literal v => .const v.toNat | .local id => .var id
+  | .literal v => .const v.toNat | .local id | .signed id _ => .var id
 
 private theorem resolveOperand (env : Locals) (a : Arg) (v : UInt256) (read : a.word env = some v) :
     (operand a).resolve env = some v.toNat := by
   cases a with
   | literal n => have eq : n = v := Option.some.inj read; subst v; rfl
+  | signed id neg =>
+    have found := (Arg.signed_word.mp read).1
+    simp [operand,Operand.resolve,found,Scalar.numeric]
   | «local» id =>
     cases found : env.lookup id with
     | none => simp [Arg.word,found] at read

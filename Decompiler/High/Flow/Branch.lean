@@ -56,60 +56,144 @@ private theorem chooses {d : Document} {src s env ks c v} (r : Ready src s) (h :
   exact (Silent.one enter).then ((primArgs (d := d) (ks := k::ks) r "!=" args).then
     ((Silent.one eval).then (Silent.one finish)))
 
-def jumpIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
+private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
     (target : Decode.isValidJumpDest src addr.toNat = true)
-    (yes : Region src addr rest port) (no : Region src (pc+1) rest port) :
-    Region src pc (.literal addr::c::rest) port where
-  body := .meter [.fixed 10] (.branch (test c) yes.body no.body)
+    {d s env ks vs cut} (r : Ready src s) (vals : arguments env (.literal addr::c::rest) = some vs)
+    (yes no : Expr)
+    (taken : ∀ t ws, Ready src t → arguments env rest = some ws →
+      Open d cut (raw t addr ws) (machine t env ks (.eval yes)))
+    (notTaken : ∀ t ws, Ready src t → arguments env rest = some ws →
+      Open d cut (raw t (pc+1) ws) (machine t env ks (.eval no))) :
+    Open d cut (raw s pc vs) (machine s env ks (.eval (.meter [.fixed 10] (.branch (test c) yes no)))) := by
+  have fits : vs.length + Operation.JUMPI.pushArity ≤ 1024+Operation.JUMPI.popArity := argLength vals ▸ cap
+  rw [arguments_cons,arguments_cons] at vals
+  simp only [show (Arg.literal addr).word env = some addr from rfl] at vals
+  cases val : c.word env <;> simp [val] at vals
+  cases rv : arguments env rest <;> simp [rv] at vals
+  rename_i cond tail
+  subst vs
+  let lo := raw s pc (addr::cond::tail)
+  let s' := deduct s 10
+  let body := Expr.branch (test c) yes no
+  have srcStep := instruction r site fits
+  have high := feeStep (d := d) (env := env) (ks := ks) r 10 body
+  dsimp only at high
+  by_cases paid : 10 ≤ s.gasAvailable
+  · have live : Ready src s' := r.deduct 10
+    have low : Osaka.next lo = raw s' (if cond.toNat = 0 then pc+1 else addr) tail := by
+      apply srcStep.trans
+      change runOp .JUMPI lo none = _
+      unfold runOp; dsimp only
+      rw [dif_pos (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+      change DecompilerBase.Formal.finish lo (stepF.stackMemFlow lo (lo.consumeGas 10 paid) .JUMPI) = _
+      simp only [stepF.stackMemFlow,show lo.stack = addr::cond::tail from rfl,show lo.executionEnv.code = src from r.code,target,if_true]
+      split <;> rfl
+    have first := lowStep r low
+    rw [instructionEvents r site] at first
+    have endLive := observeLive (live.raw (if cond.toNat = 0 then pc+1 else addr) tail)
+    change reference.step lo = some (raw s' _ tail,[] ++ observeExit (raw s' _ tail)) at first
+    rw [endLive] at first
+    rw [if_pos paid,observeLive (r.deduct 10)] at high
+    have hi := (Silent.one (afterFee live)).then (chooses (d := d) (ks := ks) live val yes no)
+    obtain ⟨k,steps⟩ := hi
+    have segment := (show Segment (language d) _ [] _ from ⟨k,Steps.cons (a := []) high steps⟩)
+    by_cases z : cond.toNat = 0
+    · rw [if_pos z] at first segment
+      exact Open.join ⟨0,Steps.one first⟩ segment (notTaken _ _ live rv)
+    · rw [if_neg z] at first segment
+      exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rv)
+  · have low : Osaka.next lo = fault lo := by
+      apply srcStep.trans
+      change runOp .JUMPI lo none = _
+      unfold runOp; dsimp only
+      rw [dif_neg (show ¬ Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+      rfl
+    have first := lowStep r low
+    rw [instructionEvents r site] at first
+    rw [if_neg paid] at high
+    exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
+
+/-- A conditional transfer may include the comparison and its use. The
+    proof relates both successor states under any enclosing continuation,
+    so the same header serves a branch, a guard or a tuple-valued join. -/
+structure Decision (src : ByteArray) (pc : UInt256) (slots : List Arg) where
+  addr : UInt256
+  jumpPC : UInt256
+  yesArgs : List Arg
+  noArgs : List Arg
+  header : Expr → Expr → Expr
+  leading : List DecompilerBase.Formal.Row := []
+  opens : ∀ {d s env ks vs cut}, Ready src s → arguments env slots = some vs →
+    ∀ yes no,
+    (∀ t ws, Ready src t → arguments env yesArgs = some ws →
+      Open d cut (raw t addr ws) (machine t env ks (.eval yes))) →
+    (∀ t ws, Ready src t → arguments env noArgs = some ws →
+      Open d cut (raw t (jumpPC+1) ws) (machine t env ks (.eval no))) →
+    Open d cut (raw s pc vs) (machine s env ks (.eval (header yes no)))
+
+def Decision.ofWord {src pc addr c rest} (site : Valid src pc .JUMPI none)
+    (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
+    (target : Decode.isValidJumpDest src addr.toNat = true) :
+    Decision src pc (.literal addr::c::rest) where
+  addr := addr
+  jumpPC := pc
+  yesArgs := rest
+  noArgs := rest
+  header yes no := .meter [.fixed 10] (.branch (test c) yes no)
+  opens := fun live vals => jumpIfOpen site cap target live vals
+
+def Decision.split {src pc slots port} (b : Decision src pc slots)
+    (yes : Region src b.addr b.yesArgs port) (no : Region src (b.jumpPC+1) b.noArgs port) :
+    Region src pc slots port where
+  body := b.header yes.body no.body
   closes := by
     intro d s env ks vs r vals sc inside
-    have fits : vs.length + Operation.JUMPI.pushArity ≤ 1024+Operation.JUMPI.popArity := argLength vals ▸ cap
-    rw [arguments_cons,arguments_cons] at vals
-    simp only [show (Arg.literal addr).word env = some addr from rfl] at vals
-    cases val : c.word env <;> simp [val] at vals
-    cases rv : arguments env rest <;> simp [rv] at vals
-    rename_i cond tail
-    subst vs
-    let lo := raw s pc (addr::cond::tail)
-    let s' := deduct s 10
-    let body := Expr.branch (test c) yes.body no.body
-    have srcStep := instruction r site fits
-    have high := feeStep (d := d) (env := env) (ks := ks) r 10 body
-    dsimp only at high
-    by_cases paid : 10 ≤ s.gasAvailable
-    · have live : Ready src s' := r.deduct 10
-      have low : Osaka.next lo = raw s' (if cond.toNat = 0 then pc+1 else addr) tail := by
-        apply srcStep.trans
-        change runOp .JUMPI lo none = _
-        unfold runOp; dsimp only
-        rw [dif_pos (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
-        change DecompilerBase.Formal.finish lo (stepF.stackMemFlow lo (lo.consumeGas 10 paid) .JUMPI) = _
-        simp only [stepF.stackMemFlow,show lo.stack = addr::cond::tail from rfl,show lo.executionEnv.code = src from r.code,target,if_true]
-        split <;> rfl
-      have first := lowStep r low
-      rw [instructionEvents r site] at first
-      have endLive := observeLive (live.raw (if cond.toNat = 0 then pc+1 else addr) tail)
-      change reference.step lo = some (raw s' _ tail,[] ++ observeExit (raw s' _ tail)) at first
-      rw [endLive] at first
-      rw [if_pos paid,observeLive (r.deduct 10)] at high
-      have hi := (Silent.one (afterFee live)).then (chooses (d := d) (ks := ks) live val yes.body no.body)
-      obtain ⟨k,steps⟩ := hi
-      have segment := (show Segment (language d) _ [] _ from ⟨k,Steps.cons (a := []) high steps⟩)
-      by_cases z : cond.toNat = 0
-      · rw [if_pos z] at first segment
-        exact Open.join ⟨0,Steps.one first⟩ segment (no.closes d s' env ks tail live rv sc inside)
-      · rw [if_neg z] at first segment
-        exact Open.join ⟨0,Steps.one first⟩ segment (yes.closes d s' env ks tail live rv sc inside)
-    · have low : Osaka.next lo = fault lo := by
-        apply srcStep.trans
-        change runOp .JUMPI lo none = _
-        unfold runOp; dsimp only
-        rw [dif_neg (show ¬ Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
-        rfl
-      have first := lowStep r low
-      rw [instructionEvents r site] at first
-      rw [if_neg paid] at high
-      exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
+    exact b.opens r vals yes.body no.body
+      (fun t ws live kept => yes.closes d t env ks ws live kept sc inside)
+      (fun t ws live kept => no.closes d t env ks ws live kept sc inside)
+
+/-- The closed arm is certified with no return port, even though it runs
+    with the continuing arm below it on the machine's continuation stack.
+    Its proof can only reach a common exit or keep making matched steps. -/
+private theorem closedArm {src pc rest d s env ks ws cut} (arm : Region src pc rest none)
+    (live : Ready src s) (kept : arguments env rest = some ws) :
+    Open d cut (raw s pc ws) (machine s env ks (.eval arm.body)) :=
+  Open.weaken (fun _ _ h => False.elim h)
+    (arm.closes d s env ks ws live kept (rootScope src d) True.intro)
+
+private theorem continueArm {src pc rest port d s env ks ws} (tail : Region src pc rest port)
+    (sc : Scope src port d) (inside : sc.valid env ks)
+    (live : Ready src s) (kept : arguments env rest = some ws) :
+    Open d sc.cut (raw s pc ws) (machine s env (.next tail.body::ks) (.eval (.literal .unit))) := by
+  have pass : d.step (machine s env (.next tail.body::ks) (.eval (.literal .unit))) =
+      some (machine s env (.next tail.body::ks) (.values [.unit]),[]) := liveStep live rfl
+  have next : d.step (machine s env (.next tail.body::ks) (.values [.unit])) =
+      some (machine s env ks (.eval tail.body),[]) := liveStep live rfl
+  exact Open.before (live.raw pc ws).live pass (Open.before (live.raw pc ws).live next
+    (tail.closes d s env ks ws live kept sc inside))
+
+/-- Emit a guard when only one arm needs the current continuation. The
+    passing edge keeps every live binding, including literals and aliases. -/
+def Decision.guardIf {src pc slots port} (b : Decision src pc slots) (continueOnTrue : Bool)
+    (yes : Region src b.addr b.yesArgs (if continueOnTrue then port else none))
+    (no : Region src (b.jumpPC+1) b.noArgs (if continueOnTrue then none else port)) :
+    Region src pc slots port where
+  body := if continueOnTrue then
+      .seq (b.header (.literal .unit) no.body) yes.body
+    else .seq (b.header yes.body (.literal .unit)) no.body
+  closes := by
+    intro d s env ks vs r vals sc inside
+    have enter (first tail : Expr) : d.step (machine s env ks (.eval (.seq first tail))) =
+        some (machine s env (.next tail::ks) (.eval first),[]) := liveStep r rfl
+    cases continueOnTrue
+    · exact Open.before (r.raw pc vs).live (enter _ no.body)
+        (b.opens r vals yes.body (.literal .unit)
+          (fun _ _ live kept => closedArm yes live kept)
+          (fun _ _ live kept => continueArm no sc inside live kept))
+    · exact Open.before (r.raw pc vs).live (enter _ yes.body)
+        (b.opens r vals (.literal .unit) no.body
+          (fun _ _ live kept => continueArm yes sc inside live kept)
+          (fun _ _ live kept => closedArm no live kept))
 
 end Decompiler.High.Flow

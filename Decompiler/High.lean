@@ -1,5 +1,6 @@
 import Decompiler.High.Flow.Compile
 import Decompiler.High.Publication
+import Decompiler.High.Entry
 import Decompiler.Soundness
 import Decompiler.High.Recovery
 import DecompilerBase.Formal.Contract
@@ -31,51 +32,110 @@ private def recover {src : ByteArray} (a : DecompilerBase.Formal.Checked src {})
     else none
   | .stop => none
 
-def producer : Producer := fun src =>
+/-- Keep the structured trace that built the document. Artifact export
+    can index its spans without running recovery a second time. -/
+structure Plan where
+  evidence : Evidence
+  sites : Option Flow.SiteTree := none
+
+def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
+  let attach := Entry.attach profile
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
     match Dispatcher.evidence? src <|> Dispatcher.entryEvidence? src with
-    | some evidence => .ok evidence
+    | some evidence => .ok { evidence := attach evidence }
     | none =>
       match Flow.analyze src with
-      | .ok block => .ok block.evidence
+      | .ok block => .ok ⟨attach block.evidence,some block.sites.tree⟩
       | .error err => .error ⟨some err.pc,none,err.reason⟩
-  | .ok a => .ok <| (recover a).getD
-      ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
+  | .ok a =>
+    let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
+    .ok { evidence := attach e }
 
-def generate (src : ByteArray) : Delivery :=
-  ⟨(Decompiler.decompile fullTrace src).toHIR, Publication.output producer src⟩
+def producerWith (p : Reading.Profile) : Producer := fun src => (prepare p src).map Plan.evidence
+
+def producer := producerWith .evm64
+
+/-- The default execution passes only add implementation metadata. Export
+    the inherited HIR without constructing the unused executor plans. -/
+def fromPlan (src : ByteArray) (plan : Except Diagnostic Plan) : Delivery :=
+  ⟨(recoverProgram src).toHIR, Publication.output (fun _ => plan.map Plan.evidence) src⟩
+
+def generateWith (p : Reading.Profile) (src : ByteArray) : Delivery :=
+  fromPlan src (prepare p src)
+
+def generate := generateWith .evm64
+
+private theorem simplify_hir (src : ByteArray) (p : Program) :
+    ((Pass.simplifyValues fullTrace).run src p).toHIR = p.toHIR := by
+  dsimp only [Pass.simplifyValues]
+  split <;> rfl
+
+/-- Equality of the entire delivery for every source, including the actual
+    public decompiler's stored HIR and both checked text projections. -/
+theorem generateWith_eq (p : Reading.Profile) (src : ByteArray) :
+    generateWith p src = ⟨(Decompiler.decompile fullTrace src).toHIR,
+      DecompilerBase.Structured.decompile (producerWith p) src⟩ := by
+  change Delivery.mk (recoverProgram src).toHIR (Publication.output (producerWith p) src) = _
+  simp only [Decompiler.decompile,Pass.pipeline,List.foldl_cons,List.foldl_nil,
+    simplify_hir,Publication.output_eq]
+  rfl
+
+theorem generate_eq (src : ByteArray) :
+    generate src = ⟨(Decompiler.decompile fullTrace src).toHIR,
+      DecompilerBase.Structured.decompile producer src⟩ :=
+  generateWith_eq .evm64 src
+
+theorem generateWith_correct (p : Reading.Profile) : GeneratorCorrect (generateWith p)
+    (fun src => (Decompiler.decompile fullTrace src).toHIR) := by
+  refine ⟨producerWith p, fun src => ?_⟩
+  rw [generateWith_eq]
+  exact ⟨rfl, decompile_hir_sound fullTrace src, rfl, fun _ ok =>
+    actual_output_sound (producerWith p) (DecompilerBase.Structured.decompile (producerWith p)) (fun _ => rfl) ok⟩
 
 theorem generate_correct : GeneratorCorrect generate
-    (fun src => (Decompiler.decompile fullTrace src).toHIR) := by
-  refine ⟨producer, fun src => ⟨rfl, decompile_hir_sound fullTrace src, Publication.output_eq .., ?_⟩⟩
-  exact fun _ ok => actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
+    (fun src => (Decompiler.decompile fullTrace src).toHIR) := generateWith_correct .evm64
+
+theorem generatedWith {p src out} (ok : (generateWith p src).high = .ok out) : Correct src out :=
+  actual_output_sound (producerWith p) (Publication.output (producerWith p))
+    (Publication.output_eq (producerWith p)) ok
 
 theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src out :=
   actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
 
 /-- Avoid running the layout analysis just to print the checked document.
     The equality below binds both choices to the actual public delivery. -/
-def command (full : Bool) (src : ByteArray) : Except Diagnostic String :=
-  Publication.text full producer src
+def commandWith (p : Reading.Profile) (full : Bool) (src : ByteArray) : Except Diagnostic String :=
+  Publication.text full (producerWith p) src
+
+def command := commandWith .evm64
+
+theorem commandWith_correct (p : Reading.Profile) : CommandCorrect (generateWith p) (commandWith p) :=
+  fun full src => Publication.text_eq full (producerWith p) src
 
 theorem high_command_correct : CommandCorrect generate command :=
   fun full src => Publication.text_eq full producer src
 
-theorem command_sound {src text} (ok : command true src = .ok text) :
+theorem commandWith_sound {p src text} (ok : commandWith p true src = .ok text) :
     FinalTextCorrect src text := by
-  rw [high_command_correct true src] at ok
-  cases h : (generate src).high with
+  rw [commandWith_correct p true src] at ok
+  cases h : (generateWith p src).high with
   | error _ => simp [h, Except.map] at ok
   | ok out =>
     simp [h, Except.map] at ok
     subst text
-    exact (generated h).1
+    exact (generatedWith h).1
+
+theorem command_sound {src text} (ok : command true src = .ok text) :
+    FinalTextCorrect src text := commandWith_sound (p := .evm64) ok
+
+private def replayProfile (text : String) : Reading.Profile :=
+  if text.startsWith (EvmLang.High.headerFor .unrestricted ++ "\n") then .unrestricted else .evm64
 
 /-- Exact replay requires the complete supplied document, including hidden
     checkpoints. A matching folded expression alone cannot certify gas. -/
 def verifyText (source : ByteArray) (text : String) : Bool :=
-  match command true source with
+  match commandWith (replayProfile text) true source with
   | .error _ => false
   | .ok canonical => decide (canonical = text)
 
@@ -87,6 +147,6 @@ theorem verifyText_sound {source : ByteArray} {text : String}
   · rename_i canonical h
     have same := of_decide_eq_true accepted
     subst text
-    exact command_sound h
+    exact commandWith_sound h
 
 end Decompiler.High

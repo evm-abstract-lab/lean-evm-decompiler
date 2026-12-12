@@ -28,7 +28,7 @@ theorem fitsLayout_words {fs args} (yes : fitsLayout fs args = true) {env xs}
       | none => exact ih yes tail
       | some v =>
         cases a with
-        | «local» => contradiction
+        | «local» | signed => contradiction
         | literal w =>
           have ok : v=w ∧ fitsLayout fs args = true := by simpa [fitsLayout] using yes
           cases av

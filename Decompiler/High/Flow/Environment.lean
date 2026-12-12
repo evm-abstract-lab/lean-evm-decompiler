@@ -6,7 +6,7 @@ open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 /-- These EVM instructions observe the current message or world and bind
     one word. The binding evaluates the native read exactly once. -/
 inductive Read where
-  | address | origin | caller | callvalue | calldatasize | codesize | gasprice | returndatasize | coinbase | timestamp | number | prevrandao | gaslimit | chainid | selfbalance | basefee | blobbasefee | msize
+  | address | origin | caller | callvalue | calldatasize | codesize | gasprice | returndatasize | coinbase | timestamp | number | prevrandao | gaslimit | chainid | selfbalance | basefee | blobbasefee
   deriving DecidableEq, Repr
 
 def Read.op : Read → Operation
@@ -27,7 +27,6 @@ def Read.op : Read → Operation
   | .selfbalance => .Block .SELFBALANCE
   | .basefee => .Block .BASEFEE
   | .blobbasefee => .Block .BLOBBASEFEE
-  | .msize => .StackMemFlow .MSIZE
 
 def Read.name : Read → String
   | .address => "evm.address"
@@ -47,7 +46,6 @@ def Read.name : Read → String
   | .selfbalance => "evm.selfbalance"
   | .basefee => "evm.basefee"
   | .blobbasefee => "evm.blobbasefee"
-  | .msize => "evm.msize"
 
 def Read.value (s : State) : Read → UInt256
   | .address => s.executionEnv.address.toUInt256
@@ -67,7 +65,6 @@ def Read.value (s : State) : Read → UInt256
   | .selfbalance => (s.accountMap s.executionEnv.address).balance
   | .basefee => s.executionEnv.header.baseFeePerGas
   | .blobbasefee => s.executionEnv.header.blobBaseFee
-  | .msize => UInt256.ofNat (32*s.activeWords.toNat)
 
 def Read.ofOp : Operation → Option Read
   | .Env .ADDRESS => some .address
@@ -87,7 +84,6 @@ def Read.ofOp : Operation → Option Read
   | .Block .SELFBALANCE => some .selfbalance
   | .Block .BASEFEE => some .basefee
   | .Block .BLOBBASEFEE => some .blobbasefee
-  | .StackMemFlow .MSIZE => some .msize
   | _ => none
 
 private def readResult (input : State) (v : UInt256) (fee : Nat) : State :=
@@ -146,7 +142,7 @@ def Read.rule (a : Read) : WordRule where
     have zero : a.op.popArity = 0 := by cases a <;> rfl
     have nil := List.length_eq_zero_iff.mp (arity.trans zero)
     subst inputs
-    dsimp only [List.nil_append,List.map_nil]
+    simp only [List.nil_append,InputShape.values_nil]
     let fee := Gas.baseCost .Osaka a.op
     let lo := raw s pc rest
     let input := raw s s.pc []

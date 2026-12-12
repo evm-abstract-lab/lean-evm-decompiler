@@ -22,8 +22,10 @@ def theorem(source: bytes, document: bytes) -> str:
     # via JSON escapes quotes, backslashes and LF even for rejected inputs.
     if not re.fullmatch(rb"[ -~\n]*", document):
         raise ValueError("expected an ASCII document with LF line breaks")
-    if not document.startswith(b"evm-lang osaka message\n"):
+    if not document.startswith((b"evm-lang osaka message evm64\n", b"evm-lang osaka message unrestricted\n")):
         raise ValueError("expected the complete --formal document with its evm-lang osaka message header")
+    # Only the two validated constructor names can enter the proof script.
+    profile = "unrestricted" if document.startswith(b"evm-lang osaka message unrestricted\n") else "evm64"
     data = ", ".join(map(str, source))
     literal = json.dumps(document.decode("ascii"))
     return f"""import Decompiler.High
@@ -50,6 +52,7 @@ theorem delivered_document :
       | .reverted _ => "revert"
       | .stop => "stop"
     refine Witness.checkedPresentation
+      (doc := {{ (Witness.present checked.schedule (.apply op [] [term])) with entryGas := .{profile} }})
       (Witness.computation_finite (body := .apply op [] [term]) ?_ checked.correct) ?_
     · with_unfolding_all first | apply computesPure | apply computesPureRevert
       rfl'

@@ -187,7 +187,7 @@ def Term.eval (p q : UInt256) : Term → UInt256
   | .reload => q
   | .size k => UInt256.sub (UInt256.add p k) q
 
-private theorem add_zero (v : UInt256) : UInt256.add v 0 = v := by
+theorem add_zero (v : UInt256) : UInt256.add v 0 = v := by
   apply congrArg UInt256.mk; apply Fin.ext
   change (v.toNat + 0) % UInt256.size = v.toNat
   rw [Nat.add_zero]
@@ -208,7 +208,7 @@ private theorem shift_size (p q x y : UInt256) :
       UInt256.add y (UInt256.sub (UInt256.add p x) q) := by
   rw [shift_left p x y,add_sub_assoc]
 
-private def plus (a b : Term) : Option { v : Term // ∀ p q,
+def plus (a b : Term) : Option { v : Term // ∀ p q,
     v.eval p q = UInt256.add (a.eval p q) (b.eval p q) } :=
   match a,b with
   | .literal x,.literal y => some ⟨.literal (UInt256.add x y),by intros; rfl⟩
@@ -218,7 +218,7 @@ private def plus (a b : Term) : Option { v : Term // ∀ p q,
   | .literal y,.size x => some ⟨.size (UInt256.add x y),fun p q => shift_size p q x y⟩
   | _,_ => none
 
-private def minus (a b : Term) : Option { v : Term // ∀ p q,
+def minus (a b : Term) : Option { v : Term // ∀ p q,
     v.eval p q = UInt256.sub (a.eval p q) (b.eval p q) } :=
   match a,b with
   | .literal x,.literal y => some ⟨.literal (UInt256.sub x y),by intros; rfl⟩

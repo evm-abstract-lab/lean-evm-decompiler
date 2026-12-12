@@ -51,9 +51,9 @@ private theorem Message.stage (k : Message) {src s} (r : Ready src s) (xs : List
     (arity : xs.length = k.op.popArity) :
     let input := raw s s.pc xs
     let t := runOp k.op input none
-    native k.name (xs.map Scalar.uint) s = collect k.op t (operationEvents k.op input t ++ observeExit t) := by
+    native k.name ((inputShape k.op).values xs) s = collect k.op t (operationEvents k.op input t ++ observeExit t) := by
   let input := raw s s.pc xs
-  have nativeEq : native k.name (xs.map Scalar.uint) s =
+  have nativeEq : native k.name ((inputShape k.op).values xs) s =
       let t := applyOperation k.op input
       collect k.op t (operationEvents k.op input t ++ observeExit t) := by
     have run := r.running; have top := r.top
@@ -183,7 +183,7 @@ private theorem launchPair (s : State) (w : IR.World) (pc : UInt256) (xs rest : 
   cases s; simp only at empty; subst_vars
   cases req <;> first | contradiction | exact ⟨rfl,rfl,rfl,rfl⟩
 
-private def flagExpr (id : Nat) : Expr := .branch (.var id) (.literal (.uint 1)) (.literal (.uint 0))
+private def flagExpr (id : Nat) : Expr := .apply "bool.word" [] [.var id]
 
 private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
   (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
@@ -201,13 +201,15 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
   let withFlag : Locals := (n+1,.boolean b)::env
   let outer := Kont.pop 1::ks
   let inner := Kont.bind [some n] tail.body :: outer
-  let yes := Expr.literal (.uint 1); let no := Expr.literal (.uint 0)
-  let test := Kont.choose yes no::inner
+  let op := Target.prim "bool.word" []
+  let test := Kont.collect op [] []::inner
   have a : d.step (machine s env (save::ks) (.values (resultValues s v))) =
       some (machine s withFlag outer (.eval convert),[]) := liveStep r rfl
   have b1 : d.step (machine s withFlag outer (.eval convert)) =
       some (machine s withFlag inner (.eval (flagExpr (n+1))),[]) := liveStep r rfl
   have c : d.step (machine s withFlag inner (.eval (flagExpr (n+1)))) =
+      some (machine s withFlag inner (.args op [] [.var (n+1)]),[]) := liveStep r rfl
+  have enter : d.step (machine s withFlag inner (.args op [] [.var (n+1)])) =
       some (machine s withFlag test (.eval (.var (n+1))),[]) := liveStep r rfl
   have e : d.step (machine s withFlag test (.eval (.var (n+1)))) =
       some (machine s withFlag test (.values [.boolean b]),[]) := by
@@ -215,18 +217,19 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
     change (do let z ← List.lookup (n+1) withFlag; some (machine s withFlag test (.values [z]),[])) = _
     simp [withFlag,List.lookup]
   have f : d.step (machine s withFlag test (.values [.boolean b])) =
-      some (machine s withFlag inner (.eval (.literal (.uint v))),[]) := by
-    apply liveStep r; rcases flag with rfl|rfl <;> rfl
-  have g : d.step (machine s withFlag inner (.eval (.literal (.uint v)))) =
-      some (machine s withFlag inner (.values [.uint v]),[]) := liveStep r rfl
+      some (machine s withFlag inner (.args op [.boolean b] []),[]) := liveStep r rfl
+  have g : d.step (machine s withFlag inner (.args op [.boolean b] [])) =
+      some (machine s withFlag inner (.values [.uint v]),[]) := by
+    apply liveStep r
+    rcases flag with rfl | rfl <;> rfl
   have bind : d.step (machine s withFlag inner (.values [.uint v])) =
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
   have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
     (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] _ _ (sc.extend [(n+1,.boolean b)] env ks inside))
   have live := (r.raw pc (v::remaining)).live
-  exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live e
-    (Open.before live f (Open.before live g (Open.before live bind linked))))))
+  exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live enter
+    (Open.before live e (Open.before live f (Open.before live g (Open.before live bind linked)))))))
 
 private def resultState (s : State) (pc : UInt256) (xs rest : List UInt256) :
     Except ExecutionException IR.SystemResult → State
@@ -265,7 +268,7 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
     (n : Nat) (free : Fresh n rest) (flagFree : Fresh (n+1) rest)
     (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
-  body := .bind false [some (n+1),none] (.apply k.name [] (args.map Arg.expr))
+  body := .bind false [some (n+1),none] (.apply k.name [] ((inputShape k.op).exprs args))
     (.bind false [some n] (flagExpr (n+1)) tail.body)
   closes := by
     intro d s env ks vs r vals sc inside
@@ -277,13 +280,13 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
     subst vs
     let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
     let save := Kont.bind [some (n+1),none] convert
-    let hiArgs := machine s env (save::ks) (.args (.prim k.name []) (xs.map Scalar.uint).reverse [])
+    let hiArgs := machine s env (save::ks) (.args (.prim k.name []) ((inputShape k.op).values xs).reverse [])
     let lo := raw s pc (xs++remaining)
     let hi := raw s s.pc xs
     have len := (argLength inputsOK).trans arity
-    have head : d.step (machine s env ks (.eval (.bind false [some (n+1),none] (.apply k.name [] (args.map Arg.expr)) convert))) =
-        some (machine s env (save::ks) (.eval (.apply k.name [] (args.map Arg.expr))),[]) := liveStep r rfl
-    have prepare := (Silent.one head).then (primArgs (d := d) (ks := save::ks) r k.name inputsOK)
+    have head : d.step (machine s env ks (.eval (.bind false [some (n+1),none] (.apply k.name [] ((inputShape k.op).exprs args)) convert))) =
+        some (machine s env (save::ks) (.eval (.apply k.name [] ((inputShape k.op).exprs args))),[]) := liveStep r rfl
+    have prepare := (Silent.one head).then ((inputShape k.op).prepare (d := d) (ks := save::ks) r k.name inputsOK)
     have srcStep := (instruction r site (argLength original ▸ cap)).trans (k.result s pc xs remaining len)
     have model := k.result s s.pc xs [] len
     rw [List.append_nil] at model

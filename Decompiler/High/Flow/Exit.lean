@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Primitive
+import Decompiler.High.Flow.ByteValues
 import Decompiler.Proof.Segments
 
 namespace Decompiler.High.Flow
@@ -11,9 +11,6 @@ inductive Exit where | returned | reverted
 
 def Exit.op : Exit → Operation
   | .returned => .RETURN | .reverted => .REVERT
-
-def Exit.name : Exit → String
-  | .returned => "evm.return.memory" | .reverted => "evm.revert.memory"
 
 def Exit.halt : Exit → HaltKind
   | .returned => .Returned | .reverted => .Reverted
@@ -42,38 +39,38 @@ theorem Exit.windowStep (a : Exit) (s : State) (pc p n : UInt256) (rest : List U
         dif_neg (show ¬ (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
       rfl
 
-private theorem Exit.high (a : Exit) {src s} (r : Ready src s) (p n : UInt256) :
-    let input := {s with stack := [p,n]}
-    let output := Exit.complete a input p n []
-    native a.name [.uint p,.uint n] s = some (output,[],observeExit output) := by
-  let input := raw s s.pc [p,n]
-  have stage : native a.name [.uint p,.uint n] s =
-      let t := applyOperation a.op input
-      collect a.op t (operationEvents a.op input t ++ observeExit t) := by
-    have live := r.running; have top := r.top
-    cases s; simp only at live top; subst_vars; cases a <;> rfl
-  have applied : applyOperation a.op input = runOp a.op input none := by
-    unfold applyOperation runOp
-    have fork : input.fork = .Osaka := r.osaka
-    rw [fork]; cases a <;> rfl
-  have low := a.windowStep s s.pc p n []
-  dsimp only
-  rw [stage,applied,low]
-  change collect a.op (Exit.complete a input p n [])
-    (operationEvents a.op input (Exit.complete a input p n []) ++ observeExit (Exit.complete a input p n [])) = _
-  have quiet : ∀ x y, operationEvents a.op x y = [] := by cases a <;> exact fun _ _ => rfl
-  have no : (Exit.complete a input p n []).isRunning = false := by
-    unfold Exit.complete; split <;> cases a <;> rfl
-  rw [quiet,List.nil_append]
-  simp only [collect,no,Bool.and_false,Bool.false_eq_true,if_false]
-  rfl
+def Exit.bytesName : Exit → String
+  | .returned => "return" | .reverted => "revert"
 
-private theorem Exit.enters (a : Exit) : EntersPrimitive a.name := by
-  intro d s env ks rev; cases a <;> rfl
+def Exit.finish (a : Exit) (s : State) (data : ByteArray) : State :=
+  {s with halt := a.halt,hReturn := data}
+
+theorem Exit.done (a : Exit) {src s} (r : Ready src s) (data : ByteArray) :
+    (a.finish s data).isDone = true := by
+  cases a <;> simp [finish,Exit.halt,State.isDone,State.isHalted,State.isRunning,r.top]
+
+/-- All exits consume a single immutable byte expression. A call to this rule
+    must already account for the size and cost of the source operation. -/
+theorem Exit.deliver (a : Exit) {d src s env ks arg data} (r : Ready src s)
+    (get : Bytes.Eval d s env arg (Bytes.snapshot data)) :
+    Segment (language d) (machine s env ks (.eval (.apply a.bytesName [] [arg])))
+      (observeExit (a.finish s data)) (machine (a.finish s data) env ks (.values [])) := by
+  let target := Target.prim a.bytesName []
+  have enter : d.step (machine s env ks (.eval (.apply a.bytesName [] [arg]))) =
+      some (machine s env ks (.args target [] [arg]),[]) := liveStep r rfl
+  have primitive : EntersPrimitive a.bytesName := by cases a <;> intro _ _ _ _ _ <;> rfl
+  have result : native a.bytesName [Bytes.snapshot data] s =
+      some (a.finish s data,[],observeExit (a.finish s data)) := by
+    have same : (⟨data.data.toList.toArray⟩ : ByteArray) = data := by simp
+    cases a <;> change some (_,[],observeExit _) = some (_,[],observeExit _) <;> rw [same] <;> rfl
+  have exit := nativeStep (d := d) (env := env) (ks := ks) r primitive result
+    (show (a.finish s data).callStack = [] from r.top)
+  exact scopes enter ((evalArg r r get).finish ⟨0,Steps.one exit⟩)
 
 def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)
     (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) : Region src pc (p::n::rest) port where
-  body := .apply a.name [] [p.expr,n.expr]
+  body := .meter [.memory 0 (Bytes.operand p) (Bytes.operand n) 0]
+    (.apply a.bytesName [] [Bytes.slice .buffer p n])
   closes := by
     intro d s env ks vs r contents sc inside
     have all := contents
@@ -81,36 +78,50 @@ def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid 
     cases wp : p.word env <;> simp [wp] at contents
     cases wn : n.word env <;> simp [wn] at contents
     cases tail : arguments env rest <;> simp [tail] at contents
-    rename_i pval nval rem
+    rename_i addr count rem
     subst vs
-    have inputs : arguments env [p,n] = some [pval,nval] := by simp [arguments,List.mapM_cons,wp,wn]
-    let lo := raw s pc (pval::nval::rem)
-    let hi := raw s s.pc [pval,nval]
-    let x := Exit.complete a lo pval nval rem
-    let y := Exit.complete a hi pval nval []
-    have step := lowStep r ((instruction r site (argLength all ▸ cap)).trans (a.windowStep s pc pval nval rem))
-    have exactEvents : observe lo x = observeExit y := by
-      rw [instructionEvents r site]
-      have quiet : operationEvents a.op lo x = [] := by cases a <;> rfl
-      rw [quiet,List.nil_append]
-      dsimp only [x,y,Exit.complete]
-      by_cases fits : s.canExpandMemory pval.toNat nval.toNat
-      · rw [dif_pos (show lo.canExpandMemory _ _ from fits),dif_pos (show hi.canExpandMemory _ _ from fits)]
-        rfl
-      · rw [dif_neg (show ¬ lo.canExpandMemory _ _ from fits),dif_neg (show ¬ hi.canExpandMemory _ _ from fits)]
-        rfl
-    have top : y.callStack = [] := by dsimp only [y,Exit.complete]; split <;> exact r.top
-    have done : ∀ (e : State) (tail : List UInt256), e.callStack = [] → (Exit.complete a e pval nval tail).isDone = true := by
-      intro e args ht; unfold Exit.complete; split <;> cases a <;> simp [State.isDone,State.isHalted,State.isRunning,ht,fault,State.consumeMemExp,State.consumeGas,Exit.halt]
-    have high := nativeStep (d := d) (env := env) (ks := ks) r a.enters (a.high r pval nval) top
-    change reference.step lo = some (x,observe lo x) at step
-    rw [exactEvents] at step
-    exact Open.join ⟨0,Steps.one step⟩
-      ((primArgs (d := d) (ks := ks) r a.name inputs).finish ⟨0,Steps.one high⟩)
-      (Open.done (done lo rem r.top) (done hi [] r.top))
-
-def Exit.bytesName : Exit → String
-  | .returned => "return" | .reverted => "revert"
+    let lo := raw s pc (addr::count::rem)
+    let cost := MachineState.memExpansionDelta s.activeWords.toNat addr.toNat count.toNat
+    let words := MachineState.activeWordsAfter s.activeWords.toNat addr.toNat count.toNat
+    let fee := Fee.memory 0 (Bytes.operand p) (Bytes.operand n) 0
+    let expr := Expr.apply a.bytesName [] [Bytes.slice .buffer p n]
+    have fits := Bytes.bound s.activeWords.toNat addr count s.activeWords.val.isLt
+    have q : fee.quote env s.activeWords.toNat = some (cost,words) := by
+      simp [fee,Fee.quote,Bytes.resolve wp,Bytes.resolve wn,fits,guard,words,cost]
+    have high := Bytes.charged (d := d) (ks := ks) (e := expr) r q
+    have low := (instruction r site (argLength all ▸ cap)).trans (a.windowStep s pc addr count rem)
+    have quiet : ∀ x y, operationEvents a.op x y = [] := by cases a <;> exact fun _ _ => rfl
+    by_cases enough : cost ≤ s.gasAvailable
+    · let next := pay s cost words
+      have live : Ready src next := by
+        simp only [next,pay,if_pos enough]
+        exact ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+      let data := MachineState.readPadded next.memory addr.toNat count.toNat
+      have advance : Osaka.next lo = a.finish (raw next pc rem) data := by
+        apply low.trans
+        unfold Exit.complete
+        rw [dif_pos (show lo.canExpandMemory addr.toNat count.toNat from enough)]
+        dsimp only [next,data,pay]
+        rw [if_pos enough]; rfl
+      have step := lowStep r advance
+      rw [instructionEvents r site,quiet,List.nil_append] at step
+      have same : observeExit (a.finish (raw next pc rem) data) = observeExit (a.finish next data) := rfl
+      rw [same] at step
+      have blank : observeExit (pay s cost words) = [] := observeLive live
+      rw [blank] at high
+      have deliver := a.deliver (d := d) (ks := ks) live (Bytes.slice_eval live (Bytes.buffer live) wp wn)
+      exact Open.join ⟨0,Steps.one step⟩ (scopes high (scopes (afterFee live) deliver))
+        (Open.done (a.done (live.raw pc rem) data) (a.done live data))
+    · have advance : Osaka.next lo = fault lo := by
+        apply low.trans
+        unfold Exit.complete
+        rw [dif_neg (show ¬lo.canExpandMemory addr.toNat count.toNat from enough)]
+      have step := lowStep r advance
+      rw [instructionEvents r site,quiet,List.nil_append] at step
+      have same : observeExit (fault lo) = observeExit (fault s) := rfl
+      rw [same] at step
+      rw [show pay s cost words = fault s from if_neg enough] at high
+      exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
 private theorem complete_empty (action : Exit) (s : State) (p : UInt256) (rest : List UInt256) :
     Exit.complete action s p 0 rest = {s with halt := action.halt,stack := rest,hReturn := .empty} := by
@@ -144,23 +155,9 @@ def emptyWindow {src pc port} (a : Exit) (p : Arg) (rest : List Arg) (site : Val
       cases a <;> rfl
     change reference.step lo = some (endLo,observe lo endLo) at step
     rw [events] at step
-    let target := Target.prim a.bytesName []
-    let data := Expr.literal (.bytes [])
-    have enter : d.step (machine s env ks (.eval (.apply a.bytesName [] [data]))) =
-        some (machine s env ks (.args target [] [data]),[]) := liveStep ready rfl
-    have eval : d.step (machine s env ks (.args target [] [data])) =
-        some (machine s env (.collect target [] []::ks) (.eval data),[]) := liveStep ready rfl
-    have value : d.step (machine s env (.collect target [] []::ks) (.eval data)) =
-        some (machine s env (.collect target [] []::ks) (.values [.bytes []]),[]) := liveStep ready rfl
-    have collect : d.step (machine s env (.collect target [] []::ks) (.values [.bytes []])) =
-        some (machine s env ks (.args target [.bytes []] []),[]) := liveStep ready rfl
-    have primitive : EntersPrimitive a.bytesName := by cases a <;> intro _ _ _ _ _ <;> rfl
-    have result : native a.bytesName [.bytes []] s = some (hi,[],observeExit hi) := by cases a <;> rfl
-    have finish := nativeStep (d := d) (env := env) (ks := ks) ready primitive result (show hi.callStack = [] from ready.top)
-    have done : hi.isDone = true := by
-      cases a <;> simp [hi,Exit.halt,State.isDone,State.isHalted,State.isRunning,ready.top]
-    have lowDone : endLo.isDone = true := by cases a <;> exact done
-    exact Open.join ⟨0,Steps.one step⟩ (scopes enter (scopes eval (scopes value (scopes collect ⟨0,Steps.one finish⟩))))
-      (Open.done lowDone done)
+    have get : Bytes.Eval d s env (.literal (.bytes [])) (Bytes.snapshot .empty) :=
+      fun _ => Silent.one (liveStep ready rfl)
+    have lowDone : endLo.isDone = true := a.done (ready.raw pc remaining) .empty
+    exact Open.join ⟨0,Steps.one step⟩ (a.deliver ready get) (Open.done lowDone (a.done ready .empty))
 
 end Decompiler.High.Flow

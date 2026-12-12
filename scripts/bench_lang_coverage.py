@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 
 SEED = "lang-coverage-v1"
 TABLE = "gigahorse_stake_to_bytecode_worklist"
+RAW_MEMORY = re.compile(rb"\bevm\.(?:mload|mstore8?|mcopy|msize|\w+copy|\w+\.memory)\(")
 
 
 def fetch_sample(db, limit, seed):
@@ -41,14 +43,20 @@ def run_one(cli, row, timeout, verify):
         data = {"hash": row["hash"], "bytes": len(row["bytecode"]) // 2, "ms": round(elapsed * 1000)}
         if p.returncode == 1 and not p.stdout and p.stderr.startswith(b"HIR only"):
             data.update(status="hir-only", diagnostic=p.stderr.decode().strip())
-        elif p.returncode == 0 and p.stdout.startswith(b"evm-lang osaka message\n"):
-            data.update(status="certified", documentBytes=len(p.stdout))
+        elif p.returncode == 0 and p.stdout.startswith(b"evm-lang osaka message evm64\n"):
+            if RAW_MEMORY.search(p.stdout):
+                data.update(status="raw-memory", diagnostic="unexpected frame-memory primitive")
+                return data
+            data.update(status="certified", documentBytes=len(p.stdout),
+                        sharedBuffer=b'mut buffer = hex"";\n' in p.stdout)
             if verify:
                 with tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / "output.evm"
                     path.write_bytes(p.stdout)
+                    replay_start = time.monotonic()
                     check = subprocess.run([cli, "verify-text", path, "--source", row["bytecode"]],
                                            capture_output=True, timeout=timeout)
+                    data["replayMs"] = round((time.monotonic() - replay_start) * 1000)
                     if check.returncode:
                         data.update(status="replay-failed", diagnostic=check.stderr.decode().strip())
         else:
