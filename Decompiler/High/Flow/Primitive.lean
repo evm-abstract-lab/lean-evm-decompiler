@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Wiring
+import Decompiler.High.Flow.Operands
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -76,7 +77,7 @@ structure Rule (shape : Result) where
     Ready src s → inputs.length = op.popArity →
     let lo := raw s pc (inputs++rest)
     let result := runOp op lo none
-    ∃ hi values es, native name (inputs.map Scalar.uint) s = some (hi,values,es) ∧ hi.callStack = [] ∧
+    ∃ hi values es, native name ((inputShape op).values inputs) s = some (hi,values,es) ∧ hi.callStack = [] ∧
       operationEvents op lo result ++ observeExit result = es ∧
       ((result.isDone = true ∧ hi.isDone = true) ∨ ∃ v, values = shape.values v ∧
         result = raw hi (pc+1) (shape.stack v rest) ∧ Ready src hi)
@@ -97,7 +98,7 @@ def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op n
     (cap : (args++rest).length+op.op.pushArity ≤ 1024+op.op.popArity)
     (n : Nat) (free : Fresh n rest) (tail : Region src (pc+1) (shape.slots n rest) port) :
     Region src pc (args++rest) port where
-  body := shape.bind n (.apply op.name [] (args.map Arg.expr)) tail.body
+  body := shape.bind n (.apply op.name [] ((inputShape op.op).exprs args)) tail.body
   closes := by
     intro d s env ks vs r vals sc inside
     have original := vals
@@ -112,11 +113,12 @@ def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op n
         subst vs
         obtain ⟨hi,values,es,call,top,events,endState⟩ := op.mirror s pc inputs remainder r ((argLength av).trans arity)
         let cut := shape.kont n tail.body
-        have enter : d.step (machine s env ks (.eval (shape.bind n (.apply op.name [] (args.map Arg.expr)) tail.body))) =
-            some (machine s env (cut::ks) (.eval (.apply op.name [] (args.map Arg.expr))),[]) := by
+        have enter : d.step (machine s env ks (.eval (shape.bind n (.apply op.name [] ((inputShape op.op).exprs args)) tail.body))) =
+            some (machine s env (cut::ks) (.eval (.apply op.name [] ((inputShape op.op).exprs args))),[]) := by
           apply liveStep r; cases shape <;> rfl
         have invoke := nativeStep (d := d) (env := env) (ks := cut::ks) r op.enters call top
-        have start := (primArgs (d := d) (ks := cut::ks) r op.name av).finish (show Segment (language d) _ es _ from ⟨0,Steps.one invoke⟩)
+        have start := ((inputShape op.op).prepare (d := d) (ks := cut::ks) r op.name av).finish
+          (show Segment (language d) _ es _ from ⟨0,Steps.one invoke⟩)
         have low := lowStep r (instruction r site (argLength original ▸ cap))
         rw [instructionEvents r site,events] at low
         rcases endState with done | ⟨v,rfl,arrived,r'⟩

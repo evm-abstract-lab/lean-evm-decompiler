@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 
 SEED = "lang-coverage-v1"
 TABLE = "gigahorse_stake_to_bytecode_worklist"
+RAW_MEMORY = re.compile(rb"\bevm\.(?:mload|mstore8?|mcopy|msize|\w+copy|\w+\.memory)\(")
 
 
 def fetch_sample(db, limit, seed):
@@ -42,7 +44,11 @@ def run_one(cli, row, timeout, verify):
         if p.returncode == 1 and not p.stdout and p.stderr.startswith(b"HIR only"):
             data.update(status="hir-only", diagnostic=p.stderr.decode().strip())
         elif p.returncode == 0 and p.stdout.startswith(b"evm-lang osaka message\n"):
-            data.update(status="certified", documentBytes=len(p.stdout))
+            if RAW_MEMORY.search(p.stdout):
+                data.update(status="raw-memory", diagnostic="unexpected frame-memory primitive")
+                return data
+            data.update(status="certified", documentBytes=len(p.stdout),
+                        sharedBuffer=b'mut buffer = hex"";\n' in p.stdout)
             if verify:
                 with tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / "output.evm"

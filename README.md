@@ -184,7 +184,6 @@ evm-lang osaka message
 第一个例子能独立证明两个分支，得到
 
 ```text
-evm.mstore(64, 96);
 if (evm.calldatasize() < 4) {
     revert hex""
 } else {
@@ -193,10 +192,17 @@ if (evm.calldatasize() < 4) {
 ```
 
 - [直线恢复](Decompiler/High/Recovery.lean) 支持常量、栈操作、算术、比较、位运算、PC、JUMPDEST、局部内存、MCOPY、KECCAK256 和显式 STOP、RETURN、REVERT。候选表达式必须证明计算出源程序的精确结果。无法保留计算结构时可使用已证明的字节常量。
-- [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。分支入口仍保留原始内存初始化，读取它可能影响结果。分析预算不限制程序入口 Gas。
+- [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。源侧使用初始化内容计算每个分支的返回值，高级程序只保留相应的资源检查点。分析预算不限制程序入口 Gas。
 - [选择器表](Decompiler/High/Selector.lean) 识别除法、掩码和顺序等值比较产生的分派。WETH9 能恢复 11 组比较位置与跳转目标。入口和分派证明止于后续指令，未验证存储更新、日志或外部调用等函数体。Router02 的树形分派在入口摘要中只列出长度判断。
 
-- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、内存、日志和消息调用。每次调用显式保留输入和输出内存窗口，子帧复用固定 Osaka 模型。失败报告提供实际指令位置。实现与语料测试见 [完整文档覆盖实验](LangCoverage.md)。
+- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、内存、日志和消息调用。调用使用有类型的输入和回写视图，完整返回值保持为独立的字节快照，子帧复用固定 Osaka 模型。失败报告提供实际指令位置。实现与语料测试见 [完整文档覆盖实验](LangCoverage.md)。
+
+高级程序用 `pack_bytes` 与 `unpack_bytes` 表示编码和解码，用切片、不可变的字节值与显式共享的 `buffer` 表示跨语句的数据依赖。例如 `346040526002605efd` 写入一个字后，用末两个字节回滚，得到
+
+```text
+let x0 = evm.callvalue();
+revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)
+```
 
 若无法证明完整高级程序，默认命令和 `--formal` 返回非零，标准输出为空。`--artifact` 仍会提供 `hir-only` 诊断、精确 HIR、物理反汇编与字节码。入口匹配时，`formal.guard` 给出条件与后继位置，`selectors` 记录可用的选择器表。没有猜测的函数名，也没有填充未证明的分支。
 

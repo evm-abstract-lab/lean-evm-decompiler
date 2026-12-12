@@ -36,7 +36,13 @@ private def published? (s : ByteArray) : Option Output :=
   (decompile produce s).toOption
 
 #guard (published? simple).map (·.reading) ==
-  some "evm.mstore(64, 96);\nif (evm.calldatasize() < 4) {\n    revert hex\"\"\n} else {\n    stop\n}"
+  some "if (evm.calldatasize() < 4) {\n    revert hex\"\"\n} else {\n    stop\n}"
+
+-- Check placement in the actual published text. CALLDATASIZE pays its own
+-- fee between the four initial checkpoints and the three on the right.
+#guard (published? simple).map (·.text) ==
+  some (header ++ "\n@gas(3, 3, 12, 3) if (evm.calldatasize() < @gas(3, 3, 10) 4) {" ++
+    "\n    @gas(1, 2, 2, 0) revert hex\"\"\n} else {\n    @gas(0) stop\n}")
 
 -- Valid destinations do not certify an unsupported opcode in either arm.
 #guard (published? (bytes "60606040526004361061000e57005b35")).isNone
@@ -45,6 +51,13 @@ private def published? (s : ByteArray) : Option Output :=
 -- Different PUSH widths, threshold and nonempty returned bytes. The return
 -- reads the low byte of the initial free pointer from the shared prologue.
 private def readMemory := bytes "610180604052600836106012576001605ff35b600080fd"
+
+-- The short arm now reads two bytes of the same initialized word. Both
+-- results must survive in the reading without materializing the buffer.
+private def readBoth := bytes "610180604052600836106012576001605ff35b6002605efd"
+
+#guard (published? readBoth).map (·.reading) ==
+  some "if (evm.calldatasize() < 8) {\n    revert hex\"0180\"\n} else {\n    return hex\"80\"\n}"
 
 private def readBack (s : ByteArray) : Option Document := do
   let out ← published? s
@@ -63,7 +76,8 @@ private def exits (s : ByteArray) (size gas : Nat) (kind : HaltKind) (left : Nat
   let some d := readBack s | return false
   let result := run d size gas
   let t := result.state.evm
-  return result.status == .finished && t.halt == kind && t.gasAvailable == left && t.hReturn == data
+  return result.status == .finished && t.halt == kind && t.gasAvailable == left && t.hReturn == data &&
+    t.memory.size == 0 && t.activeWords == 0
 
 -- Check the exact first unpaid checkpoint and the strict threshold.
 #guard exits simple 4 17 (.Exception .OutOfGas) 11
@@ -74,6 +88,8 @@ private def exits (s : ByteArray) (size gas : Nat) (kind : HaltKind) (left : Nat
 #guard exits simple 3 44 .Reverted 0
 #guard exits readMemory 7 47 .Reverted 1
 #guard exits readMemory 8 47 .Returned 2 (bytes "80")
+#guard exits readBoth 7 46 .Reverted 0 (bytes "0180")
+#guard exits readBoth 8 46 .Returned 1 (bytes "80")
 
 -- This applies to every program produced by this entry point. The theorem
 -- quantifies over arbitrary worlds, input bytes and gas amounts.

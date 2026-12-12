@@ -5,6 +5,7 @@ delivered through each input mode and the coordinates consumed by the viewer.
 """
 import copy
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -26,6 +27,10 @@ def artifact(source):
                          "hir", "disassembly", "mapping"}
     assert data["versions"]["schema"] == "evm-decompiler-artifact"
     assert data["versions"]["producer"] == "lean-evm-decompiler"
+    if data["formal"]["status"] == "certified":
+        for view in ("text", "reading"):
+            assert not re.search(r"evm\.(?:mload|mstore8?|mcopy|msize|\w+copy|\w+\.memory)\(",
+                                 data["formal"][view])
     assert data["source"] == data["hir"]["source"] == "0x" + source
     return data
 
@@ -256,7 +261,7 @@ def check_dispatcher(path):
     data = artifact(source)
     formal = data["formal"]
     assert formal["status"] == "certified", formal
-    assert formal["reading"] == ("evm.mstore(64, 96);\nif (evm.calldatasize() < 4) {\n"
+    assert formal["reading"] == ("if (evm.calldatasize() < 4) {\n"
                                 "    stop\n} else {\n    stop\n}")
     assert cli(source) == (formal["reading"] + "\n").encode()
     assert cli("--formal", source) == formal["text"].encode()
@@ -284,6 +289,8 @@ def check_dispatcher(path):
     real = artifact(weth)
     assert real["formal"]["status"] == "certified"
     assert "loop" in real["formal"]["reading"] and "evm.sstore" in real["formal"]["reading"]
+    assert "0xffffffffffffffffffffffffffffffffffffffff" in real["formal"]["reading"]
+    assert "buffer.view(" in real["formal"]["reading"]
     assert real["formal"]["text"] == cli("--formal", weth).decode()
     verify_text(path.with_suffix(".evm"), weth, real["formal"]["text"])
     for src, short, long in [(prefix + "f15b00", 13, 12), (prefix + "005bf1", 13, 12),
@@ -334,9 +341,18 @@ def structured_contracts(temp):
         ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "return pack_bytes<uint256>"]),
         ("345f5260205ff3", ["evm.callvalue()", "return pack_bytes<uint256>"]),
         ("3460805260206080fd", ["evm.callvalue()", "revert pack_bytes<uint256>"]),
-        ("345f52601f5ff3", ["evm.mstore(", "evm.return.memory("]),
-        ("345f5260206001f3", ["evm.mstore(", "evm.return.memory("]),
-        (proxy, ["evm.calldatacopy(", "evm.gas()", "evm.delegatecall.memory(", "evm.returndatacopy(", "if ", "evm.revert.memory(", "evm.return.memory("]),
+        ("345f52601f5ff3", ["return slice_zero_padded(pack_bytes<uint256>(x0), 0, 31)"]),
+        ("346040526002605efd", ["revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)"]),
+        ("345f5360015ff3", ["pack_bytes<uint8>", "return slice_zero_padded(buffer, 0, 1)"]),
+        ("345f5260206001f3", ["buffer = overlay(", "return slice_zero_padded(buffer, 1, 32)"]),
+        ("345f52601f5f60015e60205ff3", ["overlay(buffer, 1, slice_zero_padded(buffer, 0, 31))"]),
+        ("345f525f515f5260205ff3", ["unpack_bytes<uint256>(slice_zero_padded(buffer, 0, 32))"]),
+        ("345f5260205f205f5260205ff3", ["evm.keccak256(slice_zero_padded(buffer, 0, 32))"]),
+        ("345f52595f5260205ff3", ["32 * resource.paid_words()"]),
+        ("60205f5f333c60205ff3", ["evm.accountCode("]),
+        ("60205f5f3960205ff3", ["evm.code()"]),
+        (proxy, ["evm.calldata()", "evm.gas()", "evm.delegatecall_into(", "buffer.view(",
+                 "evm.returndata()", "if ", "revert slice_zero_padded", "return slice_zero_padded"]),
     ]:
         data = artifact(source)
         formal = data["formal"]
@@ -360,9 +376,11 @@ def structured_contracts(temp):
             assert "pack_bytes" in formal["reading"][writer["readingStart"]:writer["readingEnd"]]
             edited = formal["text"].replace("memory(3,", "memory(0,")
             verify_text(path.with_suffix(".evm"), source, edited, code=1)
+        if "buffer = overlay(" in formal["reading"]:
+            assert formal["reading"].startswith('mut buffer = hex"";\n')
         if source == proxy:
             bad = copy.deepcopy(data)
-            bad["formal"]["text"] = bad["formal"]["text"].replace("evm.delegatecall.memory", "evm.staticcall.memory")
+            bad["formal"]["text"] = bad["formal"]["text"].replace("evm.delegatecall_into", "evm.staticcall_into")
             assert verify(path, bad, 1, source)["behavior"] == "rejected"
             modified = copy.deepcopy(data)
             modified["mapping"][-1]["origins"][0]["pc"] += 1

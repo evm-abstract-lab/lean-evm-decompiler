@@ -18,16 +18,18 @@
       "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
       "referenceCertified": 0,
       "outcomes": {
-        "hir-only": 61,
-        "certified": 195
+        "hir-only": 48,
+        "certified": 208
       },
-      "canonicalFilesReplayed": 195,
+      "canonicalFilesReplayed": 208,
       "formalWallMs": {
-        "p50": 76,
-        "p95": 1555,
-        "max": 5363
+        "p50": 64.5,
+        "p95": 1467,
+        "max": 2013
       },
-      "maxFormalWallMsAllInputs": 5363
+      "maxFormalWallMsAllInputs": 2013,
+      "previousCertified": 195,
+      "previousSuccessesLost": 0
     },
     {
       "sample": "holdout",
@@ -36,16 +38,18 @@
       "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
       "referenceCertified": 0,
       "outcomes": {
-        "certified": 415,
-        "hir-only": 97
+        "certified": 434,
+        "hir-only": 78
       },
-      "canonicalFilesReplayed": 415,
+      "canonicalFilesReplayed": 434,
       "formalWallMs": {
-        "p50": 76,
-        "p95": 677,
-        "max": 2322
+        "p50": 69.0,
+        "p95": 979,
+        "max": 2107
       },
-      "maxFormalWallMsAllInputs": 4750
+      "maxFormalWallMsAllInputs": 3024,
+      "previousCertified": 415,
+      "previousSuccessesLost": 0
     },
     {
       "sample": "validation",
@@ -54,23 +58,24 @@
       "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
       "referenceCertified": 0,
       "outcomes": {
-        "certified": 411,
-        "hir-only": 101
+        "certified": 432,
+        "hir-only": 80
       },
-      "canonicalFilesReplayed": 411,
+      "canonicalFilesReplayed": 432,
       "formalWallMs": {
-        "p50": 67,
-        "p95": 833,
-        "max": 4447
+        "p50": 65.0,
+        "p95": 1490,
+        "max": 2227
       },
-      "maxFormalWallMsAllInputs": 4447
+      "maxFormalWallMsAllInputs": 2402,
+      "previousCertified": 411,
+      "previousSuccessesLost": 0
     }
   ],
   "workersPerSample": 3,
   "hirOnlyReasonsIndependentSamples": {
     "unresolved jump destination": 52,
     "structured instruction budget exhausted": 43,
-    "source, round-trip or static validation failed": 41,
     "structured search work limit": 17,
     "SELFDESTRUCT": 10,
     "invalid jump destination": 8,
@@ -80,6 +85,7 @@
     "missing explicit terminal instruction": 4,
     "operand stack underflow": 2,
     "invalid taken jump destination": 2,
+    "source, round-trip or static validation failed": 1,
     "truncated PUSH or invalid byte boundary": 1,
     "invalid or unavailable Osaka opcode": 1
   },
@@ -87,8 +93,8 @@
     "weth9": {
       "--formal": {
         "exitCode": 0,
-        "ms": 80,
-        "bytes": 75081,
+        "ms": 84,
+        "bytes": 85638,
         "verifyText": {
           "exitCode": 0,
           "ms": 71
@@ -96,8 +102,8 @@
       },
       "--artifact": {
         "exitCode": 0,
-        "ms": 179,
-        "bytes": 1556662,
+        "ms": 190,
+        "bytes": 1574004,
         "status": "certified",
         "sourceRows": 1953,
         "mappedLocations": 1953,
@@ -105,20 +111,20 @@
       },
       "--reading": {
         "exitCode": 0,
-        "ms": 2496,
+        "ms": 2458,
         "bytes": 7858
       }
     },
     "router02": {
       "--formal": {
         "exitCode": 1,
-        "ms": 359,
+        "ms": 371,
         "bytes": 0,
         "diagnostic": "HIR only at PC 17529: candidate crosses an enclosing continuation. Use --artifact for the complete report."
       },
       "--artifact": {
         "exitCode": 0,
-        "ms": 3302,
+        "ms": 3337,
         "bytes": 6555449,
         "status": "hir-only",
         "sourceRows": 0,
@@ -127,9 +133,12 @@
       },
       "--reading": {
         "exitCode": 0,
-        "ms": 8440,
+        "ms": 8727,
         "bytes": 515551
       }
     }
-  }
+  },
+  "comparisonRevision": "7d79ae17af793d7530362251b6e90df8030b0bcb",
+  "languageRevision": "20c661455e110c9edb935a1b43133badc1a41e9b",
+  "baseRevision": "97700ed8fc18981edf480477e61f21326ad0b4a9"
 }

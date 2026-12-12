@@ -6,6 +6,10 @@ import Decompiler.High.Flow.Message
 import Decompiler.High.Flow.Environment
 import Decompiler.High.Flow.Branch
 import Decompiler.High.Flow.WordResult
+import Decompiler.High.Flow.StoreBytes
+import Decompiler.High.Flow.ReadBytes
+import Decompiler.High.Flow.PaidSize
+import Decompiler.High.Flow.Transfers
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -24,6 +28,7 @@ inductive SiteTree where
   | terminal (row : Row)
   | wire (atOperand : Bool) (row : Row) (tail : SiteTree)
   | bind (row : Row) (tail : SiteTree)
+  | buffer (row : Row) (tail : SiteTree)
   | calculate (row : Row) (tail : SiteTree)
   | message (row : Row) (tail : SiteTree)
   | branch (row : Row) (yes no : SiteTree)
@@ -48,6 +53,7 @@ private def before (make : SiteTree → SiteTree) (tail : Sites) : Sites :=
 
 def wire (operand : Bool) (r : Row) := before (.wire operand r)
 def bind (r : Row) := before (.bind r)
+def buffer (r : Row) := before (.buffer r)
 def calculate (r : Row) := before (.calculate r)
 def message (r : Row) := before (.message r)
 
@@ -182,6 +188,28 @@ private def primitive? {src pc slots shape port} (o : Rule shape) (site : Valid 
       return ⟨partition ▸ applyRule o site args rest arity fits fresh free t.region,.bind (sourceRow src pc o.op) t.sites⟩
     else reject pc "conflicting live binding"
   else reject pc "operand stack underflow"
+
+private def write? {src pc slots port} (narrow : Bool)
+    (site : Valid src pc (if narrow then .MSTORE8 else .MSTORE) none)
+    (fresh : Nat) (next : Next src (pc+1) port) : Attempt (Block src pc slots port) := do
+  match hs : slots with
+  | p::value::rest =>
+    if space : rest.length+2 ≤ 1024 then
+      match hp : p with
+      | .literal pos =>
+        if h : narrow = false then
+          if let some w := WordResult.window? src pc pos then
+            let offsetPC := pc+1+UInt256.ofNat w.length.width
+            let endPC := offsetPC+UInt256.ofNat w.address.width
+            let sites := Sites.wordResult (sourceRow src pc .MSTORE) (sourceRow src (pc+1) (.Push w.length.op))
+              (sourceRow src offsetPC (.Push w.address.op)) (sourceRow src endPC w.action.op)
+            return ⟨by subst slots; subst p; subst narrow; exact WordResult.lift w value rest site space,sites⟩
+      | .local _ => pure ()
+      let t ← next rest fresh
+      let row := sourceRow src pc (if narrow then .MSTORE8 else .MSTORE)
+      return ⟨by subst slots; exact Bytes.store narrow p value rest site (by omega) t.region,.buffer row t.sites⟩
+    else reject pc "EVM stack capacity exceeded"
+  | _ => reject pc "operand stack underflow"
 
 private def message? {src pc slots port} (k : Message) (site : Valid src pc k.op none) (fresh : Nat)
     (cap : slots.length+k.op.pushArity ≤ 1024+k.op.popArity) (next : Next src (pc+1) port) :
@@ -356,19 +384,40 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
               return ⟨by subst slots; subst n; exact emptyWindow .reverted p rest checked cap,.terminal row⟩
             return ⟨by subst slots; exact window .reverted p n rest checked cap,.terminal row⟩
           | _ => reject pc "operand stack underflow"
+        | .StackMemFlow .MSIZE,none,checked,cap => do
+          if free : Arg.local fresh ∉ slots then
+            let t ← compileAt graph path port barriers (pc+1) (.local fresh::slots) (fresh+1) fuel
+            return ⟨Bytes.paidSize slots checked cap fresh free t.region,.calculate row t.sites⟩
+          else reject pc "conflicting live binding"
+        | .StackMemFlow .MLOAD,none,checked,_ => do
+          match hs : slots with
+          | p::rest =>
+            if good : rest.length+1 ≤ 1024 ∧ Arg.local fresh ∉ rest then
+              let t ← compileAt graph path port barriers (pc+1) (.local fresh::rest) (fresh+1) fuel
+              return ⟨by subst slots; exact Bytes.readWord p rest checked good.1 fresh good.2 t.region,
+                .calculate row t.sites⟩
+            else reject pc "invalid stack or live binding"
+          | _ => reject pc "operand stack underflow"
+        | .Keccak .KECCAK256,none,checked,_ => do
+          match hs : slots with
+          | p::n::rest =>
+            if good : rest.length+2 ≤ 1024 ∧ Arg.local fresh ∉ rest then
+              let t ← compileAt graph path port barriers (pc+1) (.local fresh::rest) (fresh+1) fuel
+              return ⟨by subst slots; exact Bytes.hash p n rest checked good.1 fresh good.2 t.region,
+                .calculate row t.sites⟩
+            else reject pc "invalid stack or live binding"
+          | _ => reject pc "operand stack underflow"
+        | .StackMemFlow .MSTORE,none,checked,_ =>
+          write? false checked fresh (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
+        | .StackMemFlow .MSTORE8,none,checked,_ =>
+          write? true checked fresh (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
         | operation,none,checked,cap => do
           let next : Next src (pc+1) port := fun stack id => compileAt graph path port barriers (pc+1) stack id fuel
-          if store : operation = .MSTORE then
-            match h : slots with
-            | .literal pos::value::remaining =>
-              if space : remaining.length+2 ≤ 1024 then
-                if let some w := WordResult.window? src pc pos then
-                  let offsetPC := pc+1+UInt256.ofNat w.length.width
-                  let endPC := offsetPC+UInt256.ofNat w.address.width
-                  let sites := Sites.wordResult row (sourceRow src (pc+1) (.Push w.length.op))
-                    (sourceRow src offsetPC (.Push w.address.op)) (sourceRow src endPC w.action.op)
-                  return ⟨by cases h; exact WordResult.lift w value remaining (store ▸ checked) space,sites⟩
-            | _ => pure ()
+          if operation ∈ [Operation.MCOPY,.CALLDATACOPY,.CODECOPY,.RETURNDATACOPY,.EXTCODECOPY] then
+            if slots.length < operation.popArity then reject pc "operand stack underflow"
+            let t ← next (slots.drop operation.popArity) fresh
+            let some region := Transfers.compile? operation checked cap t.region | reject pc "invalid copy operands"
+            return ⟨region,.buffer row t.sites⟩
           if let some o := operator? operation then
             if exactOp : o.op = operation then
               return ← scalar? o (exactOp ▸ checked) fresh (exactOp ▸ cap) next

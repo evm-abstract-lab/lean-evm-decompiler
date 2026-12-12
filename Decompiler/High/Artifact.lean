@@ -21,7 +21,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","07ac3cee6deeeb81d920f1bb8c20c004f2288347"),("base","47c496d48bae2865ace10d3c6a41938b882ce5b6"),
+  ("language","20c661455e110c9edb935a1b43133badc1a41e9b"),("base","97700ed8fc18981edf480477e61f21326ad0b4a9"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
 
@@ -69,7 +69,7 @@ private def node (out : Output) (path : List Nat) (step : Nat) (role precision :
   let b ← out.readingSpans.find? (·.path == path)
   return location step role precision a.first a.past b.first b.past origins
 
-private def mapping (src : ByteArray) (rows : List Row) (out : Output) : Array Json := Id.run do
+private def fixedPrefix (rows : List Row) (out : Output) : Array Json := Id.run do
   let mut result := #[]
   let mut pos := (EvmLang.High.header ++ "\n@gas(").utf8ByteSize
   for r in rows, step in [:rows.length] do
@@ -78,6 +78,10 @@ private def mapping (src : ByteArray) (rows : List Row) (out : Output) : Array J
     result := result.push (location step "resource" "direct" pos past 0 out.reading.utf8ByteSize
       [siteOrigin r "gas-checkpoint"])
     pos := past + 2
+  return result
+
+private def mapping (src : ByteArray) (rows : List Row) (out : Output) : Array Json := Id.run do
+  let mut result := fixedPrefix rows out
   let some last := rows.getLast? | return result
   let exit := siteOrigin last "operation"
   let step := rows.length - 1
@@ -116,9 +120,9 @@ private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
     sites := sites.push ⟨pc,w,(src[pc]?.getD 0).toNat,cost⟩
     pc := pc+w
   let rows := sites.toList
-  let mut links := #[]
-  for (path,step,parts) in [([0,0,0],2,rows.take 3),([0,1,0,0],7,rows.drop 3),
-      ([0,1,0,1,0],7 + yes.length,yes),([0,1,0,2,0],7 + yes.length + no.length,no)] do
+  let mut links := fixedPrefix (rows.take 4) out
+  for (path,step,parts) in [([0,0,0],7,rows.drop 3),
+      ([0,0,1,0],7 + yes.length,yes),([0,0,2,0],7 + yes.length + no.length,no)] do
     let origins := parts.map (fun r => siteOrigin r "operation")
     if let some loc := node out path step "statement" "conservative" origins then
       links := links.push loc
@@ -179,6 +183,10 @@ private def flowSites (index : SpanIndex) (path : List Nat) (operandMeters : Nat
   | .bind r tail =>
     let direct := mappedNode index (path ++ List.replicate (operandMeters+1) 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
+  | .buffer r tail =>
+    let assignment := mappedNode index (path ++ List.replicate (operandMeters+2) 0)
+      rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites index (path++[1]) 0 (rows.push r) (assignment.elim links links.push) tail
   | .calculate r tail =>
     let direct := mappedNode index (path ++ List.replicate (operandMeters+2) 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
