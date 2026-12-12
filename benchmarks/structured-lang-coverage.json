@@ -3,142 +3,269 @@
   "snapshotBlock": 25048431,
   "sourceRows": 2314674,
   "denominator": "unique runtime bytecode hashes",
-  "referenceMain": "6e3730bdfaff4b0047929f3e80a77d18677f62de",
-  "cli": [
+  "comparisonRevision": "d61a6d69d4328a872eaa582ef26ce4e9dc1eb4d5",
+  "languageRevision": "9133a05fa296bfd1cbacdc8b71ce744bf70a32ef",
+  "baseRevision": "60f6a6dc012986644829f5c9c2b6d7c16e93d467",
+  "commands": [
     "--formal --stdin",
     "verify-text output.evm --source RUNTIME"
   ],
   "timeoutSecondsPerCommand": 10,
-  "latency": "separate CLI process wall time for successful formal generation, in milliseconds",
+  "latency": "Wall time for each separate CLI invocation in ms. Percentiles cover successful exports and replays.",
+  "workersPerSample": 3,
   "samples": [
     {
       "sample": "development",
       "seed": "lang-coverage-v1",
       "inputs": 256,
       "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
-      "referenceCertified": 0,
+      "previousCertified": 208,
       "outcomes": {
-        "hir-only": 48,
-        "certified": 208
+        "certified": 250,
+        "hir-only": 6
       },
-      "canonicalFilesReplayed": 208,
+      "canonicalFilesReplayed": 250,
+      "gained": 42,
+      "previousSuccessesLost": 0,
+      "usesSharedBuilderOrView": 243,
       "formalWallMs": {
-        "p50": 64.5,
-        "p95": 1467,
-        "max": 2013
+        "p50": 71.5,
+        "p95": 982,
+        "max": 4201
       },
-      "maxFormalWallMsAllInputs": 2013,
-      "previousCertified": 195,
-      "previousSuccessesLost": 0
+      "verifyTextWallMs": {
+        "p50": 74.0,
+        "p95": 885,
+        "max": 4341
+      },
+      "maxFormalWallMsAllInputs": 4201,
+      "diagnostics": {
+        "structured search work limit": 6
+      }
     },
     {
       "sample": "holdout",
       "seed": "lang-coverage-holdout-v1",
       "inputs": 512,
       "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
-      "referenceCertified": 0,
+      "previousCertified": 434,
       "outcomes": {
-        "certified": 434,
-        "hir-only": 78
+        "certified": 504,
+        "hir-only": 8
       },
-      "canonicalFilesReplayed": 434,
+      "canonicalFilesReplayed": 504,
+      "gained": 70,
+      "previousSuccessesLost": 0,
+      "usesSharedBuilderOrView": 486,
       "formalWallMs": {
-        "p50": 69.0,
-        "p95": 979,
-        "max": 2107
+        "p50": 82.0,
+        "p95": 1297,
+        "max": 7204
       },
-      "maxFormalWallMsAllInputs": 3024,
-      "previousCertified": 415,
-      "previousSuccessesLost": 0
+      "verifyTextWallMs": {
+        "p50": 82.5,
+        "p95": 1215,
+        "max": 9157
+      },
+      "maxFormalWallMsAllInputs": 7204,
+      "diagnostics": {
+        "structured search work limit": 5,
+        "unresolved jump destination": 2,
+        "structured instruction budget exhausted": 1
+      }
     },
     {
       "sample": "validation",
       "seed": "lang-coverage-validation-v2",
       "inputs": 512,
       "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
-      "referenceCertified": 0,
+      "previousCertified": 432,
       "outcomes": {
-        "certified": 432,
-        "hir-only": 80
+        "certified": 506,
+        "hir-only": 6
       },
-      "canonicalFilesReplayed": 432,
+      "canonicalFilesReplayed": 506,
+      "gained": 74,
+      "previousSuccessesLost": 0,
+      "usesSharedBuilderOrView": 484,
       "formalWallMs": {
-        "p50": 65.0,
-        "p95": 1490,
-        "max": 2227
+        "p50": 67.5,
+        "p95": 1221,
+        "max": 5679
       },
-      "maxFormalWallMsAllInputs": 2402,
-      "previousCertified": 411,
-      "previousSuccessesLost": 0
+      "verifyTextWallMs": {
+        "p50": 67.0,
+        "p95": 1161,
+        "max": 5566
+      },
+      "maxFormalWallMsAllInputs": 5679,
+      "diagnostics": {
+        "structured search work limit": 5,
+        "unresolved jump destination": 1
+      }
+    },
+    {
+      "sample": "independent",
+      "seed": "lang-structured-next-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "c0d77e274cf19041e285873602a015f5a032029bb2f1c16208612d85d832a3cb",
+      "previousCertified": 438,
+      "outcomes": {
+        "certified": 506,
+        "hir-only": 6
+      },
+      "canonicalFilesReplayed": 506,
+      "gained": 68,
+      "previousSuccessesLost": 0,
+      "usesSharedBuilderOrView": 487,
+      "formalWallMs": {
+        "p50": 68.5,
+        "p95": 1142,
+        "max": 5425
+      },
+      "verifyTextWallMs": {
+        "p50": 69.0,
+        "p95": 1152,
+        "max": 5551
+      },
+      "maxFormalWallMsAllInputs": 5425,
+      "diagnostics": {
+        "candidate crosses an enclosing continuation": 1,
+        "EVM stack capacity exceeded": 1,
+        "structured search work limit": 4
+      }
     }
   ],
-  "workersPerSample": 3,
-  "hirOnlyReasonsIndependentSamples": {
-    "unresolved jump destination": 52,
-    "structured instruction budget exhausted": 43,
-    "structured search work limit": 17,
-    "SELFDESTRUCT": 10,
-    "invalid jump destination": 8,
-    "CREATE": 7,
-    "CREATE2": 5,
-    "candidate crosses an enclosing continuation": 5,
-    "missing explicit terminal instruction": 4,
-    "operand stack underflow": 2,
-    "invalid taken jump destination": 2,
-    "source, round-trip or static validation failed": 1,
-    "truncated PUSH or invalid byte boundary": 1,
-    "invalid or unavailable Osaka opcode": 1
+  "original1024": {
+    "outcomes": {
+      "certified": 1010,
+      "hir-only": 14
+    },
+    "formalWallMs": {
+      "p50": 75.0,
+      "p95": 1222,
+      "max": 7204
+    },
+    "verifyTextWallMs": {
+      "p50": 75.0,
+      "p95": 1189,
+      "max": 9157
+    },
+    "maxFormalWallMsAllInputs": 7204,
+    "usesSharedBuilderOrView": 970,
+    "pairedPreviouslyCertified": {
+      "inputs": 866,
+      "historicalFormalWallMs": {
+        "p50": 66.0,
+        "p95": 1129,
+        "max": 2035
+      },
+      "currentFormalWallMs": {
+        "p50": 66.0,
+        "p95": 660,
+        "max": 2155
+      },
+      "historicalSumMs": 191473,
+      "currentSumMs": 147649
+    },
+    "allAttemptsFormalWallMs": {
+      "historicalSum": 244488,
+      "currentSum": 285946
+    }
+  },
+  "all1792": {
+    "outcomes": {
+      "certified": 1766,
+      "hir-only": 26
+    },
+    "formalWallMs": {
+      "p50": 73.0,
+      "p95": 1166,
+      "max": 7204
+    },
+    "verifyTextWallMs": {
+      "p50": 73.0,
+      "p95": 1141,
+      "max": 9157
+    },
+    "maxFormalWallMsAllInputs": 7204,
+    "usesSharedBuilderOrView": 1700
   },
   "namedInputs": {
     "weth9": {
-      "--formal": {
-        "exitCode": 0,
-        "ms": 84,
-        "bytes": 85638,
-        "verifyText": {
-          "exitCode": 0,
-          "ms": 71
-        }
+      "runtimeBytes": 3124,
+      "wallMs": {
+        "formal": [
+          103,
+          135,
+          157
+        ],
+        "verifyText": [
+          164,
+          170,
+          141
+        ],
+        "artifact": [
+          284,
+          347,
+          418
+        ]
       },
-      "--artifact": {
-        "exitCode": 0,
-        "ms": 190,
-        "bytes": 1574004,
-        "status": "certified",
-        "sourceRows": 1953,
-        "mappedLocations": 1953,
-        "wordResultSites": 0
+      "mediansMs": {
+        "formal": 135,
+        "verifyText": 164,
+        "artifact": 347
       },
-      "--reading": {
-        "exitCode": 0,
-        "ms": 2458,
-        "bytes": 7858
-      }
+      "formalBytes": 79923,
+      "artifactBytes": 1562601,
+      "formalSHA256": "dda34833c99e31014ced6fef5931e1eb10acef00a7339801da0eeaf667f9b979",
+      "readingBytes": 55587,
+      "builderWrites": 89,
+      "loopOccurrences": 4,
+      "singleArmUnless": 16,
+      "physicalInstructions": 1577,
+      "sourceRows": 1953,
+      "mappedLocations": 1953,
+      "distinctPhysicalOffsets": 1554,
+      "verifyArtifactMs": 376
     },
     "router02": {
-      "--formal": {
-        "exitCode": 1,
-        "ms": 371,
-        "bytes": 0,
-        "diagnostic": "HIR only at PC 17529: candidate crosses an enclosing continuation. Use --artifact for the complete report."
+      "runtimeBytes": 21943,
+      "wallMs": {
+        "formal": [
+          1974,
+          1235,
+          980
+        ],
+        "verifyText": [
+          2310,
+          1122,
+          1171
+        ],
+        "artifact": [
+          3293,
+          3234,
+          3395
+        ]
       },
-      "--artifact": {
-        "exitCode": 0,
-        "ms": 3337,
-        "bytes": 6555449,
-        "status": "hir-only",
-        "sourceRows": 0,
-        "mappedLocations": 0,
-        "wordResultSites": 0
+      "mediansMs": {
+        "formal": 1235,
+        "verifyText": 1171,
+        "artifact": 3293
       },
-      "--reading": {
-        "exitCode": 0,
-        "ms": 8727,
-        "bytes": 515551
-      }
+      "formalBytes": 1969609,
+      "artifactBytes": 22638899,
+      "formalSHA256": "bb4dd9c98cee0d937a628d03ea770d3c5a8ba596ecec9416c22fd0b5c9d300ff",
+      "readingBytes": 1476411,
+      "builderWrites": 2457,
+      "loopOccurrences": 56,
+      "singleArmUnless": 791,
+      "physicalInstructions": 11025,
+      "sourceRows": 45000,
+      "mappedLocations": 45000,
+      "distinctPhysicalOffsets": 10743,
+      "verifyArtifactMs": 4757
     }
   },
-  "comparisonRevision": "7d79ae17af793d7530362251b6e90df8030b0bcb",
-  "languageRevision": "20c661455e110c9edb935a1b43133badc1a41e9b",
-  "baseRevision": "97700ed8fc18981edf480477e61f21326ad0b4a9"
+  "producerRevision": "1fd06072b8be6ddc97a8fc8ae0979e3423c0a44c"
 }

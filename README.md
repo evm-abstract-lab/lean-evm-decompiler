@@ -195,7 +195,17 @@ if (evm.calldatasize() < 4) {
 - [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。源侧使用初始化内容计算每个分支的返回值，高级程序只保留相应的资源检查点。分析预算不限制程序入口 Gas。
 - [选择器表](Decompiler/High/Selector.lean) 识别除法、掩码和顺序等值比较产生的分派。WETH9 能恢复 11 组比较位置与跳转目标。入口和分派证明止于后续指令，未验证存储更新、日志或外部调用等函数体。Router02 的树形分派在入口摘要中只列出长度判断。
 
-- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、内存、日志和消息调用。调用使用有类型的输入和回写视图，完整返回值保持为独立的字节快照，子帧复用固定 Osaka 模型。失败报告提供实际指令位置。实现与语料测试见 [完整文档覆盖实验](LangCoverage.md)。
+- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、字节值、日志、消息调用、合约创建和异常退出。调用使用有类型的输入和回写视图，完整返回值保持为独立的字节快照，子帧复用固定 Osaka 模型。普通分支、单侧提前终止、共享后继与循环都有相应的证明规则。
+
+Router02 已能生成完整的高级语言程序。可以把导出的文件交给独立的语言解释器，或用以下命令核对它和原始字节码的对应关系。
+
+```sh
+cli=.lake/build/bin/decompile
+"$cli" --formal --file Tests/Fixtures/router02.hex > router.evm
+"$cli" verify-text router.evm --source "$(cat Tests/Fixtures/router02.hex)"
+```
+
+完整导出仍会保留共享字节缓冲区和重复的内部函数体。内部函数的返回地址、栈布局和调用点会影响能否合并。无法证明的程序返回具体诊断，并保留 HIR。算法、覆盖率、耗时与 Gigahorse 对照实验见[完整文档覆盖实验](LangCoverage.md)。
 
 高级程序用 `pack_bytes` 与 `unpack_bytes` 表示编码和解码，用切片、不可变的字节值与显式共享的 `buffer` 表示跨语句的数据依赖。例如 `346040526002605efd` 写入一个字后，用末两个字节回滚，得到
 
