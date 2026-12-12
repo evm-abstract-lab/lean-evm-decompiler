@@ -49,16 +49,16 @@ python3 scripts/bench_lang_coverage.py --cli .lake/build/bin/decompile \
 
 The input snapshot is the historical mainnet worklist labelled block 25,048,431 with 2,314,674 entries. Sampling orders its hashes by SHA-256 of the code hash concatenated with the seed. The 256-hash development sample has SHA-256 `d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a` over newline-joined hex hashes. The previous main at `6e3730bd` exported 0 complete documents on this sample. Counts apply to these unique runtimes. Addresses, selector counts, HIR-only listings and partially recovered prefixes have different denominators.
 
-The inputs are the same four disjoint samples as `b6f2cba9`. Their ordered hash digests were checked before replay. The [measurement record](benchmarks/structured-lang-coverage.json) reports each seed, outcome, size and timing. All 1,766 previous successes still exported and replayed. None contained raw frame-memory calls. The ten-second cutoff applies separately to generation and replay, with one three-worker group. The reported percentiles cover successful calls on this host.
+The inputs are the same four disjoint samples as `1e546939`. Their ordered hash digests were checked before replay. The [measurement record](benchmarks/structured-lang-coverage.json) reports each seed, outcome, size and timing. All 1,766 previous successes still exported and replayed. None contained raw frame-memory calls. The ten-second cutoff applies separately to generation and replay, with one three-worker group. The reported percentiles cover successful calls on this host.
 
 | Sample | Seed | Replayed | HIR only | Export p50 / p95 / max (ms) | Replay p50 / p95 / max (ms) |
 |---|---|---:|---:|---:|---:|
-| Development | `lang-coverage-v1` | 250/256 | 6 | 68 / 715 / 2,999 | 66 / 720 / 2,792 |
-| Holdout | `lang-coverage-holdout-v1` | 504/512 | 8 | 68 / 985 / 4,045 | 68 / 1,013 / 4,106 |
-| Validation | `lang-coverage-validation-v2` | 506/512 | 6 | 60 / 928 / 3,945 | 62 / 917 / 3,654 |
-| Independent | `lang-structured-next-holdout-v1` | 506/512 | 6 | 64 / 976 / 4,381 | 65 / 956 / 4,501 |
+| Development | `lang-coverage-v1` | 250/256 | 6 | 66.5 / 710 / 2,768 | 69.0 / 730 / 2,873 |
+| Holdout | `lang-coverage-holdout-v1` | 504/512 | 8 | 74.5 / 1,129 / 5,347 | 75.5 / 1,120 / 4,206 |
+| Validation | `lang-coverage-validation-v2` | 506/512 | 6 | 88.5 / 1,344 / 5,737 | 91.0 / 1,335 / 6,238 |
+| Independent | `lang-structured-next-holdout-v1` | 506/512 | 6 | 72.0 / 1,090 / 5,098 | 70.0 / 1,099 / 4,976 |
 
-The 1,024 original evaluation inputs remain at **1,010/1,024 (98.63%)**, up from 866 in `d61a6d69`. The independent sample remains at **506/512 (98.83%)**. No process failed or timed out. All timings include CLI startup. The corpus measures formal exports, not interactive layout rendering.
+The 1,024 original evaluation inputs remain at **1,010/1,024 (98.63%)**, up from 866 in `d61a6d69`. The independent sample remains at **506/512 (98.83%)**. One 23,868-byte input timed out during an initial holdout run alongside multiple Lean builds. The table includes the full rerun of that 512-input group, with the same three workers, hashes and ten-second cutoff. No process timed out in the reported runs. Timings include CLI startup. The corpus measures formal exports and their text replay. The JSON and browser measurements below use named contracts.
 
 ## Router02
 
@@ -73,17 +73,25 @@ fixture=Tests/Fixtures/router02.hex
 "$cli" verify router.json --source "$(cat "$fixture")"
 ```
 
-On three fresh-process runs of the 21,943-byte fixture, the median generation times were **837 ms** for formal text and **2,285 ms** for the full JSON artifact. Median text replay took 824 ms. A complete artifact replay took 3,863 ms. The corresponding WETH9 export took 55 ms at the median.
+On three fresh-process runs of the 21,943-byte fixture at `be09c708`, median generation took **757 ms** for formal text and **1,894 ms** for the full JSON artifact. Median text replay took 754 ms. A complete artifact replay took 3,479 ms. The corresponding WETH9 formal export took 59 ms at the median.
 
-| Router02 reading | `b6f2cba9` | Current |
-|---|---:|---:|
-| Lines | 23,579 | 15,131 |
-| Bytes | 1,476,411 | 1,144,117 |
-| Boolean branches materializing 1 and 0 | 1,529 | 0 |
-| Assignments of overlays to the shared builder | 2,457 | 1,112 |
-| Direct 32-byte reads from that builder | 1,733 | 1,389 |
-| All overlay expressions including immutable images | 2,457 | 2,457 |
-| Mapped instruction occurrences | 45,000 | 45,000 |
+| Router02 reading | `b6f2cba9` | `1e546939` | Current |
+|---|---:|---:|---:|
+| Lines | 23,579 | 15,131 | 14,134 |
+| Bytes | 1,476,411 | 1,144,117 | 1,038,226 |
+| Boolean branches materializing 1 and 0 | 1,529 | 0 | 0 |
+| Assignments of overlays to the shared builder | 2,457 | 1,112 | 502 |
+| Assignments of grouped words to the shared builder | 0 | 0 | 248 |
+| Direct 32-byte reads from that builder | 1,733 | 1,389 | 1,389 |
+| All overlay expressions including immutable images | 2,457 | 2,457 | 523 |
+| Mapped instruction occurrences | 45,000 | 45,000 | 45,000 |
+
+The structured compiler uses HIR scans to propose [error frames](Decompiler/High/Flow/ErrorWindow.lean), [packed hashes and outgoing calls](Decompiler/High/Flow/PackedCompile.lean). It reconstructs individual source operations, including any intervening environment reads. A matching selector alone cannot justify a typed call or a fixed cursor. The artifact reuses that same region plan for navigation.
+
+- All 48 physical error sites contributed 331 revert expressions across the expanded program. A copied message preserves old bytes beyond its end. Whole-word stores also write the padding. The reload at PC 20001 still uses the resulting bytes of the cursor slot.
+- 96 Keccak inputs use packed layouts. The expression at PC 16682 reads the live length from the completed image. If a write overlaps its length word, the observed length can differ from 40.
+- 56 outgoing frame occurrences group a four-byte selector and zero or more full word arguments. A precise description of all 750 builder assignments still needs the 248 grouped operations as well as the 502 individual edits. The 1,389 direct snapshot reads remain an important limit.
+- The default `evm64` profile admits a fresh entry below 2^64 gas. Both profiles retain unrestricted source equivalence. For constant intervals in structured fee nodes, [the bound](Decompiler/High/Entry.lean) rules out successful expansion of a nonempty interval ending at or above 2^42 on reachable states in the default profile. It gives no lower bound on the cursor.
 
 The entire sequence of certificate rows stayed identical on Router02 and WETH9. A source sequence such as EQ, PUSH2 and JUMPI now tests `if (0x2751cec == x2)` directly. Each step still has its own fee checkpoint. ISZERO can invert a comparison, and DUP1 can pass the exact 0 or 1 to the corresponding successor. A consumer that needs a numerical word uses `bool.word`.
 

@@ -1,7 +1,9 @@
 {
-  "comparisonRevision": "b6f2cba93432657688e1a3503f78cbb6d70fbedb",
-  "baseRevision": "084075fc14568d1b67f02e243660782fec8b2d26",
-  "languageRevision": "1d7e7f3acb494fec4f0a34a2fde042da26d0515d",
+  "implementationRevision": "be09c7081b78f6f34ae6a4a816ad5a7dcfd43f36",
+  "profile": "evm64",
+  "comparisonRevision": "1e546939b4b6890ba55184bc5d8dd215f82419a8",
+  "baseRevision": "60ae377338068b2f412aad9343d8283a606525a2",
+  "languageRevision": "7eeb0c8c7a271faee3e01c8e051fe52f22de5910",
   "table": "gigahorse_stake_to_bytecode_worklist",
   "snapshotBlock": 25048431,
   "sourceRows": 2314674,
@@ -27,16 +29,16 @@
       },
       "usesSharedBuilderOrView": 242,
       "formalWallMs": {
-        "p50": 68.0,
-        "p95": 715,
-        "max": 2999
+        "p50": 66.5,
+        "p95": 710,
+        "max": 2768
       },
       "verifyTextWallMs": {
-        "p50": 66.0,
-        "p95": 720,
-        "max": 2792
+        "p50": 69.0,
+        "p95": 730,
+        "max": 2873
       },
-      "maxFormalWallMsAllInputs": 2999,
+      "maxFormalWallMsAllInputs": 2768,
       "diagnostics": {
         "structured search work limit": 6
       }
@@ -54,16 +56,16 @@
       },
       "usesSharedBuilderOrView": 485,
       "formalWallMs": {
-        "p50": 68.0,
-        "p95": 985,
-        "max": 4045
+        "p50": 74.5,
+        "p95": 1129,
+        "max": 5347
       },
       "verifyTextWallMs": {
-        "p50": 68.0,
-        "p95": 1013,
-        "max": 4106
+        "p50": 75.5,
+        "p95": 1120,
+        "max": 4206
       },
-      "maxFormalWallMsAllInputs": 4045,
+      "maxFormalWallMsAllInputs": 5347,
       "diagnostics": {
         "structured search work limit": 5,
         "unresolved jump destination": 2,
@@ -83,16 +85,16 @@
       },
       "usesSharedBuilderOrView": 482,
       "formalWallMs": {
-        "p50": 60.0,
-        "p95": 928,
-        "max": 3945
+        "p50": 88.5,
+        "p95": 1344,
+        "max": 5737
       },
       "verifyTextWallMs": {
-        "p50": 62.0,
-        "p95": 917,
-        "max": 3654
+        "p50": 91.0,
+        "p95": 1335,
+        "max": 6238
       },
-      "maxFormalWallMsAllInputs": 3945,
+      "maxFormalWallMsAllInputs": 5737,
       "diagnostics": {
         "structured search work limit": 5,
         "unresolved jump destination": 1
@@ -111,16 +113,16 @@
       },
       "usesSharedBuilderOrView": 485,
       "formalWallMs": {
-        "p50": 64.0,
-        "p95": 976,
-        "max": 4381
+        "p50": 72.0,
+        "p95": 1090,
+        "max": 5098
       },
       "verifyTextWallMs": {
-        "p50": 65.0,
-        "p95": 956,
-        "max": 4501
+        "p50": 70.0,
+        "p95": 1099,
+        "max": 4976
       },
-      "maxFormalWallMsAllInputs": 4381,
+      "maxFormalWallMsAllInputs": 5098,
       "diagnostics": {
         "candidate crosses an enclosing continuation": 1,
         "EVM stack capacity exceeded": 1,
@@ -135,16 +137,16 @@
     },
     "usesSharedBuilderOrView": 967,
     "formalWallMs": {
-      "p50": 64.0,
-      "p95": 942,
-      "max": 4045
+      "p50": 81.0,
+      "p95": 1170,
+      "max": 5737
     },
     "verifyTextWallMs": {
-      "p50": 65.0,
-      "p95": 927,
-      "max": 4106
+      "p50": 81.5,
+      "p95": 1222,
+      "max": 6238
     },
-    "maxFormalWallMsAllInputs": 4045,
+    "maxFormalWallMsAllInputs": 5737,
     "diagnostics": {
       "structured search work limit": 10,
       "unresolved jump destination": 3,
@@ -158,16 +160,16 @@
     },
     "usesSharedBuilderOrView": 1694,
     "formalWallMs": {
-      "p50": 64.5,
-      "p95": 943,
-      "max": 4381
+      "p50": 77.0,
+      "p95": 1110,
+      "max": 5737
     },
     "verifyTextWallMs": {
-      "p50": 65.0,
-      "p95": 927,
-      "max": 4501
+      "p50": 75.5,
+      "p95": 1099,
+      "max": 6238
     },
-    "maxFormalWallMsAllInputs": 4381,
+    "maxFormalWallMsAllInputs": 5737,
     "diagnostics": {
       "structured search work limit": 20,
       "unresolved jump destination": 3,
@@ -181,29 +183,29 @@
       "runtimeBytes": 3124,
       "wallMs": {
         "formal": [
-          63,
-          54,
-          55
+          61,
+          59,
+          58
         ],
         "verifyText": [
           61,
-          51,
-          52
+          55,
+          58
         ],
         "artifact": [
-          128,
-          122,
-          133
+          135,
+          133,
+          122
         ]
       },
       "mediansMs": {
-        "formal": 55,
-        "verifyText": 52,
-        "artifact": 128
+        "formal": 59,
+        "verifyText": 58,
+        "artifact": 133
       },
-      "formalBytes": 65581,
-      "artifactBytes": 1541197,
-      "formalSHA256": "efaf05a0e04062a15128358ae79b5111eb8e352f86d1959acbb3edcb5cc4ca32",
+      "formalBytes": 65587,
+      "artifactBytes": 1541287,
+      "formalSHA256": "36dd055b8bc127f786c31f1d3fba37580bb7ca384c705dbcad22010b81e88e9f",
       "readingBytes": 41248,
       "builderWrites": 82,
       "loopOccurrences": 4,
@@ -212,20 +214,32 @@
       "sourceRows": 1953,
       "mappedLocations": 1953,
       "distinctPhysicalOffsets": 1554,
-      "verifyArtifactMs": 170,
+      "verifyArtifactMs": 156,
       "previous": {
-        "readingBytes": 55587,
-        "lines": 1074,
-        "booleanWordBranches": 74,
-        "sharedBuilderWrites": 89,
+        "readingBytes": 41248,
+        "packedStores": 0,
+        "callFrames": 0,
+        "packedHashes": 0,
+        "errorReverts": 0,
+        "allBufferAssignments": 82,
+        "bindings": 396,
+        "lines": 714,
+        "booleanWordBranches": 0,
+        "sharedBuilderWrites": 82,
         "totalOverlayExpressions": 89,
-        "directSharedWordReads": 44,
-        "abiHead": 0,
+        "directSharedWordReads": 37,
+        "abiHead": 11,
         "abiElement": 0,
-        "addressCasts": 0
+        "addressCasts": 73
       },
       "current": {
         "readingBytes": 41248,
+        "packedStores": 0,
+        "callFrames": 0,
+        "packedHashes": 0,
+        "errorReverts": 0,
+        "allBufferAssignments": 82,
+        "bindings": 396,
         "lines": 714,
         "booleanWordBranches": 0,
         "sharedBuilderWrites": 82,
@@ -246,55 +260,67 @@
       "runtimeBytes": 21943,
       "wallMs": {
         "formal": [
-          835,
-          850,
-          837
+          800,
+          757,
+          733
         ],
         "verifyText": [
-          986,
-          824,
-          799
+          754,
+          842,
+          743
         ],
         "artifact": [
-          2282,
-          2285,
-          2329
+          1885,
+          1894,
+          1910
         ]
       },
       "mediansMs": {
-        "formal": 837,
-        "verifyText": 824,
-        "artifact": 2285
+        "formal": 757,
+        "verifyText": 754,
+        "artifact": 1894
       },
-      "formalBytes": 1637135,
-      "artifactBytes": 22055593,
-      "formalSHA256": "d0521dd42dc3c7876cc61241111a4c60d23d079a9cb1a5c3e0377126f2fa6e7c",
-      "readingBytes": 1144117,
-      "builderWrites": 1112,
+      "formalBytes": 1531247,
+      "artifactBytes": 21984198,
+      "formalSHA256": "c22b57efc5c1906dc6075b265598aa79040fc3416e3d241ad5ef68854154e1cf",
+      "readingBytes": 1038226,
+      "builderWrites": 502,
       "loopOccurrences": 56,
       "singleArmUnless": 791,
       "physicalInstructions": 11025,
       "sourceRows": 45000,
-      "mappedLocations": 45000,
+      "mappedLocations": 45610,
       "distinctPhysicalOffsets": 10743,
-      "verifyArtifactMs": 3863,
+      "verifyArtifactMs": 3479,
       "previous": {
-        "readingBytes": 1476411,
-        "lines": 23579,
-        "booleanWordBranches": 1529,
-        "sharedBuilderWrites": 2457,
-        "totalOverlayExpressions": 2457,
-        "directSharedWordReads": 1733,
-        "abiHead": 0,
-        "abiElement": 0,
-        "addressCasts": 0
-      },
-      "current": {
         "readingBytes": 1144117,
+        "packedStores": 0,
+        "callFrames": 0,
+        "packedHashes": 0,
+        "errorReverts": 0,
+        "allBufferAssignments": 1112,
+        "bindings": 8808,
         "lines": 15131,
         "booleanWordBranches": 0,
         "sharedBuilderWrites": 1112,
         "totalOverlayExpressions": 2457,
+        "directSharedWordReads": 1389,
+        "abiHead": 119,
+        "abiElement": 34,
+        "addressCasts": 622
+      },
+      "current": {
+        "readingBytes": 1038226,
+        "packedStores": 248,
+        "callFrames": 56,
+        "packedHashes": 96,
+        "errorReverts": 331,
+        "allBufferAssignments": 750,
+        "bindings": 8173,
+        "lines": 14134,
+        "booleanWordBranches": 0,
+        "sharedBuilderWrites": 502,
+        "totalOverlayExpressions": 523,
         "directSharedWordReads": 1389,
         "abiHead": 119,
         "abiElement": 34,
@@ -310,5 +336,12 @@
         "uint8": 3
       }
     }
+  },
+  "measurementNote": {
+    "sample": "holdout",
+    "initialAttempt": "One timeout with concurrent Lean builds. The table uses a complete rerun of that sample after the library builds finished.",
+    "initialTimedOutHash": "75311fa800e786559661c56bf14a7ab4bb732c649caf8fc70c463ae76640cd63",
+    "rerunMs": 4263,
+    "rerunReplayMs": 4080
   }
 }
