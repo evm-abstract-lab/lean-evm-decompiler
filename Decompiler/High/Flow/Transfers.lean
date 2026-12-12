@@ -149,12 +149,17 @@ private theorem source {src s} (r : Ready src s) (x : Origin UInt256) (pc dst po
 
 private theorem payment_result {src s} (r : Ready src s) (x : Origin UInt256) (dst pos len : UInt256) :
     let t := x.payment s dst pos len
-    Ready src t ∨ t.isDone = true := by
+    (Ready src t ∧ x.outside t pos len = false) ∨ t.isDone = true := by
   unfold Origin.payment checkpoint pay
   split
   · right; simp [invalid,State.isDone,State.isHalted,State.isRunning,r.top]
   · split
-    · exact .inl ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+    · rename_i checked paid
+      have base : Gas.baseCost .Osaka x.op ≤ s.gasAvailable := by omega
+      have within : x.outside s pos len = false :=
+        Bool.eq_false_iff.mpr (fun outside => checked ⟨base,outside⟩)
+      refine .inl ⟨⟨r.running,r.top,r.code,r.osaka,r.inactive⟩,?_⟩
+      cases x <;> exact within
     · right; simp [State.isDone,State.isHalted,State.isRunning,r.top]
 
 private inductive Resolves (env : Locals) : Origin Arg → Origin UInt256 → Prop where
@@ -258,16 +263,24 @@ private theorem read_steps {doc src s env x y} (r : Ready src s) (h : Resolves e
     exact (primArgs r "evm.accountCode" inputs).then (Silent.one (nativeStep r invoke result r.top))
 
 private def Origin.body (x : Origin Arg) (dst pos len : Arg) : Expr :=
-  Bytes.put dst (Bytes.slice x.expr pos len)
+  Bytes.put dst (match x with
+    | .returndata => Bytes.strictSlice x.expr pos len
+    | _ => Bytes.slice x.expr pos len)
 
 private theorem write_steps {doc src s env x y dst pos len d p n ks}
     (r : Ready src s) (h : Resolves env x y)
     (toWord : Arg.word env dst = some d) (fromWord : Arg.word env pos = some p)
-    (count : Arg.word env len = some n) :
+    (count : Arg.word env len = some n) (within : y.outside s p n = false) :
     Silent doc (machine s env ks (.eval (x.body dst pos len)))
-      (machine (y.write s d p n) env ks (.values [.unit])) :=
-  Bytes.put_steps r (ready_read r y) toWord
+      (machine (y.write s d p n) env ks (.values [.unit])) := by
+  have padded := Bytes.put_steps (d := doc) (ks := ks) r (ready_read r y) toWord
     (Bytes.slice_steps r (ready_read r y) (read_steps r h) fromWord count)
+  cases h with
+  | returndata =>
+    have inside : p.toNat + n.toNat ≤ s.returnData.size := by
+      simpa [Origin.outside] using within
+    exact Bytes.put_eval r toWord (Bytes.strictSlice_eval r (Bytes.returndata r) fromWord count inside)
+  | _ => exact padded
 
 private theorem meter_step {doc : Document} {src s env ks fee t e}
     (r : Ready src s) (charged : charge env s fee = some t) :
@@ -306,13 +319,13 @@ private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List
     have high := meter_step (doc := doc) (ks := k::ks) (e := body) r
       (charge_eq s h toWord fromWord count)
     dsimp only at low
-    rcases payment_result r y d p n with live | ended
+    rcases payment_result r y d p n with ⟨live,within⟩ | ended
     · have running : t.isRunning = true := by simp [t,State.isRunning,live.running]
       let out := y.write t d p n
       have next : Ready src out := ready_write live y d p n
       rw [if_pos running,observeLive (next.raw (pc+1) remaining)] at low
       rw [observeLive live] at high
-      have write := write_steps (doc := doc) (ks := k::ks) live h toWord fromWord count
+      have write := write_steps (doc := doc) (ks := k::ks) live h toWord fromWord count within
       have resume : doc.step (machine out env (k::ks) (.values [.unit])) =
           some (machine out env ks (.eval tail.body),[]) := liveStep next rfl
       exact Open.join ⟨0,Steps.one low⟩ (scopes enter (scopes high

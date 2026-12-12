@@ -132,6 +132,7 @@ private theorem padded (a : ByteArray) (start count : Nat) :
       simp only [Array.length_toList]; change ¬i < (MachineState.readPadded a start count).size; simpa using inside)]
 
 def slice (source : Expr) (p n : Arg) : Expr := .apply "slice_zero_padded" [] [source,p.expr,n.expr]
+def strictSlice (source : Expr) (p n : Arg) : Expr := .apply "slice" [] [source,p.expr,n.expr]
 def put (p : Arg) (data : Expr) : Expr := .setBuffer (.apply "overlay" [] [.buffer,p.expr,data])
 
 theorem slice_steps {d src s t env source data p n offset count} (r : Ready src s) (r' : Ready src t)
@@ -149,6 +150,30 @@ theorem slice_eval {d src s env source data p n offset count} (r : Ready src s)
     (pos : Arg.word env p = some offset) (len : Arg.word env n = some count) :
     Eval d s env (slice source p n) (snapshot (MachineState.readPadded data offset.toNat count.toNat)) :=
   slice_steps r r get pos len
+
+/-- A successful range check makes the reference read exact, including
+    an empty slice at the end of the input. -/
+theorem strictSlice_eval {d src s env source data p n offset count} (r : Ready src s)
+    (get : Eval d s env source (snapshot data))
+    (pos : Arg.word env p = some offset) (len : Arg.word env n = some count)
+    (inside : offset.toNat + count.toNat ≤ data.size) :
+    Eval d s env (strictSlice source p n) (snapshot (MachineState.readPadded data offset.toNat count.toNat)) := by
+  intro ks
+  apply applyThree r r r get (word r pos) (word r len)
+  change (do let vs ← (do let xs ← Octets.strict data.data.toList offset.toNat count.toNat
+                          return [Scalar.bytes xs])
+             guard ([Pure.Kind.bytes] = vs.map Pure.ScalarKind)
+             return vs) = _
+  have start : offset.toNat ≤ data.size := by omega
+  have avail : count.toNat ≤ data.size - offset.toNat := by omega
+  have ok : Octets.InRange data.data.toList offset.toNat count.toNat := by
+    simp only [Octets.InRange,Array.length_toList]
+    exact ⟨start,avail⟩
+  rw [Octets.strict,if_pos ok]
+  have same : Octets.clamped data.data.toList offset.toNat count.toNat =
+      (MachineState.readPadded data offset.toNat count.toNat).data.toList := by
+    simp [Octets.clamped,MachineState.readPadded,Nat.min_eq_left start,Nat.min_eq_right avail]
+  rw [same]; rfl
 
 theorem put_steps {d src s t env ks p offset e data} (r : Ready src s) (r' : Ready src t)
     (pos : Arg.word env p = some offset)

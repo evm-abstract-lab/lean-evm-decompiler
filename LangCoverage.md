@@ -59,7 +59,7 @@ buffer = overlay(buffer, 0, pack_bytes<uint256>(x0));
 return slice_zero_padded(buffer, 1, 32)
 ```
 
-`ByteValues.lean` connects the independent byte expressions to source bytes. Reads and hashing use explicit slices. A copy captures its source before replacing the builder, including when the ranges overlap. The original return-data bounds check runs before the expansion charge. Reading external code preserves the cold fee and subsequent account warming. `resource.paid_words()` exposes the expansion high-water mark even when a read has grown the paid range without writing a byte.
+`ByteValues.lean` connects the independent byte expressions to source bytes. Reads and hashing use explicit slices. A copy captures its source before replacing the builder, including when the ranges overlap. Return data uses a strict `slice`. The original bounds check runs before expansion and proves that this slice is defined even for a zero-length request. Calldata, code and the byte builder use `slice_zero_padded`. Reading external code preserves the cold fee and subsequent account warming. `resource.paid_words()` exposes the expansion high-water mark even when a read has grown the paid range without writing a byte.
 
 The short-guard producer folds the initializer into its two proven continuations. The physical initializer is still available through its gas checkpoints. Typed views for calls and logs remain explicit when the output and later reads can overlap.
 

@@ -352,7 +352,7 @@ def structured_contracts(temp):
         ("60205f5f333c60205ff3", ["evm.accountCode("]),
         ("60205f5f3960205ff3", ["evm.code()"]),
         (proxy, ["evm.calldata()", "evm.gas()", "evm.delegatecall_into(", "buffer.view(",
-                 "evm.returndata()", "if ", "revert slice_zero_padded", "return slice_zero_padded"]),
+                 "slice(evm.returndata(),", "if ", "revert slice_zero_padded", "return slice_zero_padded"]),
     ]:
         data = artifact(source)
         formal = data["formal"]
@@ -379,6 +379,8 @@ def structured_contracts(temp):
         if "buffer = overlay(" in formal["reading"]:
             assert formal["reading"].startswith('mut buffer = hex"";\n')
         if source == proxy:
+            padded = formal["text"].replace("slice(evm.returndata()", "slice_zero_padded(evm.returndata()")
+            verify_text(path.with_suffix(".evm"), source, padded, code=1)
             bad = copy.deepcopy(data)
             bad["formal"]["text"] = bad["formal"]["text"].replace("evm.delegatecall_into", "evm.staticcall_into")
             assert verify(path, bad, 1, source)["behavior"] == "rejected"
