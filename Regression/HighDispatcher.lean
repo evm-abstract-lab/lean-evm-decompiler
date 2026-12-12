@@ -36,13 +36,13 @@ private def published? (s : ByteArray) : Option Output :=
   (decompile produce s).toOption
 
 #guard (published? simple).map (·.reading) ==
-  some "if (evm.calldatasize() < 4) {\n    revert hex\"\"\n} else {\n    stop\n}"
+  some "if (evm.calldatasize() < 4) {\n  revert hex\"\"\n} else {\n  stop\n}"
 
 -- Check placement in the actual published text. CALLDATASIZE pays its own
 -- fee between the four initial checkpoints and the three on the right.
 #guard (published? simple).map (·.text) ==
   some (header ++ "\n@gas(3, 3, 12, 3) if (evm.calldatasize() < @gas(3, 3, 10) 4) {" ++
-    "\n    @gas(1, 2, 2, 0) revert hex\"\"\n} else {\n    @gas(0) stop\n}")
+    "\n  @gas(1, 2, 2, 0) revert hex\"\"\n} else {\n  @gas(0) stop\n}")
 
 -- Valid destinations do not certify an unsupported opcode in either arm.
 #guard (published? (bytes "60606040526004361061000e57005b35")).isNone
@@ -57,7 +57,7 @@ private def readMemory := bytes "610180604052600836106012576001605ff35b600080fd"
 private def readBoth := bytes "610180604052600836106012576001605ff35b6002605efd"
 
 #guard (published? readBoth).map (·.reading) ==
-  some "if (evm.calldatasize() < 8) {\n    revert hex\"0180\"\n} else {\n    return hex\"80\"\n}"
+  some "if (evm.calldatasize() < 8) {\n  revert hex\"0180\"\n} else {\n  return hex\"80\"\n}"
 
 private def readBack (s : ByteArray) : Option Document := do
   let out ← published? s
