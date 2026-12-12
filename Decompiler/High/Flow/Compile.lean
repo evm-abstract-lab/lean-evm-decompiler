@@ -19,6 +19,7 @@ import Decompiler.High.Flow.Creation
 import Decompiler.High.Flow.SelfDestruct
 import Decompiler.High.Flow.Faults
 import Decompiler.High.Flow.ImmutableCompile
+import Decompiler.High.Flow.PackedCompile
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -37,6 +38,7 @@ inductive SiteTree where
   | loop (noOperands : Bool) (row : Row) (tail : SiteTree)
   | wordResult (store length address exit : Row)
   | immutable (sites : List Immutable.Site)
+  | packed (sites : List Packed.Site) (tail : SiteTree)
   | terminal (row : Row)
   | wire (atOperand : Bool) (row : Row) (tail : SiteTree)
   | bind (row : Row) (tail : SiteTree)
@@ -498,6 +500,10 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
             return ⟨Bytes.paidSize slots checked cap fresh free t.region,.calculate row t.sites⟩
           else reject pc "conflicting live binding"
         | .StackMemFlow .MLOAD,none,checked,_ => do
+          if let some frame := graph.errors[pc.toNat]? then
+            if let some plan := Immutable.errorFrame? src frame sourceRow stepCost pc slots fresh (fuel+1) then
+              spend pc (plan.work-stepCost slots.length)
+              return ⟨plan.suffix.region,⟨.immutable plan.sites,plan.count,false,false⟩⟩
           match hs : slots with
           | p::rest =>
             if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
@@ -511,11 +517,18 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           | p::n::rest =>
             if good : rest.length+2 ≤ 1024 ∧ Fresh fresh rest then
               let t ← compileAt graph path port barriers (pc+1) (.local fresh::rest) (fresh+1) fuel
-              return ⟨by subst slots; exact Bytes.hash p n rest checked good.1 fresh good.2 t.region,
+              let fields := (graph.packed.packets[pc.toNat]?.map Packed.layout).getD []
+              return ⟨by subst slots; exact Bytes.hash p n rest checked good.1 fresh good.2 t.region fields,
                 .calculate row t.sites⟩
             else reject pc "invalid stack or live binding"
           | _ => reject pc "operand stack underflow"
-        | .StackMemFlow .MSTORE,none,checked,_ =>
+        | .StackMemFlow .MSTORE,none,checked,_ => do
+          if let some packet := Packed.recognize src graph.packed graph.frames sourceRow stepCost pc slots fresh (fuel+1) then
+            spend pc (packet.work - stepCost slots.length)
+            let t ← compileAt graph path port barriers packet.next packet.args packet.fresh
+              (fuel - (packet.count - 1))
+            return ⟨Packed.resume (packet.lift t.region),
+              ⟨.packed packet.sites t.sites.tree,packet.count+t.sites.count,t.sites.returns,t.sites.breaks⟩⟩
           write? false checked fresh (fuel+1) (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
         | .StackMemFlow .MSTORE8,none,checked,_ =>
           write? true checked fresh (fuel+1) (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
@@ -673,8 +686,16 @@ private def refineJoins {src} (graph : SourceInfo src) (budget : Nat) :
     of space. The alternative has a separate, smaller search bound. -/
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   let targets := IR.Targets.compile src
-  let (contexts,exits,guards,continuations) := Context.regions src targets
-  let graph : SourceInfo src := {targets,compiled := rfl,contexts,exits,guards}
+  let (contexts,exits,guards,continuations,parents) := Context.regions src targets
+  -- HIR scanners propose physical instruction groups once per source.
+  -- A context can consume one only after checking the actual stack, bytes,
+  -- writers, metering and continuation in the structured producer.
+  let img := Graph.index src (decode src.data.toList)
+  let errors : Std.HashMap Nat MemoryPresentation.ErrorFrame.Frame :=
+    (MemoryPresentation.ErrorFrame.analyze img).fold (fun acc _ frame => acc.insert frame.firstPC frame) {}
+  let packed := MemoryPresentation.PackedHash.analyze img
+  let frames := Packed.callFrames img parents errors packed
+  let graph : SourceInfo src := {targets,compiled := rfl,contexts,exits,guards,errors,packed,frames}
   let budget := min 262144 (max 4096 (32 * src.size))
   let work := min 1200000 (max 32768 (512 * src.size))
   let primary := match refineJoins graph budget 5 work with
@@ -692,6 +713,6 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption
 
 def Block.evidence {src} (a : Block src 0 []) : Evidence :=
-  ⟨src,⟨[],a.region.body,src.data.toList⟩,startRegion a.region⟩
+  ⟨src,⟨[],a.region.body,src.data.toList,.evm64⟩,startRegion a.region⟩
 
 end Decompiler.High.Flow

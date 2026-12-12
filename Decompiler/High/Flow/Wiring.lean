@@ -98,9 +98,9 @@ theorem enterWiring {src pc slots next after op imm port}
         arguments env after = some ws ∧
         callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
           .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
-    {d s env ks vs} (mem : ByteArray) (r : Ready src s) (vals : arguments env slots = some vs)
+    {d s env ks vs aliases} (mem : ByteArray) (r : Ready src s) (vals : arguments aliases slots = some vs)
     (sc : Scope src port d) (body : Expr)
-    (tail : ∀ ws, arguments env after = some ws →
+    (tail : ∀ ws, arguments aliases after = some ws →
       let t := deduct s (Gas.baseCost .Osaka op)
       Open d sc.cut (raw {t with memory := mem} next ws) (machine t env ks (.eval body))) :
     Open d sc.cut (raw {s with memory := mem} pc vs)
@@ -114,7 +114,7 @@ theorem enterWiring {src pc slots next after op imm port}
     have enter := enterFee (d := d) (env := env) (ks := ks) r (.fixed cost) body
     have high := feeStep (d := d) (env := env) (ks := feeStack body ks) r cost (feeOperand body)
     by_cases enough : cost ≤ s.gasAvailable
-    · obtain ⟨ws,eq,act⟩ := execute lowState env vs rd vals enough
+    · obtain ⟨ws,eq,act⟩ := execute lowState aliases vs rd vals enough
       let s' := deduct s cost
       have live : Ready src s' := r.deduct cost
       have low : Osaka.next lo = raw (deduct lowState cost) next ws := by

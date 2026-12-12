@@ -166,13 +166,32 @@ python3 scripts/replay_formal.py sum.evm --source "$src" --save-proof Sum.lean
 第一条命令打印 `return pack_bytes<uint8>((3 + 2))`。同一份文档的完整文本为
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 @gas(3, 3, 3, 2, 6, 3, 2, 0) return pack_bytes<uint8>((3 + 2))
 ```
 
-`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按外部字节码重新生成规范全文，任何改动都拒绝。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
+`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按文件首行声明的入口策略和外部字节码重新生成规范全文，逐字节比较。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
 
 `replay_formal.py` 为外部字节码和文件的实际内容构造 Lean 定理，由内核核对 `FinalTextCorrect`。若模型中的不透明哈希阻止直接归约，重放器会尝试在相同的符号输入上证明等式。该证明依赖固定模型中的 Keccak 语义。它不验证本机密码库。内核资源不足或表达式无法归约时，脚本会报错。原生验证成功不会替代内核证明。
+
+### 入口 gas 与结构化字节
+
+默认的 `evm64` 和 HIR 阅读器采用同一个条件，即新调用的入口 gas 严格小于 2⁶⁴。要允许任意非负整数，可以执行
+
+```sh
+"$cli" --formal --reading-context unrestricted "$src" > unrestricted.evm
+"$cli" verify-text unrestricted.evm --source "$src"
+"$cli" --artifact --reading-context unrestricted "$src" > unrestricted.json
+"$cli" verify unrestricted.json --source "$src"
+```
+
+入口策略随文件、版本和证书一起重放。语言的 `runChecked` 在进入消息前检查预算。两个策略的逐步执行证明都覆盖任意初始 gas，耗尽 gas 的位置、子调用和原始费用检查点保持一致。[策略和证明](Decompiler/High/Entry.lean)
+
+默认模式下，如果可达状态能负担一次非空内存扩展，那么访问的自然数终点严格小于 2⁴²。`formal.certificate.excludedAccesses` 列出结构化程序中违反该必要条件的常量区间，位置按完整文件和可读正文的 UTF-8 字节计。它不判断该位置是否可达，也不推断空区间的起点或动态指针的下界。可用 `34650400000000005200` 对比这两个模式。无上限模式仍逐项扣费。[内存扩展推导](Decompiler/Reading/Resources.lean)
+
+结构化生成器直接复用 HIR 的错误帧、打包哈希和外部调用布局分析。扫描器只提出候选，生成器逐条核对写入顺序、费用、指针重读和继续执行的程序。对 Router02，`abi.packed_window<address, address>` 描述两个相邻的地址字段。`abi.packed_store<bytes4, uint256>` 表示一次选择器和参数的成组写入。字段可能互相覆盖，每个实际写入仍有 32 字节。调用的目标、实际起点和长度由原程序给出。
+
+`abi.error_copy_window` 只复制消息内容，可能保留原缓冲区的尾字节。`abi.error_words_window` 写入补零后的完整字。若写入影响了游标，两个表达式都按重读后的起点和长度取值。单凭入口预算无法排除这种重叠。[错误帧验证](Decompiler/High/Flow/ErrorWindow.lean) · [合并写入](Decompiler/High/Flow/PackedCompile.lean)
 
 ### 控制流与范围
 

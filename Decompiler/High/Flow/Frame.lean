@@ -313,9 +313,9 @@ theorem scopes {d : Document} {a b z : Machine} {es : List Event}
   exact ⟨n+1,Steps.cons step rest⟩
 
 def startRegion {src} (a : Region src 0 []) :
-    let d : Document := ⟨[],a.body,src.data.toList⟩
+    let d : Document := ⟨[],a.body,src.data.toList,.evm64⟩
     Certificate src d := by
-  let d : Document := ⟨[],a.body,src.data.toList⟩
+  let d : Document := ⟨[],a.body,src.data.toList,.evm64⟩
   let sc := rootScope src d
   refine ⟨Open d sc.cut,?_,Open.discharge (fun _ _ impossible => False.elim impossible)⟩
   intro i

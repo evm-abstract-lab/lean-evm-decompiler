@@ -19,6 +19,7 @@ open Dispatcher (Valid)
 inductive Image where
   | initial
   | saved (id : Nat)
+  | arithmetic (prev : Image) (op : IR.Binary) (a b v : Arg)
   | read (prev : Image) (p value : Arg)
   | store (prev : Image) (p value : Arg)
   | copy (prev : Image) (p offset size : Arg)
@@ -26,6 +27,7 @@ inductive Image where
 def Image.live : Image → List Arg
   | .initial => []
   | .saved id => [.local id]
+  | .arithmetic i _ a b v => a::b::v::i.live
   | .store a p v | .read a p v => p::v::a.live
   | .copy a p offset size => p::offset::size::a.live
 
@@ -34,7 +36,7 @@ private def pack (v : Arg) : Expr := .apply "pack_bytes" [.uint 256] [v.expr]
 def Image.expr : Image → Expr
   | .initial => .buffer
   | .saved id => .var id
-  | .read a _ _ => a.expr
+  | .read a _ _ | .arithmetic a _ _ _ _ => a.expr
   | .store a p v => .apply "overlay" [] [a.expr,p.expr,pack v]
   | .copy a p pos len => .apply "overlay" [] [a.expr,p.expr,Bytes.slice (.apply "evm.code" [] []) pos len]
 
@@ -44,6 +46,10 @@ inductive Holds (src base : ByteArray) (env : Locals) : Image → ByteArray → 
   | initial : Holds src base env .initial base
   | saved {id data} (lookup : env.lookup id = some (Bytes.snapshot data)) :
       Holds src base env (.saved id) data
+  | arithmetic {i mem op a b v x y} (before : Holds src base env i mem)
+      (first : Arg.word env a = some x) (second : Arg.word env b = some y)
+      (result : Arg.word env v = some (IR.Binary.apply op x y)) :
+      Holds src base env (.arithmetic i op a b v) mem
   | read {a mem p v off} (before : Holds src base env a mem)
       (pos : Arg.word env p = some off)
       (value : Arg.word env v = some (MachineState.readWord mem off.toNat)) :
@@ -74,6 +80,10 @@ theorem Holds.extend {src base env i mem n} (h : Holds src base env i mem)
     simp [Fresh,Image.live,Arg.binding] at free
     apply saved
     simp [List.lookup,beq_eq_false_iff_ne.mpr (Ne.symm free),lookup]
+  | arithmetic _ first second value ih =>
+    simp only [Fresh,Image.live,List.map_cons,List.mem_cons,not_or] at free
+    exact .arithmetic (ih free.2.2.2) (extendWord x (Ne.symm free.1) first)
+      (extendWord x (Ne.symm free.2.1) second) (extendWord x (Ne.symm free.2.2.1) value)
   | read prev pos value ih =>
     simp only [Fresh,Image.live,List.map_cons,List.mem_cons,not_or] at free
     exact .read (ih free.2.2) (extendWord x (Ne.symm free.1) pos) (extendWord x (Ne.symm free.2.1) value)
@@ -106,7 +116,7 @@ theorem Holds.eval {src d s env i mem} (r : Ready src s) (h : Holds src s.memory
     apply liveStep r
     change (do let v ← env.lookup id; some (machine s env ks (.values [v]),[])) = _
     rw [lookup]; rfl
-  | read _ _ _ ih => exact ih
+  | read _ _ _ ih | arithmetic _ _ _ _ ih => exact ih
   | store prev pos value ih =>
     exact overlay r ih pos (Bytes.unary r (Bytes.word r value) (Bytes.packValue false _))
   | copy prev place start count ih =>
@@ -114,24 +124,44 @@ theorem Holds.eval {src d s env i mem} (r : Ready src s) (h : Holds src s.memory
       simpa only [r.code] using (Bytes.code (d := d) (env := env) r)
     exact overlay r ih place (Bytes.slice_eval r code start count)
 
+/-- A terminal suffix need not return to any enclosing continuation.
+    A staged prefix must retain a valid scope up to its commit point. -/
+inductive Boundary where
+  | terminal
+  | resume (port : Option Port)
+
+def Boundary.accepts {src port d} (b : Boundary) (sc : Scope src port d)
+    (env : Locals) (ks : List Kont) : Prop :=
+  match b with
+  | .terminal => True
+  | .resume q => port = q ∧ sc.valid env ks
+
+theorem Boundary.extend {src port d b env ks} {sc : Scope src port d}
+    (h : Boundary.accepts b sc env ks) (extra : Locals) :
+    Boundary.accepts b sc (extra ++ env) (.pop extra.length::ks) := by
+  cases b with
+  | terminal => trivial
+  | resume q => exact ⟨h.1,sc.extend extra env ks h.2⟩
+
 /-- On entry the source owns the latest image. The target has only the
-    live words and the original buffer. Suffixes must end in message exits
-    and cannot pass pending writes through a loop or continuation. -/
-structure Suffix (src : ByteArray) (pc : UInt256) (args : List Arg) (i : Image) where
+    live words and the original buffer. A resumable prefix must commit
+    the exact pending image before handing off to the ordinary region. -/
+structure Suffix (src : ByteArray) (pc : UInt256) (args : List Arg) (i : Image)
+    (boundary : Boundary := .terminal) where
   body : Expr
   closes : ∀ {port} (d : Document) (s : State) (env : Locals) (ks : List Kont) (vs : List UInt256) (mem : ByteArray),
     Ready src s → arguments env args = some vs → Holds src s.memory env i mem →
-    ∀ sc : Scope src port d,
+    ∀ sc : Scope src port d, boundary.accepts sc env ks →
       Open d sc.cut (raw {s with memory := mem} pc vs) (machine s env ks (.eval body))
 
 def Suffix.region {src pc args port} (a : Suffix src pc args .initial) : Region src pc args port where
   body := a.body
-  closes := fun d s env ks vs r vals sc _ => a.closes d s env ks vs s.memory r vals .initial sc
+  closes := fun d s env ks vs r vals sc _ => a.closes d s env ks vs s.memory r vals .initial sc True.intro
 
 private theorem readyLow {src s} (r : Ready src s) (mem : ByteArray) :
     Ready src {s with memory := mem} := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
 
-def wire {src pc slots next after op imm i}
+def wire {src pc slots next after op imm i b}
     (site : Valid src pc op imm)
     (cap : slots.length+op.pushArity ≤ 1024+op.popArity)
     (quiet : ∀ x y, operationEvents op x y = [])
@@ -140,11 +170,11 @@ def wire {src pc slots next after op imm i}
         arguments env after = some ws ∧
         callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
           .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
-    (tail : Suffix src next after i) : Suffix src pc slots i where
+    (tail : Suffix src next after i b) : Suffix src pc slots i b where
   body := meterFirst (.fixed (Gas.baseCost .Osaka op)) tail.body
-  closes := fun d _ env ks _ mem r vals h sc =>
+  closes := fun d _ env ks _ mem r vals h sc inside =>
     enterWiring site cap quiet execute mem r vals sc tail.body (fun ws eq =>
-      tail.closes d _ env ks ws mem (r.deduct _) eq h sc)
+      tail.closes d _ env ks ws mem (r.deduct _) eq h sc inside)
 
 private theorem advance {src s d env ks pc vs mem port op fee cost words out stack body}
     (r : Ready src s) (site : Valid src pc op none)
@@ -199,16 +229,16 @@ def save {src pc args i} (n : Nat) (free : Fresh n args) (tail : Suffix src pc a
     Suffix src pc args i where
   body := .bind false [some n] i.expr tail.body
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     exact bind r (h.eval r) sc (tail.closes d s _ _ vs mem r
-      ((arguments_extend free).trans vals) (.saved (by simp [List.lookup])) sc)
+      ((arguments_extend free).trans vals) (.saved (by simp [List.lookup])) sc inside)
 
-def store {src pc i} (p v : Arg) (args : List Arg) (site : Valid src pc .MSTORE none)
+def store {src pc i b} (p v : Arg) (args : List Arg) (site : Valid src pc .MSTORE none)
     (cap : (p::v::args).length+Operation.MSTORE.pushArity ≤ 1024+Operation.MSTORE.popArity)
-    (tail : Suffix src (pc+1) args (.store i p v)) : Suffix src pc (p::v::args) i where
+    (tail : Suffix src (pc+1) args (.store i p v) b) : Suffix src pc (p::v::args) i b where
   body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0) tail.body
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     have fits := argLength vals ▸ cap
     rw [arguments_cons,arguments_cons] at vals
     cases pos : p.word env <;> simp [pos] at vals
@@ -220,14 +250,14 @@ def store {src pc i} (p v : Arg) (args : List Arg) (site : Valid src pc .MSTORE 
       (Bytes.sourceStore false {s with memory := mem} pc off x ws)
     exact advance r site (fun _ _ => rfl)
       (Bytes.quoteRead s 3 0 pos (show Arg.word env (.literal 32) = some 32 from rfl)) low sc
-      (tail.closes d _ env ks ws _ (Bytes.paidReady r _ _) kept (.store h pos val) sc)
+      (tail.closes d _ env ks ws _ (Bytes.paidReady r _ _) kept (.store h pos val) sc inside)
 
 def codeCopy {src pc i} (p pos len : Arg) (args : List Arg) (site : Valid src pc .CODECOPY none)
     (cap : (p::pos::len::args).length+Operation.CODECOPY.pushArity ≤ 1024+Operation.CODECOPY.popArity)
     (tail : Suffix src (pc+1) args (.copy i p pos len)) : Suffix src pc (p::pos::len::args) i where
   body := meterFirst (.memory 3 (Bytes.operand p) (Bytes.operand len) 3) tail.body
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     have fits := argLength vals ▸ cap
     rw [arguments_cons,arguments_cons,arguments_cons] at vals
     cases place : p.word env <;> simp [place] at vals
@@ -239,16 +269,30 @@ def codeCopy {src pc i} (p pos len : Arg) (args : List Arg) (site : Valid src pc
     have low := (instruction (readyLow r mem) site fits).trans
       (Transfers.codeStep (readyLow r mem) pc dst off size ws)
     exact advance r site (fun _ _ => rfl) (Bytes.quoteRead s 3 3 place count) low sc
-      (tail.closes d _ env ks ws _ (Bytes.paidReady r _ _) kept (.copy h place start count) sc)
+      (tail.closes d _ env ks ws _ (Bytes.paidReady r _ _) kept (.copy h place start count) sc inside)
+
+/-- A byte expression proven equal to every requested slice of the
+    pending image. A hint may choose a different representation only by
+    supplying this law for arbitrary incoming memory and live operands. -/
+structure Projection (src : ByteArray) (i : Image) where
+  expr : Arg → Arg → Expr
+  exactBytes : ∀ {d s env mem p n off count},
+    Ready src s → Holds src s.memory env i mem →
+    Arg.word env p = some off → Arg.word env n = some count →
+    Bytes.Eval d s env (expr p n) (Bytes.snapshot (MachineState.readPadded mem off.toNat count.toNat))
+
+def Projection.raw (src : ByteArray) (i : Image) : Projection src i :=
+  ⟨Bytes.slice i.expr, fun r h pos len => Bytes.slice_eval r (h.eval r) pos len⟩
 
 def load {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
     (n : Nat) (free : Fresh n (p::args)) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::args) (.read i p (.local n))) : Suffix src pc (p::args) i where
+    (tail : Suffix src (pc+1) (.local n::args) (.read i p (.local n)))
+    (view : Projection src i := .raw src i) : Suffix src pc (p::args) i where
   body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0)
-    (.bind false [some n] (Bytes.unpackWord (Bytes.slice i.expr p (.literal 32))) tail.body)
+    (.bind false [some n] (Bytes.unpackWord (view.expr p (.literal 32))) tail.body)
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     have fits := argLength vals ▸ cap
     rw [arguments_cons] at vals
     cases pos : p.word env <;> simp [pos] at vals
@@ -260,20 +304,22 @@ def load {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none
     have len : Arg.word env (.literal 32) = some 32 := rfl
     apply advance r site (fun _ _ => rfl) (Bytes.quoteRead s 3 0 pos len) low sc
     apply bind (Bytes.paidReady r _ _) (Bytes.unary (Bytes.paidReady r _ _)
-      (Bytes.slice_eval (Bytes.paidReady r _ _) (h.eval (Bytes.paidReady r _ _)) pos len)
+      (view.exactBytes (Bytes.paidReady r _ _) h pos len)
       (Bytes.unpackWord_value _ (Proof.Memory.read_size _ _ 32))) sc
     simp only [Fresh,List.map_cons,List.mem_cons,not_or] at free
     exact tail.closes d _ _ _ _ _ (Bytes.paidReady r _ _) (pushLocal free.2 kept)
-      (.read (h.extend keeps _) (extendWord _ (Ne.symm free.1) pos) (by simp [Arg.word,List.lookup])) sc
+      (.read (h.extend keeps _) (extendWord _ (Ne.symm free.1) pos) (by simp [Arg.word,List.lookup])) sc inside
 
-def scalar {src pc i} (o : Operator) (site : Valid src pc o.op none) (args rest : List Arg)
+private def scalarWith {src pc i j b} (o : Operator) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (n : Nat) (free : Fresh n rest) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::rest) i) : Suffix src pc (args++rest) i where
+    (n : Nat) (free : Fresh n rest)
+    (result : ∀ {env base mem input}, Holds src base env i mem → arguments env args = some input →
+      Holds src base ((n,.uint (o.value input))::env) j mem)
+    (tail : Suffix src (pc+1) (.local n::rest) j b) : Suffix src pc (args++rest) i b where
   body := meterFirst (.fixed (Gas.baseCost .Osaka o.op)) (.bind false [some n] (o.expr args) tail.body)
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     have fits := argLength vals ▸ cap
     rw [arguments_append] at vals
     cases inh : arguments env args <;> simp [inh] at vals
@@ -291,8 +337,210 @@ def scalar {src pc i} (o : Operator) (site : Valid src pc o.op none) (args rest 
     apply advance (out := mem) (stack := o.value input::remaining) r site o.quiet q _ sc
     · rw [paid]
       apply bind (r.deduct cost) (fun k => o.high d _ env k args input (r.deduct cost) inh len) sc
-      exact tail.closes d _ _ _ _ _ (r.deduct cost) (pushLocal free kept) (h.extend keeps _) sc
+      exact tail.closes d _ _ _ _ _ (r.deduct cost) (pushLocal free kept) (result h inh) sc
+        (Boundary.extend inside [(n,.uint (o.value input))])
     · dsimp only; rw [paid]; exact low
+
+def scalar {src pc i b} (o : Operator) (site : Valid src pc o.op none) (args rest : List Arg)
+    (arity : args.length = o.op.popArity)
+    (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
+    (n : Nat) (free : Fresh n rest) (keeps : Fresh n i.live)
+    (tail : Suffix src (pc+1) (.local n::rest) i b) : Suffix src pc (args++rest) i b :=
+  scalarWith o site args rest arity cap n free (fun h _ => h.extend keeps _) tail
+
+/-- Keep the actual scalar equation for a later independent byte proof.
+    Both inputs must still denote their original words after binding. -/
+def remember {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
+    (a b : Arg) (rest : List Arg)
+    (cap : (a::b::rest).length+(binaryRule op).op.pushArity ≤ 1024+(binaryRule op).op.popArity)
+    (n : Nat) (free : Fresh n (a::b::rest)) (keeps : Fresh n i.live)
+    (tail : Suffix src (pc+1) (.local n::rest) (.arithmetic i op a b (.local n))) :
+    Suffix src pc (a::b::rest) i := by
+  have arity : [a,b].length = (binaryRule op).op.popArity := by cases op <;> rfl
+  simp only [Fresh,List.map_cons,List.mem_cons,not_or] at free
+  refine scalarWith (binaryRule op) site [a,b] rest arity cap n free.2.2 ?_ tail
+  intro env base mem input h read
+  rw [arguments_cons,arguments_cons] at read
+  cases va : a.word env <;> simp [va] at read
+  cases vb : b.word env <;> simp [vb,arguments] at read
+  subst input
+  exact .arithmetic (h.extend keeps _) (extendWord _ (Ne.symm free.1) va)
+    (extendWord _ (Ne.symm free.2.1) vb) (by simp [Arg.word,List.lookup]; rfl)
+
+/-- An equation proved from the current image can remove a word
+    binding. The stack gets the proved literal at the original price. -/
+def constantBinary {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
+    (a b : Arg) (rest : List Arg)
+    (cap : (a::b::rest).length+(binaryRule op).op.pushArity ≤ 1024+(binaryRule op).op.popArity)
+    (value : UInt256)
+    (known : ∀ {base env mem x y}, Holds src base env i mem → Arg.word env a = some x →
+      Arg.word env b = some y → value = op.apply x y)
+    (tail : Suffix src (pc+1) (.literal value::rest) i) : Suffix src pc (a::b::rest) i where
+  body := meterFirst (.fixed (Gas.baseCost .Osaka (binaryRule op).op)) tail.body
+  closes := by
+    intro port d s env ks vs mem r vals h sc inside
+    have fits := argLength vals ▸ cap
+    rw [arguments_cons,arguments_cons] at vals
+    cases left : a.word env <;> simp [left] at vals
+    cases right : b.word env <;> simp [right] at vals
+    cases kept : arguments env rest <;> simp [kept] at vals
+    rename_i x y ws
+    subst vs
+    let o := binaryRule op
+    let cost := Gas.baseCost .Osaka o.op
+    have arity : [x,y].length = o.op.popArity := by cases op <;> rfl
+    have low := (instruction (readyLow r mem) site fits).trans
+      (o.metered.source _ pc [x,y] ws (readyLow r mem) arity)
+    have paid : Bytes.paidRead s cost s.activeWords.toNat = deduct s cost := by
+      have eq : UInt256.ofNat s.activeWords.toNat = s.activeWords := by unfold UInt256.ofNat UInt256.toNat; simp
+      simp only [Bytes.paidRead,eq,deduct]
+    have q : Fee.quote env s.activeWords.toNat (.fixed cost) = some (cost,s.activeWords.toNat) := rfl
+    apply advance (out := mem) (stack := op.apply x y :: ws) r site o.quiet q _ sc
+    · rw [paid]
+      apply tail.closes d _ env ks _ mem (r.deduct cost) _ h sc inside
+      rw [arguments_cons,kept,known h left right]; rfl
+    · dsimp only; rw [paid]; exact low
+
+/-- A pending sum inhabits one source stack name, never a target local.
+    Only stack permutations and a load at a literal address may separate
+    this definition from the subtraction that consumes it. -/
+structure PendingSum (src : ByteArray) (pc : UInt256) (slots : List Arg) (i : Image)
+    (name : Nat) (a b : Arg) where
+  body : Expr
+  closes : ∀ {port} (d : Document) (s : State) (env : Locals) (ks : List Kont)
+    (vs : List UInt256) (mem : ByteArray) (x y : UInt256),
+    Ready src s → a.word env = some x → b.word env = some y →
+    arguments ((name,.uint (x+y))::env) slots = some vs → Holds src s.memory env i mem →
+    ∀ sc : Scope src port d, Open d sc.cut (raw {s with memory := mem} pc vs)
+      (machine s env ks (.eval body))
+
+namespace PendingSum
+
+def wire {src pc slots next after op imm i name a b}
+    (site : Valid src pc op imm)
+    (cap : slots.length+op.pushArity ≤ 1024+op.popArity)
+    (quiet : ∀ x y, operationEvents op x y = [])
+    (execute : ∀ s env vs, Ready src s → arguments env slots = some vs →
+      ∀ h : Gas.baseCost .Osaka op ≤ s.gasAvailable, ∃ ws,
+        arguments env after = some ws ∧
+        callOperation op (raw s pc vs) ((raw s pc vs).consumeGas _ h) imm =
+          .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
+    (tail : PendingSum src next after i name a b) : PendingSum src pc slots i name a b where
+  body := meterFirst (.fixed (Gas.baseCost .Osaka op)) tail.body
+  closes := fun d _ env ks _ mem x y r av bv vals h sc =>
+    enterWiring site cap quiet execute mem r vals sc tail.body (fun ws eq =>
+      tail.closes d _ env ks ws mem x y (r.deduct _) av bv eq h sc)
+
+private theorem swapped {n m : Nat} {x y : Scalar} {env : Locals} {args}
+    (ne : n ≠ m) : arguments ((n,x)::(m,y)::env) args = arguments ((m,y)::(n,x)::env) args := by
+  have same (k : Nat) : List.lookup k ((n,x)::(m,y)::env) = List.lookup k ((m,y)::(n,x)::env) := by
+    by_cases a : k = n
+    · subst k; simp [List.lookup,beq_eq_false_iff_ne.mpr ne]
+    · simp [List.lookup,beq_eq_false_iff_ne.mpr a]
+  have eq : Arg.word ((n,x)::(m,y)::env) = Arg.word ((m,y)::(n,x)::env) := by
+    funext arg
+    cases arg <;> simp [Arg.word,same]
+  unfold arguments
+  rw [eq]
+
+def load {src pc args i name a b} (slot : UInt256) (site : Valid src pc .MLOAD none)
+    (cap : (Arg.literal slot::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
+    (n : Nat) (free : Fresh n (a::b::args)) (ne : name ≠ n) (keeps : Fresh n i.live)
+    (view : Projection src i) (tail : PendingSum src (pc+1) (.local n::args) i name a b) :
+    PendingSum src pc (.literal slot::args) i name a b where
+  body := meterFirst (.memory 3 (.const slot.toNat) (.const 32) 0)
+    (.bind false [some n] (Bytes.unpackWord (view.expr (.literal slot) (.literal 32))) tail.body)
+  closes := by
+    intro port d s env ks vs mem x y r av bv vals h sc
+    have fits := argLength vals ▸ cap
+    rw [arguments_cons] at vals
+    cases kept : arguments ((name,.uint (x+y))::env) args <;> simp [Arg.word,kept] at vals
+    rename_i ws
+    subst vs
+    have low := (instruction (readyLow r mem) site fits).trans
+      (Bytes.sourceLoad {s with memory := mem} pc slot ws)
+    have pos : Arg.word env (.literal slot) = some slot := rfl
+    have len : Arg.word env (.literal 32) = some 32 := rfl
+    apply advance r site (fun _ _ => rfl) (Bytes.quoteRead s 3 0 pos len) low sc
+    apply bind (Bytes.paidReady r _ _) (Bytes.unary (Bytes.paidReady r _ _)
+      (view.exactBytes (Bytes.paidReady r _ _) h pos len)
+      (Bytes.unpackWord_value _ (Proof.Memory.read_size _ _ 32))) sc
+    simp only [Fresh,List.map_cons,List.mem_cons,not_or] at free
+    apply tail.closes d _ _ _ _ mem x y (Bytes.paidReady r _ _) (extendWord _ (Ne.symm free.1) av)
+      (extendWord _ (Ne.symm free.2.1) bv) _ (h.extend keeps _) sc
+    rw [swapped ne]
+    exact pushLocal free.2.2 kept
+
+private def difference (a b q : Arg) : Expr := .apply "-" [] [.apply "+" [] [a.expr,b.expr],q.expr]
+
+private theorem evaluate {src d s env a b q x y z} (r : Ready src s)
+    (av : Arg.word env a = some x) (bv : Arg.word env b = some y) (qv : Arg.word env q = some z) :
+    Bytes.Eval d s env (difference a b q) (.uint ((x+y)-z)) := by
+  have add : Bytes.Eval d s env (.apply "+" [] [a.expr,b.expr]) (.uint (x+y)) := by
+    have vals : arguments env [a,b] = some [x,y] := by rw [arguments_cons,arguments_cons,av,bv]; rfl
+    exact fun k => (binaryRule .add).high d s env k [a,b] [x,y] r vals rfl
+  intro ks
+  have start : d.step (machine s env ks (.eval (difference a b q))) =
+      some (machine s env ks (.args (.prim "-" []) [] [.apply "+" [] [a.expr,b.expr],q.expr]),[]) :=
+    liveStep r rfl
+  apply (Silent.one start).then
+  apply (evalArg r r add).then
+  apply (evalArg r r (Bytes.word r qv)).then
+  exact Silent.one (liveStep r rfl)
+
+private theorem paidThree (s : State) :
+    Bytes.paidRead s 3 s.activeWords.toNat = deduct s 3 := by
+  have eq : UInt256.ofNat s.activeWords.toNat = s.activeWords := by unfold UInt256.ofNat UInt256.toNat; simp
+  simp only [Bytes.paidRead,eq,deduct]
+
+def consume {src pc args i name a b} (q : Arg) (site : Valid src pc .SUB none)
+    (cap : (Arg.local name::q::args).length+Operation.SUB.pushArity ≤ 1024+Operation.SUB.popArity)
+    (free : Fresh name (q::args)) (keeps : Fresh name i.live)
+    (tail : Suffix src (pc+1) (.local name::args) i) :
+    PendingSum src pc (.local name::q::args) i name a b where
+  body := meterFirst (.fixed 3) (.bind false [some name] (difference a b q) tail.body)
+  closes := by
+    intro port d s env ks vs mem x y r av bv vals h sc
+    have fits := argLength vals ▸ cap
+    rw [arguments_cons,arguments_extend free,arguments_cons] at vals
+    have ghost : Arg.word ((name,.uint (x+y))::env) (.local name) = some (x+y) := by simp [Arg.word,List.lookup]
+    cases qv : q.word env <;> simp [qv,ghost] at vals
+    cases kept : arguments env args <;> simp [kept] at vals
+    rename_i z ws
+    subst vs
+    have low := (instruction (readyLow r mem) site fits).trans
+      ((binaryRule .sub).metered.source _ pc [x+y,z] ws (readyLow r mem) rfl)
+    have price : Fee.quote env s.activeWords.toNat (.fixed 3) = some (3,s.activeWords.toNat) := rfl
+    apply advance (out := mem) (stack := ((x+y)-z)::ws) r site (fun _ _ => rfl) price _ sc
+    · rw [paidThree]
+      apply bind (r.deduct 3) (evaluate (r.deduct 3) av bv qv) sc
+      have keep : Fresh name args := fun h => free (List.mem_cons_of_mem _ h)
+      exact tail.closes d _ _ _ _ mem (r.deduct 3) (pushLocal keep kept) (h.extend keeps _) sc True.intro
+    · dsimp only; rw [paidThree]; exact low
+
+def start {src pc args i name a b} (site : Valid src pc .ADD none)
+    (cap : (a::b::args).length+Operation.ADD.pushArity ≤ 1024+Operation.ADD.popArity)
+    (free : Fresh name args) (tail : PendingSum src (pc+1) (.local name::args) i name a b) :
+    Suffix src pc (a::b::args) i where
+  body := meterFirst (.fixed 3) tail.body
+  closes := by
+    intro port d s env ks vs mem r vals h sc _
+    have fits := argLength vals ▸ cap
+    rw [arguments_cons,arguments_cons] at vals
+    cases av : a.word env <;> simp [av] at vals
+    cases bv : b.word env <;> simp [bv] at vals
+    cases kept : arguments env args <;> simp [kept] at vals
+    rename_i x y ws
+    subst vs
+    have low := (instruction (readyLow r mem) site fits).trans
+      ((binaryRule .add).metered.source _ pc [x,y] ws (readyLow r mem) rfl)
+    have price : Fee.quote env s.activeWords.toNat (.fixed 3) = some (3,s.activeWords.toNat) := rfl
+    apply advance (out := mem) (stack := (x+y)::ws) r site (fun _ _ => rfl) price _ sc
+    · rw [paidThree]
+      exact tail.closes d _ env ks _ mem x y (r.deduct 3) av bv (pushLocal free kept) h sc
+    · dsimp only; rw [paidThree]; exact low
+
+end PendingSum
 
 /-- The name resolves to the complete big-endian word, not just the
     bytes written most recently. A possible alias ends the search. -/
@@ -357,7 +605,7 @@ def forwardLoad {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLO
     Suffix src pc (p::args) i where
   body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0) tail.body
   closes := by
-    intro port d s env ks vs mem r vals h sc
+    intro port d s env ks vs mem r vals h sc inside
     have fits := argLength vals ▸ cap
     rw [arguments_cons] at vals
     cases pos : p.word env <;> simp [pos] at vals
@@ -368,7 +616,7 @@ def forwardLoad {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLO
       (Bytes.sourceLoad {s with memory := mem} pc off ws)
     have len : Arg.word env (.literal 32) = some 32 := rfl
     apply advance r site (fun _ _ => rfl) (Bytes.quoteRead s 3 0 pos len) low sc
-    apply tail.closes d _ env ks _ mem (Bytes.paidReady r _ _) _ h sc
+    apply tail.closes d _ env ks _ mem (Bytes.paidReady r _ _) _ h sc inside
     rw [arguments_cons,known.read h pos,kept]; rfl
 
 private theorem joinBytes {src s d env a b left right} (r : Ready src s)
@@ -500,7 +748,7 @@ def hash? {src pc i} (p n : UInt256) (args : List Arg) (site : Valid src pc .KEC
   return {
     body := meterFirst (.memory 30 (.const p.toNat) (.const n.toNat) 6) (.bind false [some id] expr tail.body)
     closes := by
-      intro port d s env ks vs mem r vals h sc
+      intro port d s env ks vs mem r vals h sc inside
       have fits := argLength vals ▸ cap
       have pos : Arg.word env (.literal p) = some p := rfl
       have len : Arg.word env (.literal n) = some n := rfl
@@ -513,7 +761,7 @@ def hash? {src pc i} (p n : UInt256) (args : List Arg) (site : Valid src pc .KEC
       apply advance r site (fun _ _ => rfl) (Bytes.quoteRead s 30 6 pos len) low sc
       apply bind (Bytes.paidReady r _ _) (Bytes.digest_eval (Bytes.paidReady r _ _)
         (data.read (Bytes.paidReady r _ _) h)) sc
-      exact tail.closes d _ _ _ _ _ (Bytes.paidReady r _ _) (pushLocal free kept) (h.extend keeps _) sc }
+      exact tail.closes d _ _ _ _ _ (Bytes.paidReady r _ _) (pushLocal free kept) (h.extend keeps _) sc inside }
 
 private def sliced (i : Image) (p n : Arg) : Expr :=
   match p,n with
@@ -584,12 +832,16 @@ private theorem bytes_eval {src d s env i mem p n off count}
     · exact sliced_eval r h pos len
   · exact sliced_eval r h pos len
 
+def Projection.result (src : ByteArray) (i : Image) : Projection src i :=
+  ⟨bytes i,fun r h pos len => bytes_eval r h pos len⟩
+
 def window {src pc i} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)
-    (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity) : Suffix src pc (p::n::rest) i where
+    (cap : (p::n::rest).length+a.op.pushArity ≤ 1024+a.op.popArity)
+    (view : Projection src i := .result src i) : Suffix src pc (p::n::rest) i where
   body := .meter [.memory 0 (Bytes.operand p) (Bytes.operand n) 0]
-    (.apply a.bytesName [] [bytes i p n])
+    (.apply a.bytesName [] [view.expr p n])
   closes := by
-    intro port d s env ks vs mem r contents h sc
+    intro port d s env ks vs mem r contents h sc _
     let source := {s with memory := mem}
     have rd := readyLow r mem
     have all := contents
@@ -603,7 +855,7 @@ def window {src pc i} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src
     let cost := MachineState.memExpansionDelta s.activeWords.toNat addr.toNat count.toNat
     let words := MachineState.activeWordsAfter s.activeWords.toNat addr.toNat count.toNat
     let fee := Fee.memory 0 (Bytes.operand p) (Bytes.operand n) 0
-    let expr := Expr.apply a.bytesName [] [bytes i p n]
+    let expr := Expr.apply a.bytesName [] [view.expr p n]
     have fits := Bytes.bound s.activeWords.toNat addr count s.activeWords.val.isLt
     have q : fee.quote env s.activeWords.toNat = some (cost,words) := by
       simp [fee,Fee.quote,Bytes.resolve wp,Bytes.resolve wn,fits,guard,words,cost]
@@ -630,7 +882,7 @@ def window {src pc i} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src
       rw [blank] at high
       have sameMem : next.memory = s.memory := by unfold next pay; split <;> rfl
       have snapshot : Holds src next.memory env i mem := sameMem.symm ▸ h
-      have deliver := a.deliver (d := d) (ks := ks) live (bytes_eval live snapshot wp wn)
+      have deliver := a.deliver (d := d) (ks := ks) live (view.exactBytes live snapshot wp wn)
       exact Open.join ⟨0,Steps.one step⟩ (scopes high (scopes (afterFee live) deliver))
         (Open.done (a.done ((readyLow live mem).raw pc rem) data) (a.done live data))
     · have advance : Osaka.next lo = fault lo := by

@@ -38,7 +38,8 @@ theorem load_eval {d src s env p off} (r : Ready src s) (pos : Arg.word env p = 
   have data := slice_eval (d := d) r (buffer r) pos (show Arg.word env (.literal 32) = some 32 from rfl)
   exact unary r data (unpackWord_value _ (Proof.Memory.read_size _ _ 32))
 
-private def hashWord (p n : Arg) := unpackWord (.apply "evm.keccak256" [] [slice .buffer p n])
+private def hashWord (p n : Arg) (layout : List Field) :=
+  unpackWord (.apply "evm.keccak256" [] [packedSlice layout p n])
 
 private theorem digest_value (data : ByteArray) :
     pureValues "evm.keccak256" [] [snapshot data] = some [snapshot (IR.be32 (keccak256 data))] := by
@@ -54,9 +55,10 @@ theorem digest_eval {d src s env e input} (r : Ready src s)
 
 private theorem hash_eval {d src s env p n off count} (r : Ready src s)
     (pos : Arg.word env p = some off) (len : Arg.word env n = some count) :
-    Eval d s env (hashWord p n)
+    ∀ layout, Eval d s env (hashWord p n layout)
       (.uint (keccak256 (MachineState.readPadded s.memory off.toNat count.toNat))) := by
-  have data := slice_eval (d := d) r (buffer r) pos len
+  intro layout
+  have data := packedSlice_eval (d := d) r pos len layout
   exact digest_eval r data
 
 def paidRead (s : State) (cost words : Nat) : State :=
@@ -210,8 +212,9 @@ def readWord {src pc port} (p : Arg) (rest : List Arg) (site : Dispatcher.Valid 
     materialized buffer. The digest is unpacked as one unsigned word. -/
 def hash {src pc port} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid src pc .KECCAK256 none)
     (cap : rest.length+2 ≤ 1024) (id : Nat) (fresh : Fresh id rest)
-    (tail : Region src (pc+1) (.local id::rest) port) : Region src pc (p::n::rest) port where
-  body := .bind false [some id] (.meter [.memory 30 (operand p) (operand n) 6] (hashWord p n)) tail.body
+    (tail : Region src (pc+1) (.local id::rest) port) (layout : List Field := []) :
+    Region src pc (p::n::rest) port where
+  body := .bind false [some id] (.meter [.memory 30 (operand p) (operand n) 6] (hashWord p n layout)) tail.body
   closes := by
     intro d s env ks vs r vals sc inside
     have fits : vs.length+Operation.KECCAK256.pushArity ≤ 1024+Operation.KECCAK256.popArity := by
@@ -224,6 +227,6 @@ def hash {src pc port} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid sr
     subst vs
     have source := (instruction r site fits).trans (sourceHash s pc off count remaining)
     exact bindRead tail fresh r site (fun _ _ => rfl) kept (quoteRead s 30 6 pos len)
-      source (hash_eval (paidReady r _ _) pos len) sc inside
+      source (hash_eval (paidReady r _ _) pos len layout) sc inside
 
 end Decompiler.High.Flow.Bytes

@@ -1,9 +1,14 @@
 import Decompiler.Graph.Flow
+import Decompiler.Memory.PackedHashScan
+import Decompiler.Memory.ObjectFrames
 import Decompiler.Proof.Targets
 import Decompiler.High.Flow.ControlContext
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM
+
+/-- Resolve the language type explicitly alongside the source expression type. -/
+abbrev Expr := EvmLang.High.Expr
 
 def sourceRow (src : ByteArray) (pc : UInt256) (op : Operation) : DecompilerBase.Formal.Row :=
   let b := src[pc.toNat]?.getD 0
@@ -16,6 +21,9 @@ structure SourceInfo (src : ByteArray) where
   exits : Context.Plans := {}
   excluded : Std.HashSet Nat := {}
   guards : Context.Guards := {}
+  errors : Std.HashMap Nat MemoryPresentation.ErrorFrame.Frame := {}
+  packed : MemoryPresentation.PackedHash.Plan := {}
+  frames : Std.HashMap Nat MemoryObjects.WordFrame := {}
   continuations : Std.HashSet Context.Key := {}
 
 theorem SourceInfo.target {src} (g : SourceInfo src) {pc} (h : g.targets.accepts pc = true) :

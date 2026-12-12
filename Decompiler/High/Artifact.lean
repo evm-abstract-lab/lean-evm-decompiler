@@ -20,11 +20,14 @@ def source? (s : String) : Except String ByteArray := do
     throw "source requires lowercase hex and complete bytes"
   return Hex.hexToBytes digits
 
-private def version := Json.mkObj [
+private def version (p : Reading.Profile) := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","1d7e7f3acb494fec4f0a34a2fde042da26d0515d"),("base","084075fc14568d1b67f02e243660782fec8b2d26"),
+  ("language","7eeb0c8c7a271faee3e01c8e051fe52f22de5910"),("base","60ae377338068b2f412aad9343d8283a606525a2"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
-  ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
+  ("fork","Osaka"),("profile",toJson p.name),
+  ("entryGasLimitExclusive",toJson (p.gasLimit.map Nat.repr)),
+  ("memoryEndLimitExclusive",toJson ((Entry.memoryEndLimit p).map Nat.repr)),
+  ("generation","fullTrace/dispatcher/default")]
 
 private def rowJson (r : Row) := Json.mkObj [
   ("pc",toJson r.pc),("width",toJson r.width),("opcode",toJson r.opcode),("gas",toJson r.cost)]
@@ -70,9 +73,9 @@ private def node (out : Output) (path : List Nat) (step : Nat) (role precision :
   let b ← out.readingSpans.find? (·.path == path)
   return location step role precision a.first a.past b.first b.past origins
 
-private def fixedPrefix (rows : List Row) (out : Output) : Array Json := Id.run do
+private def fixedPrefix (p : Reading.Profile) (rows : List Row) (out : Output) : Array Json := Id.run do
   let mut result := #[]
-  let mut pos := (EvmLang.High.header ++ "\n@gas(").utf8ByteSize
+  let mut pos := (EvmLang.High.headerFor (Entry.policy p) ++ "\n@gas(").utf8ByteSize
   for r in rows, step in [:rows.length] do
     -- The grammar separates adjacent fixed charges by a comma and a space.
     let past := pos + r.cost.repr.utf8ByteSize
@@ -81,8 +84,8 @@ private def fixedPrefix (rows : List Row) (out : Output) : Array Json := Id.run 
     pos := past + 2
   return result
 
-private def mapping (src : ByteArray) (rows : List Row) (out : Output) : Array Json := Id.run do
-  let mut result := fixedPrefix rows out
+private def mapping (p : Reading.Profile) (src : ByteArray) (rows : List Row) (out : Output) : Array Json := Id.run do
+  let mut result := fixedPrefix p rows out
   let some last := rows.getLast? | return result
   let exit := siteOrigin last "operation"
   let step := rows.length - 1
@@ -113,7 +116,7 @@ private def diagnostic (src : ByteArray) (err : DecompilerBase.Structured.Diagno
 
 /-- Guard sites have variable PUSH widths. The first eight precede both
     arms. The two suffixes are alternatives, never a single execution path. -/
-private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
+private def branching (p : Reading.Profile) (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
     (yes no : List Row) : String × List Row × Array Json := Id.run do
   let mut pc := 0
   let mut sites : Array Row := #[]
@@ -121,7 +124,7 @@ private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
     sites := sites.push ⟨pc,w,(src[pc]?.getD 0).toNat,cost⟩
     pc := pc+w
   let rows := sites.toList
-  let mut links := fixedPrefix (rows.take 4) out
+  let mut links := fixedPrefix p (rows.take 4) out
   for (path,step,parts) in [([0,0,0],7,rows.drop 3),
       ([0,0,1,0],7 + yes.length,yes),([0,0,2,0],7 + yes.length + no.length,no)] do
     let origins := parts.map (fun r => siteOrigin r "operation")
@@ -211,6 +214,32 @@ private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links 
     let direct := mappedNode action rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
 
+/-- Each staged store has its own source checkpoint and its own word
+    argument in the single commit. The intervening scalars remain separate
+    bindings. Meters always wrap an operand of a binding or the commit. -/
+private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : Array Json)
+    (pending : List (Nat × Row)) (sites : List Flow.Packed.Site) :
+    SpanIndex × Array Row × Array Json :=
+  match sites with
+  | [] =>
+    let write := operand.child 0
+    let (_,links) := pending.reverse.foldl (fun (i,ls) (step,r) =>
+      let part := mappedNode (write.child (2*i+2)) step "value" "direct" [siteOrigin r "byte-writer"]
+      (i+1,part.elim ls ls.push)) (0,links)
+    (path.child 1,rows,links)
+  | .charge writer r::tail =>
+    let fee := immutableCharge operand rows.size r
+    let writes := if writer then (rows.size,r)::pending else pending
+    packedSites path (operand.child 0) (rows.push r) (fee.elim links links.push) writes tail
+  | .sample r::tail =>
+    let part := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
+    let next := path.child 1
+    packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+  | .value r::tail =>
+    let part := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    let next := path.child 1
+    packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+
 /-- Wiring can put several nested meters around a statement's first operand.
     Advance through those meters once while retaining the statement node. -/
 private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json) (sites : Flow.SiteTree)
@@ -229,6 +258,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
     let header := mappedNode headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
     flowSites (headerPath.down [0,0,0]) (rows.push r) (header.elim links links.push) tail
   | .immutable history => immutableSites path operand rows links [] history
+  | .packed history tail =>
+    let (next,rows,links) := packedSites path operand rows links [] history
+    flowSites next rows links tail
   | .wordResult store length addr exit =>
     let all := [store,length,addr,exit]
     let action := path.down [0,0,0]
@@ -277,61 +309,112 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
     let (rows,links) := flowSites (node.down [0,1]) (rows.push r) (condition.elim links links.push) yes
     flowSites (node.down [0,2]) rows links no
 
-private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json × Json :=
+/-- A lower bound on cost can rule out a successful continuation. This is
+    an occurrence in the document, with no assertion it is ever reached.
+    Dynamic offsets and lengths receive no static diagnosis. -/
+private def checkRange (p : Reading.Profile) (pos : SpanIndex) (i : Nat)
+    (off len : EvmLang.High.Operand) (out : Array Json) : Array Json := Id.run do
+  let .const x := off | return out
+  let .const n := len | return out
+  if !Entry.excluded p x n then return out
+  let .node formal reading _ := pos | return out
+  return out.push <| Json.mkObj [
+    ("offset",toJson x.repr),("size",toJson n.repr),("charge",toJson i),
+    ("start",toJson formal.first),("readingStart",toJson reading.first)]
+
+private def checkFee (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) :
+    EvmLang.High.Fee × Nat → Array Json
+  | (.memory _ a n _,i) | (.returnRange _ a _ n _,i) | (.accountRange _ _ a n _,i) =>
+    checkRange p pos i a n out
+  | (.ranges _ a b n _,i) => checkRange p pos i b n (checkRange p pos i a n out)
+  | _ => out
+
+private def excludedAccesses (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) :
+    EvmLang.High.Expr → Array Json
+  | .meter fees e => excludedAccesses p (pos.child 0) (fees.zipIdx.foldl (checkFee p pos) out) e
+  | .setBuffer e | .assign _ e | .loop _ e | .exitLoop e => excludedAccesses p (pos.child 0) out e
+  | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
+  | .forIn _ a b | .builder _ a b =>
+    excludedAccesses p (pos.child 1) (excludedAccesses p (pos.child 0) out a) b
+  | .branch c a b =>
+    excludedAccesses p (pos.child 2) (excludedAccesses p (pos.child 1)
+      (excludedAccesses p (pos.child 0) out c) a) b
+  | .tuple xs | .apply _ _ xs | .invoke _ xs => visitArgs xs 0 out
+  | .literal _ | .var _ | .buffer | .nextIter => out
+where
+  visitArgs : List EvmLang.High.Expr → Nat → Array Json → Array Json
+    | [], _, acc => acc
+    | x::xs, i, acc => visitArgs xs (i+1) (excludedAccesses p (pos.child i) acc x)
+
+private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
+    (plan : Option Plan) : String × List Row × Array Json × Json × Array Json :=
   match DecompilerBase.Formal.analyze src with
-  | .ok a => ("linear",a.rows,mapping src a.rows out,Json.arr #[])
+  | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[])
   | .error _ =>
     match Dispatcher.recognize src, Dispatcher.rows? src with
     | some q, some (yes,no) =>
-      let (kind,rows,links) := branching src out q yes no
-      (kind,rows,links,Json.arr #[])
+      let (kind,rows,links) := branching p src out q yes no
+      (kind,rows,links,Json.arr #[],#[])
     | _, _ =>
       match Dispatcher.entryRows? src with
-      | some rows => ("linear",rows,mapping src rows out,Json.arr #[])
+      | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[])
       | none =>
-        match Flow.compile src with
-        | some plan =>
-          let (rows,links) := flowSites (spanIndex out) #[] #[] plan.sites.tree
-          let layouts := Layouts.analyzeWithSpans plan.evidence.document out.formalSpans out.readingSpans
-          ("structured",rows.toList,links,layouts)
-        | none => ("unavailable",[],#[],Json.arr #[])
+        match plan with
+        | some ⟨e, some sites⟩ =>
+          let index := spanIndex out
+          let (rows,links) := flowSites index #[] #[] sites
+          let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans
+          let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
+          ("structured",rows.toList,links,layouts,issues)
+        | _ => ("unavailable",[],#[],Json.arr #[],#[])
 
-private def formalJson (src : ByteArray) (out : Output) : Json × Json × Json :=
-  let (kind,rows,links,layouts) := traceData src out
+private def formalJson (p : Reading.Profile) (src : ByteArray) (out : Output) (plan : Option Plan) :
+    Json × Json × Json :=
+  let (kind,rows,links,layouts,issues) := traceData p src out plan
+  let version := version p
   (Json.mkObj [("status","certified"),("text",toJson out.text),("reading",toJson out.reading),
     ("certificate",Json.mkObj [("source",toJson (rawHex src)),("kind",toJson kind),
       ("profile",version.getObjValD "profile"),("fork",version.getObjValD "fork"),
-      ("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))])],Json.arr links,layouts)
+      ("excludedAccesses",Json.arr issues),("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))])],Json.arr links,layouts)
 
 /-- Export the exact checked projections. Navigation can be independently
     replayed, and has no role in authorizing a successful result. -/
-def artifact (source : ByteArray) : Json := Id.run do
-  let result := generate source
+def artifactWith (p : Reading.Profile) (source : ByteArray) : Json := Id.run do
+  let plan := prepare p source
+  let result := fromPlan source plan
   let (high,locations,layouts) := match result.high with
     | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
-    | .ok out => formalJson source out
-  return Json.mkObj [("versions",version),("source",toJson (rawHex source)),
+    | .ok out => formalJson p source out plan.toOption
+  return Json.mkObj [("versions",version p),("source",toJson (rawHex source)),
     ("sourceKeccak256",toJson (rawHex (Crypto.Keccak.hash source))),("formal",high),
     ("hir",hirImage result.hir),("disassembly",toJson (disassembly result.hir.source)),("mapping",locations),
     ("layouts",layouts)]
 
-theorem artifact_correct : DecompilerBase.Structured.WireCorrect generate artifact := by
+def artifact := artifactWith .evm64
+
+theorem artifactWith_correct (p : Reading.Profile) :
+    DecompilerBase.Structured.WireCorrect (generateWith p) (artifactWith p) := by
   intro src
   dsimp only
-  cases h : (generate src).high with
+  cases h : (generateWith p src).high with
   | error err =>
-    simp only [artifact,Id.run,h]
+    simp only [artifactWith,Id.run,← generateWith.eq_def,h]
     exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
   | ok out =>
-    simp only [artifact,Id.run,h]
-    exact ⟨rfl,rfl,rfl,rfl,generated h⟩
+    simp only [artifactWith,Id.run,← generateWith.eq_def,h]
+    exact ⟨rfl,rfl,rfl,rfl,generatedWith h⟩
+
+theorem artifact_correct : DecompilerBase.Structured.WireCorrect generate artifact :=
+  artifactWith_correct .evm64
 
 private def field {α : Type} [FromJson α] (j : Json) (name : String) : Except String α := do
   fromJson? (← j.getObjVal? name)
 
 def verifyArtifact (input : Json) (expectedSource : Option ByteArray := none) : Except String (Bool × Json) := do
   let raw ← source? (← field input "source")
-  let original := artifact raw
+  let name := ((input.getObjValD "versions").getObjValAs? String "profile").toOption
+  let p := (name.bind Reading.Profile.parse).getD .evm64
+  let original := artifactWith p raw
   let same := fun key => input.getObjValD key == original.getObjValD key
   let identity := same "versions" && same "source" && same "sourceKeccak256" && expectedSource.all (· == raw)
   let hir := identity && same "hir"

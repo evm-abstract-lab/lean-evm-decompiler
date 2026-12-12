@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Immutable
+import Decompiler.High.Flow.ErrorWindow
 
 namespace Decompiler.High.Flow.Immutable
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -29,9 +29,95 @@ private def named {src pc slots i pc' slots' i'} (row : Row) (cost : Nat)
 
 private def pending : Image → Bool
   | .initial | .saved _ | .read .. => false
-  | .store .. | .copy .. => true
+  | .store .. | .copy .. | .arithmetic .. => true
 
-private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Operation → Row)
+private structure OffsetPlan (src : ByteArray) (pc : UInt256) (slots : List Arg) (i : Image)
+    (name : Nat) (a b : Arg) where
+  suffix : PendingSum src pc slots i name a b
+  sites : List Site
+  count : Nat
+  work : Nat
+
+private def routed {src pc slots i pc' slots' name a b} (row : Row) (cost : Nat)
+    (tail : OffsetPlan src pc' slots' i name a b) (block : PendingSum src pc slots i name a b) :
+    OffsetPlan src pc slots i name a b :=
+  ⟨block,.charge (meterInOperand tail.suffix.body) false row::tail.sites,tail.count+1,cost+tail.work⟩
+
+/-- Recognize a pointer sum used once as the left input to a later
+    subtraction. Wire steps do not inspect the sum. A cursor reload
+    uses a literal address and cannot consume the virtual stack name. -/
+private def offset? {src : ByteArray} (frame : MemoryPresentation.ErrorFrame.Frame)
+    (rowAt : ByteArray → UInt256 → Operation → Row) (stepCost : Nat → Nat)
+    (i : Image) (n : Nat) (a b : Arg)
+    (resume : (pc : UInt256) → (args : List Arg) → Option (Plan src pc args i))
+    (pc : UInt256) (slots : List Arg) : Nat → Option (OffsetPlan src pc slots i (n+1) a b)
+  | 0 => none
+  | fuel+1 => do
+    let (op,imm) ← DecompilerBase.Formal.decode src pc.toNat
+    if cap : slots.length+op.pushArity ≤ 1024+op.popArity then
+      if site : Valid src pc op imm then
+        let row := rowAt src pc op
+        let work := stepCost slots.length
+        let next := fun dest stack => offset? frame rowAt stepCost i n a b resume dest stack fuel
+        let go : (o : Operation) → (arg : Imm) → Valid src pc o arg →
+            slots.length+o.pushArity ≤ 1024+o.popArity → Option (OffsetPlan src pc slots i (n+1) a b) := fun
+        | .Push p,arg,checked,room => do
+          let ⟨(v,w),rule⟩ ← pushInput? p arg
+          let t ← next (pc+UInt256.ofNat w) (.literal v::slots)
+          return routed row work t (PendingSum.wire checked room (fun _ _ => rfl) (fun s env vs _ vals h => by
+            refine ⟨v::vs,?_,paidPush p arg v w rule s pc vs h⟩
+            rw [arguments_cons,vals]; rfl) t.suffix)
+        | .Dup d,none,checked,room => do
+          match found : slots[d.idx.val]? with
+          | none => none
+          | some x =>
+            let t ← next (pc+1) (x::slots)
+            return routed row work t (PendingSum.wire checked room (fun _ _ => rfl) (dupStep d x found) t.suffix)
+        | .Swap d,none,checked,room => do
+          match found : slots.exchange 0 (d.idx.val+1) with
+          | none => none
+          | some after =>
+            let t ← next (pc+1) after
+            return routed row work t (PendingSum.wire checked room (fun _ _ => rfl) (swapStep d found) t.suffix)
+        | .StackMemFlow .POP,none,checked,room => do
+          match hs : slots with
+          | _::rest =>
+            let t ← next (pc+1) rest
+            return routed row work t (by subst slots; exact PendingSum.wire checked room (fun _ _ => rfl) popStep t.suffix)
+          | _ => none
+        | .StackMemFlow .MLOAD,none,checked,room => do
+          guard (frame.reloadPC == pc.toNat)
+          match hs : slots with
+          | .literal slot::rest =>
+            if ok : Fresh n (a::b::rest) ∧ Fresh n i.live then
+              let view ← Errors.projection? src frame i
+              let t ← next (pc+1) (.local n::rest)
+              let read := PendingSum.load slot checked (by subst slots; exact room)
+                n ok.1 (by omega) ok.2 view t.suffix
+              return ⟨hs ▸ read,.value row::t.sites,t.count+1,work+t.work⟩
+            else none
+          | _ => none
+        | .StopArith .SUB,none,checked,room => do
+          match hs : slots with
+          | .local id::q::rest =>
+            if ok : id = n+1 ∧ Fresh (n+1) (q::rest) ∧ Fresh (n+1) i.live then
+              let t ← resume (pc+1) (.local (n+1)::rest)
+              let part : PendingSum src pc slots i (n+1) a b := by
+                subst slots
+                rw [ok.1] at room ⊢
+                exact PendingSum.consume q checked room ok.2.1 ok.2.2 t.suffix
+              return ⟨part,.value row::t.sites,t.count+1,work+t.work⟩
+            else none
+          | _ => none
+        | _,_,_,_ => none
+        go op imm site cap
+      else none
+    else none
+termination_by fuel => fuel
+decreasing_by all_goals omega
+
+private def compileAt? {src : ByteArray} (error : Option MemoryPresentation.ErrorFrame.Frame)
+    (rowAt : ByteArray → UInt256 → Operation → Row)
     (stepCost : Nat → Nat) (pc : UInt256) (slots : List Arg) (fresh : Nat) (i : Image) :
     Nat → Option (Plan src pc slots i)
   | 0 => none
@@ -41,12 +127,12 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
       if site : Valid src pc op imm then
         let row := rowAt src pc op
         let work := stepCost slots.length
-        let next := fun stack id image => compileAt? (src := src) rowAt stepCost (pc+1) stack id image fuel
+        let next := fun stack id image => compileAt? (src := src) error rowAt stepCost (pc+1) stack id image fuel
         let go : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Option (Plan src pc slots i) := fun
         | .Push p,arg,checked,room => do
           let ⟨(v,w),rule⟩ ← pushInput? p arg
-          let t ← compileAt? rowAt stepCost (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
+          let t ← compileAt? error rowAt stepCost (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
           return charged row work false t (wire checked room (fun _ _ => rfl) (fun s env vs _ vals h => by
             refine ⟨v::vs,?_,paidPush p arg v w rule s pc vs h⟩
             rw [arguments_cons,vals]; rfl) t.suffix)
@@ -83,6 +169,13 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
         | .StackMemFlow .MLOAD,none,checked,room => do
           match hs : slots with
           | p::rest =>
+            if let some frame := error then
+              if ok : Fresh fresh slots ∧ Fresh fresh i.live then
+                let view ← if frame.firstPC == pc.toNat then some (Projection.raw src i)
+                  else if frame.reloadPC == pc.toNat then Errors.projection? src frame i else none
+                let t ← next (.local fresh::rest) (fresh+1) (.read i p (.local fresh))
+                return named row work t (by subst slots; exact load p rest checked room fresh ok.1 ok.2 t.suffix view)
+              else return ← none
             if let some old := forward? p i then
               let t ← next (old.value::rest) fresh i
               return charged row work false t (by subst slots; exact forwardLoad p rest checked room old t.suffix)
@@ -117,9 +210,43 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
         | .System .REVERT,none,checked,room => do
           match hs : slots with
           | p::n::rest =>
+            if let some frame := error then
+              guard (frame.halt == pc.toNat)
+              let view ← Errors.projection? src frame i
+              return ⟨by subst slots; exact window .reverted p n rest checked room view,[.terminal row],1,work⟩
             return ⟨by subst slots; exact window .reverted p n rest checked room,[.terminal row],1,work⟩
           | _ => none
         | operation,none,checked,room => do
+          if let some frame := error then
+            let some op := binary? operation | return ← none
+            match hs : slots with
+            | a::b::rest =>
+              if add : operation = .ADD then
+                if ok : Fresh (fresh+1) rest ∧ pc.toNat < frame.reloadPC ∧ frame.reloadPC < pc.toNat+32 then
+                  let resume := fun dest stack =>
+                    compileAt? (src := src) error rowAt stepCost dest stack (fresh+2) i fuel
+                  if let some t := offset? frame rowAt stepCost i fresh a b resume (pc+1) (.local (fresh+1)::rest)
+                      (min fuel 16) then
+                    if t.count ≤ fuel then
+                      let body : Suffix src pc slots i := by
+                        subst slots; subst operation
+                        exact PendingSum.start checked room ok.1 t.suffix
+                      return ⟨body,.charge (meterInOperand t.suffix.body) false row::t.sites,
+                        t.count+1,work+t.work⟩
+              if eq : (binaryRule op).op = operation then
+                if op == .sub then
+                  if let some k := Errors.constant? src i op a b then
+                    let t ← next (.literal k.val::rest) fresh i
+                    return charged row work false t (by
+                      subst slots; subst operation
+                      exact constantBinary op checked a b rest room k.val k.property t.suffix)
+                if free : Fresh fresh slots ∧ Fresh fresh i.live then
+                  let t ← next (.local fresh::rest) (fresh+1) (.arithmetic i op a b (.local fresh))
+                  return named row work t (by
+                    subst slots; subst operation
+                    exact remember op checked a b rest room fresh free.1 free.2 t.suffix)
+            | _ => pure ()
+            return ← none
           let o ← operator? operation
           if eq : o.op = operation then
             let args := slots.take o.op.popArity
@@ -168,6 +295,16 @@ def recognize (src : ByteArray) (rowAt : ByteArray → UInt256 → Operation →
     (pc : UInt256) (slots : List Arg) (fresh budget : Nat) : Option (Plan src pc slots .initial) := do
   let fuel := min budget 48
   guard (candidate src pc.toNat fuel)
-  compileAt? rowAt stepCost pc slots fresh .initial fuel
+  compileAt? none rowAt stepCost pc slots fresh .initial fuel
+
+/-- The HIR frame identifies the first cursor read. The checked walk
+    still validates the bytecode, input aliases, ordered fees and both
+    windows. Any mismatch leaves ordinary recovery available. -/
+def errorFrame? (src : ByteArray) (frame : MemoryPresentation.ErrorFrame.Frame)
+    (rowAt : ByteArray → UInt256 → Operation → Row) (stepCost : Nat → Nat)
+    (pc : UInt256) (slots : List Arg) (fresh budget : Nat) : Option (Plan src pc slots .initial) := do
+  let fuel := min budget 192
+  guard (frame.firstPC == pc.toNat && candidate src pc.toNat fuel)
+  compileAt? (some frame) rowAt stepCost pc slots fresh .initial fuel
 
 end Decompiler.High.Flow.Immutable

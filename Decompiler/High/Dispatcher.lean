@@ -271,7 +271,7 @@ private def condExpr (q : Guard) : Expr :=
     Retain the two PUSHes, the atomic expansion/store fee and the threshold
     PUSH as separate checkpoints before reading the input size. -/
 def document (q : Guard) (yes no : Expr) : Document :=
-  ⟨[],.meter [.fixed 3,.fixed 3,.fixed 12,.fixed 3] (.branch (condExpr q) yes no),[]⟩
+  ⟨[],.meter [.fixed 3,.fixed 3,.fixed 12,.fixed 3] (.branch (condExpr q) yes no),[],.evm64⟩
 
 private def mk (i : Invocation) (k : Local) (c : Control) (ks : List Kont) (g : Nat) : Machine :=
   ⟨k.frame .empty i g,c,[],ks⟩
@@ -824,7 +824,7 @@ def entryRows? (src : ByteArray) : Option (List Row) :=
 
 def entryEvidence? (src : ByteArray) : Option Evidence := do
   let a ← entryPath? src
-  let d : Document := ⟨[],a.body,[]⟩
+  let d : Document := ⟨[],a.body,[],.evm64⟩
   return ⟨src,d,ofFinite (by
     intro i
     cases active : precompileActive (i.start src) with

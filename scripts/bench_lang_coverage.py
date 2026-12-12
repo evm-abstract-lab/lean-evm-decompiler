@@ -43,7 +43,7 @@ def run_one(cli, row, timeout, verify):
         data = {"hash": row["hash"], "bytes": len(row["bytecode"]) // 2, "ms": round(elapsed * 1000)}
         if p.returncode == 1 and not p.stdout and p.stderr.startswith(b"HIR only"):
             data.update(status="hir-only", diagnostic=p.stderr.decode().strip())
-        elif p.returncode == 0 and p.stdout.startswith(b"evm-lang osaka message\n"):
+        elif p.returncode == 0 and p.stdout.startswith(b"evm-lang osaka message evm64\n"):
             if RAW_MEMORY.search(p.stdout):
                 data.update(status="raw-memory", diagnostic="unexpected frame-memory primitive")
                 return data

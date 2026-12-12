@@ -185,11 +185,13 @@ private def loopExits (targets : IR.Targets) (states : Array Cursor)
 /-- Build a context-sensitive block graph first. In particular, the same
     Solidity helper called from two return addresses has two successors.
     Compute ordinary and normal immediate postdominators on this graph. -/
-def regions (src : ByteArray) (targets : IR.Targets) : Plans × Plans × Guards × Std.HashSet Key := Id.run do
+def regions (src : ByteArray) (targets : IR.Targets) :
+    Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) := Id.run do
   let entry : Cursor := ⟨0,[]⟩
   let mut ids : Std.HashMap Key Nat := ({} : Std.HashMap Key Nat).insert (key targets entry) 0
   let mut states := #[entry]
   let mut edges : Array Edges := #[]
+  let mut parents : Std.HashMap Nat (List Nat) := {}
   let limit := min 32768 (max 128 (4*src.size))
   for i in [:limit] do
     let some start := states[i]? | break
@@ -201,6 +203,11 @@ def regions (src : ByteArray) (targets : IR.Targets) : Plans × Plans × Guards 
       else start
     let facts := block src targets input
     for after in facts.next do
+      -- The frame scan needs physical predecessors, not one copy per
+      -- caller. Nine parents already disable its finite multi-arm case.
+      let ps := parents.getD after.pc []
+      if ps.length < 9 && !ps.contains start.pc then
+        parents := parents.insert after.pc (start.pc::ps)
       let k := key targets after
       if !ids.contains k then
         -- A recursive helper must not displace every other candidate from
@@ -247,6 +254,6 @@ def regions (src : ByteArray) (targets : IR.Targets) : Plans × Plans × Guards 
   let mut returns := {}
   for c in states do
     if c.pc > 0 && src[c.pc-1]? == some 0x56 then returns := returns.insert (key targets c)
-  return (plans,loopExits targets states succ pred dom normalPost,guards,returns)
+  return (plans,loopExits targets states succ pred dom normalPost,guards,returns,parents)
 
 end Decompiler.High.Flow.Context

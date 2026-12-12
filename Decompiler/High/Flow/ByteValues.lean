@@ -97,6 +97,22 @@ theorem compute {d : Document} {src s env ks name fields rev values}
   rw [pureValues_typed op]
   simp [op]
 
+/-- A layout operation samples one buffer version, then evaluates only
+    explicit word arguments. No hidden stack reads or effects are added. -/
+theorem onBuffer {d src s env name fields args vs out} (r : Ready src s)
+    (bound : arguments env args = some vs)
+    (eval : pureValues name fields (snapshot s.memory :: vs.map Scalar.uint) = some [out]) :
+    Eval d s env (.apply name fields (.buffer :: args.map Arg.expr)) out := by
+  intro ks
+  let op := Target.prim name fields
+  have enter : d.step (machine s env ks (.eval (.apply name fields (.buffer :: args.map Arg.expr)))) =
+      some (machine s env ks (.args op [] (.buffer :: args.map Arg.expr)),[]) := liveStep r rfl
+  apply (Silent.one enter).then
+  apply (evalArg r r (buffer r)).then
+  apply (args_eval r op args vs [snapshot s.memory] bound).then
+  apply compute r
+  simpa only [List.reverse_append,List.reverse_reverse,List.reverse_singleton,List.singleton_append] using eval
+
 theorem unary {d src s env name fields arg v result} (r : Ready src s) (get : Eval d s env arg v)
     (op : pureValues name fields [v] = some [result]) :
     Eval d s env (.apply name fields [arg]) result := by
@@ -153,6 +169,27 @@ theorem slice_eval {d src s env source data p n offset count} (r : Ready src s)
     (pos : Arg.word env p = some offset) (len : Arg.word env n = some count) :
     Eval d s env (slice source p n) (snapshot (MachineState.readPadded data offset.toNat count.toNat)) :=
   slice_steps r r get pos len
+
+/-- Widths describe logical fields, not an assumption that the final
+    length still agrees with its producer. -/
+def packedSlice (fields : List Field) (p n : Arg) : Expr :=
+  if PackedWindow.valid fields then .apply "abi.packed_window" fields [.buffer,p.expr,n.expr]
+  else slice .buffer p n
+
+theorem packedSlice_eval {d src s env p n off count} (r : Ready src s)
+    (pos : Arg.word env p = some off) (len : Arg.word env n = some count) (fields : List Field) :
+    Eval d s env (packedSlice fields p n)
+      (snapshot (MachineState.readPadded s.memory off.toNat count.toNat)) := by
+  unfold packedSlice
+  split
+  · rename_i valid
+    have pair : arguments env [p,n] = some [off,count] := by
+      rw [arguments_cons,arguments_cons,pos,len]; rfl
+    apply onBuffer r pair
+    change valueEval "abi.packed_window" fields [.bytes s.memory.data.toList,.uint off,.uint count] = _
+    rw [packed_window_value valid,padded]
+    rfl
+  · exact slice_eval r (buffer r) pos len
 
 /-- A successful range check makes the reference read exact, including
     an empty slice at the end of the input. -/

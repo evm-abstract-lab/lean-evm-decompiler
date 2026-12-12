@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin/decompile"
-HEADER = "evm-lang osaka message\n"
+HEADER = "evm-lang osaka message evm64\n"
 SUM = "60296001015f5260205ff3"
 
 
@@ -66,7 +66,25 @@ def check_exports(path):
         assert cli(*flags, "--file", bytecode) == raw
         assert cli(*flags, "--stdin", stdin=SUM.encode()) == raw
     for flags in ([], ["--formal"], ["--artifact"]):
-        assert cli(*flags, "--reading-context", "evm64", SUM, code=2) == b""
+        assert cli(*flags, "--reading-context", "evm64", SUM) == cli(*flags, SUM)
+        assert cli(*flags, "--reading-context", "unknown", SUM, code=2) == b""
+        assert cli(*flags, "--stats", SUM, code=2) == b""
+    assert data["versions"]["entryGasLimitExclusive"] == str(2**64)
+    assert data["versions"]["memoryEndLimitExclusive"] == str(2**42)
+    for sample in [SUM, "345f5260205ff3", "608060405260043610600c57005b00"]:
+        raw = json.loads(cli("--artifact", "--reading-context", "unrestricted", sample))
+        assert raw["versions"]["profile"] == "unrestricted"
+        assert raw["versions"]["entryGasLimitExclusive"] is None
+        assert raw["versions"]["memoryEndLimitExclusive"] is None
+        assert verify(path, raw, source=sample)["ok"]
+        unlimited = raw["formal"]["text"]
+        assert unlimited.startswith("evm-lang osaka message unrestricted\n")
+        assert cli("--formal", "--reading-context", "unrestricted", sample).decode() == unlimited
+        assert raw["formal"]["reading"] == artifact(sample)["formal"]["reading"]
+        verify_text(document, sample, unlimited)
+        verify_text(document, sample, unlimited.replace("unrestricted", "bogus"), 1)
+        raw["versions"]["profile"] = "evm64"
+        verify(path, raw, 1, sample)
     verify_text(document, SUM, text)
     cli("verify-text", document, code=2)
     verify_text(document, "00", text, 1)
@@ -203,7 +221,7 @@ def check_tampering(path):
         elif change == "source":
             bad["source"] = "0x602a5f5260205ff3"
         elif change == "profile":
-            formal["certificate"]["profile"] = "evm64"
+            formal["certificate"]["profile"] = "unrestricted"
         elif change == "certificate":
             formal["certificate"]["source"] = "0x00"
         elif change == "gas":
@@ -485,6 +503,69 @@ def check_layouts(temp):
         assert bad["behavior"] == "certified"
 
 
+def check_budget_and_call_frames(path):
+    # A bound on the *end* of a nonempty, affordable range. The zero
+    # length case gives no bound on its start, even in the evm64 profile.
+    for offset, excluded in [(2**42 - 33, False), (2**42 - 32, True), (2**42, True), (2**48 - 1, True)]:
+        src = f"3465{offset:012x}5200"
+        packet = artifact(src)
+        formal = packet["formal"]
+        issues = formal["certificate"]["excludedAccesses"]
+        assert bool(issues) == excluded
+        if excluded:
+            site, = issues
+            assert (site["offset"], site["size"]) == (str(offset), "32")
+            assert formal["text"][site["start"]:].startswith(f"@gas(memory(3, {offset}, 32, 0))")
+            verify(path, packet, source=src)
+            site["offset"] = "0"
+            verify(path, packet, 1, src)
+        free = json.loads(cli("--artifact", "--reading-context", "unrestricted", src))
+        assert free["formal"]["certificate"]["excludedAccesses"] == []
+        assert free["formal"]["reading"] == formal["reading"]
+    assert artifact("345f65040000000000f3")["formal"]["certificate"]["excludedAccesses"] == []
+
+    # An external call using a possibly aliased cursor and a CALLER field.
+    src = ("5f3560405260245f60405163aabbccdd60e01b8152338160040152"
+           "602401604051809103906004611388fa5060245ff3")
+    frame = artifact(src)
+    view = frame["formal"]["reading"]
+    assert "abi.packed_store<bytes4, uint256>" in view and "evm.caller()" in view
+    assert "evm.staticcall_into(" in view and "buffer.view(" in view
+    assert verify(path, frame, source=src)["ok"]
+    assert "abi.packed_store" not in artifact(src.replace("81600401", "81600501"))["formal"]["reading"]
+
+
+def check_error_windows(temp, data):
+    # The same source sites can occur in many inlined contexts. Check both
+    # projections using the source PC instead of fixing lexical names.
+    formal = data["formal"]
+    rows = formal["certificate"]["rows"]
+    for pc, mode, message in [(20006, "copy", "UniswapV2Library: IDENTICAL_ADDRESSES"),
+                              (3670, "words", "UniswapV2Router: EXPIRED")]:
+        hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
+        assert hits
+        for loc in hits:
+            text = formal["text"][loc["start"]:loc["end"]]
+            visible = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
+            assert text == visible and text.startswith(f"revert abi.error_{mode}_window(")
+            assert f'ascii"{message}"' in text and "overlay(" not in text
+
+    # A nonzero byte after the declared string is part of the actual
+    # word store. It must prevent lifting to a zero-padded word frame.
+    raw = bytes.fromhex(data["source"][2:])
+    prefix = bytes.fromhex("345060806040525b")
+    packet = bytearray(raw[3569:3671])
+    source = (prefix + packet).hex()
+    doc = artifact(source)["formal"]
+    assert 'ascii"UniswapV2Router: EXPIRED"' in doc["reading"]
+    changed = doc["text"].replace("EXPIRED", "EXPIREx", 1)
+    verify_text(temp / "error.evm", source, changed, code=1)
+    message = b"UniswapV2Router: EXPIRED"
+    packet[packet.index(message) + len(message)] = 1
+    fallback = artifact((prefix + packet).hex())["formal"]
+    assert fallback["status"] == "certified" and "abi.error_" not in fallback["reading"]
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -497,6 +578,14 @@ def router_roundtrip(temp):
     assert "@gas(" not in formal["reading"]
     assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
     assert not re.search(r"if [^\n]+ \{\s*1\s*\} else \{\s*0\s*\}", formal["reading"])
+    assert "abi.packed_store<address, address>" in formal["reading"]
+    for pc, layout in [(16682, "address, address"), (16808, "bytes1, address, uint256, bytes32")]:
+        matches = [loc for loc in data["mapping"] if loc["role"] == "value" and
+                   formal["certificate"]["rows"][loc["step"]]["pc"] == pc]
+        assert matches
+        for loc in matches:
+            view = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
+            assert f"abi.packed_window<{layout}>" in view, view
     assert len(data["layouts"]) == 24
     arrays = [p for f in data["layouts"] for p in f["params"] if p["candidate"] == "address[]"]
     assert len(arrays) == 11 and all(p["stride"] == 32 for p in arrays)
@@ -504,6 +593,7 @@ def router_roundtrip(temp):
     assert {loc["step"] for loc in data["mapping"]} == set(range(len(rows)))
     assert formal["text"].encode() == cli("--formal", "--stdin", stdin=source.encode())
     verify_text(temp / "router.evm", source, formal["text"])
+    check_error_windows(temp, data)
 
 
 def main():
@@ -511,6 +601,7 @@ def main():
         path = Path(directory) / "artifact.json"
         structured_contracts(path.parent)
         check_layouts(path.parent)
+        check_budget_and_call_frames(path)
         router_roundtrip(path.parent)
         check_exports(path)
         check_origins(path)

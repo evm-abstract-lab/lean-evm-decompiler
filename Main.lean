@@ -18,7 +18,7 @@ private def parseHex (text : String) : Except String ByteArray := do
   unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
   return EvmSemantics.Hex.hexToBytes (String.ofList digits)
 
-private def usage := "decompile [--formal|--artifact] (HEX | --file PATH | --stdin)\ndecompile (--reading|--source-order|--ssa|--ir) [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
+private def usage := "decompile [--formal|--artifact] [--reading-context evm64|unrestricted] (HEX | --file PATH | --stdin)\ndecompile (--reading|--source-order|--ssa|--ir) [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
 
 private structure Options where
   view : String := "high"
@@ -82,9 +82,10 @@ def main (args : List String) : IO UInt32 := do
   let artifact := args.head? == some "--artifact"
   let rest := if full || artifact then args.drop 1 else args
   let .ok (o,input) := options {} rest | IO.eprintln usage; return 2
-  -- Analysis settings belong only to explicit diagnostic views. They must
-  -- never narrow the invocation class of a public language certificate.
-  if (full || artifact || o.view == "high") && input != rest then
+  -- The entry policy is available on both producers. Other analysis
+  -- settings have meaning only for explicit HIR projections.
+  let onlyContext := rest == input || rest == ["--reading-context",o.readingProfile.name] ++ input
+  if (full || artifact || o.view == "high") && !onlyContext then
     IO.eprintln usage
     return 2
   let text ← match input with
@@ -97,10 +98,10 @@ def main (args : List String) : IO UInt32 := do
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
     if artifact then
-      IO.println (High.artifact runtime).compress
+      IO.println (High.artifactWith o.readingProfile runtime).compress
       return 0
     if o.view == "high" then
-      match High.command full runtime with
+      match High.commandWith o.readingProfile full runtime with
       | .ok document =>
         -- Canonical files are consumed as a whole, including any final LF.
         if full then (← IO.getStdout).putStr document else IO.println document
