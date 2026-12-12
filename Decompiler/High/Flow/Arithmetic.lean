@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Scalar
+import Decompiler.High.Flow.ByteValues
 import EvmIR.IR.Scalar
 
 namespace Decompiler.High.Flow
@@ -76,7 +77,7 @@ private def booleanOp : IR.Binary → Bool | .lt | .gt | .eq => true | _ => fals
 
 private def ordered {α : Type} (f : IR.Binary) (a b : α) := if flip f then [b,a] else [a,b]
 
-private def binaryExpr (f : IR.Binary) : List Arg → Expr
+private def rawBinaryExpr (f : IR.Binary) : List Arg → Expr
   | [a,b] =>
     let e := Expr.apply (binaryName f) [] ((ordered f a b).map Arg.expr)
     if booleanOp f then conditionWord e else e
@@ -105,9 +106,9 @@ private theorem trueWord (f : IR.Binary) (yes : booleanOp f = true) (x y : UInt2
         intro eq; apply h; cases x; cases y; exact congrArg UInt256.mk (Fin.ext eq)
       simp [h,ne]; rfl
 
-private theorem binaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
+private theorem rawBinaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
     (ks : List Kont) (a b : Arg) (x y : UInt256) (va : a.word env = some x) (vb : b.word env = some y) :
-    Silent d (machine s env ks (.eval (binaryExpr f [a,b]))) (machine s env ks (.values [.uint (f.apply x y)])) := by
+    Silent d (machine s env ks (.eval (rawBinaryExpr f [a,b]))) (machine s env ks (.values [.uint (f.apply x y)])) := by
   let e := Expr.apply (binaryName f) [] ((ordered f a b).map Arg.expr)
   let val := if booleanOp f then Scalar.boolean (truth f x y) else .uint (f.apply x y)
   have read : arguments env (ordered f a b) = some (ordered f x y) := by
@@ -120,11 +121,46 @@ private theorem binaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
       cases f <;> rfl
     exact enter.then (Silent.one doIt)
   cases typed : booleanOp f with
-  | false => simpa [binaryExpr,typed,e,val] using evaluates ks
+  | false => simpa [rawBinaryExpr,typed,e,val] using evaluates ks
   | true =>
     have take (stack : List Kont) : Silent d (machine s env stack (.eval e))
         (machine s env stack (.values [.boolean (truth f x y)])) := by simpa [val,typed] using evaluates stack
-    simpa [binaryExpr,typed,e,trueWord f typed] using condition_evaluates (ks := ks) r take
+    simpa [rawBinaryExpr,typed,e,trueWord f typed] using condition_evaluates (ks := ks) r take
+
+private def mask : UInt256 := 0xffffffffffffffffffffffffffffffffffffffff
+
+private def binaryExpr (f : IR.Binary) (args : List Arg) : Expr :=
+  match args with
+  | [a,b] =>
+    if f = .and ∧ a = .literal mask then .apply "cast" [.address] [b.expr]
+    else if f = .and ∧ b = .literal mask then .apply "cast" [.address] [a.expr]
+    else rawBinaryExpr f args
+  | _ => rawBinaryExpr f args
+
+private theorem masked (v : UInt256) : (mask &&& v) = addressWord v := by
+  apply congrArg UInt256.mk
+  apply Fin.ext
+  change (mask.toNat &&& v.toNat) % UInt256.size = (v.toNat &&& mask.toNat) % UInt256.size
+  rw [Nat.and_comm]
+
+private theorem binaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
+    (ks : List Kont) (a b : Arg) (x y : UInt256) (va : a.word env = some x) (vb : b.word env = some y) :
+    Silent d (machine s env ks (.eval (binaryExpr f [a,b]))) (machine s env ks (.values [.uint (f.apply x y)])) := by
+  simp only [binaryExpr]
+  split
+  · next h =>
+    rcases h with ⟨rfl,rfl⟩
+    have eq : mask = x := Option.some.inj va
+    subst x
+    rw [show IR.Binary.apply .and mask y = addressWord y from masked y]
+    exact Bytes.unary r (Bytes.word r vb) rfl ks
+  split
+  · next h =>
+    rcases h with ⟨rfl,rfl⟩
+    have eq : mask = y := Option.some.inj vb
+    subst y
+    exact Bytes.unary r (Bytes.word r va) rfl ks
+  exact rawBinaryHigh f r ks a b x y va vb
 
 def binaryRule (f : IR.Binary) : Operator where
   op := op f

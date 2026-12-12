@@ -105,7 +105,7 @@ theorem unary {d src s env name fields arg v result} (r : Ready src s) (get : Ev
       some (machine s env ks (.args (.prim name fields) [] [arg]),[]) := liveStep r rfl
   exact (Silent.one enter).then ((evalArg r r get).then (compute (rev := [v]) r op))
 
-private theorem applyThree {d : Document} {src s t u env ks name e1 e2 e3 a b c out}
+theorem applyThree {d : Document} {src s t u env ks name e1 e2 e3 a b c out}
     (r : Ready src s) (r' : Ready src t) (r'' : Ready src u)
     (first : ∀ k, Silent d (machine s env k (.eval e1)) (machine t env k (.values [a])))
     (second : Eval d t env e2 b)

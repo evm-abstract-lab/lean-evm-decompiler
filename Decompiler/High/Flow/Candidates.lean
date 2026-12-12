@@ -5,6 +5,10 @@ import Decompiler.High.Flow.ControlContext
 namespace Decompiler.High.Flow
 open EvmSemantics EVM
 
+def sourceRow (src : ByteArray) (pc : UInt256) (op : Operation) : DecompilerBase.Formal.Row :=
+  let b := src[pc.toNat]?.getD 0
+  ⟨pc.toNat,1+pushWidth b,b.toNat,Gas.baseCost .Osaka op⟩
+
 structure SourceInfo (src : ByteArray) where
   targets : IR.Targets
   compiled : targets = IR.Targets.compile src

@@ -24,7 +24,7 @@ def cli(*args, code=0, stdin=None):
 def artifact(source):
     data = json.loads(cli("--artifact", source))
     assert set(data) == {"versions", "source", "sourceKeccak256", "formal",
-                         "hir", "disassembly", "mapping"}
+                         "hir", "disassembly", "mapping", "layouts"}
     assert data["versions"]["schema"] == "evm-decompiler-artifact"
     assert data["versions"]["producer"] == "lean-evm-decompiler"
     if data["formal"]["status"] == "certified":
@@ -289,7 +289,7 @@ def check_dispatcher(path):
     real = artifact(weth)
     assert real["formal"]["status"] == "certified"
     assert "loop" in real["formal"]["reading"] and "evm.sstore" in real["formal"]["reading"]
-    assert "0xffffffffffffffffffffffffffffffffffffffff" in real["formal"]["reading"]
+    assert "cast<address>(" in real["formal"]["reading"]
     assert "buffer.view(" in real["formal"]["reading"]
     assert real["formal"]["text"] == cli("--formal", weth).decode()
     verify_text(path.with_suffix(".evm"), weth, real["formal"]["text"])
@@ -350,6 +350,16 @@ def structured_contracts(temp):
         # Two 16-bit code-table entries point to distinct STOP blocks.
         ("5f3560e01c60026002820660011b61001c01601e395f51565b005b000018001a",
          ["% 2", "evm.code()", "evm.bad_jump()", "stop"]),
+        ("5f356302751cec14600c57005b00", ["if (0x2751cec == x0)"]),
+        ("5f356302751cec1415600d57005b00", ["if (0x2751cec != x0)"]),
+        ("5f356302751cec145b600d57005b00", ["if (0x2751cec == x0)"]),
+        ("5f351580600857005b00", ["if (x0 == 0)"]),
+        ("5f356003105f5260205ff3", ["bool.word((3 < x0))"]),
+        ("60043573" + "ff"*20 + "165f5260205ff3", ["abi.head(0)", "cast<address>(x0)"]),
+        ("6005355f5260205ff3", ["evm.calldataload(5)"]),
+        ("34602001355f5260205ff3", ["abi.field(x0, 1)"]),
+        ("60043460200201355f5260205ff3", ["abi.element(4, x0)"]),
+        ("60043460100201355f5260205ff3", ["evm.calldataload("]),
         ("5b5f56", ["loop", "continue"]),
         ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "return pack_bytes<uint256>"]),
         ("5f3580156014575b8015601457600190036007565b5f5260205ff3", ["break tuple(", "loop", "continue"]),
@@ -363,10 +373,16 @@ def structured_contracts(temp):
         ("345f52601f5ff3", ["return slice_zero_padded(pack_bytes<uint256>(x0), 0, 31)"]),
         ("346040526002605efd", ["revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)"]),
         ("345f5360015ff3", ["pack_bytes<uint8>", "return slice_zero_padded(buffer, 0, 1)"]),
-        ("345f5260206001f3", ["buffer = overlay(", "return slice_zero_padded(buffer, 1, 32)"]),
+        ("345f5260206001f3", ["return slice_zero_padded(overlay(buffer, 0, pack_bytes<uint256>(x0)), 1, 32)"]),
         ("345f52601f5f60015e60205ff3", ["overlay(buffer, 1, slice_zero_padded(buffer, 0, 31))"]),
-        ("345f525f515f5260205ff3", ["unpack_bytes<uint256>(slice_zero_padded(buffer, 0, 32))"]),
-        ("345f5260205f205f5260205ff3", ["evm.keccak256(slice_zero_padded(buffer, 0, 32))"]),
+        ("345f525f515f5260205ff3", ["return pack_bytes<uint256>(x0)"]),
+        ("345f5260205f205f5260205ff3", ["evm.keccak256(pack_bytes<uint256>(x0))", "return pack_bytes<uint256>(x1)"]),
+        # Out-of-order stores, then overlap with only a four-byte prefix left.
+        ("333460205260005260406000f3", ["return (pack_bytes<uint256>(x0) ++ pack_bytes<uint256>(x1))"]),
+        ("333460005260045260246000fd", [
+            "revert (slice_zero_padded(pack_bytes<uint256>(x1), 0, 4) ++ pack_bytes<uint256>(x0))"]),
+        # The second MLOAD reuses the first word, including its lexical name.
+        ("336000526040516040510160205260406000f3", ["slice_zero_padded(x1, 64, 32)", "(x2 + x2)"]),
         ("345f52595f5260205ff3", ["32 * resource.paid_words()"]),
         ("60205f5f333c60205ff3", ["evm.accountCode("]),
         ("60205f5f3960205ff3", ["evm.code()"]),
@@ -382,7 +398,13 @@ def structured_contracts(temp):
         assert formal["text"].startswith(HEADER + '@code(hex"' + source + '")\n')
         assert verify(path, data, source=source)["ok"]
         for loc in (entry for entry in data["mapping"] if entry["role"] == "resource"):
-            charge = formal["certificate"]["rows"][loc["step"]]["gas"]
+            row = formal["certificate"]["rows"][loc["step"]]
+            charge = row["gas"]
+            if row["opcode"] == 0x51:
+                # A forwarded load has no expression. The span still selects
+                # the entire memory fee, including its offset and word size.
+                offset = {"345f525f515f5260205ff3": 0, "336000526040516040510160205260406000f3": 64}[source]
+                charge = f"memory({charge}, {offset}, 32, 0)"
             assert formal["text"][loc["start"] - 5:loc["end"] + 2] == f"@gas({charge}) "
         for loc in data["mapping"]:
             assert 0 <= loc["readingStart"] <= loc["readingEnd"] <= len(formal["reading"].encode())
@@ -405,6 +427,21 @@ def structured_contracts(temp):
             assert "pack_bytes" in formal["reading"][writer["readingStart"]:writer["readingEnd"]]
             edited = formal["text"].replace("memory(3,", "memory(0,")
             verify_text(path.with_suffix(".evm"), source, edited, code=1)
+        if source in ("345f525f515f5260205ff3", "345f5260205f205f5260205ff3",
+                      "333460205260005260406000f3", "333460005260045260246000fd"):
+            assert "buffer" not in formal["reading"]
+            assert "overlay(" not in formal["reading"]
+        if source == "345f525f515f5260205ff3":
+            assert "unpack_bytes" not in formal["reading"]
+            assert formal["text"].count("@gas(memory(3, 0, 32, 0))") == 3
+        if source == "336000526040516040510160205260406000f3":
+            assert formal["reading"].count("slice_zero_padded(x1, 64, 32)") == 1
+            assert formal["text"].count("@gas(memory(3, 64, 32, 0))") == 2
+            writer = next(loc for loc in data["mapping"] if loc["origins"][0]["kind"] == "byte-writer")
+            span = formal["reading"][writer["readingStart"]:writer["readingEnd"]]
+            assert span == "pack_bytes<uint256>(x0)"
+            edited = formal["text"].replace("@gas(memory(3, 64, 32, 0)) ", "", 1)
+            verify_text(path.with_suffix(".evm"), source, edited, code=1)
         if "buffer = overlay(" in formal["reading"]:
             assert formal["reading"].startswith('mut buffer = hex"";\n')
         if source == proxy:
@@ -419,6 +456,35 @@ def structured_contracts(temp):
             assert replay["behavior"] == "certified" and replay["mapping"] == "rejected"
 
 
+def check_layouts(temp):
+    # These fixtures were built from the neighbouring .sol files with
+    # solc 0.8.33. Two independent scalar reads must not become a tuple.
+    fixtures = Path(__file__).parent / "Fixtures/Layouts"
+    for sample in ("standard", "viair", "array"):
+        src = (fixtures / (sample + ".hex")).read_text().strip()
+        data = artifact(src)
+        layouts = {layout["selector"]: layout["params"] for layout in data["layouts"]}
+        if sample == "array":
+            assert layouts["0x1b27a36f"][0]["candidate"] == "bytes"
+            assert [a["candidate"] for a in layouts["0x402cdfe7"]] == ["unknown", "unknown"]
+            assert layouts["0xe310976e"][0]["candidate"] == "address[]"
+        else:
+            packet, = layouts["0x70cc73e8"]
+            assert packet["kind"] == "tuple"
+            assert [(e["offset"], e["candidate"]) for e in packet["fields"]] == [
+                (0, "address"), (32, "uint8"), (64, "bytes")]
+        for layout in data["layouts"]:
+            for node in [layout, *layout["params"]]:
+                visible = data["formal"]["reading"].encode()[node["readingStart"]:node["readingEnd"]]
+                full = data["formal"]["text"].encode()[node["start"]:node["end"]]
+                assert visible == full and visible
+        assert verify(temp / "layout.json", data, source=src)["layouts"] == "replayed"
+        data["layouts"][0]["params"][0]["candidate"] = "invented"
+        bad = verify(temp / "layout.json", data, 1, src)
+        assert bad["layouts"] == "rejected" and bad["mismatches"] == ["layouts"]
+        assert bad["behavior"] == "certified"
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -429,6 +495,11 @@ def router_roundtrip(temp):
     for word in ("loop ", "continue", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
         assert word in formal["reading"], word
     assert "@gas(" not in formal["reading"]
+    assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
+    assert not re.search(r"if [^\n]+ \{\s*1\s*\} else \{\s*0\s*\}", formal["reading"])
+    assert len(data["layouts"]) == 24
+    arrays = [p for f in data["layouts"] for p in f["params"] if p["candidate"] == "address[]"]
+    assert len(arrays) == 11 and all(p["stride"] == 32 for p in arrays)
     rows = formal["certificate"]["rows"]
     assert {loc["step"] for loc in data["mapping"]} == set(range(len(rows)))
     assert formal["text"].encode() == cli("--formal", "--stdin", stdin=source.encode())
@@ -439,6 +510,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "artifact.json"
         structured_contracts(path.parent)
+        check_layouts(path.parent)
         router_roundtrip(path.parent)
         check_exports(path)
         check_origins(path)

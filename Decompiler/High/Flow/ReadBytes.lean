@@ -23,7 +23,7 @@ private theorem unpackWord_layout (data : ByteArray) (len : data.size = 32) :
     exact congrArg UInt256.mk (Fin.ext (Nat.mod_mod x UInt256.size))
   simp [Field.decode,Field.width,xs,truncate]
 
-private theorem unpackWord_value (data : ByteArray) (len : data.size = 32) :
+theorem unpackWord_value (data : ByteArray) (len : data.size = 32) :
     pureValues "unpack_bytes" [.uint 256] [snapshot data] =
       some [.uint (UInt256.ofNat (Data.Bytes.bytesToBigEndianNat data))] := by
   change (do
@@ -45,14 +45,19 @@ private theorem digest_value (data : ByteArray) :
   change some [snapshot (IR.be32 (keccak256 ⟨data.data.toList.toArray⟩))] = _
   simp
 
+theorem digest_eval {d src s env e input} (r : Ready src s)
+    (data : Eval d s env e (snapshot input)) :
+    Eval d s env (unpackWord (.apply "evm.keccak256" [] [e])) (.uint (keccak256 input)) := by
+  have hashed := unary r data (digest_value _)
+  apply unary r hashed
+  rw [unpackWord_value _ (Proof.Memory.be32_size _),Proof.Memory.decode_be32]
+
 private theorem hash_eval {d src s env p n off count} (r : Ready src s)
     (pos : Arg.word env p = some off) (len : Arg.word env n = some count) :
     Eval d s env (hashWord p n)
       (.uint (keccak256 (MachineState.readPadded s.memory off.toNat count.toNat))) := by
   have data := slice_eval (d := d) r (buffer r) pos len
-  have hashed := unary r data (digest_value _)
-  apply unary r hashed
-  rw [unpackWord_value _ (Proof.Memory.be32_size _),Proof.Memory.decode_be32]
+  exact digest_eval r data
 
 def paidRead (s : State) (cost words : Nat) : State :=
   {s with gasAvailable := s.gasAvailable - cost, activeWords := .ofNat words}
@@ -60,7 +65,7 @@ def paidRead (s : State) (cost words : Nat) : State :=
 theorem paidReady {src s} (r : Ready src s) (cost words : Nat) :
     Ready src (paidRead s cost words) := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
 
-private theorem quoteRead {env p n off count} (s : State) (base rate : Nat)
+theorem quoteRead {env p n off count} (s : State) (base rate : Nat)
     (pos : Arg.word env p = some off) (len : Arg.word env n = some count) :
     (Fee.memory base (operand p) (operand n) rate).quote env s.activeWords.toNat =
       some (base + MachineState.memExpansionDelta s.activeWords.toNat off.toNat count.toNat +
@@ -99,7 +104,7 @@ theorem sourceLoad (s : State) (pc off : UInt256) (rest : List UInt256) :
   · rw [dif_neg (show ¬ 3 ≤ lo.gasAvailable from base),if_neg (by omega)]
     rfl
 
-private theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
+theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
     let lo := raw s pc (off::count::rest)
     let cost := 30 + MachineState.memExpansionDelta s.activeWords.toNat off.toNat count.toNat +
       Gas.keccakWordCost count

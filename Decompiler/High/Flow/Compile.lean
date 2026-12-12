@@ -5,6 +5,8 @@ import Decompiler.High.Flow.Effects
 import Decompiler.High.Flow.Message
 import Decompiler.High.Flow.Environment
 import Decompiler.High.Flow.Branch
+import Decompiler.High.Flow.Predicate
+import Decompiler.High.Flow.Calldata
 import Decompiler.High.Flow.WordResult
 import Decompiler.High.Flow.StoreBytes
 import Decompiler.High.Flow.ReadBytes
@@ -16,6 +18,7 @@ import Decompiler.High.Flow.SignedBranch
 import Decompiler.High.Flow.Creation
 import Decompiler.High.Flow.SelfDestruct
 import Decompiler.High.Flow.Faults
+import Decompiler.High.Flow.ImmutableCompile
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -33,13 +36,14 @@ inductive SiteTree where
   | shared (first tail : SiteTree)
   | loop (noOperands : Bool) (row : Row) (tail : SiteTree)
   | wordResult (store length address exit : Row)
+  | immutable (sites : List Immutable.Site)
   | terminal (row : Row)
   | wire (atOperand : Bool) (row : Row) (tail : SiteTree)
   | bind (row : Row) (tail : SiteTree)
   | buffer (row : Row) (tail : SiteTree)
   | calculate (row : Row) (tail : SiteTree)
   | message (row : Row) (tail : SiteTree)
-  | branch (row : Row) (yes no : SiteTree)
+  | branch (leading : List Row) (row : Row) (yes no : SiteTree)
   | choice (yes no : SiteTree)
 
 /-- The score and exit information accompany each subtree while we build
@@ -74,8 +78,8 @@ def loop (empty : Bool) (r : Row) (t : Sites) : Sites := ⟨.loop empty r t.tree
 def shared (a b : Sites) : Sites :=
   ⟨.shared a.tree b.tree,a.count+b.count,a.returns && b.returns,a.breaks || (a.returns && b.breaks)⟩
 
-def branch (r : Row) (a b : Sites) : Sites :=
-  ⟨.branch r a.tree b.tree,1+a.count+b.count,a.returns || b.returns,a.breaks || b.breaks⟩
+def branch (r : Row) (a b : Sites) (leading : List Row := []) : Sites :=
+  ⟨.branch leading r a.tree b.tree,leading.length+1+a.count+b.count,a.returns || b.returns,a.breaks || b.breaks⟩
 
 private def choices : List Sites → Sites
   | [] => .returnedWords
@@ -93,21 +97,6 @@ end Sites
 structure Block (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   region : Region src pc slots port
   sites : Sites
-
-private def sourceRow (src : ByteArray) (pc : UInt256) (op : Operation) : Row :=
-  let b := src[pc.toNat]?.getD 0
-  ⟨pc.toNat,1+pushWidth b,b.toNat,Gas.baseCost .Osaka op⟩
-
-private def input? (p : Operation.PushOp) (imm : Imm) :
-    Option { result : UInt256 × Nat //
-      if p.width.val = 0 then result.1 = 0 ∧ result.2 = 1
-      else ∃ n, imm = some (result.1,n) ∧ result.2 = n+1 } := do
-  if empty : p.width.val = 0 then
-    return ⟨(0,1),by simp [empty]⟩
-  else
-    match h : imm with
-    | none => none
-    | some (v,n) => return ⟨(v,n+1),by simp [empty,h]⟩
 
 structure Failure where
   pc : Nat
@@ -206,7 +195,7 @@ private def primitive? {src pc slots shape port} (o : Rule shape) (site : Valid 
 
 private def write? {src pc slots port} (narrow : Bool)
     (site : Valid src pc (if narrow then .MSTORE8 else .MSTORE) none)
-    (fresh : Nat) (next : Next src (pc+1) port) : Attempt (Block src pc slots port) := do
+    (fresh budget : Nat) (next : Next src (pc+1) port) : Attempt (Block src pc slots port) := do
   match hs : slots with
   | p::value::rest =>
     if space : rest.length+2 ≤ 1024 then
@@ -220,6 +209,10 @@ private def write? {src pc slots port} (narrow : Bool)
               (sourceRow src offsetPC (.Push w.address.op)) (sourceRow src endPC w.action.op)
             return ⟨by subst slots; subst p; subst narrow; exact WordResult.lift w value rest site space,sites⟩
       | .local _ | .signed .. => pure ()
+      unless narrow do
+        if let some plan := Immutable.recognize src sourceRow stepCost pc slots fresh budget then
+          spend pc (plan.work-stepCost slots.length)
+          return ⟨plan.suffix.region,⟨.immutable plan.sites,plan.count,false,false⟩⟩
       let t ← next rest fresh
       let row := sourceRow src pc (if narrow then .MSTORE8 else .MSTORE)
       return ⟨by subst slots; exact Bytes.store narrow p value rest site (by omega) t.region,.buffer row t.sites⟩
@@ -274,6 +267,58 @@ private def covers (p : Port) (pc : UInt256) (slots : List Arg) : Bool :=
   (p.pc == pc && Loops.fitsLayout p.fixed slots) ||
     p.exit.any (fun (dest,fixed) => dest == pc && Loops.fitsLayout fixed slots)
 
+private abbrev Successor (src : ByteArray) :=
+  (port : Option Port) → List Port → (pc : UInt256) → (args : List Arg) →
+    Nat → Nat → Attempt (Block src pc args port)
+
+/-- Both a plain word and a consumed comparison use the same region
+    search. A retained result may specialize the two live stacks differently. -/
+private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (fresh fuel : Nat) (recur : Successor src)
+    (d : Decision src pc slots) : Attempt (Block src pc slots port) := do
+  -- The flag is consumed by JUMPI. The context key needs its stack
+  -- position but does not require a new lexical binding.
+  let inputs := Arg.literal d.addr :: Arg.local fresh :: d.yesArgs
+  let jumpRow := sourceRow src d.jumpPC .JUMPI
+  let budget := fuel - d.leading.length
+  if !d.leading.isEmpty then
+    spend pc ((d.leading.length-1) * stepCost (d.yesArgs.length+1) + stepCost (d.yesArgs.length+2))
+  let arms (scope : Option Port) (stopBefore : List Port) : Attempt (Block src pc slots scope) := do
+    let yes ← recur scope stopBefore d.addr d.yesArgs fresh budget
+    let no ← recur scope stopBefore (d.jumpPC+1) d.noArgs fresh (budget-yes.sites.count)
+    return ⟨d.split yes.region no.region,
+      .branch jumpRow yes.sites no.sites d.leading⟩
+  unless graph.guards.isEmpty do
+    let key := Context.key graph.targets ⟨d.jumpPC.toNat,Context.words inputs⟩
+    if let some continueOnTrue := graph.guards[key]? then
+      let stopBefore := port.toList++barriers
+      if continueOnTrue then
+        if let .ok no ← tried (recur none stopBefore (d.jumpPC+1) d.noArgs fresh budget) then
+          let yes ← recur port barriers d.addr d.yesArgs fresh (budget-no.sites.count)
+          return ⟨d.guardIf true yes.region no.region,
+            .shared (.branch jumpRow .returnedWords no.sites d.leading) yes.sites⟩
+      else
+        if let .ok yes ← tried (recur none stopBefore d.addr d.yesArgs fresh budget) then
+          let no ← recur port barriers (d.jumpPC+1) d.noArgs fresh (budget-yes.sites.count)
+          return ⟨d.guardIf false yes.region no.region,
+            .shared (.branch jumpRow yes.sites .returnedWords d.leading) no.sites⟩
+  if let some (target,guessed) := proposal graph port barriers d.jumpPC inputs d.yesArgs then
+    let ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh
+    let entry := {h with exit := port.bind Port.exit}
+    match ← tried (arms (some entry) (port.toList++barriers)) with
+    | .ok first =>
+      if first.sites.returns then
+        match ← tried (recur port barriers h.pc (Loops.slotNames p.names h.fixed)
+            (fresh + p.names.length) (budget-first.sites.count)) with
+        | .ok tail => return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
+        | .error issue =>
+          if issue.lost.any p.names.contains then throw {issue with suspect := some h.pc.toNat}
+          throw issue
+    | .error issue =>
+      unless issue.blocked == some entry || (issue.blocked.isSome && issue.blocked == port) do
+        throw issue
+  arms port barriers
+
 private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (port : Option Port) (barriers : List Port) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
     Nat → Attempt (Block src pc slots port)
   | 0 => reject pc "structured instruction budget exhausted"
@@ -300,6 +345,20 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           if let some t := Faults.underflow? (port := port) checked cap then
             return ⟨t,.terminal row⟩
           else return ← reject pc "operand stack underflow in effectful instruction"
+        let compileBranch := compileDecision (pc := pc) (slots := slots) graph port barriers fresh fuel
+          (fun p bs point args id amount => compileAt graph path p bs point args id (min amount fuel))
+        if let some d := Predicate.recognize graph pc op slots then
+          -- Do not swallow a cut that belongs to an enclosing region.
+          let reserved := d.leading.any fun r => r.opcode == 0x5b &&
+            (port.toList++barriers).any fun h => h.pc.toNat == r.pc || h.exit.any (·.1.toNat == r.pc)
+          unless reserved do return ← compileBranch d
+        if let some plan := Calldata.recognize src pc op slots fresh then
+          let n := plan.arithmetic.length
+          for j in [:n] do spend pc (stepCost (plan.rest.length + n - j))
+          let t ← compileAt graph path port barriers (plan.atLoad+1) (.local fresh::plan.rest)
+            (fresh+1) (fuel-n)
+          let sites := Sites.bind (sourceRow src plan.atLoad .CALLDATALOAD) t.sites
+          return ⟨plan.lift t.region,plan.arithmetic.foldr (Sites.wire true) sites⟩
         let build : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Attempt (Block src pc slots port) := fun
         | .StopArith .STOP,none,checked,cap => do
@@ -307,7 +366,7 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
         | .System .INVALID,none,checked,cap => do
           return ⟨halt .invalid slots checked cap,.terminal row⟩
         | .Push p,arg,checked,cap => do
-          let some ⟨(v,w),rule⟩ := input? p arg | reject pc "invalid PUSH encoding"
+          let some ⟨(v,w),rule⟩ := pushInput? p arg | reject pc "invalid PUSH encoding"
           let tail ← compileAt graph path port barriers (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
           return ⟨push p arg checked cap v w rule tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .StackMemFlow .JUMPDEST,none,checked,cap => do
@@ -409,41 +468,7 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
                 .terminal row⟩
           | .literal addr::c::rest =>
             if dest : graph.targets.accepts addr.toNat then
-              let arms (scope : Option Port) (stopBefore : List Port) : Attempt (Block src pc slots scope) := do
-                let yes ← compileAt graph path scope stopBefore addr rest fresh fuel
-                let no ← compileAt graph path scope stopBefore (pc+1) rest fresh (fuel-yes.sites.count)
-                return ⟨by subst slots; exact jumpIf checked cap (graph.target dest) yes.region no.region,
-                  .branch row yes.sites no.sites⟩
-              unless graph.guards.isEmpty do
-                let key := Context.key graph.targets ⟨pc.toNat,Context.words slots⟩
-                if let some continueOnTrue := graph.guards[key]? then
-                  let stopBefore := port.toList++barriers
-                  if continueOnTrue then
-                    if let .ok no ← tried (compileAt graph path none stopBefore (pc+1) rest fresh fuel) then
-                      let yes ← compileAt graph path port barriers addr rest fresh (fuel-no.sites.count)
-                      return ⟨by subst slots; exact guardIf checked cap (graph.target dest) true yes.region no.region,
-                        .shared (.branch row .returnedWords no.sites) yes.sites⟩
-                  else
-                    if let .ok yes ← tried (compileAt graph path none stopBefore addr rest fresh fuel) then
-                      let no ← compileAt graph path port barriers (pc+1) rest fresh (fuel-yes.sites.count)
-                      return ⟨by subst slots; exact guardIf checked cap (graph.target dest) false yes.region no.region,
-                        .shared (.branch row yes.sites .returnedWords) no.sites⟩
-              if let some (target,guessed) := proposal graph port barriers pc slots rest then
-                let ⟨h,p⟩ := Loops.layoutAt graph.targets (UInt256.ofNat target) guessed fresh
-                let entry := {h with exit := port.bind Port.exit}
-                match ← tried (arms (some entry) (port.toList++barriers)) with
-                | .ok first =>
-                  if first.sites.returns then
-                    match ← tried (compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed)
-                        (fresh + p.names.length) (fuel-first.sites.count)) with
-                    | .ok tail => return ⟨Loops.join p first.region tail.region,.shared first.sites tail.sites⟩
-                    | .error issue =>
-                      if issue.lost.any p.names.contains then throw {issue with suspect := some h.pc.toNat}
-                      throw issue
-                | .error issue =>
-                  unless issue.blocked == some entry || (issue.blocked.isSome && issue.blocked == port) do
-                    throw issue
-              arms port barriers
+              compileBranch (by subst slots; exact Decision.ofWord checked cap (graph.target dest))
             else
               let no ← compileAt graph path port barriers (pc+1) rest fresh fuel
               return ⟨by subst slots; exact Faults.badIf checked cap (graph.notTarget dest) no.region,
@@ -491,9 +516,9 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
             else reject pc "invalid stack or live binding"
           | _ => reject pc "operand stack underflow"
         | .StackMemFlow .MSTORE,none,checked,_ =>
-          write? false checked fresh (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
+          write? false checked fresh (fuel+1) (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
         | .StackMemFlow .MSTORE8,none,checked,_ =>
-          write? true checked fresh (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
+          write? true checked fresh (fuel+1) (fun args id => compileAt graph path port barriers (pc+1) args id fuel)
         | operation,none,checked,cap => do
           if cmp : operation = .SLT then
             match hs : slots with

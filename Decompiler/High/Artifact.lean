@@ -1,6 +1,7 @@
 import Decompiler.High
 import Decompiler.High.Provenance
 import Decompiler.High.Selector
+import Decompiler.High.Layouts
 import Decompiler.Opcode
 import Lean.Data.Json
 
@@ -21,7 +22,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","9133a05fa296bfd1cbacdc8b71ce744bf70a32ef"),("base","60f6a6dc012986644829f5c9c2b6d7c16e93d467"),
+  ("language","1d7e7f3acb494fec4f0a34a2fde042da26d0515d"),("base","084075fc14568d1b67f02e243660782fec8b2d26"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
 
@@ -170,6 +171,46 @@ private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json
   return location step "resource" "direct" first (first+r.cost.repr.utf8ByteSize) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
+private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
+  let .node formal reading _ := index | none
+  let .node inner _ _ := index.child 0 | none
+  return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
+    [siteOrigin r "gas-checkpoint"]
+
+/-- A deferred write keeps its checkpoint. Its visible value is the
+    corresponding component of the next image or the merged exit bytes.
+    Rows remain in source order, even when writes are overwritten. -/
+private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links : Array Json)
+    (pending : List (Nat × Row)) (sites : List Flow.Immutable.Site) : Array Row × Array Json :=
+  match sites with
+  | [] => (rows,links)
+  | .charge atOperand delayed r::tail =>
+    let meter := if atOperand then operand else path
+    let link := if delayed then none else immutableCharge meter rows.size r
+    let writes := if delayed then (rows.size,r)::pending else pending
+    let links := link.elim links links.push
+    if atOperand then immutableSites path (operand.child 0) (rows.push r) links writes tail
+    else
+      let next := path.child 0
+      immutableSites next (next.child 0) (rows.push r) links writes tail
+  | .image::tail =>
+    let (_,links) := pending.foldl (fun (index,ls) (step,r) =>
+      let part := mappedNode (index.child 2) step "value" "direct" [siteOrigin r "byte-writer"]
+      (index.child 0,part.elim ls ls.push)) (operand,links)
+    let next := path.child 1
+    immutableSites next (next.child 0) rows links [] tail
+  | .value r::tail =>
+    let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    let next := path.child 1
+    immutableSites next (next.child 0) (rows.push r) (direct.elim links links.push) pending tail
+  | .terminal r::_ =>
+    let action := path.child 0
+    let links := pending.foldl (fun ls (step,w) =>
+      let merged := mappedNode (action.child 0) step "value" "conservative" [siteOrigin w "byte-writer"]
+      merged.elim ls ls.push) links
+    let direct := mappedNode action rows.size "statement" "direct" [siteOrigin r "operation"]
+    (rows.push r,direct.elim links links.push)
+
 /-- Wiring can put several nested meters around a statement's first operand.
     Advance through those meters once while retaining the statement node. -/
 private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json) (sites : Flow.SiteTree)
@@ -187,6 +228,7 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
     let headerPath := if noArgs then path else path.child 1
     let header := mappedNode headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
     flowSites (headerPath.down [0,0,0]) (rows.push r) (header.elim links links.push) tail
+  | .immutable history => immutableSites path operand rows links [] history
   | .wordResult store length addr exit =>
     let all := [store,length,addr,exit]
     let action := path.down [0,0,0]
@@ -224,44 +266,54 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
   | .choice yes no =>
     let (rows,links) := flowSites (path.child 1) rows links yes
     flowSites (path.child 2) rows links no
-  | .branch r yes no =>
-    let condition := mappedNode (path.down [0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    let (rows,links) := flowSites (path.down [0,1]) (rows.push r) (condition.elim links links.push) yes
-    flowSites (path.down [0,2]) rows links no
+  | .branch leading r yes no =>
+    let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
+      let cost := fixedCharge node rows.size op
+      (node.child 0,rows.push op,cost.elim links links.push)) (path,rows,links)
+    -- The comparison and any inversions produce the visible predicate.
+    -- The last leading row only pushes the destination.
+    let origins := siteOrigin r "operation" :: leading.dropLast.map (siteOrigin · "operation")
+    let condition := mappedNode (node.down [0,0]) rows.size "statement" "direct" origins
+    let (rows,links) := flowSites (node.down [0,1]) (rows.push r) (condition.elim links links.push) yes
+    flowSites (node.down [0,2]) rows links no
 
-private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json :=
+private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json × Json :=
   match DecompilerBase.Formal.analyze src with
-  | .ok a => ("linear",a.rows,mapping src a.rows out)
+  | .ok a => ("linear",a.rows,mapping src a.rows out,Json.arr #[])
   | .error _ =>
     match Dispatcher.recognize src, Dispatcher.rows? src with
-    | some q, some (yes,no) => branching src out q yes no
+    | some q, some (yes,no) =>
+      let (kind,rows,links) := branching src out q yes no
+      (kind,rows,links,Json.arr #[])
     | _, _ =>
       match Dispatcher.entryRows? src with
-      | some rows => ("linear",rows,mapping src rows out)
+      | some rows => ("linear",rows,mapping src rows out,Json.arr #[])
       | none =>
         match Flow.compile src with
         | some plan =>
           let (rows,links) := flowSites (spanIndex out) #[] #[] plan.sites.tree
-          ("structured",rows.toList,links)
-        | none => ("unavailable",[],#[])
+          let layouts := Layouts.analyzeWithSpans plan.evidence.document out.formalSpans out.readingSpans
+          ("structured",rows.toList,links,layouts)
+        | none => ("unavailable",[],#[],Json.arr #[])
 
-private def formalJson (src : ByteArray) (out : Output) : Json × Json :=
-  let (kind,rows,links) := traceData src out
+private def formalJson (src : ByteArray) (out : Output) : Json × Json × Json :=
+  let (kind,rows,links,layouts) := traceData src out
   (Json.mkObj [("status","certified"),("text",toJson out.text),("reading",toJson out.reading),
     ("certificate",Json.mkObj [("source",toJson (rawHex src)),("kind",toJson kind),
       ("profile",version.getObjValD "profile"),("fork",version.getObjValD "fork"),
-      ("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))])],Json.arr links)
+      ("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))])],Json.arr links,layouts)
 
 /-- Export the exact checked projections. Navigation can be independently
     replayed, and has no role in authorizing a successful result. -/
 def artifact (source : ByteArray) : Json := Id.run do
   let result := generate source
-  let (high,locations) := match result.high with
-    | .error err => (diagnostic source err,Json.arr #[])
+  let (high,locations,layouts) := match result.high with
+    | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
     | .ok out => formalJson source out
   return Json.mkObj [("versions",version),("source",toJson (rawHex source)),
     ("sourceKeccak256",toJson (rawHex (Crypto.Keccak.hash source))),("formal",high),
-    ("hir",hirImage result.hir),("disassembly",toJson (disassembly result.hir.source)),("mapping",locations)]
+    ("hir",hirImage result.hir),("disassembly",toJson (disassembly result.hir.source)),("mapping",locations),
+    ("layouts",layouts)]
 
 theorem artifact_correct : DecompilerBase.Structured.WireCorrect generate artifact := by
   intro src
@@ -291,14 +343,18 @@ def verifyArtifact (input : Json) (expectedSource : Option ByteArray := none) : 
     (fun text => (EvmLang.High.parseWhole text).isSome)
   let behavior := identity && (!certified || parsed) && same "formal"
   let origins := hir && behavior && same "disassembly" && same "mapping"
-  let ok := origins && input == original
-  let mismatches := (["versions","source","sourceKeccak256","hir","formal","disassembly","mapping"] : List String).filter (fun k => !same k)
+  -- Layouts are independently reproducible evidence. A type candidate
+  -- cannot authorize the text, but editing it must invalidate the packet.
+  let layouts := identity && behavior && same "layouts"
+  let ok := origins && layouts && input == original
+  let mismatches := (["versions","source","sourceKeccak256","hir","formal","disassembly","mapping","layouts"] : List String).filter (fun k => !same k)
   let detail := if ok then mismatches else if !identity && mismatches.isEmpty then ["expected source"]
                 else if mismatches.isEmpty then ["envelope"] else mismatches
   return (ok,Json.mkObj [("ok",toJson ok),("identity",toJson identity),("hir",toJson hir),
     ("wholeTextParsed",if certified then toJson parsed else Json.null),
     ("behavior",toJson (if !behavior then "rejected" else if certified then "certified" else "hir-only")),
     ("mapping",toJson (if !origins then "rejected" else if certified then "replayed" else "unavailable")),
+    ("layouts",toJson (if !layouts then "rejected" else if certified then "replayed" else "unavailable")),
     ("mismatches",toJson detail)])
 
 end Decompiler.High

@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Primitive
+import Decompiler.High.Flow.ByteValues
 
 namespace Decompiler.High.Flow
 
@@ -116,21 +116,12 @@ def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (arg
     intro env xs _
     simp [Arg.word,List.lookup]) tail
 
-def conditionWord (test : Expr) : Expr := .branch test (.literal (.uint 1)) (.literal (.uint 0))
+def conditionWord (test : Expr) : Expr := .apply "bool.word" [] [test]
 
 theorem condition_evaluates {src d s env ks e b} (r : Ready src s)
     (get : ∀ stack, Silent d (machine s env stack (.eval e)) (machine s env stack (.values [.boolean b]))) :
     Silent d (machine s env ks (.eval (conditionWord e))) (machine s env ks (.values [.uint (if b then 1 else 0)])) := by
-  let yes := Expr.literal (.uint 1); let no := Expr.literal (.uint 0)
-  let choose := Kont.choose yes no
-  have first : d.step (machine s env ks (.eval (conditionWord e))) =
-      some (machine s env (choose::ks) (.eval e),[]) := liveStep r rfl
-  have use : d.step (machine s env (choose::ks) (.values [.boolean b])) =
-      some (machine s env ks (.eval (if b then yes else no)),[]) := liveStep r rfl
-  have lit : d.step (machine s env ks (.eval (if b then yes else no))) =
-      some (machine s env ks (.values [.uint (if b then 1 else 0)]),[]) := by
-    cases b <;> exact liveStep r rfl
-  exact (Silent.one first).then ((get (choose::ks)).then ((Silent.one use).then (Silent.one lit)))
+  exact Bytes.unary (name := "bool.word") (fields := []) r get (by cases b <;> rfl) ks
 
 def constants : List Arg → Option (List UInt256)
   | [] => some []

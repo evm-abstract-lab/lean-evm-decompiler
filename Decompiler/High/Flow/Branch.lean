@@ -114,15 +114,42 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     rw [if_neg paid] at high
     exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
-def jumpIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
+/-- A conditional transfer may include the comparison and its use. The
+    proof relates both successor states under any enclosing continuation,
+    so the same header serves a branch, a guard or a tuple-valued join. -/
+structure Decision (src : ByteArray) (pc : UInt256) (slots : List Arg) where
+  addr : UInt256
+  jumpPC : UInt256
+  yesArgs : List Arg
+  noArgs : List Arg
+  header : Expr → Expr → Expr
+  leading : List DecompilerBase.Formal.Row := []
+  opens : ∀ {d s env ks vs cut}, Ready src s → arguments env slots = some vs →
+    ∀ yes no,
+    (∀ t ws, Ready src t → arguments env yesArgs = some ws →
+      Open d cut (raw t addr ws) (machine t env ks (.eval yes))) →
+    (∀ t ws, Ready src t → arguments env noArgs = some ws →
+      Open d cut (raw t (jumpPC+1) ws) (machine t env ks (.eval no))) →
+    Open d cut (raw s pc vs) (machine s env ks (.eval (header yes no)))
+
+def Decision.ofWord {src pc addr c rest} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
-    (target : Decode.isValidJumpDest src addr.toNat = true)
-    (yes : Region src addr rest port) (no : Region src (pc+1) rest port) :
-    Region src pc (.literal addr::c::rest) port where
-  body := .meter [.fixed 10] (.branch (test c) yes.body no.body)
+    (target : Decode.isValidJumpDest src addr.toNat = true) :
+    Decision src pc (.literal addr::c::rest) where
+  addr := addr
+  jumpPC := pc
+  yesArgs := rest
+  noArgs := rest
+  header yes no := .meter [.fixed 10] (.branch (test c) yes no)
+  opens := fun live vals => jumpIfOpen site cap target live vals
+
+def Decision.split {src pc slots port} (b : Decision src pc slots)
+    (yes : Region src b.addr b.yesArgs port) (no : Region src (b.jumpPC+1) b.noArgs port) :
+    Region src pc slots port where
+  body := b.header yes.body no.body
   closes := by
     intro d s env ks vs r vals sc inside
-    exact jumpIfOpen site cap target r vals yes.body no.body
+    exact b.opens r vals yes.body no.body
       (fun t ws live kept => yes.closes d t env ks ws live kept sc inside)
       (fun t ws live kept => no.closes d t env ks ws live kept sc inside)
 
@@ -148,27 +175,24 @@ private theorem continueArm {src pc rest port d s env ks ws} (tail : Region src 
 
 /-- Emit a guard when only one arm needs the current continuation. The
     passing edge keeps every live binding, including literals and aliases. -/
-def guardIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
-    (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
-    (target : Decode.isValidJumpDest src addr.toNat = true)
-    (continueOnTrue : Bool)
-    (yes : Region src addr rest (if continueOnTrue then port else none))
-    (no : Region src (pc+1) rest (if continueOnTrue then none else port)) :
-    Region src pc (.literal addr::c::rest) port where
+def Decision.guardIf {src pc slots port} (b : Decision src pc slots) (continueOnTrue : Bool)
+    (yes : Region src b.addr b.yesArgs (if continueOnTrue then port else none))
+    (no : Region src (b.jumpPC+1) b.noArgs (if continueOnTrue then none else port)) :
+    Region src pc slots port where
   body := if continueOnTrue then
-      .seq (.meter [.fixed 10] (.branch (test c) (.literal .unit) no.body)) yes.body
-    else .seq (.meter [.fixed 10] (.branch (test c) yes.body (.literal .unit))) no.body
+      .seq (b.header (.literal .unit) no.body) yes.body
+    else .seq (b.header yes.body (.literal .unit)) no.body
   closes := by
     intro d s env ks vs r vals sc inside
     have enter (first tail : Expr) : d.step (machine s env ks (.eval (.seq first tail))) =
         some (machine s env (.next tail::ks) (.eval first),[]) := liveStep r rfl
     cases continueOnTrue
     · exact Open.before (r.raw pc vs).live (enter _ no.body)
-        (jumpIfOpen site cap target r vals yes.body (.literal .unit)
+        (b.opens r vals yes.body (.literal .unit)
           (fun _ _ live kept => closedArm yes live kept)
           (fun _ _ live kept => continueArm no sc inside live kept))
     · exact Open.before (r.raw pc vs).live (enter _ yes.body)
-        (jumpIfOpen site cap target r vals (.literal .unit) no.body
+        (b.opens r vals (.literal .unit) no.body
           (fun _ _ live kept => continueArm yes sc inside live kept)
           (fun _ _ live kept => closedArm no live kept))
 

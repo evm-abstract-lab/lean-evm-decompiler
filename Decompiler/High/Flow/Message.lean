@@ -183,7 +183,7 @@ private theorem launchPair (s : State) (w : IR.World) (pc : UInt256) (xs rest : 
   cases s; simp only at empty; subst_vars
   cases req <;> first | contradiction | exact ⟨rfl,rfl,rfl,rfl⟩
 
-private def flagExpr (id : Nat) : Expr := .branch (.var id) (.literal (.uint 1)) (.literal (.uint 0))
+private def flagExpr (id : Nat) : Expr := .apply "bool.word" [] [.var id]
 
 private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
   (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
@@ -201,13 +201,15 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
   let withFlag : Locals := (n+1,.boolean b)::env
   let outer := Kont.pop 1::ks
   let inner := Kont.bind [some n] tail.body :: outer
-  let yes := Expr.literal (.uint 1); let no := Expr.literal (.uint 0)
-  let test := Kont.choose yes no::inner
+  let op := Target.prim "bool.word" []
+  let test := Kont.collect op [] []::inner
   have a : d.step (machine s env (save::ks) (.values (resultValues s v))) =
       some (machine s withFlag outer (.eval convert),[]) := liveStep r rfl
   have b1 : d.step (machine s withFlag outer (.eval convert)) =
       some (machine s withFlag inner (.eval (flagExpr (n+1))),[]) := liveStep r rfl
   have c : d.step (machine s withFlag inner (.eval (flagExpr (n+1)))) =
+      some (machine s withFlag inner (.args op [] [.var (n+1)]),[]) := liveStep r rfl
+  have enter : d.step (machine s withFlag inner (.args op [] [.var (n+1)])) =
       some (machine s withFlag test (.eval (.var (n+1))),[]) := liveStep r rfl
   have e : d.step (machine s withFlag test (.eval (.var (n+1)))) =
       some (machine s withFlag test (.values [.boolean b]),[]) := by
@@ -215,18 +217,19 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
     change (do let z ← List.lookup (n+1) withFlag; some (machine s withFlag test (.values [z]),[])) = _
     simp [withFlag,List.lookup]
   have f : d.step (machine s withFlag test (.values [.boolean b])) =
-      some (machine s withFlag inner (.eval (.literal (.uint v))),[]) := by
-    apply liveStep r; rcases flag with rfl|rfl <;> rfl
-  have g : d.step (machine s withFlag inner (.eval (.literal (.uint v)))) =
-      some (machine s withFlag inner (.values [.uint v]),[]) := liveStep r rfl
+      some (machine s withFlag inner (.args op [.boolean b] []),[]) := liveStep r rfl
+  have g : d.step (machine s withFlag inner (.args op [.boolean b] [])) =
+      some (machine s withFlag inner (.values [.uint v]),[]) := by
+    apply liveStep r
+    rcases flag with rfl | rfl <;> rfl
   have bind : d.step (machine s withFlag inner (.values [.uint v])) =
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
   have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
     (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] _ _ (sc.extend [(n+1,.boolean b)] env ks inside))
   have live := (r.raw pc (v::remaining)).live
-  exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live e
-    (Open.before live f (Open.before live g (Open.before live bind linked))))))
+  exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live enter
+    (Open.before live e (Open.before live f (Open.before live g (Open.before live bind linked)))))))
 
 private def resultState (s : State) (pc : UInt256) (xs rest : List UInt256) :
     Except ExecutionException IR.SystemResult → State

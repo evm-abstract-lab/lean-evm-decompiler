@@ -24,19 +24,22 @@ structure Site (src : ByteArray) (pc : UInt256) where
 
 def Site.jumpPC {src pc} (b : Site src pc) := pc+1+UInt256.ofNat (b.width+1)
 
+/-- Validate the literal destination and transfer following an operation. -/
+def site? {src : ByteArray} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
+  let (.Push op,some (addr,width)) ← DecompilerBase.Formal.decode src (pc+1).toNat | none
+  if ok : op.width.val ≠ 0 ∧ Valid src (pc+1) (.Push op) (some (addr,width)) ∧
+      Valid src (pc+1+UInt256.ofNat (width+1)) .JUMPI none ∧ g.targets.accepts addr.toNat = true then
+    return ⟨op,addr,width,ok.1,ok.2.1,ok.2.2.1,g.target ok.2.2.2⟩
+  else none
+
 /-- A return label followed by PUSH1 1 on the fallthrough path supplies a
     fresh success flag. The destination tests that flag or its negation.
     This lookahead chooses when to specialize. Only the checked sites and
     stack alias are used in the proof. -/
 def at? {src : ByteArray} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
-  let (.Push op,some (addr,width)) ← DecompilerBase.Formal.decode src (pc+1).toNat | none
-  let dest := addr.toNat
-  let jumpPC := pc+1+UInt256.ofNat (width+1)
-  guard (src[jumpPC.toNat+1]? == some 0x50 && Context.retests src dest)
-  if ok : op.width.val ≠ 0 ∧ Valid src (pc+1) (.Push op) (some (addr,width)) ∧
-      Valid src (pc+1+UInt256.ofNat (width+1)) .JUMPI none ∧ g.targets.accepts addr.toNat = true then
-    return ⟨op,addr,width,ok.1,ok.2.1,ok.2.2.1,g.target ok.2.2.2⟩
-  else none
+  let site ← site? g pc
+  guard (src[site.jumpPC.toNat+1]? == some 0x50 && Context.retests src site.addr.toNat)
+  return site
 
 /-- Discharge a single checkpoint at the actual stack values. Each of the
     three source operations can independently fail before entering an arm. -/
