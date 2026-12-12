@@ -56,10 +56,13 @@ def Operator.metered (o : Operator) : Metered where
     · simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),if_neg (show ¬ Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
       rfl
 
-def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
+def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
+    (n : Nat) (fresh : Fresh n rest) (result : Arg)
+    (assign : ∀ env xs, arguments env args = some xs →
+      result.word ((n,.uint (o.value xs))::env) = some (o.value xs))
+    (tail : Region src (pc+1) (result::rest) port) : Region src pc (args++rest) port where
   body := .bind false [some n] (.meter [o.fee args] (o.expr args)) tail.body
   closes := by
     intro d s env ks vs r vals sc inside
@@ -92,15 +95,26 @@ def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (arg
       have computed := o.high d s' env (k::ks) args input live inh ((argLength inh).trans arity)
       have bind : d.step (machine s' env (k::ks) (.values [.uint v])) =
           some (machine s' ((n,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
+      have bound : arguments ((n,.uint v)::env) (result::rest) = some (v::remaining) := by
+        rw [arguments_cons,arguments_extend fresh,kept,assign env input inh]
+        rfl
       exact Open.join ⟨0,Steps.one first⟩
         (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
-        (tail.closes d s' _ (.pop 1::ks) _ live (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] env ks inside))
+        (tail.closes d s' _ (.pop 1::ks) _ live bound sc (sc.extend [(n,.uint v)] env ks inside))
     · have low : Osaka.next lo = fault lo := by
         simpa only [if_neg enough] using srcStep
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet] at first
       rw [if_neg enough] at high
       exact Open.join ⟨0,Steps.one first⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done (r.raw pc _).faultDone r.faultDone)
+
+def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
+    (arity : args.length = o.op.popArity)
+    (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
+    (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port :=
+  calculationAs o site args rest arity cap n fresh (.local n) (by
+    intro env xs _
+    simp [Arg.word,List.lookup]) tail
 
 def conditionWord (test : Expr) : Expr := .branch test (.literal (.uint 1)) (.literal (.uint 0))
 
@@ -121,14 +135,14 @@ theorem condition_evaluates {src d s env ks e b} (r : Ready src s)
 def constants : List Arg → Option (List UInt256)
   | [] => some []
   | .literal v::xs => (constants xs).map (v :: ·)
-  | .local _::_ => none
+  | .local _::_ | .signed ..::_ => none
 
 theorem constants_read {xs vs} (static : constants xs = some vs) (env : Locals) : arguments env xs = some vs := by
   induction xs generalizing vs with
   | nil => exact static
   | cons x xs ih =>
     cases x with
-    | «local» => contradiction
+    | «local» | signed => contradiction
     | literal n =>
       cases tail : constants xs with
       | none => simp [constants,tail] at static

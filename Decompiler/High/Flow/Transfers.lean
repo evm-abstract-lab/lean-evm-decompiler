@@ -147,6 +147,29 @@ private theorem source {src s} (r : Ready src s) (x : Origin UInt256) (pc dst po
   rw [source_stages,staged_eq _ _ _ _ _ _ _ r.running]
   rfl
 
+/-- Exact one-step equation for clients specializing a CODECOPY followed
+    by a read of the resulting byte value. -/
+theorem codeStep {src s} (r : Ready src s) (pc dst pos len : UInt256) (rest : List UInt256) :
+    let cost := 3 + MachineState.memExpansionDelta s.activeWords.toNat dst.toNat len.toNat + Gas.copyWordCost len
+    let words := MachineState.activeWordsAfter s.activeWords.toNat dst.toNat len.toNat
+    let t := {s with gasAvailable := s.gasAvailable - cost,activeWords := UInt256.ofNat words}
+    let part := MachineState.readPadded src pos.toNat len.toNat
+    let lo := raw s pc (dst::pos::len::rest)
+    runOp .CODECOPY lo none =
+      if cost ≤ s.gasAvailable then
+        raw {t with memory := MachineState.writeBytes s.memory part dst.toNat} (pc+1) rest
+      else fault lo := by
+  have eq := source r .code pc dst pos len rest
+  simp only [Origin.op,Origin.args,Origin.payment,Origin.outside,Origin.dynamic,Origin.words,
+    checkpoint,Bool.false_eq_true,and_false,if_false,show Gas.baseCost .Osaka .CODECOPY = 3 from rfl,
+    pay] at eq
+  dsimp only
+  unfold MachineState.memExpansionDelta
+  rw [eq]
+  split
+  · simp only [State.isRunning, r.running,if_true,Origin.write,Origin.data,r.code]; rfl
+  · rfl
+
 private theorem payment_result {src s} (r : Ready src s) (x : Origin UInt256) (dst pos len : UInt256) :
     let t := x.payment s dst pos len
     (Ready src t ∧ x.outside t pos len = false) ∨ t.isDone = true := by

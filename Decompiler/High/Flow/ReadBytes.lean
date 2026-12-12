@@ -3,7 +3,7 @@ import Decompiler.High.Flow.ByteValues
 namespace Decompiler.High.Flow.Bytes
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 
-private def unpackWord (data : Expr) := Expr.apply "unpack_bytes" [.uint 256] [data]
+def unpackWord (data : Expr) := Expr.apply "unpack_bytes" [.uint 256] [data]
 
 /-- A 32-byte big-endian field has exactly the source word's bit pattern. -/
 private theorem unpackWord_layout (data : ByteArray) (len : data.size = 32) :
@@ -32,7 +32,7 @@ private theorem unpackWord_value (data : ByteArray) (len : data.size = 32) :
     return vs) = _
   rw [unpackWord_layout data len]; rfl
 
-private theorem load_eval {d src s env p off} (r : Ready src s) (pos : Arg.word env p = some off) :
+theorem load_eval {d src s env p off} (r : Ready src s) (pos : Arg.word env p = some off) :
     Eval d s env (unpackWord (slice .buffer p (.literal 32)))
       (.uint (MachineState.readWord s.memory off.toNat)) := by
   have data := slice_eval (d := d) r (buffer r) pos (show Arg.word env (.literal 32) = some 32 from rfl)
@@ -54,10 +54,10 @@ private theorem hash_eval {d src s env p n off count} (r : Ready src s)
   apply unary r hashed
   rw [unpackWord_value _ (Proof.Memory.be32_size _),Proof.Memory.decode_be32]
 
-private def paidRead (s : State) (cost words : Nat) : State :=
+def paidRead (s : State) (cost words : Nat) : State :=
   {s with gasAvailable := s.gasAvailable - cost, activeWords := .ofNat words}
 
-private theorem paidReady {src s} (r : Ready src s) (cost words : Nat) :
+theorem paidReady {src s} (r : Ready src s) (cost words : Nat) :
     Ready src (paidRead s cost words) := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
 
 private theorem quoteRead {env p n off count} (s : State) (base rate : Nat)
@@ -67,7 +67,7 @@ private theorem quoteRead {env p n off count} (s : State) (base rate : Nat)
         rate * ((count.toNat+31)/32), MachineState.activeWordsAfter s.activeWords.toNat off.toNat count.toNat) := by
   simp [Fee.quote, resolve pos, resolve len, bound s.activeWords.toNat off count s.activeWords.val.isLt, guard]
 
-private theorem sourceLoad (s : State) (pc off : UInt256) (rest : List UInt256) :
+theorem sourceLoad (s : State) (pc off : UInt256) (rest : List UInt256) :
     let lo := raw s pc (off::rest)
     let cost := 3 + MachineState.memExpansionDelta s.activeWords.toNat off.toNat 32
     let words := MachineState.activeWordsAfter s.activeWords.toNat off.toNat 32

@@ -238,8 +238,8 @@ def check_tampering(path):
 
 
 def check_unsupported(path):
-    for src, pc, reason in [("f1", 0, "underflow"), ("61ab", 0, "truncated PUSH"),
-                            ("5f", 1, "missing explicit"), ("5000", 0, "underflow")]:
+    for src, pc, reason in [("f1", 0, "underflow"), ("54", 0, "underflow"),
+                            ("5f3556", 2, "unresolved jump")]:
         data = artifact(src)
         formal = data["formal"]
         assert formal["status"] == "hir-only" and formal["guard"] is None
@@ -282,7 +282,7 @@ def check_dispatcher(path):
     assert verify(path, data, 1, source)["mapping"] == "rejected"
 
     # Replacing a reachable one-byte operation preserves WETH's selector
-    # table and gives the diagnostic test a specifically unsupported arm.
+    # table and leaves an undersupplied creation attempt on one arm.
     weth = (Path(__file__).parent / "Fixtures/weth9.hex").read_text().strip()
     assert weth[1089*2:1090*2] == "34"
     changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
@@ -311,7 +311,7 @@ def check_dispatcher(path):
         else:
             assert selectors is None
         if src == changed_weth:
-            assert diag["pc"] == 1089 and "CREATE" in diag["reason"], diag
+            assert diag["pc"] == 1089 and "underflow" in diag["reason"], diag
         else:
             assert diag["pc"] == (12 if src == prefix + "f15b00" else 14) and "underflow" in diag["reason"], diag
         assert {"reading", "text", "certificate"}.isdisjoint(diag) and not partial["mapping"]
@@ -331,6 +331,25 @@ def structured_contracts(temp):
 
     proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
     for source, uses in [
+        ("346007575f5ffd5b00", ["unless (x0 != 0)", 'revert hex""', "stop"]),
+        ("34600557005b5f5ffd", ["if (x0 != 0)", 'revert hex""', "stop"]),
+        ("61ab", ["stop"]),
+        ("5f", ["stop"]),
+        ("5000", ["evm.stack_underflow(2)"]),
+        ("0c", ["invalid"]),
+        ("5f56", ["evm.bad_jump()"]),
+        ("60015f57", ["evm.bad_branch()"]),
+        ("5f355f5700", ["if ", "evm.bad_branch()", "stop"]),
+        ("5f5f5ff000", ["evm.create_from(0, buffer.view(0, 0))", "stop"]),
+        ("5f5f5f5ff500", ["evm.create2_from(0, buffer.view(0, 0), 0)", "stop"]),
+        ("5fff", ["evm.selfdestruct(0)"]),
+        # One recursive negation, with a separate signed-minimum revert.
+        ("60075f356019565b5f5260205ff35b80600160ff1b146034575b5f5f821215603057"
+         "602a825f03600e565b91505090565b5090565b60ab5f5360015ffd",
+         ["evm.slt", "0x8" + "0" * 63, "revert ", "return "]),
+        # Two 16-bit code-table entries point to distinct STOP blocks.
+        ("5f3560e01c60026002820660011b61001c01601e395f51565b005b000018001a",
+         ["% 2", "evm.code()", "evm.bad_jump()", "stop"]),
         ("5b5f56", ["loop", "continue"]),
         ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "return pack_bytes<uint256>"]),
         ("5f3580156014575b8015601457600190036007565b5f5260205ff3", ["break tuple(", "loop", "continue"]),
@@ -352,7 +371,7 @@ def structured_contracts(temp):
         ("60205f5f333c60205ff3", ["evm.accountCode("]),
         ("60205f5f3960205ff3", ["evm.code()"]),
         (proxy, ["evm.calldata()", "evm.gas()", "evm.delegatecall_into(", "buffer.view(",
-                 "slice(evm.returndata(),", "if ", "revert slice_zero_padded", "return slice_zero_padded"]),
+                 "slice(evm.returndata(),", "unless ", "revert slice_zero_padded", "return slice_zero_padded"]),
     ]:
         data = artifact(source)
         formal = data["formal"]
@@ -368,6 +387,16 @@ def structured_contracts(temp):
         for loc in data["mapping"]:
             assert 0 <= loc["readingStart"] <= loc["readingEnd"] <= len(formal["reading"].encode())
             assert loc["origins"][0]["pc"] == formal["certificate"]["rows"][loc["step"]]["pc"]
+        if "evm.slt" in uses:
+            # Only the initial sign test should survive. The boundary value
+            # still has its own arm when subtraction wraps.
+            assert formal["reading"].count("evm.slt(") == 1
+        if source in ("61ab", "5f"):
+            # The implicit stop occupies no physical byte. The last source
+            # instruction pays its real gas, even with a padded immediate.
+            rows = formal["certificate"]["rows"]
+            assert len(rows) == 1 and rows[0]["width"] == len(source) // 2
+            assert formal["text"].endswith("@gas(" + str(rows[0]["gas"]) + ") stop")
         if source in ("345f5260205ff3", "3460805260206080fd"):
             assert "evm.mstore" not in formal["reading"] and ".memory(" not in formal["reading"]
             assert "memory(3," in formal["text"]
@@ -389,10 +418,28 @@ def structured_contracts(temp):
             replay = verify(path, modified, 1, source)
             assert replay["behavior"] == "certified" and replay["mapping"] == "rejected"
 
+
+def router_roundtrip(temp):
+    # Integration boundary for a large native document with nested loops.
+    # The corpus runner measures the time budget separately on the host.
+    source = (Path(__file__).parent / "Fixtures/router02.hex").read_text().strip()
+    data = artifact(source)
+    formal = data["formal"]
+    assert formal["status"] == "certified", formal.get("reason")
+    for word in ("loop ", "continue", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
+        assert word in formal["reading"], word
+    assert "@gas(" not in formal["reading"]
+    rows = formal["certificate"]["rows"]
+    assert {loc["step"] for loc in data["mapping"]} == set(range(len(rows)))
+    assert formal["text"].encode() == cli("--formal", "--stdin", stdin=source.encode())
+    verify_text(temp / "router.evm", source, formal["text"])
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "artifact.json"
         structured_contracts(path.parent)
+        router_roundtrip(path.parent)
         check_exports(path)
         check_origins(path)
         check_tampering(path)

@@ -254,4 +254,31 @@ theorem resume_parent (s : State) (f : Frame) (loPC hiPC : UInt256) (rest : List
     first | exact ⟨1,.inr rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
           | exact ⟨0,.inl rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
+/-- Init code returns a candidate runtime program. The reference model
+    decides whether to install it and charges the deposit before resuming.
+    Only a revert exposes the child's output through the return data. -/
+theorem resume_creation (s : State) (f : Frame) (loPC hiPC : UInt256) (rest : List UInt256)
+    (addr : AccountAddress) (ended : s.isRunning = false) (empty : s.callStack = [])
+    (create : f.createAddr = some addr) :
+    let lo := appendFrames s [parent f loPC rest]
+    let hi := appendFrames s [parent f hiPC []]
+    let x := Osaka.next lo; let y := Osaka.next hi
+    ∃ v : UInt256, (v = 0 ∨ v = addr.toUInt256) ∧ x = raw y loPC (v::rest) ∧ y.stack = [v] ∧
+      y.executionEnv = f.executionEnv ∧ y.halt = .Running ∧ y.callStack = [] ∧
+      y.returnData = (match s.halt with | .Reverted => s.hReturn | _ => .empty) ∧ observe lo x = observe hi y := by
+  dsimp only
+  rw [halted_next _ _ ended empty,halted_next _ _ ended empty]
+  have finish (g : Frame) (k : UInt256) (vs : List UInt256) : (parent g k vs).createAddr = g.createAddr := rfl
+  have parentStack (g : Frame) : (appendFrames s [g]).callStack = [g] := by simp [appendFrames,empty]
+  have no (g : Frame) : (appendFrames s [g]).isRunning = false := ended
+  cases halt : s.halt with
+  | Running => simp [State.isRunning,halt] at ended
+  | Success | Returned | Reverted | Exception =>
+    simp only [State.resumeByHalt,finish,create,halt,observe,no,Bool.false_eq_true,if_false,parentStack]
+    try simp only [State.resumeCreateSuccess]
+    repeat' split
+    all_goals first
+      | exact ⟨addr.toUInt256,.inr rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+      | exact ⟨0,.inl rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
+
 end Decompiler.High.Flow

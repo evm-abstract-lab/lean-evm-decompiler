@@ -17,12 +17,15 @@ def Eval (d : Document) (s : State) (env : Locals) (e : Expr) (value : Scalar) :
 
 def operand : Arg → Operand
   | .literal v => .const v.toNat
-  | .local n => .var n
+  | .local n | .signed n _ => .var n
 
 theorem resolve {env a w} (read : Arg.word env a = some w) :
     (operand a).resolve env = some w.toNat := by
   cases a with
   | literal x => cases read; rfl
+  | signed id neg =>
+    have found := (Arg.signed_word.mp read).1
+    simp [operand,Operand.resolve,found,Scalar.numeric]
   | «local» n =>
     cases h : env.lookup n with
     | none => simp [Arg.word,h] at read

@@ -43,13 +43,31 @@ def producer : Producer := fun src =>
   | .ok a => .ok <| (recover a).getD
       ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
 
+/-- The default execution passes only add implementation metadata. Export
+    the inherited HIR without constructing the unused executor plans. -/
 def generate (src : ByteArray) : Delivery :=
-  ⟨(Decompiler.decompile fullTrace src).toHIR, Publication.output producer src⟩
+  ⟨(recoverProgram src).toHIR, Publication.output producer src⟩
+
+private theorem simplify_hir (src : ByteArray) (p : Program) :
+    ((Pass.simplifyValues fullTrace).run src p).toHIR = p.toHIR := by
+  dsimp only [Pass.simplifyValues]
+  split <;> rfl
+
+/-- Equality of the entire delivery for every source, including the actual
+    public decompiler's stored HIR and both checked text projections. -/
+theorem generate_eq (src : ByteArray) :
+    generate src = ⟨(Decompiler.decompile fullTrace src).toHIR,
+      DecompilerBase.Structured.decompile producer src⟩ := by
+  simp only [generate,Decompiler.decompile,Pass.pipeline,List.foldl_cons,List.foldl_nil,
+    simplify_hir,Publication.output_eq]
+  rfl
 
 theorem generate_correct : GeneratorCorrect generate
     (fun src => (Decompiler.decompile fullTrace src).toHIR) := by
-  refine ⟨producer, fun src => ⟨rfl, decompile_hir_sound fullTrace src, Publication.output_eq .., ?_⟩⟩
-  exact fun _ ok => actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
+  refine ⟨producer, fun src => ?_⟩
+  rw [generate_eq]
+  exact ⟨rfl, decompile_hir_sound fullTrace src, rfl, fun _ ok =>
+    actual_output_sound producer (DecompilerBase.Structured.decompile producer) (fun _ => rfl) ok⟩
 
 theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src out :=
   actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok

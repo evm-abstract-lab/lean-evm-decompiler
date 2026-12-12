@@ -96,17 +96,39 @@ theorem instructionEvents {src s pc vs op imm} (ready : Ready src s) (site : Val
 inductive Arg where
   | literal (v : UInt256)
   | local (id : Nat)
+  /-- A checked range on a live word. A negative word excludes the signed
+      minimum, for which modular negation does not change the sign. -/
+  | signed (id : Nat) (negative : Bool)
   deriving Repr, DecidableEq
 
 def Arg.expr : Arg → Expr
   | .literal v => .literal (.uint v)
-  | .local n => .var n
+  | .local n | .signed n _ => .var n
+
+def Arg.binding : Arg → Option Nat
+  | .local n | .signed n _ => some n
+  | .literal _ => none
+
+def Arg.inRange (negative : Bool) (v : UInt256) : Bool :=
+  if negative then decide (UInt256.size/2 < v.toNat)
+  else decide (v.toNat < UInt256.size/2)
 
 def Arg.word (env : Locals) : Arg → Option UInt256
   | .literal v => some v
   | .local n => do
     let .uint v ← env.lookup n | none
     return v
+  | .signed n neg => do
+    let .uint v ← env.lookup n | none
+    if inRange neg v then some v else none
+
+theorem Arg.signed_word {env : Locals} {n neg v} :
+    word env (.signed n neg) = some v ↔ env.lookup n = some (.uint v) ∧ inRange neg v = true := by
+  cases found : env.lookup n with
+  | none => simp [word,found]
+  | some val =>
+    cases val <;> simp [word,found]
+    grind
 
 def arguments (env : Locals) (xs : List Arg) : Option (List UInt256) := xs.mapM (Arg.word env)
 

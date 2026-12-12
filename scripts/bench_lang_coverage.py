@@ -53,8 +53,10 @@ def run_one(cli, row, timeout, verify):
                 with tempfile.TemporaryDirectory() as temp:
                     path = Path(temp) / "output.evm"
                     path.write_bytes(p.stdout)
+                    replay_start = time.monotonic()
                     check = subprocess.run([cli, "verify-text", path, "--source", row["bytecode"]],
                                            capture_output=True, timeout=timeout)
+                    data["replayMs"] = round((time.monotonic() - replay_start) * 1000)
                     if check.returncode:
                         data.update(status="replay-failed", diagnostic=check.stderr.decode().strip())
         else:

@@ -19,16 +19,19 @@ structure Layout (header : Port) where
   separate : ∀ n ∈ names, n ∉ temps
 
 def layoutAt (targets : IR.Targets) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
-    Option ((h : Port) × Layout h) := do
+    (h : Port) × Layout h :=
   let fixed := slots.map fun a => match a with
-    | .local _ => none
+    | .local _ | .signed .. => none
     | .literal v => if targets.accepts v.toNat then some v else none
   let names := List.range' fresh slots.length
   let temps := List.range' (fresh+slots.length) slots.length
-  if ok : names.length = fixed.length ∧ names.length = temps.length ∧ names.Nodup ∧
-          temps.Nodup ∧ ∀ n ∈ names, n ∉ temps then
-    return ⟨⟨pc,fixed,none⟩,⟨names,temps,ok.1,ok.2.1,ok.2.2.1,ok.2.2.2.1,ok.2.2.2.2⟩⟩
-  else none
+  -- Disjoint consecutive ranges are distinct by construction. Checking
+  -- every pair of local identifiers at each join would be quadratic.
+  have apart : ∀ n ∈ names, n ∉ temps := by
+    intro n left right
+    exact (Nat.not_le.mpr (List.mem_range'_1.mp left).2) (List.mem_range'_1.mp right).1
+  ⟨⟨pc,fixed,none⟩,⟨names,temps,by simp [names,fixed],by simp [names,temps],
+    List.nodup_range' 1,List.nodup_range' 1,apart⟩⟩
 
 private theorem slotWords {ns fs vs env} (same : ns.length = fs.length) (known : Port.accepts fs vs)
     (lookup : ∀ n v, (n,Scalar.uint v) ∈ locals ns vs → env.lookup n = some (.uint v)) :

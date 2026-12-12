@@ -21,7 +21,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","20c661455e110c9edb935a1b43133badc1a41e9b"),("base","97700ed8fc18981edf480477e61f21326ad0b4a9"),
+  ("language","9133a05fa296bfd1cbacdc8b71ce744bf70a32ef"),("base","60f6a6dc012986644829f5c9c2b6d7c16e93d467"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile","unrestricted-message"),("generation","fullTrace/dispatcher/default")]
 
@@ -128,75 +128,106 @@ private def branching (src : ByteArray) (out : Output) (q : Dispatcher.Guard)
       links := links.push loc
   return ("guard",rows ++ yes ++ no,links)
 
-/-- Both projections traverse the same marked paths in the same order. -/
-private abbrev SpanIndex := Std.HashMap EvmLang.High.Path (EvmLang.High.Span × EvmLang.High.Span)
+/-- Both projections enumerate spans in postorder. Keep one subtree for
+    each completed child, so a move to the next expression visits just its
+    immediate children, without hashing or copying every ancestor. -/
+private inductive SpanIndex where
+  | missing
+  | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
+
+private def collectChildren (depth : Nat) (children : List SpanIndex) :
+    List (Nat × SpanIndex) → List SpanIndex × List (Nat × SpanIndex)
+  | [] => (children,[])
+  | (d,tree)::rest =>
+    if depth < d then collectChildren depth (tree::children) rest
+    else (children,(d,tree)::rest)
 
 private def spanIndex (out : Output) : SpanIndex := Id.run do
-  let mut index := {}
+  let mut stack := []
   for a in out.formalSpans, b in out.readingSpans do
-    index := index.insert a.path (a,b)
-  return index
+    let depth := a.reversePath.length
+    let (children,rest) := collectChildren depth [] stack
+    let tree := SpanIndex.node a b children
+    if a.reversePath == [0] then return tree
+    stack := (depth,tree)::rest
+  return .missing
 
-private def mappedNode (index : SpanIndex) (path : List Nat) (step : Nat) (role precision : String)
+private def SpanIndex.child : SpanIndex → Nat → SpanIndex
+  | .node _ _ children, i => children[i]?.getD .missing
+  | .missing, _ => .missing
+
+private def SpanIndex.down (index : SpanIndex) (steps : List Nat) : SpanIndex :=
+  steps.foldl SpanIndex.child index
+
+private def mappedNode (index : SpanIndex) (step : Nat) (role precision : String)
     (origins : List Origin) : Option Json := do
-  let (a,b) ← index[path]?
+  let .node a b _ := index | none
   return location step role precision a.first a.past b.first b.past origins
 
-private def fixedCharge (index : SpanIndex) (path : List Nat) (step : Nat) (r : Row) : Option Json := do
-  let (formal,reading) ← index[path]?
+private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
+  let .node formal reading _ := index | none
   let first := formal.first+5
   return location step "resource" "direct" first (first+r.cost.repr.utf8ByteSize) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
-private def flowSites (index : SpanIndex) (path : List Nat) (operandMeters : Nat) (rows : Array Row) (links : Array Json) :
-    Flow.SiteTree → Array Row × Array Json
-  | .returnedWords | .leftLoop => (rows,links)
-  | .outerExit t => flowSites index (path++[0]) 0 rows links t
+/-- Wiring can put several nested meters around a statement's first operand.
+    Advance through those meters once while retaining the statement node. -/
+private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json) (sites : Flow.SiteTree)
+    (operand : SpanIndex := path.child 0) : Array Row × Array Json :=
+  match sites with
+  | .returnedWords | .leftLoop | .implicitStop => (rows,links)
+  | .badIf r tail =>
+    let condition := mappedNode (path.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites (path.down [2,0]) (rows.push r) (condition.elim links links.push) tail
+  | .outerExit t => flowSites (path.child 0) rows links t
   | .shared first tail =>
-    let (rows,links) := flowSites index (path ++ List.replicate (operandMeters+1) 0) 0 rows links first
-    flowSites index (path++[1]) 0 rows links tail
+    let (rows,links) := flowSites operand rows links first
+    flowSites (path.child 1) rows links tail
   | .loop noArgs r tail =>
-    let headerPath := if noArgs then path else path++[1]
-    let header := mappedNode index headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
-    flowSites index (headerPath++[0,0,0]) 0 (rows.push r) (header.elim links links.push) tail
+    let headerPath := if noArgs then path else path.child 1
+    let header := mappedNode headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
+    flowSites (headerPath.down [0,0,0]) (rows.push r) (header.elim links links.push) tail
   | .wordResult store length addr exit =>
     let all := [store,length,addr,exit]
-    let origin := mappedNode index (path++[0,0,0]) (rows.size+3) "statement" "conservative"
+    let action := path.down [0,0,0]
+    let origin := mappedNode action (rows.size+3) "statement" "conservative"
       ((exit :: [store,length,addr]).map (siteOrigin · "return-window"))
-    let word := mappedNode index (path++[0,0,0,0]) rows.size "value" "conservative" [siteOrigin store "word-writer"]
+    let word := mappedNode (action.child 0) rows.size "value" "conservative" [siteOrigin store "word-writer"]
     let links := origin.elim links links.push
     let links := word.elim links links.push
-    let sizeFee := fixedCharge index (path++[0]) (rows.size+1) length
-    let addrFee := fixedCharge index (path++[0,0]) (rows.size+2) addr
+    let sizeFee := fixedCharge (path.child 0) (rows.size+1) length
+    let addrFee := fixedCharge (path.down [0,0]) (rows.size+2) addr
     let links := sizeFee.elim links links.push
     (rows++all.toArray,addrFee.elim links links.push)
   | .terminal r =>
-    let direct := mappedNode index path rows.size "statement" "direct" [siteOrigin r "operation"]
+    let direct := mappedNode path rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
   | .wire atOperand r tail =>
-    let meterPath := if atOperand then path ++ List.replicate (operandMeters+1) 0 else path
-    let link := fixedCharge index meterPath rows.size r
+    let meter := if atOperand then operand else path
+    let link := fixedCharge meter rows.size r
     let rows := rows.push r
     let links := link.elim links links.push
-    if atOperand then flowSites index path (operandMeters+1) rows links tail
-    else flowSites index (path++[0]) 0 rows links tail
+    if atOperand then flowSites path rows links tail (operand.child 0)
+    else flowSites (path.child 0) rows links tail
   | .bind r tail =>
-    let direct := mappedNode index (path ++ List.replicate (operandMeters+1) 0) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
   | .buffer r tail =>
-    let assignment := mappedNode index (path ++ List.replicate (operandMeters+2) 0)
-      rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1]) 0 (rows.push r) (assignment.elim links links.push) tail
+    let assignment := mappedNode (operand.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites (path.child 1) (rows.push r) (assignment.elim links links.push) tail
   | .calculate r tail =>
-    let direct := mappedNode index (path ++ List.replicate (operandMeters+2) 0) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1]) 0 (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
   | .message r tail =>
-    let direct := mappedNode index (path ++ List.replicate (operandMeters+1) 0) rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites index (path++[1,1]) 0 (rows.push r) (direct.elim links links.push) tail
+    let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
+    flowSites (path.down [1,1]) (rows.push r) (direct.elim links links.push) tail
+  | .choice yes no =>
+    let (rows,links) := flowSites (path.child 1) rows links yes
+    flowSites (path.child 2) rows links no
   | .branch r yes no =>
-    let condition := mappedNode index (path++[0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
-    let (rows,links) := flowSites index (path++[0,1]) 0 (rows.push r) (condition.elim links links.push) yes
-    flowSites index (path++[0,2]) 0 rows links no
+    let condition := mappedNode (path.down [0,0]) rows.size "statement" "direct" [siteOrigin r "operation"]
+    let (rows,links) := flowSites (path.down [0,1]) (rows.push r) (condition.elim links links.push) yes
+    flowSites (path.down [0,2]) rows links no
 
 private def traceData (src : ByteArray) (out : Output) : String × List Row × Array Json :=
   match DecompilerBase.Formal.analyze src with
@@ -210,7 +241,7 @@ private def traceData (src : ByteArray) (out : Output) : String × List Row × A
       | none =>
         match Flow.compile src with
         | some plan =>
-          let (rows,links) := flowSites (spanIndex out) [0] 0 #[] #[] plan.sites.tree
+          let (rows,links) := flowSites (spanIndex out) #[] #[] plan.sites.tree
           ("structured",rows.toList,links)
         | none => ("unavailable",[],#[])
 

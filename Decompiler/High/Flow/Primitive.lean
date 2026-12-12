@@ -17,7 +17,9 @@ theorem arguments_append (env : Locals) (xs ys : List Arg) :
     rw [List.cons_append,arguments_cons,ih,arguments_cons]
     cases x.word env <;> cases arguments env xs <;> cases arguments env ys <;> rfl
 
-def Fresh (n : Nat) (xs : List Arg) : Prop := Arg.local n ∉ xs
+def Fresh (n : Nat) (xs : List Arg) : Prop := some n ∉ xs.map Arg.binding
+
+instance (n xs) : Decidable (Fresh n xs) := by unfold Fresh; infer_instance
 
 theorem arguments_extend {env n value xs} (fresh : Fresh n xs) :
     arguments ((n,value)::env) xs = arguments env xs := by
@@ -25,11 +27,12 @@ theorem arguments_extend {env n value xs} (fresh : Fresh n xs) :
   | nil => rfl
   | cons a rest ih =>
     have free : Fresh n rest := fun h => fresh (List.mem_cons_of_mem _ h)
+    have distinct : a.binding ≠ some n := fun eq => fresh (List.mem_map.mpr ⟨a,List.mem_cons_self ..,eq⟩)
     have av : a.word ((n,value)::env) = a.word env := by
       cases a with
       | literal => rfl
-      | «local» k =>
-        have ne : k ≠ n := by rintro rfl; exact fresh (List.mem_cons_self ..)
+      | «local» k | signed k _ =>
+        have ne : k ≠ n := by rintro rfl; exact distinct rfl
         simp [Arg.word,List.lookup,show (k == n) = false from beq_eq_false_iff_ne.mpr ne]
     rw [arguments_cons,arguments_cons,av,ih free]
 
