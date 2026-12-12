@@ -58,3 +58,34 @@ private def checked? (policy : EntryGas) (gas : Nat) : Option Status := do
 #guard checked? .evm64 1 == some .finished
 
 end Regression.HighEntry
+
+-- Exercise the emitted executable AST and the unchanged physical gas plan.
+-- AllInputs equivalence is supplied by the producer proofs.
+namespace Regression.ScalarReuse
+open EvmSemantics EvmLang.High
+
+private def inspect (src : String) (condition : String → Bool) : Bool := Id.run do
+  let .ok text := Decompiler.High.command true (Hex.hexToBytes src) | return false
+  let some d := parseWhole text | return false
+  return condition d.reading
+
+-- DUP wires the shared base back into the subtraction.
+#guard inspect "5f35806020018181035f5260205ff3" fun text =>
+  text.contains "return pack_bytes<uint256>(32)" && !(text.contains " - ")
+
+-- The same sum occurs twice with opposite argument order.
+#guard inspect "5f358060070160078201015f5260205ff3" fun text =>
+  text.contains "(x1 + x1)" && !(text.contains "(x0 + 7)")
+
+-- Both zero addition and multiplication by one forward the actual word.
+#guard inspect "5f355f016001025f5260205ff3" fun text =>
+  text.contains "return pack_bytes<uint256>(evm.calldataload(0))" && !(text.contains " + ") && !(text.contains " * ")
+
+-- The right operand comes from an independent calldata word.
+#guard inspect "5f3560203560200190035f5260205ff3" fun text => text.contains " - "
+
+-- The native address is already a 160-bit value. CALLER still executes.
+#guard inspect "3373ffffffffffffffffffffffffffffffffffffffff165f5260205ff3" fun text =>
+  text.contains "evm.caller()" && !(text.contains "cast<address>")
+
+end Regression.ScalarReuse

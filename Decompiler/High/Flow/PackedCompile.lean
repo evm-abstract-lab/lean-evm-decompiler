@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.PackedRead
+import Decompiler.High.Flow.Algebra
 import Decompiler.Memory.ObjectFrames
 
 /-!
@@ -38,7 +39,7 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
     Nat → Option (Plan src pc slots i)
   | 0 => none
   | fuel+1 => do
-    if writers.isEmpty then
+    if !fs.isEmpty && writers.isEmpty then
       let commit ← commit? (src := src) (pc := pc) (slots := slots) i fs
       return ⟨pc,slots,fresh,0,0,[],commit⟩
     let (op,imm) ← DecompilerBase.Formal.decode src pc.toNat
@@ -83,11 +84,35 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
           | _ => none
         | operation,none,checked,room => do
           if let some a := Read.ofOp operation then
+            if fs.isEmpty && !addressRead a then return ← none
             if eq : a.op = operation then
               if free : Fresh fresh slots ∧ Fresh fresh i.live then
-                let t ← next (.local fresh::slots) (fresh+1)
+                let t ← compileAt? rowAt stepCost fs writers (pc+1) (.local fresh::slots)
+                  (fresh+1) (observed a i fresh) fuel
                 return before (.sample row) work t
                   (sample a (eq ▸ checked) slots (by rw [eq]; exact room) fresh free.1 free.2)
+          if let some op := binary? operation then
+            match hs : slots with
+            | a::b::rest =>
+              if eq : (binaryRule op).op = operation then
+                if let some hit := Algebra.reuse? i op a b then
+                  let stack := hit.val::rest
+                  let t ← if fs.isEmpty && (constants [a,b]).isNone then next stack fresh <|> do
+                    let finish ← Algebra.finish? (src := src) (pc := pc+1) (slots := stack) i
+                    pure (⟨pc+1,stack,fresh,0,0,[],finish⟩ : Plan src (pc+1) stack i)
+                  else next stack fresh
+                  return before (.charge false row) work t (by
+                    subst slots; subst operation
+                    exact Immutable.reuseBinary op checked a b rest room hit.val
+                      (fun h x y => hit.property h x y))
+                if free : Fresh fresh slots ∧ Fresh fresh i.live then
+                  let t ← compileAt? rowAt stepCost fs writers (pc+1) (.local fresh::rest) (fresh+1)
+                    (.arithmetic i op a b (.local fresh)) fuel
+                  return before (.value row) work t (by
+                    subst slots; subst operation
+                    exact Immutable.remember op checked a b rest room fresh free.1 free.2)
+            | _ => pure ()
+            return ← none
           let o ← operator? operation
           if eq : o.op = operation then
             let args := slots.take o.op.popArity
@@ -120,6 +145,41 @@ private def compileAt? {src : ByteArray} (rowAt : ByteArray → UInt256 → Oper
     else none
 termination_by fuel => fuel
 decreasing_by all_goals omega
+
+private def identityOperand : Arg → Bool
+  | .literal n => n == 0 || n == 1 || n.toNat == UInt256.size - 1
+  | _ => false
+
+/-- Only a scheduling hint. Avoid trying an entire typed prefix when a
+    second expression cannot possibly consume the current result. Skip
+    PUSH data, and stop immediately at any control or effect boundary. -/
+private def candidate (src : ByteArray) (pc : Nat) (op : Operation) (slots : List Arg) : Bool := Id.run do
+  let address := (Read.ofOp op).any addressRead
+  unless address do
+    let some f := binary? op | return false
+    let a::b::_ := slots | return false
+    if let (.literal _, .literal _) := (a,b) then return false
+    if a == b || identityOperand a || identityOperand b then return true
+    if let .literal n := a then
+      if (f == .shl || f == .shr) && n.toNat ≥ 256 then return true
+  let some first := src[pc]? | return false
+  let mut next := pc+1
+  for _ in [:15] do
+    let some byte := src[next]? | return false
+    if byte == first || (first == 1 && byte == 3) || (first == 3 && byte == 1) ||
+        ((address || first == 0x1b) && byte == 0x16) then return true
+    unless (0x5f ≤ byte && byte ≤ 0x9f) || byte == 0x50 || (1 ≤ byte && byte ≤ 0x1e) do return false
+    next := next + 1 + pushWidth byte
+  return false
+
+/-- Empty field and writer lists select a bounded scalar-only prefix.
+    Stop at the last actual reuse. Only the four native address producers
+    can be sampled, and no load, store, branch or join is traversed. -/
+def simplify? (src : ByteArray) (rowAt : ByteArray → UInt256 → Operation → Row)
+    (stepCost : Nat → Nat) (pc : UInt256) (op : Operation) (slots : List Arg) (fresh budget : Nat) :
+    Option (Plan src pc slots .initial) := do
+  guard (candidate src pc.toNat op slots)
+  compileAt? rowAt stepCost [] [] pc slots fresh .initial (min budget 16)
 
 /-- The same SSA analysis used for HIR proposes outgoing call frames.
     Parent edges only order candidates. No path completeness, byte

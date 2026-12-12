@@ -1,9 +1,7 @@
 {
-  "implementationRevision": "be09c7081b78f6f34ae6a4a816ad5a7dcfd43f36",
-  "profile": "evm64",
-  "comparisonRevision": "1e546939b4b6890ba55184bc5d8dd215f82419a8",
-  "baseRevision": "60ae377338068b2f412aad9343d8283a606525a2",
-  "languageRevision": "7eeb0c8c7a271faee3e01c8e051fe52f22de5910",
+  "comparisonRevision": "126b3fe18f99df0e47e2012c8335e24ff51e2197",
+  "baseRevision": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "languageRevision": "a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c",
   "table": "gigahorse_stake_to_bytecode_worklist",
   "snapshotBlock": 25048431,
   "sourceRows": 2314674,
@@ -14,7 +12,7 @@
     "--formal --stdin",
     "verify-text DOCUMENT --source RUNTIME"
   ],
-  "latency": "Separate process wall times in ms for successful generation and replay. Named medians over three invocations.",
+  "latency": "Separate process wall times in ms for generation and replay. Named medians over three invocations. Corpus used the same structured compiler before parallel HIR image export and final manifest pinning. Neither change touches --formal or verify-text.",
   "samples": [
     {
       "sample": "development",
@@ -29,16 +27,16 @@
       },
       "usesSharedBuilderOrView": 242,
       "formalWallMs": {
-        "p50": 66.5,
-        "p95": 710,
-        "max": 2768
+        "p50": 65.0,
+        "p95": 648,
+        "max": 2158
       },
       "verifyTextWallMs": {
-        "p50": 69.0,
-        "p95": 730,
-        "max": 2873
+        "p50": 67.0,
+        "p95": 650,
+        "max": 2198
       },
-      "maxFormalWallMsAllInputs": 2768,
+      "maxFormalWallMsAllInputs": 2158,
       "diagnostics": {
         "structured search work limit": 6
       }
@@ -56,16 +54,16 @@
       },
       "usesSharedBuilderOrView": 485,
       "formalWallMs": {
-        "p50": 74.5,
-        "p95": 1129,
-        "max": 5347
+        "p50": 67.5,
+        "p95": 877,
+        "max": 3665
       },
       "verifyTextWallMs": {
-        "p50": 75.5,
-        "p95": 1120,
-        "max": 4206
+        "p50": 66.0,
+        "p95": 873,
+        "max": 3648
       },
-      "maxFormalWallMsAllInputs": 5347,
+      "maxFormalWallMsAllInputs": 3665,
       "diagnostics": {
         "structured search work limit": 5,
         "unresolved jump destination": 2,
@@ -85,16 +83,16 @@
       },
       "usesSharedBuilderOrView": 482,
       "formalWallMs": {
-        "p50": 88.5,
-        "p95": 1344,
-        "max": 5737
+        "p50": 61.0,
+        "p95": 922,
+        "max": 4231
       },
       "verifyTextWallMs": {
-        "p50": 91.0,
-        "p95": 1335,
-        "max": 6238
+        "p50": 61.0,
+        "p95": 944,
+        "max": 4434
       },
-      "maxFormalWallMsAllInputs": 5737,
+      "maxFormalWallMsAllInputs": 4231,
       "diagnostics": {
         "structured search work limit": 5,
         "unresolved jump destination": 1
@@ -113,16 +111,16 @@
       },
       "usesSharedBuilderOrView": 485,
       "formalWallMs": {
-        "p50": 72.0,
-        "p95": 1090,
-        "max": 5098
+        "p50": 65.0,
+        "p95": 969,
+        "max": 4428
       },
       "verifyTextWallMs": {
-        "p50": 70.0,
-        "p95": 1099,
-        "max": 4976
+        "p50": 63.0,
+        "p95": 1014,
+        "max": 4543
       },
-      "maxFormalWallMsAllInputs": 5098,
+      "maxFormalWallMsAllInputs": 4428,
       "diagnostics": {
         "candidate crosses an enclosing continuation": 1,
         "EVM stack capacity exceeded": 1,
@@ -137,16 +135,16 @@
     },
     "usesSharedBuilderOrView": 967,
     "formalWallMs": {
-      "p50": 81.0,
-      "p95": 1170,
-      "max": 5737
+      "p50": 63.5,
+      "p95": 900,
+      "max": 4231
     },
     "verifyTextWallMs": {
-      "p50": 81.5,
-      "p95": 1222,
-      "max": 6238
+      "p50": 63.0,
+      "p95": 939,
+      "max": 4434
     },
-    "maxFormalWallMsAllInputs": 5737,
+    "maxFormalWallMsAllInputs": 4231,
     "diagnostics": {
       "structured search work limit": 10,
       "unresolved jump destination": 3,
@@ -160,16 +158,16 @@
     },
     "usesSharedBuilderOrView": 1694,
     "formalWallMs": {
-      "p50": 77.0,
-      "p95": 1110,
-      "max": 5737
+      "p50": 64.0,
+      "p95": 906,
+      "max": 4428
     },
     "verifyTextWallMs": {
-      "p50": 75.5,
-      "p95": 1099,
-      "max": 6238
+      "p50": 64.0,
+      "p95": 907,
+      "max": 4543
     },
-    "maxFormalWallMsAllInputs": 5737,
+    "maxFormalWallMsAllInputs": 4428,
     "diagnostics": {
       "structured search work limit": 20,
       "unresolved jump destination": 3,
@@ -178,35 +176,36 @@
       "EVM stack capacity exceeded": 1
     }
   },
+  "profile": "evm64",
   "namedInputs": {
     "weth9": {
       "runtimeBytes": 3124,
       "wallMs": {
         "formal": [
-          61,
-          59,
-          58
+          64,
+          57,
+          52
         ],
         "verifyText": [
           61,
-          55,
-          58
+          53,
+          51
         ],
         "artifact": [
-          135,
-          133,
-          122
+          112,
+          106,
+          106
         ]
       },
       "mediansMs": {
-        "formal": 59,
-        "verifyText": 58,
-        "artifact": 133
+        "formal": 57,
+        "verifyText": 53,
+        "artifact": 106
       },
-      "formalBytes": 65587,
-      "artifactBytes": 1541287,
-      "formalSHA256": "36dd055b8bc127f786c31f1d3fba37580bb7ca384c705dbcad22010b81e88e9f",
-      "readingBytes": 41248,
+      "formalBytes": 47913,
+      "artifactBytes": 1506157,
+      "formalSHA256": "f313ec8fb169c9a61932d3953ec73f36526ac0e1abd952a3c676a4f7f339bd86",
+      "readingBytes": 20124,
       "builderWrites": 82,
       "loopOccurrences": 4,
       "singleArmUnless": 16,
@@ -214,9 +213,17 @@
       "sourceRows": 1953,
       "mappedLocations": 1953,
       "distinctPhysicalOffsets": 1554,
-      "verifyArtifactMs": 156,
+      "verifyArtifactMs": 131,
       "previous": {
         "readingBytes": 41248,
+        "formalBytes": 65587,
+        "compactFrames": 0,
+        "inlinedValues": 0,
+        "gasAnnotations": 1834,
+        "cursorExpressions": 0,
+        "storageLengths": 0,
+        "dynamicSizes": 0,
+        "groupedTransfers": 0,
         "packedStores": 0,
         "callFrames": 0,
         "packedHashes": 0,
@@ -227,27 +234,35 @@
         "booleanWordBranches": 0,
         "sharedBuilderWrites": 82,
         "totalOverlayExpressions": 89,
-        "directSharedWordReads": 37,
         "abiHead": 11,
         "abiElement": 0,
-        "addressCasts": 73
+        "addressCasts": 73,
+        "explicitSnapshotReads": 37
       },
       "current": {
-        "readingBytes": 41248,
+        "readingBytes": 20124,
+        "formalBytes": 47913,
+        "compactFrames": 0,
+        "inlinedValues": 119,
+        "gasAnnotations": 1834,
+        "cursorExpressions": 29,
+        "storageLengths": 4,
+        "dynamicSizes": 2,
+        "groupedTransfers": 4,
         "packedStores": 0,
         "callFrames": 0,
         "packedHashes": 0,
         "errorReverts": 0,
         "allBufferAssignments": 82,
-        "bindings": 396,
-        "lines": 714,
+        "bindings": 202,
+        "lines": 428,
         "booleanWordBranches": 0,
         "sharedBuilderWrites": 82,
         "totalOverlayExpressions": 89,
-        "directSharedWordReads": 37,
         "abiHead": 11,
         "abiElement": 0,
-        "addressCasts": 73
+        "addressCasts": 27,
+        "explicitSnapshotReads": 8
       },
       "sameCertificateRows": true,
       "selectors": 11,
@@ -260,30 +275,30 @@
       "runtimeBytes": 21943,
       "wallMs": {
         "formal": [
-          800,
-          757,
-          733
+          599,
+          554,
+          576
         ],
         "verifyText": [
-          754,
-          842,
-          743
+          584,
+          565,
+          559
         ],
         "artifact": [
-          1885,
-          1894,
-          1910
+          1282,
+          1213,
+          1238
         ]
       },
       "mediansMs": {
-        "formal": 757,
-        "verifyText": 754,
-        "artifact": 1894
+        "formal": 576,
+        "verifyText": 565,
+        "artifact": 1238
       },
-      "formalBytes": 1531247,
-      "artifactBytes": 21984198,
-      "formalSHA256": "c22b57efc5c1906dc6075b265598aa79040fc3416e3d241ad5ef68854154e1cf",
-      "readingBytes": 1038226,
+      "formalBytes": 1061756,
+      "artifactBytes": 20890134,
+      "formalSHA256": "510a176bd32bdd78a93e1fb0e3bb4c2cc7d3ca176eae2b6d67974afc0d24f628",
+      "readingBytes": 467665,
       "builderWrites": 502,
       "loopOccurrences": 56,
       "singleArmUnless": 791,
@@ -291,26 +306,17 @@
       "sourceRows": 45000,
       "mappedLocations": 45610,
       "distinctPhysicalOffsets": 10743,
-      "verifyArtifactMs": 3479,
+      "verifyArtifactMs": 2346,
       "previous": {
-        "readingBytes": 1144117,
-        "packedStores": 0,
-        "callFrames": 0,
-        "packedHashes": 0,
-        "errorReverts": 0,
-        "allBufferAssignments": 1112,
-        "bindings": 8808,
-        "lines": 15131,
-        "booleanWordBranches": 0,
-        "sharedBuilderWrites": 1112,
-        "totalOverlayExpressions": 2457,
-        "directSharedWordReads": 1389,
-        "abiHead": 119,
-        "abiElement": 34,
-        "addressCasts": 622
-      },
-      "current": {
         "readingBytes": 1038226,
+        "formalBytes": 1531247,
+        "compactFrames": 0,
+        "inlinedValues": 0,
+        "gasAnnotations": 43806,
+        "cursorExpressions": 0,
+        "storageLengths": 0,
+        "dynamicSizes": 0,
+        "groupedTransfers": 0,
         "packedStores": 248,
         "callFrames": 56,
         "packedHashes": 96,
@@ -321,10 +327,35 @@
         "booleanWordBranches": 0,
         "sharedBuilderWrites": 502,
         "totalOverlayExpressions": 523,
-        "directSharedWordReads": 1389,
         "abiHead": 119,
         "abiElement": 34,
-        "addressCasts": 622
+        "addressCasts": 622,
+        "explicitSnapshotReads": 1389
+      },
+      "current": {
+        "readingBytes": 467665,
+        "formalBytes": 1061756,
+        "compactFrames": 331,
+        "inlinedValues": 2258,
+        "gasAnnotations": 43806,
+        "cursorExpressions": 486,
+        "storageLengths": 0,
+        "dynamicSizes": 0,
+        "groupedTransfers": 56,
+        "packedStores": 248,
+        "callFrames": 56,
+        "packedHashes": 96,
+        "errorReverts": 331,
+        "allBufferAssignments": 750,
+        "bindings": 3577,
+        "lines": 7487,
+        "booleanWordBranches": 0,
+        "sharedBuilderWrites": 502,
+        "totalOverlayExpressions": 523,
+        "abiHead": 119,
+        "abiElement": 34,
+        "addressCasts": 593,
+        "explicitSnapshotReads": 572
       },
       "sameCertificateRows": true,
       "selectors": 24,
@@ -337,11 +368,113 @@
       }
     }
   },
-  "measurementNote": {
-    "sample": "holdout",
-    "initialAttempt": "One timeout with concurrent Lean builds. The table uses a complete rerun of that sample after the library builds finished.",
-    "initialTimedOutHash": "75311fa800e786559661c56bf14a7ab4bb732c649caf8fc70c463ae76640cd63",
-    "rerunMs": 4263,
-    "rerunReplayMs": 4080
+  "pairedTiming": {
+    "method": "Alternating old and new fresh processes on the same CPU pair. One warmup pair per mode excluded. Two Lean threads available. Milliseconds include startup, printing and result capture.",
+    "samples": {
+      "weth9-formal": {
+        "old": [
+          55,
+          53,
+          56,
+          53,
+          56,
+          53
+        ],
+        "new": [
+          52,
+          54,
+          52,
+          54,
+          54,
+          54
+        ]
+      },
+      "weth9-reading": {
+        "old": [
+          59,
+          56,
+          62,
+          62,
+          58,
+          55
+        ],
+        "new": [
+          56,
+          56,
+          55,
+          62,
+          55,
+          55
+        ]
+      },
+      "weth9-artifact": {
+        "old": [
+          121,
+          125,
+          122,
+          119,
+          121,
+          120
+        ],
+        "new": [
+          99,
+          118,
+          99,
+          104,
+          98,
+          105
+        ]
+      },
+      "router02-formal": {
+        "old": [
+          673,
+          683,
+          677,
+          658
+        ],
+        "new": [
+          653,
+          602,
+          597,
+          596
+        ]
+      },
+      "router02-reading": {
+        "old": [
+          805,
+          847,
+          835,
+          778
+        ],
+        "new": [
+          648,
+          671,
+          681,
+          627
+        ]
+      },
+      "router02-artifact": {
+        "old": [
+          1674,
+          1682,
+          1732,
+          1680
+        ],
+        "new": [
+          1327,
+          1402,
+          1368,
+          1318
+        ]
+      }
+    }
+  },
+  "eligibleDocuments": {
+    "count": 1766,
+    "previousFormalBytes": 558691184,
+    "formalBytes": 414696056,
+    "smaller": 1503,
+    "unchangedSize": 66,
+    "larger": 197
   }
 }

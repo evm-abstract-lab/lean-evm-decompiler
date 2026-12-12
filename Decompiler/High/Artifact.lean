@@ -22,7 +22,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version (p : Reading.Profile) := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","7eeb0c8c7a271faee3e01c8e051fe52f22de5910"),("base","60ae377338068b2f412aad9343d8283a606525a2"),
+  ("language","a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c"),("base","ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd"),
   ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
   ("fork","Osaka"),("profile",toJson p.name),
   ("entryGasLimitExclusive",toJson (p.gasLimit.map Nat.repr)),
@@ -139,22 +139,34 @@ private inductive SpanIndex where
   | missing
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
 
-private def collectChildren (depth : Nat) (children : List SpanIndex) :
-    List (Nat × SpanIndex) → List SpanIndex × List (Nat × SpanIndex)
-  | [] => (children,[])
-  | (d,tree)::rest =>
-    if depth < d then collectChildren depth (tree::children) rest
-    else (children,(d,tree)::rest)
+/-- Enumerate node arities in exactly the same postorder as the two
+    projections. Traversing a shared reverse path for its length at every
+    occurrence would be quadratic on a long chain of bindings. The shape
+    comes from the checked syntax, independent of equal or empty spans. -/
+private def arities (tail : List Nat) : EvmLang.High.Expr → List Nat
+  | .literal _ | .var _ | .buffer | .nextIter => 0::tail
+  | .assign _ v | .setBuffer v | .loop _ v | .meter _ v | .exitLoop v => arities (1::tail) v
+  | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
+  | .forIn _ a b | .builder _ a b => arities (arities (2::tail) b) a
+  | .branch c a b => arities (arities (arities (3::tail) b) a) c
+  | .tuple xs | .invoke _ xs | .apply _ _ xs => arguments (xs.length::tail) xs
+where
+  arguments (acc : List Nat) : List EvmLang.High.Expr → List Nat
+    | [] => acc
+    | e::es => arities (arguments acc es) e
 
-private def spanIndex (out : Output) : SpanIndex := Id.run do
+private def collectChildren (acc : List SpanIndex) :
+    Nat → List SpanIndex → List SpanIndex × List SpanIndex
+  | n+1, tree::rest => collectChildren (tree::acc) n rest
+  | _, rest => (acc,rest)
+
+private def spanIndex (doc : EvmLang.High.Document) (out : Output) : SpanIndex := Id.run do
   let mut stack := []
-  for a in out.formalSpans, b in out.readingSpans do
-    let depth := a.reversePath.length
-    let (children,rest) := collectChildren depth [] stack
-    let tree := SpanIndex.node a b children
-    if a.reversePath == [0] then return tree
-    stack := (depth,tree)::rest
-  return .missing
+  let kinds := doc.functions.foldr (fun f acc => arities acc f.body) (arities [] doc.body)
+  for a in out.formalSpans, b in out.readingSpans, n in kinds do
+    let (children,rest) := collectChildren [] n stack
+    stack := SpanIndex.node a b children::rest
+  return stack.headD .missing
 
 private def SpanIndex.child : SpanIndex → Nat → SpanIndex
   | .node _ _ children, i => children[i]?.getD .missing
@@ -292,6 +304,13 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
   | .calculate r tail =>
     let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
+  | .decoded leading r tail =>
+    let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
+      let cost := fixedCharge node rows.size op
+      (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
+    let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
+    let value := mappedNode (node.child 0) rows.size "value" "direct" origins
+    flowSites (path.child 1) (rows.push r) (value.elim links links.push) tail
   | .message r tail =>
     let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
     flowSites (path.down [1,1]) (rows.push r) (direct.elim links links.push) tail
@@ -361,7 +380,7 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
       | none =>
         match plan with
         | some ⟨e, some sites⟩ =>
-          let index := spanIndex out
+          let index := spanIndex e.document out
           let (rows,links) := flowSites index #[] #[] sites
           let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans
           let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
@@ -380,14 +399,20 @@ private def formalJson (p : Reading.Profile) (src : ByteArray) (out : Output) (p
 /-- Export the exact checked projections. Navigation can be independently
     replayed, and has no role in authorizing a successful result. -/
 def artifactWith (p : Reading.Profile) (source : ByteArray) : Json := Id.run do
+  -- The HIR image and disassembly depend only on source bytes. Their
+  -- construction overlaps the structured proof search, without sharing
+  -- mutable caches or changing either result.
+  let image := Task.spawn fun _ =>
+    let hir := (recoverProgram source).toHIR
+    (hirImage hir,toJson (disassembly hir.source))
   let plan := prepare p source
-  let result := fromPlan source plan
-  let (high,locations,layouts) := match result.high with
+  let program := Publication.output (fun _ => plan.map Plan.evidence) source
+  let (high,locations,layouts) := match program with
     | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
     | .ok out => formalJson p source out plan.toOption
   return Json.mkObj [("versions",version p),("source",toJson (rawHex source)),
     ("sourceKeccak256",toJson (rawHex (Crypto.Keccak.hash source))),("formal",high),
-    ("hir",hirImage result.hir),("disassembly",toJson (disassembly result.hir.source)),("mapping",locations),
+    ("hir",image.get.1),("disassembly",image.get.2),("mapping",locations),
     ("layouts",layouts)]
 
 def artifact := artifactWith .evm64
@@ -396,12 +421,14 @@ theorem artifactWith_correct (p : Reading.Profile) :
     DecompilerBase.Structured.WireCorrect (generateWith p) (artifactWith p) := by
   intro src
   dsimp only
+  have actual : Publication.output (fun _ => (prepare p src).map Plan.evidence) src =
+      (generateWith p src).high := rfl
   cases h : (generateWith p src).high with
   | error err =>
-    simp only [artifactWith,Id.run,← generateWith.eq_def,h]
+    simp only [artifactWith,Id.run,actual,h]
     exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
   | ok out =>
-    simp only [artifactWith,Id.run,← generateWith.eq_def,h]
+    simp only [artifactWith,Id.run,actual,h]
     exact ⟨rfl,rfl,rfl,rfl,generatedWith h⟩
 
 theorem artifact_correct : DecompilerBase.Structured.WireCorrect generate artifact :=

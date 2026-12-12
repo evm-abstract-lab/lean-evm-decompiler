@@ -7,6 +7,7 @@ import Decompiler.High.Flow.Environment
 import Decompiler.High.Flow.Branch
 import Decompiler.High.Flow.Predicate
 import Decompiler.High.Flow.Calldata
+import Decompiler.High.Flow.StorageLength
 import Decompiler.High.Flow.WordResult
 import Decompiler.High.Flow.StoreBytes
 import Decompiler.High.Flow.ReadBytes
@@ -44,6 +45,7 @@ inductive SiteTree where
   | bind (row : Row) (tail : SiteTree)
   | buffer (row : Row) (tail : SiteTree)
   | calculate (row : Row) (tail : SiteTree)
+  | decoded (leading : List Row) (row : Row) (tail : SiteTree)
   | message (row : Row) (tail : SiteTree)
   | branch (leading : List Row) (row : Row) (yes no : SiteTree)
   | choice (yes no : SiteTree)
@@ -72,6 +74,8 @@ def wire (operand : Bool) (r : Row) := before (.wire operand r)
 def bind (r : Row) := before (.bind r)
 def buffer (r : Row) := before (.buffer r)
 def calculate (r : Row) := before (.calculate r)
+def decoded (leading : List Row) (r : Row) (t : Sites) : Sites :=
+  {t with tree := .decoded leading r t.tree, count := t.count+leading.length+1}
 def message (r : Row) := before (.message r)
 
 def outerExit (t : Sites) : Sites := ⟨.outerExit t.tree,t.count,false,t.returns⟩
@@ -93,6 +97,15 @@ private def choices : List Sites → Sites
 def splitIndex (row : Row) : List Sites → Sites
   | a::b::as => branch row a (choices (b::as))
   | xs => wire false row (choices xs)
+
+/-- Reuse the existing scalar and metering locations. A discarded value
+    has exactly its own physical resource row. A retained expression
+    remains mapped to the instruction which produced it. -/
+def simplified (steps : List Packed.Site) (body : Expr) (tail : Sites) : Sites :=
+  (steps.foldr (fun step (atOperand,next) => match step with
+    | .charge _ r => (atOperand,wire atOperand r next)
+    | .value r => (true,calculate r next)
+    | .sample r => (true,bind r next)) (meterInOperand body,tail)).2
 
 end Sites
 
@@ -369,6 +382,13 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
           return ⟨halt .invalid slots checked cap,.terminal row⟩
         | .Push p,arg,checked,cap => do
           let some ⟨(v,w),rule⟩ := pushInput? p arg | reject pc "invalid PUSH encoding"
+          if v == 1 || v == 31 then
+            if let some plan := StorageLength.recognize src pc v w slots fresh then
+              -- Heights at each remaining checkpoint above the unmodified stack.
+              for height in plan.heights do spend pc (stepCost (plan.rest.length+height))
+              let tail ← compileAt graph path port barriers plan.next (.local fresh::plan.rest)
+                (fresh+1) (fuel-plan.leading.length)
+              return ⟨plan.lift tail.region,.decoded plan.leading plan.last tail.sites⟩
           let tail ← compileAt graph path port barriers (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
           return ⟨push p arg checked cap v w rule tail.region,.wire (meterInOperand tail.region.body) row tail.sites⟩
         | .StackMemFlow .JUMPDEST,none,checked,cap => do
@@ -632,6 +652,11 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
             let t ← next (slots.drop operation.popArity) fresh
             let some region := Transfers.compile? operation checked cap t.region | reject pc "invalid copy operands"
             return ⟨region,.buffer row t.sites⟩
+          if let some plan := Packed.simplify? src sourceRow stepCost pc operation slots fresh (fuel+1) then
+            spend pc (plan.work-stepCost slots.length)
+            let t ← compileAt graph path port barriers plan.next plan.args plan.fresh
+              (fuel - (plan.count-1))
+            return ⟨Packed.resume (plan.lift t.region),.simplified plan.sites t.region.body t.sites⟩
           if let some o := operator? operation then
             if exactOp : o.op = operation then
               return ← scalar? o (exactOp ▸ checked) fresh (exactOp ▸ cap) next

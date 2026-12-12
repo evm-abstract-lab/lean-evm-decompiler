@@ -350,12 +350,12 @@ def scalar {src pc i b} (o : Operator) (site : Valid src pc o.op none) (args res
 
 /-- Keep the actual scalar equation for a later independent byte proof.
     Both inputs must still denote their original words after binding. -/
-def remember {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
+def remember {src pc i boundary} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
     (a b : Arg) (rest : List Arg)
     (cap : (a::b::rest).length+(binaryRule op).op.pushArity ≤ 1024+(binaryRule op).op.popArity)
     (n : Nat) (free : Fresh n (a::b::rest)) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::rest) (.arithmetic i op a b (.local n))) :
-    Suffix src pc (a::b::rest) i := by
+    (tail : Suffix src (pc+1) (.local n::rest) (.arithmetic i op a b (.local n)) boundary) :
+    Suffix src pc (a::b::rest) i boundary := by
   have arity : [a,b].length = (binaryRule op).op.popArity := by cases op <;> rfl
   simp only [Fresh,List.map_cons,List.mem_cons,not_or] at free
   refine scalarWith (binaryRule op) site [a,b] rest arity cap n free.2.2 ?_ tail
@@ -367,15 +367,15 @@ def remember {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op
   exact .arithmetic (h.extend keeps _) (extendWord _ (Ne.symm free.1) va)
     (extendWord _ (Ne.symm free.2.1) vb) (by simp [Arg.word,List.lookup]; rfl)
 
-/-- An equation proved from the current image can remove a word
-    binding. The stack gets the proved literal at the original price. -/
-def constantBinary {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
+/-- Replace only the computed stack word, using a fact proved in the
+    current lexical environment. The original gas check still runs here. -/
+def reuseBinary {src pc i boundary} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
     (a b : Arg) (rest : List Arg)
     (cap : (a::b::rest).length+(binaryRule op).op.pushArity ≤ 1024+(binaryRule op).op.popArity)
-    (value : UInt256)
+    (value : Arg)
     (known : ∀ {base env mem x y}, Holds src base env i mem → Arg.word env a = some x →
-      Arg.word env b = some y → value = op.apply x y)
-    (tail : Suffix src (pc+1) (.literal value::rest) i) : Suffix src pc (a::b::rest) i where
+      Arg.word env b = some y → Arg.word env value = some (op.apply x y))
+    (tail : Suffix src (pc+1) (value::rest) i boundary) : Suffix src pc (a::b::rest) i boundary where
   body := meterFirst (.fixed (Gas.baseCost .Osaka (binaryRule op).op)) tail.body
   closes := by
     intro port d s env ks vs mem r vals h sc inside
@@ -400,6 +400,18 @@ def constantBinary {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule 
       apply tail.closes d _ env ks _ mem (r.deduct cost) _ h sc inside
       rw [arguments_cons,kept,known h left right]; rfl
     · dsimp only; rw [paid]; exact low
+
+/-- An equation proved from the current image can remove a word
+    binding. The stack gets the proved literal at the original price. -/
+def constantBinary {src pc i} (op : IR.Binary) (site : Valid src pc (binaryRule op).op none)
+    (a b : Arg) (rest : List Arg)
+    (cap : (a::b::rest).length+(binaryRule op).op.pushArity ≤ 1024+(binaryRule op).op.popArity)
+    (value : UInt256)
+    (known : ∀ {base env mem x y}, Holds src base env i mem → Arg.word env a = some x →
+      Arg.word env b = some y → value = op.apply x y)
+    (tail : Suffix src (pc+1) (.literal value::rest) i) : Suffix src pc (a::b::rest) i :=
+  reuseBinary op site a b rest cap (.literal value)
+    (fun h left right => congrArg some (known h left right)) tail
 
 /-- A pending sum inhabits one source stack name, never a target local.
     Only stack permutations and a load at a literal address may separate

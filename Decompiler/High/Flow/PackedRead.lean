@@ -26,10 +26,59 @@ private theorem readMemory (a : Read) (s : State) (mem : ByteArray) :
 private theorem quiet (a : Read) (s t : State) : operationEvents a.op s t = [] := by
   cases a <;> rfl
 
+/-- These instructions return zero-extended account addresses. Reusing
+    that bound never replaces the actual read or its gas check. -/
+def addressRead : Read → Bool
+  | .address | .caller | .origin | .coinbase => true
+  | _ => false
+
+private def mask : UInt256 := 0xffffffffffffffffffffffffffffffffffffffff
+
+private theorem addressMasked (a : AccountAddress) :
+    UInt256.land a.toUInt256 mask = a.toUInt256 := by
+  apply congrArg UInt256.mk
+  apply Fin.ext
+  have fits : a.val < UInt256.size := Nat.lt_trans a.isLt (by decide)
+  change (a.val % UInt256.size &&& (2^160-1)) % UInt256.size = a.val % UInt256.size
+  rw [Nat.mod_eq_of_lt fits,Nat.and_two_pow_sub_one_of_lt_two_pow (show a.val < 2^160 from a.isLt),
+    Nat.mod_eq_of_lt fits]
+
+private theorem readValue (a : Read) {s hi : State} {pc vs v} (running : hi.halt = .Running)
+    (ok : runOp a.op (raw s pc vs) none = raw hi (pc+1) (v::vs)) : a.value s = v := by
+  unfold runOp at ok
+  dsimp only at ok
+  split at ok
+  · have stack := congrArg (fun t : State => t.stack) ok
+    have eq : a.value s :: vs = v :: vs := by cases a <;> exact stack
+    exact (List.cons.inj eq).1
+  · have halt := congrArg (fun t : State => t.halt) ok
+    change HaltKind.Exception .OutOfGas = hi.halt at halt
+    rw [running] at halt
+    contradiction
+
+def observed (a : Read) (i : Image) (n : Nat) : Image :=
+  if addressRead a then .arithmetic i .and (.local n) (.literal mask) (.local n) else i
+
+private theorem observed_holds {src base env i mem n v} (a : Read) (s : State)
+    (keeps : Fresh n i.live) (h : Holds src base env i mem) (eq : a.value s = v) :
+    Holds src base ((n,.uint v)::env) (observed a i n) mem := by
+  have prior := h.extend keeps (.uint v)
+  unfold observed
+  split
+  · rename_i bound
+    have same : UInt256.land v mask = v := by
+      rw [← eq]
+      cases a <;> try contradiction
+      all_goals exact addressMasked _
+    have read : Arg.word ((n,.uint v)::env) (.local n) = some v := by simp [Arg.word,List.lookup]
+    exact .arithmetic prior read (show Arg.word ((n,.uint v)::env) (.literal mask) = some mask from rfl)
+      (by rw [IR.Binary.apply,same]; exact read)
+  · exact prior
+
 def sample {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List Arg)
     (cap : args.length + a.op.pushArity ≤ 1024 + a.op.popArity)
     (n : Nat) (free : Fresh n args) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::args) i b) : Suffix src pc args i b where
+    (tail : Suffix src (pc+1) (.local n::args) (observed a i n) b) : Suffix src pc args i b where
   body := .bind false [some n] (.apply a.name [] []) tail.body
   closes := by
     intro port d s env ks vs mem r vals h sc inside
@@ -66,7 +115,7 @@ def sample {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List 
       have h' : Holds src hi.memory env i mem := preserved.symm ▸ h
       exact Open.join ⟨0,Steps.one low⟩ high
         (Open.before (r'.raw (pc+1) (value::vs)).live bind
-          (tail.closes d hi _ _ _ mem r' (pushLocal free vals) (h'.extend keeps _) sc
+          (tail.closes d hi _ _ _ mem r' (pushLocal free vals) (observed_holds a s keeps h' (readValue a r'.running arrived)) sc
             (Immutable.Boundary.extend inside [(n,.uint value)])))
 
 end Decompiler.High.Flow.Packed

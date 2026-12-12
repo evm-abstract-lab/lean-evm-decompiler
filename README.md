@@ -193,6 +193,14 @@ evm-lang osaka message evm64
 
 `abi.error_copy_window` 只复制消息内容，可能保留原缓冲区的尾字节。`abi.error_words_window` 写入补零后的完整字。若写入影响了游标，两个表达式都按重读后的起点和长度取值。单凭入口预算无法排除这种重叠。[错误帧验证](Decompiler/High/Flow/ErrorWindow.lean) · [合并写入](Decompiler/High/Flow/PackedCompile.lean)
 
+### 简洁的高级语言
+
+默认正文将相邻、只用一次的短表达式展开到消费位置。WETH9 的 `symbol()` 用 `storage.bytes_length(evm.sload(1))` 解码存储头，`abi.dynamic_size(n)` 给出含长度字的对齐大小。`abi.cursor(buffer)` 从快照取出偏移 64 处的游标，保留被其他写入覆盖的可能。
+
+分支合并和循环中，`x3..x6` 包含两端的四个局部变量。`set x0..x2 = x3..x5` 依次完成三次赋值。完整错误帧可以写成 `revert abi.error_copy(buffer, ascii"BAD")`。正式文件通过 `@inline`、`@use` 和 `@frame` 还原原先的求值与收费顺序。旧版本的文件需由原版本复核。
+
+[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [前后实测](LangCoverage.md#timing-the-two-revisions)
+
 ### 控制流与范围
 
 ```sh
@@ -204,9 +212,9 @@ evm-lang osaka message evm64
 
 ```text
 if (evm.calldatasize() < 4) {
-    revert hex""
+  revert hex""
 } else {
-    stop
+  stop
 }
 ```
 
@@ -233,8 +241,7 @@ cli=.lake/build/bin/decompile
 高级程序用 `pack_bytes` 与 `unpack_bytes` 表示编码和解码，用切片、不可变的字节值与显式共享的 `buffer` 表示跨语句的数据依赖。例如 `346040526002605efd` 写入一个字后，用末两个字节回滚，得到
 
 ```text
-let x0 = evm.callvalue();
-revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)
+revert slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 30, 2)
 ```
 
 若无法证明完整高级程序，默认命令和 `--formal` 返回非零，标准输出为空。`--artifact` 仍会提供 `hir-only` 诊断、精确 HIR、物理反汇编与字节码。入口匹配时，`formal.guard` 给出条件与后继位置，`selectors` 记录可用的选择器表。没有猜测的函数名，也没有填充未证明的分支。

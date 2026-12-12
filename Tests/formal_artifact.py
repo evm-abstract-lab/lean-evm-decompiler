@@ -271,6 +271,49 @@ def check_unsupported(path):
     assert short[0]["bytes"] == "0x61ab" and short[0]["end"] == 2 and short[0]["immediate"] == "0xab"
 
 
+def check_storage_lengths(path, weth):
+    # Every recovered expression has an independent native source span.
+    # No alias is inferred between the two reads of a given slot.
+    formal = weth["formal"]
+    rows = formal["certificate"]["rows"]
+    for pc, name, arity in [
+        (1266, "storage.bytes_length", 12), (1318, "storage.bytes_length", 12),
+        (2885, "storage.bytes_length", 12), (2937, "storage.bytes_length", 12),
+        (1279, "abi.dynamic_size", 9), (2898, "abi.dynamic_size", 9),
+    ]:
+        hits = [m for m in weth["mapping"] if m["role"] == "value" and rows[m["step"]]["pc"] == pc]
+        assert hits
+        for loc in hits:
+            full = formal["text"][loc["start"]:loc["end"]]
+            reading = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
+            assert full.startswith(name + "(") and reading.startswith(name + "(")
+            if name == "storage.bytes_length":
+                key = 0 if pc < 2000 else 1
+                assert reading == f"storage.bytes_length(evm.sload({key}))"
+                assert re.fullmatch(r"storage\.bytes_length\(@use\(x[0-9]+\)\)", full)
+            else:
+                assert full == reading
+            end = loc["step"] + 1
+            assert {o["pc"] for o in loc["origins"]} == {r["pc"] for r in rows[end-arity:end]}
+
+    # Leading zeros in PUSH operands are harmless. A changed constant is not.
+    wide = "602a54620000018161000116156300000100020316610002900460005260206000f3"
+    actual = artifact(wide)["formal"]
+    assert "storage.bytes_length(" in actual["reading"]
+    assert actual["text"].count("@gas(5)") == 2
+    verify_text(path, wide, actual["text"].replace("@gas(5)", "@gas(3)", 1), code=1)
+    changed = artifact(wide.replace("6300000100", "6300000200"))["formal"]
+    assert changed["status"] == "certified" and "storage.bytes_length(" not in changed["reading"]
+    rounded = "600035601f0160208091040260005260206000f3"
+    assert "abi.ceil32(" in artifact(rounded)["formal"]["reading"]
+    # The mask form also admits a literal 256-bit mask. Clearing four
+    # bits would round to a different alignment and must fail this rule.
+    for mask in ["601f19", "7f" + "ff"*31 + "e0", "600f19"]:
+        code = "600035601f01" + mask + "1660200160005260206000f3"
+        shown = artifact(code)["formal"]["reading"]
+        assert ("abi.dynamic_size(" in shown) == (mask != "600f19")
+
+
 def check_dispatcher(path):
     # Both exits have identical spelling. Byte ranges and physical origins
     # must still distinguish taking the jump from falling through.
@@ -280,7 +323,7 @@ def check_dispatcher(path):
     formal = data["formal"]
     assert formal["status"] == "certified", formal
     assert formal["reading"] == ("if (evm.calldatasize() < 4) {\n"
-                                "    stop\n} else {\n    stop\n}")
+                                "  stop\n} else {\n  stop\n}")
     assert cli(source) == (formal["reading"] + "\n").encode()
     assert cli("--formal", source) == formal["text"].encode()
     verify_text(path.with_suffix(".evm"), source, formal["text"])
@@ -305,6 +348,7 @@ def check_dispatcher(path):
     assert weth[1089*2:1090*2] == "34"
     changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
     real = artifact(weth)
+    check_storage_lengths(path.with_suffix(".evm"), real)
     assert real["formal"]["status"] == "certified"
     assert "loop" in real["formal"]["reading"] and "evm.sstore" in real["formal"]["reading"]
     assert "cast<address>(" in real["formal"]["reading"]
@@ -349,8 +393,8 @@ def structured_contracts(temp):
 
     proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
     for source, uses in [
-        ("346007575f5ffd5b00", ["unless (x0 != 0)", 'revert hex""', "stop"]),
-        ("34600557005b5f5ffd", ["if (x0 != 0)", 'revert hex""', "stop"]),
+        ("346007575f5ffd5b00", ["unless (evm.callvalue() != 0)", 'revert hex""', "stop"]),
+        ("34600557005b5f5ffd", ["if (evm.callvalue() != 0)", 'revert hex""', "stop"]),
         ("61ab", ["stop"]),
         ("5f", ["stop"]),
         ("5000", ["evm.stack_underflow(2)"]),
@@ -368,15 +412,15 @@ def structured_contracts(temp):
         # Two 16-bit code-table entries point to distinct STOP blocks.
         ("5f3560e01c60026002820660011b61001c01601e395f51565b005b000018001a",
          ["% 2", "evm.code()", "evm.bad_jump()", "stop"]),
-        ("5f356302751cec14600c57005b00", ["if (0x2751cec == x0)"]),
-        ("5f356302751cec1415600d57005b00", ["if (0x2751cec != x0)"]),
-        ("5f356302751cec145b600d57005b00", ["if (0x2751cec == x0)"]),
-        ("5f351580600857005b00", ["if (x0 == 0)"]),
-        ("5f356003105f5260205ff3", ["bool.word((3 < x0))"]),
-        ("60043573" + "ff"*20 + "165f5260205ff3", ["abi.head(0)", "cast<address>(x0)"]),
+        ("5f356302751cec14600c57005b00", ["if (0x2751cec == evm.calldataload(0))"]),
+        ("5f356302751cec1415600d57005b00", ["if (0x2751cec != evm.calldataload(0))"]),
+        ("5f356302751cec145b600d57005b00", ["if (0x2751cec == evm.calldataload(0))"]),
+        ("5f351580600857005b00", ["if (evm.calldataload(0) == 0)"]),
+        ("5f356003105f5260205ff3", ["bool.word((3 < evm.calldataload(0)))"]),
+        ("60043573" + "ff"*20 + "165f5260205ff3", ["cast<address>(abi.head(0))"]),
         ("6005355f5260205ff3", ["evm.calldataload(5)"]),
-        ("34602001355f5260205ff3", ["abi.field(x0, 1)"]),
-        ("60043460200201355f5260205ff3", ["abi.element(4, x0)"]),
+        ("34602001355f5260205ff3", ["abi.field(evm.callvalue(), 1)"]),
+        ("60043460200201355f5260205ff3", ["abi.element(4, evm.callvalue())"]),
         ("60043460100201355f5260205ff3", ["evm.calldataload("]),
         ("5b5f56", ["loop", "continue"]),
         ("5f355b8015600f57600190036002565b5f5260205ff3", ["mut ", "loop", "continue", "return pack_bytes<uint256>"]),
@@ -388,17 +432,17 @@ def structured_contracts(temp):
         ("5f355f3560020a5f5260205ff3", ["evm.calldataload(", "evm.exp(", "return pack_bytes<uint256>"]),
         ("345f5260205ff3", ["evm.callvalue()", "return pack_bytes<uint256>"]),
         ("3460805260206080fd", ["evm.callvalue()", "revert pack_bytes<uint256>"]),
-        ("345f52601f5ff3", ["return slice_zero_padded(pack_bytes<uint256>(x0), 0, 31)"]),
-        ("346040526002605efd", ["revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)"]),
+        ("345f52601f5ff3", ["return slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 0, 31)"]),
+        ("346040526002605efd", ["revert slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 30, 2)"]),
         ("345f5360015ff3", ["pack_bytes<uint8>", "return slice_zero_padded(buffer, 0, 1)"]),
-        ("345f5260206001f3", ["return slice_zero_padded(overlay(buffer, 0, pack_bytes<uint256>(x0)), 1, 32)"]),
+        ("345f5260206001f3", ["return slice_zero_padded(overlay(buffer, 0, pack_bytes<uint256>(evm.callvalue())), 1, 32)"]),
         ("345f52601f5f60015e60205ff3", ["overlay(buffer, 1, slice_zero_padded(buffer, 0, 31))"]),
-        ("345f525f515f5260205ff3", ["return pack_bytes<uint256>(x0)"]),
-        ("345f5260205f205f5260205ff3", ["evm.keccak256(pack_bytes<uint256>(x0))", "return pack_bytes<uint256>(x1)"]),
+        ("345f525f515f5260205ff3", ["return pack_bytes<uint256>(evm.callvalue())"]),
+        ("345f5260205f205f5260205ff3", ["return pack_bytes<uint256>(unpack_bytes<uint256>(evm.keccak256(pack_bytes<uint256>(evm.callvalue()))))"]),
         # Out-of-order stores, then overlap with only a four-byte prefix left.
-        ("333460205260005260406000f3", ["return (pack_bytes<uint256>(x0) ++ pack_bytes<uint256>(x1))"]),
+        ("333460205260005260406000f3", ["return (pack_bytes<uint256>(x0) ++ pack_bytes<uint256>(evm.callvalue()))"]),
         ("333460005260045260246000fd", [
-            "revert (slice_zero_padded(pack_bytes<uint256>(x1), 0, 4) ++ pack_bytes<uint256>(x0))"]),
+            "revert (slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 0, 4) ++ pack_bytes<uint256>(x0))"]),
         # The second MLOAD reuses the first word, including its lexical name.
         ("336000526040516040510160205260406000f3", ["slice_zero_padded(x1, 64, 32)", "(x2 + x2)"]),
         ("345f52595f5260205ff3", ["32 * resource.paid_words()"]),
@@ -457,7 +501,10 @@ def structured_contracts(temp):
             assert formal["text"].count("@gas(memory(3, 64, 32, 0))") == 2
             writer = next(loc for loc in data["mapping"] if loc["origins"][0]["kind"] == "byte-writer")
             span = formal["reading"][writer["readingStart"]:writer["readingEnd"]]
-            assert span == "pack_bytes<uint256>(x0)"
+            assert span == "pack_bytes<uint256>(evm.caller())"
+            assert formal["text"][writer["start"]:writer["end"]] == "pack_bytes<uint256>(@use(x0))"
+            verify_text(path.with_suffix(".evm"), source, formal["text"].replace("@use(x0)", "x0"), 1)
+            verify_text(path.with_suffix(".evm"), source, formal["text"].replace("@inline x0", "let x0"), 1)
             edited = formal["text"].replace("@gas(memory(3, 64, 32, 0)) ", "", 1)
             verify_text(path.with_suffix(".evm"), source, edited, code=1)
         if "buffer = overlay(" in formal["reading"]:
@@ -495,7 +542,11 @@ def check_layouts(temp):
             for node in [layout, *layout["params"]]:
                 visible = data["formal"]["reading"].encode()[node["readingStart"]:node["readingEnd"]]
                 full = data["formal"]["text"].encode()[node["start"]:node["end"]]
-                assert visible == full and visible
+                if b"@use(" in full:
+                    assert re.fullmatch(rb"\(0x70cc73e8 == @use\(x[0-9]+\)\)", full)
+                    assert visible == b"(0x70cc73e8 == (evm.calldataload(0) >> 224))"
+                else:
+                    assert visible == full and visible
         assert verify(temp / "layout.json", data, source=src)["layouts"] == "replayed"
         data["layouts"][0]["params"][0]["candidate"] = "invented"
         bad = verify(temp / "layout.json", data, 1, src)
@@ -547,7 +598,7 @@ def check_error_windows(temp, data):
         for loc in hits:
             text = formal["text"][loc["start"]:loc["end"]]
             visible = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
-            assert text == visible and text.startswith(f"revert abi.error_{mode}_window(")
+            assert text == visible == f'revert abi.error_{mode}(buffer, ascii"{message}")'
             assert f'ascii"{message}"' in text and "overlay(" not in text
 
     # A nonzero byte after the declared string is part of the actual
@@ -558,6 +609,8 @@ def check_error_windows(temp, data):
     source = (prefix + packet).hex()
     doc = artifact(source)["formal"]
     assert 'ascii"UniswapV2Router: EXPIRED"' in doc["reading"]
+    assert doc["text"].count("@frame(") == doc["reading"].count("abi.error_words(") == 1
+    verify_text(temp / "wrong-role.evm", source, doc["text"].replace("@reload ", "@base ", 1), code=1)
     changed = doc["text"].replace("EXPIRED", "EXPIREx", 1)
     verify_text(temp / "error.evm", source, changed, code=1)
     message = b"UniswapV2Router: EXPIRED"
@@ -576,6 +629,10 @@ def router_roundtrip(temp):
     for word in ("loop ", "continue", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
         assert word in formal["reading"], word
     assert "@gas(" not in formal["reading"]
+    assert "@inline" not in formal["reading"] and "@use(" not in formal["reading"]
+    assert formal["text"].count("@inline ") == formal["text"].count("@use(") > 0
+    assert formal["text"].count("@frame(") == formal["reading"].count("revert abi.error_") > 0
+    assert "set x" in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
     assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
     assert not re.search(r"if [^\n]+ \{\s*1\s*\} else \{\s*0\s*\}", formal["reading"])
     assert "abi.packed_store<address, address>" in formal["reading"]

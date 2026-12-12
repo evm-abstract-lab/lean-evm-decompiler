@@ -17,10 +17,7 @@ An edge back to a dominating header identifies a natural loop. The planner walks
 A conditional only needs a shared tuple where multiple paths meet. When one arm demonstrably terminates, the other arm can use the original locals directly. For example, `346007575f5ffd5b00` prints as
 
 ```text
-let x0 = evm.callvalue();
-unless (x0 != 0) {
-    revert hex""
-};
+unless (evm.callvalue() != 0) { revert hex"" };
 stop
 ```
 
@@ -49,16 +46,45 @@ python3 scripts/bench_lang_coverage.py --cli .lake/build/bin/decompile \
 
 The input snapshot is the historical mainnet worklist labelled block 25,048,431 with 2,314,674 entries. Sampling orders its hashes by SHA-256 of the code hash concatenated with the seed. The 256-hash development sample has SHA-256 `d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a` over newline-joined hex hashes. The previous main at `6e3730bd` exported 0 complete documents on this sample. Counts apply to these unique runtimes. Addresses, selector counts, HIR-only listings and partially recovered prefixes have different denominators.
 
-The inputs are the same four disjoint samples as `1e546939`. Their ordered hash digests were checked before replay. The [measurement record](benchmarks/structured-lang-coverage.json) reports each seed, outcome, size and timing. All 1,766 previous successes still exported and replayed. None contained raw frame-memory calls. The ten-second cutoff applies separately to generation and replay, with one three-worker group. The reported percentiles cover successful calls on this host.
+The inputs are the same four disjoint samples as `126b3fe1`. Their ordered hash digests were checked before replay. The [measurement record](benchmarks/structured-lang-coverage.json) reports each seed, outcome, size and timing. All 1,766 previous successes still exported and replayed. None contained raw frame-memory calls. The ten-second cutoff applies separately to generation and replay, with one three-worker group. The reported percentiles cover successful calls on this host.
 
 | Sample | Seed | Replayed | HIR only | Export p50 / p95 / max (ms) | Replay p50 / p95 / max (ms) |
 |---|---|---:|---:|---:|---:|
-| Development | `lang-coverage-v1` | 250/256 | 6 | 66.5 / 710 / 2,768 | 69.0 / 730 / 2,873 |
-| Holdout | `lang-coverage-holdout-v1` | 504/512 | 8 | 74.5 / 1,129 / 5,347 | 75.5 / 1,120 / 4,206 |
-| Validation | `lang-coverage-validation-v2` | 506/512 | 6 | 88.5 / 1,344 / 5,737 | 91.0 / 1,335 / 6,238 |
-| Independent | `lang-structured-next-holdout-v1` | 506/512 | 6 | 72.0 / 1,090 / 5,098 | 70.0 / 1,099 / 4,976 |
+| Development | `lang-coverage-v1` | 250/256 | 6 | 65.0 / 648 / 2,158 | 67.0 / 650 / 2,198 |
+| Holdout | `lang-coverage-holdout-v1` | 504/512 | 8 | 67.5 / 877 / 3,665 | 66.0 / 873 / 3,648 |
+| Validation | `lang-coverage-validation-v2` | 506/512 | 6 | 61.0 / 922 / 4,231 | 61.0 / 944 / 4,434 |
+| Independent | `lang-structured-next-holdout-v1` | 506/512 | 6 | 65.0 / 969 / 4,428 | 63.0 / 1,014 / 4,543 |
 
-The 1,024 original evaluation inputs remain at **1,010/1,024 (98.63%)**, up from 866 in `d61a6d69`. The independent sample remains at **506/512 (98.83%)**. One 23,868-byte input timed out during an initial holdout run alongside multiple Lean builds. The table includes the full rerun of that 512-input group, with the same three workers, hashes and ten-second cutoff. No process timed out in the reported runs. Timings include CLI startup. The corpus measures formal exports and their text replay. The JSON and browser measurements below use named contracts.
+The 1,024 original evaluation inputs remain at **1,010/1,024 (98.63%)**, up from 866 in `d61a6d69`. The independent sample remains at **506/512 (98.83%)**. All 1,766 previous successes replayed. No process timed out. The formal documents decreased from 558,691,184 bytes to 414,696,056 bytes in aggregate. Of these, 1,503 became shorter and 66 retained the same size. The other 197 grew, in part because archival bindings can include explicit use markers. Those markers are absent in the normal reading. Coverage uses the formal CLI and its text verifier. JSON and browser response times are measured separately.
+
+## Reducing the program
+
+[Value reuse](Decompiler/High/Flow/Algebra.lean) records equalities between actual operands in a short straight-line region. It can commute symmetric operators, reuse computed words, drop known redundant masks and replace `(x + k) - x` with `k` modulo 2^256. Every removed operation keeps a fee checkpoint and source row. The fast prefilter proposes at most 16 instructions for the scalar pass. Loads across calls or stores do not inherit these pure equalities.
+
+[Storage header recognition](Decompiler/High/Flow/StorageLength.lean) consumes the legacy mask, tag and divide sequence. At WETH9 PCs 2868 and 2920 the storage key is 1. The decoded length and allocation now read as
+
+```text
+let x6 = storage.bytes_length(evm.sload(1));
+let x7 = abi.dynamic_size(x6);
+let x8 = abi.cursor(buffer);
+```
+
+The length calculation checks the low bit even for malformed words. The padding calculation preserves both wrapping additions. The second storage observation still occurs in the program. Reusing its value would require a storage-version invariant and preservation of the warm read and its failure point. WETH9 keeps 28 SLOAD occurrences and 1,953 certificate rows.
+
+[The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
+
+## Timing the two revisions
+
+The following fresh processes alternated on the same pair of CPUs, with two Lean threads available, one warm-up pair excluded and identical inputs. Times are medians in milliseconds. Each row measures a separate CLI command. Results vary with host load.
+
+| Runtime | Output | `126b3fe1` | Current |
+|---|---|---:|---:|
+| weth9 | formal | 54.0 | 54.0 |
+| weth9 | reading | 58.5 | 55.5 |
+| weth9 | artifact | 121.0 | 101.5 |
+| router02 | formal | 675.0 | 599.5 |
+| router02 | reading | 820.0 | 659.5 |
+| router02 | artifact | 1681.0 | 1347.5 |
 
 ## Router02
 
@@ -73,18 +99,19 @@ fixture=Tests/Fixtures/router02.hex
 "$cli" verify router.json --source "$(cat "$fixture")"
 ```
 
-On three fresh-process runs of the 21,943-byte fixture at `be09c708`, median generation took **757 ms** for formal text and **1,894 ms** for the full JSON artifact. Median text replay took 754 ms. A complete artifact replay took 3,479 ms. The corresponding WETH9 formal export took 59 ms at the median.
+Three additional invocations of the 21,943-byte fixture gave median generation times of 576 ms for formal text and 1,238 ms for the full JSON artifact. Median text replay took 565 ms. Complete artifact replay took 2,346 ms.
 
-| Router02 reading | `b6f2cba9` | `1e546939` | Current |
-|---|---:|---:|---:|
-| Lines | 23,579 | 15,131 | 14,134 |
-| Bytes | 1,476,411 | 1,144,117 | 1,038,226 |
-| Boolean branches materializing 1 and 0 | 1,529 | 0 | 0 |
-| Assignments of overlays to the shared builder | 2,457 | 1,112 | 502 |
-| Assignments of grouped words to the shared builder | 0 | 0 | 248 |
-| Direct 32-byte reads from that builder | 1,733 | 1,389 | 1,389 |
-| All overlay expressions including immutable images | 2,457 | 2,457 | 523 |
-| Mapped instruction occurrences | 45,000 | 45,000 | 45,000 |
+| Router02 | `126b3fe1` | Current |
+|---|---:|---:|
+| Reading lines | 14,134 | 7,487 |
+| Reading bytes | 1,038,226 | 467,665 |
+| Visible bindings | 8,173 | 3,577 |
+| Formal bytes | 1,531,247 | 1,061,756 |
+| Gas annotations | 43,806 | 43,806 |
+| All overlay expressions including immutable images | 523 | 523 |
+| Mapped instruction occurrences | 45,000 | 45,000 |
+
+These counts separate actual algebraic elimination from reversible syntax. Of the previously explicit snapshot reads, 486 are now `abi.cursor(buffer)` and 331 are covered by error templates. The 572 remaining explicit reads and all 523 overlays still require further dataflow recovery. The smaller source text does not imply fewer storage or memory events.
 
 The structured compiler uses HIR scans to propose [error frames](Decompiler/High/Flow/ErrorWindow.lean), [packed hashes and outgoing calls](Decompiler/High/Flow/PackedCompile.lean). It reconstructs individual source operations, including any intervening environment reads. A matching selector alone cannot justify a typed call or a fixed cursor. The artifact reuses that same region plan for navigation.
 
@@ -110,7 +137,7 @@ The producer validates positional reads and keeps the original addressing and fe
 
 The optional `layouts` array is a separate, replayable inference over the checked syntax. [The analysis](Decompiler/High/Layouts.lean) follows the top four bytes of calldata through the dispatcher. It traces relative bases, length loads, bounds, strides, copies and element consumers. Multiple fixed offsets from one base suggest a record when they lack evidence of a variable-length sequence. Mask widths and conversions constrain the result. Ambiguity is preserved. The verifier compares these observations independently of the behavior certificate, and a modified suggestion invalidates the artifact.
 
-Router02 produced 24 selectors, 119 head positions, 34 indexed reads and 622 explicit address casts. A comparison with the public [Router01](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router01.sol) and [Router02](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router02.sol) interfaces matched all 45 specific type candidates, including 11 address arrays. The remaining 74 correspond to 68 uint256 and six bytes32 inputs. This is a fixture check. Masking to 160 bits cannot by itself distinguish address from uint160. A static tuple can span multiple head words. Byte sequences can represent strings.
+Router02 produced 24 selectors, 119 head positions, 34 indexed reads and 593 explicit address casts. A comparison with the public [Router01](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router01.sol) and [Router02](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router02.sol) interfaces matched all 45 specific type candidates, including 11 address arrays. The remaining 74 correspond to 68 uint256 and six bytes32 inputs. This is a fixture check. Masking to 160 bits cannot by itself distinguish address from uint160. A static tuple can span multiple head words. Byte sequences can represent strings.
 
 The [Solidity fixtures](Tests/Fixtures/Layouts) include two independent words, an indexed address array and a dynamic record with address, uint8 and bytes fields. Both the conventional and via-IR builds of the record yielded fields at offsets 0, 32 and 64. Reproduce the runtime hex using solc 0.8.33 from the fixture directory.
 
@@ -125,16 +152,14 @@ solc --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes
 The language handles data as immutable bytes. A whole-value assignment to the shared builder is explicit. A zero-length exit produces empty bytes. When a preceding word write covers every returned byte, the proof reads the required part of the encoded value directly. For example `346040526002605efd` becomes
 
 ```text
-let x0 = evm.callvalue();
-revert slice_zero_padded(pack_bytes<uint256>(x0), 30, 2)
+revert slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 30, 2)
 ```
 
 The proof checks the physical pushes, the entire interval using natural offsets and the ordered gas schedule. In a straight-line suffix ending in RETURN or REVERT, the compiler can delay multiple writes. For example `333460005260045260246000fd` stores the call value at offset 0 and then the caller at offset 4. The second write replaces 28 bytes of the first word. Four bytes of the call value survive.
 
 ```text
 let x0 = evm.caller();
-let x1 = evm.callvalue();
-revert (slice_zero_padded(pack_bytes<uint256>(x1), 0, 4) ++ pack_bytes<uint256>(x0))
+revert (slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 0, 4) ++ pack_bytes<uint256>(x0))
 ```
 
 [`Immutable.lean`](Decompiler/High/Flow/Immutable.lean) proves that the source memory equals the delayed byte expression. It tracks live names, checks full-word forwarding and selects the last writer of each covered part. Adjacent, reversed and overlapping writes at known offsets may supply a return, revert or Keccak input. All charges, including forwarded loads, still occur in source order. The [compiler](Decompiler/High/Flow/ImmutableCompile.lean) considers up to 48 instructions from an MSTORE and falls back to ordinary translation at unsupported operations or control transfers.
@@ -143,8 +168,7 @@ A gap can expose older data. In `345f5260206001f3` the 32-byte read starting at 
 
 ```text
 mut buffer = hex"";
-let x0 = evm.callvalue();
-return slice_zero_padded(overlay(buffer, 0, pack_bytes<uint256>(x0)), 1, 32)
+return slice_zero_padded(overlay(buffer, 0, pack_bytes<uint256>(evm.callvalue())), 1, 32)
 ```
 
 For a dynamic address, a write may overwrite the very pointer used to construct the result. When the compiler cannot exclude this alias, it can bind a single immutable image and use it for both the pointer load and the exit. There is no shared assignment in that suffix. The image still contains the overlay operations.
@@ -154,6 +178,10 @@ For a dynamic address, a write may overwrite the very pointer used to construct 
 The short-guard producer folds the initializer into its two proven continuations. The physical initializer is still available through its gas checkpoints. Typed views for calls and logs remain explicit when the output and later reads can overlap.
 
 ## Research and implementation
+
+- [Monniaux and Six, verified common subexpression elimination](https://arxiv.org/abs/2105.01344) and the [CompCert CSE implementation](https://compcert.org/doc/html/compcert.backend.CSE.html) motivated keeping equations with the proof of each reused result. Here the search is bounded and local. We do not hoist computations out of loops.
+- The [Solidity optimizer's ExpressionJoiner](https://docs.soliditylang.org/en/latest/internals/optimizer.html#expressionjoiner) motivated folding a sole consumer into its surrounding expression. The exact evaluation point remains in the formal document. [SAILR](https://www.usenix.org/conference/usenixsecurity24/presentation/basque) motivates recognizing compiler-introduced structure explicitly. We check a complete error frame against a reconstructible template.
+- [Solidity storage layout](https://docs.soliditylang.org/en/latest/internals/layout_in_storage.html#bytes-and-string) specifies the two string encodings. [Precise Static Identification of Ethereum Storage Variables](https://sifislag.github.io/assets/papers/storage-modeling-full.pdf) gives the wider recovery problem. Our decoder uses the actual instruction sequence and preserves arithmetic on every input word. The pattern alone does not establish a source-level type.
 
 The compiler propagates stack aliases and return addresses through physical transfers, an approach used to recover explicit operands in [Gigahorse (ICSE 2019)](https://yanniss.github.io/gigahorse-icse19.pdf). Its path key retains the physical PC and the abstract live stack, including distinct literal return destinations. This addresses the ambiguity of legacy internal returns described in [Elipmoc (OOPSLA 2022)](https://www.nevillegrech.com/assets/pdf/elipmoc-oopsla22.pdf). The [upstream transaction-sensitive context rules](https://github.com/nevillegrech/gigahorse-toolchain/blob/96a8bb7a419851396835f0f568bc8070c1dd18b7/logic/context-sensitivity/transactional_shrinking_context.dl) track procedure calls and returns. Here, the live EVM return words distinguish the block contexts before computing candidate joins. Each local lowering supplies a simulation for the actual parsed language, including observable interactions and gas. TAC construction alone does not establish that contract.
 
