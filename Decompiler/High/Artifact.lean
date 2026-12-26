@@ -250,6 +250,10 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
     let part := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
     let next := path.child 1
     packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+  | .update r::tail =>
+    let part := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
+    let next := path.child 1
+    packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
   | .intermediate r::tail =>
     -- These writes supplied the first key. They have their own price
     -- positions, but no longer appear in the final buffer assignment.
@@ -318,7 +322,7 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
   | .wire atOperand r mask tail =>
     let meter := if atOperand then operand else path
     let links := links.note meter mask
-    let link := fixedCharge meter rows.size r
+    let link := if r.opcode == 0x51 then immutableCharge meter rows.size r else fixedCharge meter rows.size r
     let rows := rows.push r
     let links := link.elim links links.push
     if atOperand then flowSites path rows links tail (operand.child 0)

@@ -6,8 +6,9 @@ import Decompiler.Memory.PackedHashScan
 Commit a series of full-word stores as one packed write on the language
 buffer. The HIR analysis proposes field boundaries. The checked simulation
 independently retains every evaluated address, word and gas checkpoint.
-Before any subsequent load, including the cursor reload, the two memories
-coincide again. No alias or allocation assumption is necessary.
+The memories agree again on resumption. A load inside the window must
+be justified separately from the staged image. No allocation policy
+or alias assumption is necessary.
 -/
 namespace Decompiler.High.Flow.Packed
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -163,37 +164,47 @@ private theorem store_eval {src s d env i mem args fs} (r : Ready src s)
   rw [← width,← argLength ok,List.map_map]
   exact List.map_const'
 
+private def install {src pc slots port} (i : Image) (operation : EvmLang.High.Expr)
+    (materialize : ∀ {d s env mem}, Ready src s → Holds src s.memory env i mem →
+      Bytes.Eval d s env operation (Bytes.snapshot mem)) (tail : Region src pc slots port) :
+    Suffix src pc slots i (.resume port) where
+  body := .seq (.setBuffer operation) tail.body
+  closes := by
+    intro port' d s env ks vs mem r vals h sc inside
+    obtain ⟨rfl,ready⟩ := inside
+    let saved := Kont.next tail.body::ks
+    let next := {s with memory := mem}
+    have after : Ready src next := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+    have enter : d.step (machine s env ks (.eval (.seq (.setBuffer operation) tail.body))) =
+        some (machine s env saved (.eval (.setBuffer operation)),[]) := liveStep r rfl
+    have begin : d.step (machine s env saved (.eval (.setBuffer operation))) =
+        some (machine s env (.setBuffer::saved) (.eval operation),[]) := liveStep r rfl
+    have write : d.step (machine s env (.setBuffer::saved) (.values [Bytes.snapshot mem])) =
+        some (machine next env saved (.values [.unit]),[]) := by
+      apply liveStep r
+      change some (machine {s with memory := ⟨mem.data.toList.toArray⟩} env saved (.values [.unit]),[]) = _
+      simp [next]
+    have resume : d.step (machine next env saved (.values [.unit])) =
+        some (machine next env ks (.eval tail.body),[]) := liveStep after rfl
+    have eval := materialize (d := d) r h (.setBuffer::saved)
+    exact Loops.prepend (after.raw pc vs).live
+      ((Silent.one enter).then ((Silent.one begin).then (eval.then
+        ((Silent.one write).then (Silent.one resume)))))
+      (tail.closes d next env ks vs after vals sc ready)
+
+/-- A resumed computation sees the exact image, including writes
+    outside the forwarded window and zero padding on growth. -/
+def commitRaw {src pc slots} (i : Image) :
+    ∀ {port}, Region src pc slots port → Suffix src pc slots i (.resume port) :=
+  fun {_} => install i i.expr (fun r h => h.eval r)
+
 /-- Commit immediately after the last word, before the first possible
     consumer of the bytes. It is valid to return into a loop or a join. -/
 def commit? {src pc slots} (i : Image) (fs : List Field) :
     Option (∀ {port}, Region src pc slots port → Suffix src pc slots i (.resume port)) := do
   let some args := wordArgs i | none
   if ok : wordArgs i = some args ∧ PackedWindow.valid fs = true ∧ args.length = 2*fs.length then
-    return fun {_} tail => {
-      body := .seq (.setBuffer (storeExpr fs args)) tail.body
-      closes := by
-        intro port' d s env ks vs mem r vals h sc inside
-        obtain ⟨rfl,ready⟩ := inside
-        let saved := Kont.next tail.body::ks
-        let next := {s with memory := mem}
-        let operation := storeExpr fs args
-        have after : Ready src next := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
-        have enter : d.step (machine s env ks (.eval (.seq (.setBuffer operation) tail.body))) =
-            some (machine s env saved (.eval (.setBuffer operation)),[]) := liveStep r rfl
-        have begin : d.step (machine s env saved (.eval (.setBuffer operation))) =
-            some (machine s env (.setBuffer::saved) (.eval operation),[]) := liveStep r rfl
-        have write : d.step (machine s env (.setBuffer::saved) (.values [Bytes.snapshot mem])) =
-            some (machine next env saved (.values [.unit]),[]) := by
-          apply liveStep r
-          change some (machine {s with memory := ⟨mem.data.toList.toArray⟩} env saved (.values [.unit]),[]) = _
-          simp [next]
-        have resume : d.step (machine next env saved (.values [.unit])) =
-            some (machine next env ks (.eval tail.body),[]) := liveStep after rfl
-        have eval := store_eval (d := d) r h ok.1 ok.2.1 ok.2.2 (.setBuffer::saved)
-        exact Loops.prepend (after.raw pc vs).live
-          ((Silent.one enter).then ((Silent.one begin).then (eval.then
-            ((Silent.one write).then (Silent.one resume)))))
-          (tail.closes d next env ks vs after vals sc ready) }
+    return fun {_} => install i (storeExpr fs args) (fun r h => store_eval r h ok.1 ok.2.1 ok.2.2)
   else none
 
 def resume {src pc slots port} (s : Suffix src pc slots .initial (.resume port)) :

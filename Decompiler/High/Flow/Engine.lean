@@ -131,6 +131,7 @@ def simplified (steps : List Packed.Site) (body : Expr) (tail : Sites) : Sites :
   (steps.foldr (fun step (atOperand,next) => match step with
     | .charge _ r mask => (atOperand,wired atOperand r mask next)
     | .value r | .intermediate r => (true,calculate r next)
+    | .update r => (true,buffer r next)
     | .sample r => (true,bind r next)) (meterInOperand body,tail)).2
 
 end Sites
@@ -955,6 +956,10 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             if let some plan := Immutable.errorFrame? graph frame sourceRow (visitCost src) pc slots fresh (fuel+1) then
               spend pc (plan.work-stepCost slots.length)
               return ⟨plan.suffix.region,⟨.immutable plan.sites,plan.count,false,false,0⟩⟩
+          if let some plan := Packed.reload? graph sourceRow (visitCost src) pc slots fresh (fuel+1) port false then
+            spend pc (plan.work - stepCost slots.length)
+            let t ← compileAt graph path port barriers plan.next plan.args plan.fresh (fuel - (plan.count - 1))
+            return ⟨Packed.resume (plan.lift t.region),Sites.simplified plan.sites t.region.body t.sites⟩
           match hs : slots with
           | p::rest =>
             if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
@@ -974,7 +979,9 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             else reject pc "invalid stack or live binding"
           | _ => reject pc "operand stack underflow"
         | .StackMemFlow .MSTORE,none,checked,_ => do
-          if let some packet := Packed.recognize src graph.packed graph.frames graph.keys sourceRow (visitCost src) pc slots fresh (fuel+1) port then
+          if let some packet := Packed.recognize src graph.packed graph.frames graph.keys sourceRow
+              (visitCost src) pc slots fresh (fuel+1) port <|>
+              Packed.reload? graph sourceRow (visitCost src) pc slots fresh (fuel+1) port true then
             spend pc (packet.work - stepCost slots.length)
             let t ← compileAt graph path port barriers packet.next packet.args packet.fresh
               (fuel - (packet.count - 1))

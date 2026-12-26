@@ -1,14 +1,16 @@
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.PackedRead
 import Decompiler.High.Flow.Overwrite
+import Decompiler.High.Flow.PackedEffects
+import Decompiler.High.Flow.ImmutableCompile
 import Decompiler.High.Flow.Algebra
 import Decompiler.High.Flow.StorageKeys
 import Decompiler.Memory.ObjectFrames
 
 /-!
-Only the pairs of writes proposed by a packed frame are staged.
-A non-scalar between writes, an unexpected writer or any failed check
-rejects this optimization; the ordinary per-instruction path remains.
+Stage proposed memory windows, storage keys and repeated loads.
+Every intervening operation must have an explicit lifting rule. An
+unexpected writer or failed check leaves the ordinary path available.
 -/
 namespace Decompiler.High.Flow.Packed
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -33,6 +35,7 @@ inductive Site where
   | value (row : Row)
   | intermediate (row : Row)
   | sample (row : Row)
+  | update (row : Row)
 
 structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (image : Image) (port : Option Port) where
   next : UInt256
@@ -97,6 +100,31 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
             let t ← next rest fresh
             return before (.charge false row none) work t (by subst slots; exact wire checked room (fun _ _ => rfl) popStep)
           | _ => none
+        | .StackMemFlow .MLOAD,none,checked,room => do
+          guard (writers.head? == some pc.toNat)
+          match hs : slots with
+          | p::rest =>
+            if writers.tail.isEmpty then
+              let known ← Immutable.forward? p i
+              let stack := known.value::rest
+              let finish : ∀ {q}, Region src (pc+1) stack q → Suffix src (pc+1) stack i (.resume q) ←
+                match fs with
+                | [] => Algebra.finish? i
+                | [_] => some (commitRaw i)
+                | _ => commit? i fs
+              let lift : Region src (pc+1) stack port → Suffix src pc slots i (.resume port) := by
+                intro tail
+                subst slots
+                exact Immutable.forwardLoad p rest checked room known (finish tail)
+              return ⟨pc+1,stack,fresh,1,work,[.charge false row none],lift⟩
+            if ok : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
+              let t ← compileAt? port rowAt stepCost fs writers.tail (pc+1)
+                (.local fresh::rest) (fresh+1) (.read i p (.local fresh)) fuel
+              return before (.value row) work t (by
+                subst slots
+                exact fun tail => Immutable.loadIn p rest checked room fresh ok.1 ok.2.1 ok.2.2 tail)
+            else none
+          | _ => none
         | .StackMemFlow .MSTORE,none,checked,room => do
           guard (writers.head? == some pc.toNat)
           match hs : slots with
@@ -125,13 +153,32 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
           | _ => none
         | operation,none,checked,room => do
           if let some a := Read.ofOp operation then
-            if fs.isEmpty && !addressRead a then return ← none
+            if fs.isEmpty && writers.isEmpty && !addressRead a then return ← none
             if eq : a.op = operation then
               if free : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
                 let t ← compileAt? port rowAt stepCost fs writers (pc+1) (readArg a fresh::slots)
                   (fresh+1) i fuel
                 return before (.sample row) work t
                   (sample a (eq ▸ checked) slots (by rw [eq]; exact room) fresh free.1 free.2.1 free.2.2)
+          if !writers.isEmpty then
+            if let some a := Effect.ofOp operation then
+              if eligible : independent a = true ∧ a.op = operation then
+                let args := slots.take a.op.popArity
+                let rest := slots.drop a.op.popArity
+                have split : args++rest = slots := List.take_append_drop ..
+                if ok : args.length = a.op.popArity ∧ Fresh fresh rest ∧
+                    Fresh fresh i.live ∧ floor port ≤ fresh then
+                  let label := match a.shape with
+                    | .word => Site.sample row
+                    | .unit => Site.update row
+                  let after := match a.shape with | .word => fresh+1 | .unit => fresh
+                  let t ← next (a.shape.slots fresh rest) after
+                  have fits : (args++rest).length+a.op.pushArity ≤ 1024+a.op.popArity := by
+                    rw [split,eligible.2]; exact room
+                  return before label work t fun tail =>
+                    split ▸ effect a eligible.1 (eligible.2 ▸ checked) args rest ok.1 fits fresh
+                      ok.2.1 ok.2.2.1 ok.2.2.2 tail
+                else none
           if let some op := binary? operation then
             match hs : slots with
             | a::b::rest =>
@@ -143,7 +190,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
               if eq : (binaryRule op).op = operation then
                 if let some hit := Algebra.reuse? i op a b then
                   let stack := hit.val::rest
-                  let t ← if fs.isEmpty && (constants [a,b]).isNone then next stack fresh <|> do
+                  let t ← if fs.isEmpty && writers.isEmpty && (constants [a,b]).isNone then next stack fresh <|> do
                     let finish ← Algebra.finish? (src := src) (pc := pc+1) (slots := stack) i
                     pure (⟨pc+1,stack,fresh,0,0,[],finish⟩ : Plan src (pc+1) stack i port)
                   else next stack fresh
@@ -242,6 +289,53 @@ def callFrames (img : Graph.Image) (parents : Std.HashMap Nat (List Nat))
     frames := frames.insert first.site f
   return frames
 
+/-- The low byte test rejects obvious mismatches before constructing a
+    checked plan. Further writes and reads can be crossed only when the
+    final load has an independent proof for its complete address. Do not
+    consume the beginning of another structured memory operation. -/
+private def reloadAt {src : ByteArray} (g : SourceInfo src) (start : Nat) (p : Arg) (write : Bool) :
+    Option (List Nat) := do
+  let mut pc := start+1
+  let mut low := none
+  let mut sites := [start]
+  for _ in [:20] do
+    let op ← src[pc]?
+    if op == 0x51 then
+      guard (!g.errors.contains pc)
+      let different := match p,low with
+        | .literal addr,some b => addr.toNat % 256 != b
+        | _,_ => false
+      if !different then return (pc::sites).reverse
+      guard (!write && sites.length < 3)
+      sites := pc::sites
+    else if op == 0x52 then
+      guard (write && sites.length < 3 && low.isSome)
+      guard (!g.frames.contains pc && !g.keys.contains pc && !g.packed.sites.contains pc)
+      sites := pc::sites
+    else
+      guard ((0x5f ≤ op && op ≤ 0x9f) || op == 0x50 || (1 ≤ op && op ≤ 0x1e) ||
+        op == 0x54 || op == 0x55 || op == 0x5c || op == 0x5d ||
+        op == 0x30 || (0x32 ≤ op && op ≤ 0x34) || op == 0x36 || op == 0x38 || op == 0x3a ||
+        op == 0x3d || (0x41 ≤ op && op ≤ 0x48) || op == 0x4a)
+    let n := pushWidth op
+    low := none
+    if 0 < n then low := some (← src[pc+n]?).toNat
+    else if op == 0x5f then low := some 0
+    pc := pc+1+n
+  none
+
+/-- Reuse a read or pending store at a proven equal address. The first
+    read keeps its original value and charge. An image with multiple
+    writes commits the complete ordered list before resuming. -/
+def reload? {src : ByteArray} (graph : SourceInfo src) (rowAt : ByteArray → UInt256 → Operation → Row)
+    (stepCost : Nat → Nat → Nat) (pc : UInt256) (slots : List Arg) (fresh budget : Nat)
+    (port : Option Port) (write : Bool) : Option (Plan src pc slots .initial port) := do
+  let p::_ := slots | none
+  let sites ← reloadAt graph pc.toNat p write
+  guard (!write || !Immutable.terminalAhead src pc.toNat (min budget 48))
+  let fields := if write then List.replicate (sites.length-1) (Field.uint 256) else []
+  compileAt? port rowAt stepCost fields sites pc slots fresh .initial (min budget 21)
+
 /-- Look for the next complete mapping write in the same straight-line
     prefix. This scan is only a hint. The checked walk must reach its
     two actual stores and account for every intermediate operation. -/
@@ -255,6 +349,7 @@ private def following (src : ByteArray) (keys : StorageKeys.Schedule) (start : N
       let second ← hint.secondStore
       return [pc,second,hint.digest]
     guard ((0x5f ≤ byte && byte ≤ 0x9f) || byte == 0x50 ||
+      byte == 0x54 || byte == 0x55 || byte == 0x5c || byte == 0x5d ||
       (1 ≤ byte && byte ≤ 0x1e) || (0x30 ≤ byte && byte ≤ 0x4a))
     pc := pc + 1 + pushWidth byte
   none

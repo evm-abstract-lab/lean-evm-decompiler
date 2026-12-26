@@ -20,6 +20,7 @@ private structure Requests where
   keys : Std.HashMap (Nat × Nat) Nat := {}
   entries : Array Route := #[]
   pending : Std.Queue Nat := ∅
+  changed : Std.Queue Nat := ∅
   marked : Std.HashSet Nat := {}
   current : Sends := {}
   successors : Array Sends := #[]
@@ -57,9 +58,21 @@ private def widen (targets : IR.Targets) (old other : Parameter) : Parameter :=
   | .choices xs,.choices ys => .choices (ys.foldl includeLabel xs)
   | _,_ => .any
 
+/-- Revisit a widened interface before walking farther along a first
+    approximation of its outgoing edges. Both queues share the pending
+    set. Each dequeue sees the latest request, even if several additional
+    predecessors have arrived in the meantime. -/
 private def enqueue (state : Requests) (index : Nat) : Requests :=
   let (seen,marked) := state.marked.containsThenInsert index
-  if seen then state else {state with marked,pending := state.pending.enqueue index}
+  if seen then state
+  else if state.weights[index]?.getD 0 > 0 then {state with marked,changed := state.changed.enqueue index}
+  else {state with marked,pending := state.pending.enqueue index}
+
+private def takeNext (state : Requests) : Option (Nat × Requests) := do
+  if let some (i,rest) := state.changed.dequeue? then
+    return (i,{state with changed := rest})
+  let (i,rest) ← state.pending.dequeue?
+  return (i,{state with pending := rest})
 
 private def record (targets : IR.Targets) (state : Requests) (pc : Nat)
     (slots : List Arg) : Requests := Id.run do
@@ -194,8 +207,8 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
   let mut left := budget-first.sites.weight
   let mut state := collect g.targets {} first.sites.tree
   for _ in [:8192] do
-    let some (i,rest) := state.pending.dequeue? | break
-    state := {state with pending := rest,marked := state.marked.erase i,current := {}}
+    let some (i,rest) := takeNext state | break
+    state := {rest with marked := rest.marked.erase i,current := {}}
     let some r := state.entries[i]? | throw {pc := 0,reason := "invalid region index"}
     let available := left + state.weights[i]?.getD 0
     let block ← compileAt g {} (some query) [] (r.pc+1) (parameters r) (2*(maxHeight+1)) available
@@ -207,7 +220,7 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
       successors := state.successors.set! i state.current
       weights := state.weights.set! i cost}
     if state.entries.size > maximum then throw {pc := r.pc.toNat,reason := "too many regions"}
-  if !state.pending.isEmpty then throw {pc := 0,reason := "region queue is not empty"}
+  if !state.pending.isEmpty || !state.changed.isEmpty then throw {pc := 0,reason := "region queue is not empty"}
   let some result := finalize state | throw {pc := 0,reason := "no reachable region"}
   return (result,state.successors)
 

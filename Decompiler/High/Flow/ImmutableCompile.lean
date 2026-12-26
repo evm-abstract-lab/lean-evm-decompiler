@@ -381,7 +381,7 @@ def closedPath? (src : ByteArray) : Option (Plan src 0 [] .initial) :=
 
 /-- Cheap lookahead, not a certificate. Never speculate across control
     flow. The checked walk independently decodes every selected site. -/
-private def candidate (src : ByteArray) (start : Nat) (budget : Nat) : Bool := Id.run do
+def terminalAhead (src : ByteArray) (start : Nat) (budget : Nat) : Bool := Id.run do
   let mut pc := start
   for _ in [:budget] do
     let some b := src[pc]? | return false
@@ -394,7 +394,7 @@ private def candidate (src : ByteArray) (start : Nat) (budget : Nat) : Bool := I
 def recognize (src : ByteArray) (rowAt : ByteArray → UInt256 → Operation → Row) (stepCost : Nat → Nat → Nat)
     (pc : UInt256) (slots : List Arg) (fresh budget : Nat) : Option (Plan src pc slots .initial) := do
   let fuel := min budget 48
-  guard (candidate src pc.toNat fuel)
+  guard (terminalAhead src pc.toNat fuel)
   compileAt? none rowAt stepCost pc slots fresh .initial fuel
 
 /-- The HIR frame identifies the first cursor read. The checked walk

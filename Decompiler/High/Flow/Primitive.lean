@@ -111,16 +111,16 @@ def Result.stack : (r : Result) → r.Value → List UInt256 → List UInt256
 def Result.slots (r : Result) (id : Nat) (rest : List Arg) :=
   match r with | .word => Arg.local id::rest | .unit => rest
 
-private def Result.bind (r : Result) (id : Nat) (e body : Expr) :=
+def Result.bind (r : Result) (id : Nat) (e body : Expr) :=
   match r with | .word => Expr.bind false [some id] e body | .unit => Expr.seq e body
 
-private def Result.kont (r : Result) (id : Nat) (body : Expr) :=
+def Result.kont (r : Result) (id : Nat) (body : Expr) :=
   match r with | .word => Kont.bind [some id] body | .unit => Kont.next body
 
-private def Result.saved (r : Result) (ks : List Kont) :=
+def Result.saved (r : Result) (ks : List Kont) :=
   match r with | .word => Kont.pop 1::ks | .unit => ks
 
-private def Result.locals : (r : Result) → Nat → r.Value → Locals → Locals
+def Result.locals : (r : Result) → Nat → r.Value → Locals → Locals
   | .word,id,v,env => (id,.uint v)::env | .unit,_,_,env => env
 
 structure Rule (shape : Result) where

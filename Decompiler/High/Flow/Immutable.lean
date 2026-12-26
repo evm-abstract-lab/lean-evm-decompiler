@@ -289,11 +289,11 @@ structure Projection (src : ByteArray) (i : Image) where
 def Projection.raw (src : ByteArray) (i : Image) : Projection src i :=
   ⟨Bytes.slice i.expr, fun r h pos len => Bytes.slice_eval r (h.eval r) pos len⟩
 
-def load {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
+def loadIn {src pc i b} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
     (n : Nat) (free : Fresh n (p::args)) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::args) (.read i p (.local n)))
-    (view : Projection src i := .raw src i) : Suffix src pc (p::args) i where
+    (scope : Boundary.floor b ≤ n) (tail : Suffix src (pc+1) (.local n::args) (.read i p (.local n)) b)
+    (view : Projection src i := .raw src i) : Suffix src pc (p::args) i b where
   body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0)
     (.bind false [some n] (Bytes.unpackWord (view.expr p (.literal 32))) tail.body)
   closes := by
@@ -313,7 +313,15 @@ def load {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none
       (Bytes.unpackWord_value _ (Proof.Memory.read_size _ _ 32))) sc
     simp only [Fresh,List.map_cons,List.mem_cons,not_or] at free
     exact tail.closes d _ _ _ _ _ (Bytes.paidReady r _ _) (pushLocal free.2 kept)
-      (.read (h.extend keeps _) (extendWord _ (Ne.symm free.1) pos) (by simp [Arg.word,List.lookup])) sc inside
+      (.read (h.extend keeps _) (extendWord _ (Ne.symm free.1) pos) (by simp [Arg.word,List.lookup])) sc
+      (Boundary.push inside _ scope)
+
+def load {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
+    (cap : (p::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
+    (n : Nat) (free : Fresh n (p::args)) (keeps : Fresh n i.live)
+    (tail : Suffix src (pc+1) (.local n::args) (.read i p (.local n)))
+    (view : Projection src i := .raw src i) : Suffix src pc (p::args) i :=
+  loadIn p args site cap n free keeps (Nat.zero_le _) tail view
 
 private def scalarWith {src pc i j b} (o : Operator) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
@@ -646,6 +654,11 @@ structure Forward (i : Image) (p : Arg) where
     value.word env = some (MachineState.readWord mem off.toNat)
 
 def forward? (p : Arg) : (i : Image) → Option (Forward i p)
+  | .arithmetic prev .. => do
+    let old ← forward? p prev
+    return ⟨old.value,by
+      intro src base env mem addr h pos
+      cases h with | arithmetic prior _ _ _ => exact old.read prior pos⟩
   | .read prev q v => do
     if eq : q = p then
       return ⟨v,by
@@ -688,10 +701,10 @@ def forward? (p : Arg) : (i : Image) → Option (Forward i p)
       | _,_ => none
   | _ => none
 
-def forwardLoad {src pc i} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
+def forwardLoad {src pc i b} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
-    (known : Forward i p) (tail : Suffix src (pc+1) (known.value::args) i) :
-    Suffix src pc (p::args) i where
+    (known : Forward i p) (tail : Suffix src (pc+1) (known.value::args) i b) :
+    Suffix src pc (p::args) i b where
   body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0) tail.body
   closes := by
     intro port d s env ks vs mem r vals h sc inside

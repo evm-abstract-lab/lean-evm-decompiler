@@ -363,7 +363,7 @@ def reuse? (i : Image) (op : IR.Binary) (a b : Arg) :
 
 private def unchanged : Image → Bool
   | .initial => true
-  | .arithmetic before .. => unchanged before
+  | .arithmetic before .. | .read before .. => unchanged before
   | _ => false
 
 /-- Only a prefix containing no memory effects can resume without a commit. -/
@@ -379,7 +379,7 @@ def finish? {src pc slots} (i : Image) :
           clear tail
           induction h with
           | initial => rfl
-          | arithmetic _ _ _ _ ih => exact ih ok
+          | arithmetic _ _ _ _ ih | read _ _ _ ih => exact ih ok
           | _ => contradiction
         subst mem
         exact tail.closes d s env ks vs r vals sc valid }

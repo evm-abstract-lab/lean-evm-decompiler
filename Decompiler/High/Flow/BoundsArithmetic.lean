@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.BoundsCompile
+import Decompiler.High.Flow.Intervals
 
 namespace Decompiler.High.Flow.Bounds
 open EvmSemantics EVM
@@ -127,7 +127,7 @@ def arithmetic? {src pc op port} (slots : List Arg) (site : Valid src pc op none
             · exact Nat.lt_succ_of_le (Nat.le_trans (Nat.mod_le ..) Nat.and_le_right))
       else none
     | _ => none
-  | _ => none
+  | _ => propagated? slots site fresh safe
 
 private structure Known (f : UInt256 → UInt256 → UInt256) (a b : Arg) where
   value : UInt256
