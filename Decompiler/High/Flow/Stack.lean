@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Primitive
+import Decompiler.High.Flow.CheckedDecode
 import Decompiler.IR.Optimized.Values
 
 namespace Decompiler.High.Flow
@@ -61,11 +62,9 @@ structure PushStep (src : ByteArray) (pc v : UInt256) where
 def PushStep.cost {src pc v} (p : PushStep src pc v) := Gas.baseCost .Osaka (.Push p.op)
 
 def pushAt? (src : ByteArray) (pc : UInt256) : Option (Σ v, PushStep src pc v) := do
-  let (.Push op,imm) ← DecompilerBase.Formal.decode src pc.toNat | none
-  if site : Valid src pc (.Push op) imm then
-    let ⟨(value,width),ok⟩ ← pushInput? op imm
-    return ⟨value,op,imm,width,site,ok⟩
-  else none
+  let ⟨(.Push op,imm),site⟩ ← fetchSite? src pc | none
+  let ⟨(value,width),ok⟩ ← pushInput? op imm
+  return ⟨value,op,imm,width,site,ok⟩
 
 def pushZero? (src : ByteArray) (pc : UInt256) : Option (PushStep src pc 0) := do
   let ⟨v,ins⟩ ← pushAt? src pc

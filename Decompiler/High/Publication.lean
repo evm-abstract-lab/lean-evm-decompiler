@@ -1,4 +1,5 @@
 import DecompilerBase.Formal.Contract
+import Decompiler.High.Scanned
 
 namespace Decompiler.High.Publication
 open DecompilerBase.Structured EvmLang.High
@@ -64,16 +65,17 @@ theorem request_eq {α} (full : Bool) (select : String × String → α) (produc
 abbrev Typed (e : Evidence) := Option (PLift (e.document.valid = true))
 
 private def reuse (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
-    (printed : e.document.pretty = text) : Bool :=
-  decide (e.source = src) && e.document.roundtrips text printed &&
+    (_printed : e.document.pretty = text) : Bool :=
+  decide (e.source = src) && Scanned.roundtrips e.document text &&
     (typed.isSome || e.document.valid)
 
 private theorem reuse_eq (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (printed : e.document.pretty = text) :
     reuse src e typed text printed = bound src e text printed := by
+  rw [reuse,Scanned.roundtrips_eq _ _ printed]
   cases typed with
   | none => rfl
-  | some proof => simp [reuse,bound,proof.down]
+  | some proof => simp [bound,proof.down]
 
 variable {α β : Type} (evidence : α → Evidence) (typed : ∀ a, Typed (evidence a))
   (plan : Except Diagnostic α) (source : ByteArray)
@@ -112,7 +114,7 @@ theorem text_eq (full : Bool) (produce : Producer) (src : ByteArray) :
     source program. The fixed parser checks the exact canonical spelling.
     Compare the entire result, including the code image and every fee. -/
 def matchesSource (produce : Producer) (src : ByteArray) (contents : String) : Bool :=
-  let parsed := Task.spawn fun _ => parseWhole contents
+  let parsed := Task.spawn fun _ => (Scanned.parseRaw contents).filter Document.valid
   match produce src with
   | .error _ => false
   | .ok e => decide (e.source = src) && decide (parsed.get = some e.document)
@@ -122,6 +124,7 @@ def matchesSource (produce : Producer) (src : ByteArray) (contents : String) : B
 theorem matchesSource_iff (produce : Producer) (src : ByteArray) (contents : String) :
     matchesSource produce src contents = true ↔ text true produce src = .ok contents := by
   unfold matchesSource text request
+  simp only [Scanned.parseRaw_eq]
   cases h : produce src with
   | error err => simp [bind,Except.bind]
   | ok e =>

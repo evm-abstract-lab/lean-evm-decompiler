@@ -108,13 +108,12 @@ structure Site (src : ByteArray) (pc : UInt256) where
 /-- A negation followed by a backward call makes range specialization
     profitable. Only the checked comparisons establish the sign. -/
 def at? {src} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
-  let (.Push op,some (dest,width)) ← DecompilerBase.Formal.decode src (pc+1+1).toNat | none
+  let ⟨(.Push op,some (dest,width)),site⟩ ← fetchSite? src (pc+1+1) | none
   let jumpPC := pc+1+1+UInt256.ofNat (width+1)
   guard (Context.negatedReturn? src jumpPC.toNat).isSome
   if ok : Valid src (pc+1) .ISZERO none ∧ op.width.val ≠ 0 ∧
-      Valid src (pc+1+1) (.Push op) (some (dest,width)) ∧ Valid src jumpPC .JUMPI none ∧
-      g.targets.accepts dest.toNat = true then
-    return ⟨ok.1,op,dest,width,ok.2.1,ok.2.2.1,ok.2.2.2.1,g.target ok.2.2.2.2⟩
+      Valid src jumpPC .JUMPI none ∧ g.targets.accepts dest.toNat = true then
+    return ⟨ok.1,op,dest,width,ok.2.1,site,ok.2.2.1,g.target ok.2.2.2⟩
   else none
 
 private def signedTest (id : Nat) := Expr.apply "evm.slt" [] [.var id,.literal (.uint 0)]

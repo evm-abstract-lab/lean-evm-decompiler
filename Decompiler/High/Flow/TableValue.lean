@@ -177,15 +177,15 @@ def field? {src pc port} (slots : List Arg) (site : Valid src pc .SHR none) :
     Option (Field src pc slots port) := do
   match h : slots with
   | .literal k::.fragment id bits low::rest =>
-    let (.Push p,some (m,w)) ← DecompilerBase.Formal.decode src (pc+1).toNat | none
+    let ⟨(.Push p,some (m,w)),push⟩ ← fetchSite? src (pc+1) | none
     let atAnd := pc+1+UInt256.ofNat (w+1)
     if ok : rest.length+2 ≤ 1024 ∧ k.toNat < bits ∧ bits ≤ 256 ∧ m.toNat < 2^(bits-k.toNat) ∧
-        p.width.val ≠ 0 ∧ Valid src (pc+1) (.Push p) (some (m,w)) ∧ Valid src atAnd .AND none then
+        p.width.val ≠ 0 ∧ Valid src atAnd .AND none then
       return ⟨sourceRow src (pc+1) (.Push p), atAnd,
         .literal (.ofNat (m.toNat &&& (low/2^k.toNat)))::rest, fun t => by
           rw [h]
           exact extract k m id bits low rest site ok.1 ok.2.1 ok.2.2.1 ok.2.2.2.1 p w
-            ok.2.2.2.2.1 ok.2.2.2.2.2.1 ok.2.2.2.2.2.2 t⟩
+            ok.2.2.2.2.1 push ok.2.2.2.2.2 t⟩
     else none
   | _ => none
 

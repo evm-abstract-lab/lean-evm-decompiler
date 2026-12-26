@@ -148,7 +148,7 @@ private def route (src : ByteArray) (start target : Nat) (args : List Arg) : Opt
   let mut stack := args
   for _ in [:13] do
     if pc == target then return stack
-    let (op,imm) ← DecompilerBase.Formal.decode src pc
+    let (op,imm) ← Fetch.decode src pc
     match op with
     | .Push p =>
       let ⟨(value,width),_⟩ ← pushInput? p imm

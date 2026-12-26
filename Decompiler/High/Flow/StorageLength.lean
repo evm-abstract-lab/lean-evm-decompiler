@@ -53,11 +53,10 @@ private def extend {src pc before op imm} (c : Chain src pc before)
 
 private def push? {src pc before} (c : Chain src pc before) (value : UInt256)
     (room : ∀ v, (before v).length+1 ≤ 4) : Option (Chain src pc (fun v => value::before v)) := do
-  let (.Push op,imm) ← DecompilerBase.Formal.decode src c.next.toNat | none
-  let ⟨(x,width),encoding⟩ ← pushInput? op imm
-  if valid : x = value ∧ Valid src c.next (.Push op) imm then
-    return extend c valid.2 (c.next+UInt256.ofNat width) _ room (fun _ _ => rfl)
-      (fun s _ _ h => paidPush op imm value width (valid.1 ▸ encoding) s c.next _ h)
+  let ⟨x,p⟩ ← pushAt? src c.next
+  if valid : x = value then
+    return extend c p.site (c.next+UInt256.ofNat p.width) _ room (fun _ _ => rfl)
+      (fun s _ _ h => paidPush p.op p.imm value p.width (valid ▸ p.encoding) s c.next _ h)
   else none
 
 private def step? {src pc before} (c : Chain src pc before) (op : Operation)

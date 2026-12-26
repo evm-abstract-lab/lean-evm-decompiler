@@ -27,10 +27,10 @@ def Site.jumpPC {src pc} (b : Site src pc) := pc+1+UInt256.ofNat (b.width+1)
 
 /-- Validate the literal destination and transfer following an operation. -/
 def site? {src : ByteArray} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
-  let (.Push op,some (addr,width)) ← DecompilerBase.Formal.decode src (pc+1).toNat | none
-  if ok : op.width.val ≠ 0 ∧ Valid src (pc+1) (.Push op) (some (addr,width)) ∧
+  let ⟨(.Push op,some (addr,width)),site⟩ ← fetchSite? src (pc+1) | none
+  if ok : op.width.val ≠ 0 ∧
       Valid src (pc+1+UInt256.ofNat (width+1)) .JUMPI none ∧ g.targets.accepts addr.toNat = true then
-    return ⟨op,addr,width,ok.1,ok.2.1,ok.2.2.1,g.target ok.2.2.2⟩
+    return ⟨op,addr,width,ok.1,site,ok.2.1,g.target ok.2.2⟩
   else none
 
 /-- A decoder ending with PUSH1 1 on the fallthrough path supplies a

@@ -593,32 +593,30 @@ private def cleanup? (src : ByteArray) (pc : UInt256) (slots : List Arg) :
     Nat → Option (Cleanup src pc slots)
   | 0 => none
   | fuel+1 => do
-    match DecompilerBase.Formal.decode src (pc+1).toNat with
-    | some (.Dup d,none) =>
+    match fetchSite? src (pc+1) with
+    | some ⟨(.Dup d,none),site⟩ =>
       match found : slots[d.idx.val]? with
       | some x =>
-        if ok : Valid src (pc+1) (.Dup d) none ∧
-            slots.length+(Operation.Dup d).pushArity ≤ 1024+(Operation.Dup d).popArity then
-          return Cleanup.before ok.1 ok.2 (fun _ _ => rfl) (dupStep d x found)
+        if ok : slots.length+(Operation.Dup d).pushArity ≤ 1024+(Operation.Dup d).popArity then
+          return Cleanup.before site ok (fun _ _ => rfl) (dupStep d x found)
             (← cleanup? src (pc+1) (x::slots) fuel)
         else none
       | none => none
-    | some (.Swap d,none) =>
+    | some ⟨(.Swap d,none),site⟩ =>
       match found : slots.exchange 0 (d.idx.val+1) with
       | some next =>
-        if ok : Valid src (pc+1) (.Swap d) none ∧
-            slots.length+(Operation.Swap d).pushArity ≤ 1024+(Operation.Swap d).popArity then
-          return Cleanup.before ok.1 ok.2 (fun _ _ => rfl) (swapStep d found) (← cleanup? src (pc+1) next fuel)
+        if ok : slots.length+(Operation.Swap d).pushArity ≤ 1024+(Operation.Swap d).popArity then
+          return Cleanup.before site ok (fun _ _ => rfl) (swapStep d found) (← cleanup? src (pc+1) next fuel)
         else none
       | none => none
-    | some (.StackMemFlow .POP,none) =>
+    | some ⟨(.StackMemFlow .POP,none),site⟩ =>
       match h : slots with
       | x::rest =>
-        if ok : Valid src (pc+1) .POP none ∧ rest.length ≤ 1024 then
+        if ok : rest.length ≤ 1024 then
           let t ← cleanup? src (pc+1) rest fuel
           return by
             subst slots
-            exact Cleanup.before ok.1 (Nat.succ_le_succ ok.2) (fun _ _ => rfl) popStep t
+            exact Cleanup.before site (Nat.succ_le_succ ok) (fun _ _ => rfl) popStep t
         else none
       | _ => none
     | _ => return ⟨pc,slots,[],id,fun _ r vals _ finish => finish _ _ r vals⟩

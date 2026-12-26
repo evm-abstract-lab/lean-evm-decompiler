@@ -61,7 +61,7 @@ private def offset? {src : ByteArray} (frame : ErrorHint src)
     (pc : UInt256) (slots : List Arg) : Nat → Option (OffsetPlan src pc slots i (n+1) a b)
   | 0 => none
   | fuel+1 => do
-    let ⟨(op,imm),rd⟩ ← (DecompilerBase.Formal.decode src pc.toNat).attach
+    let ⟨(op,imm),rd⟩ ← fetch? src pc.toNat
     if cap : slots.length+op.pushArity ≤ 1024+op.popArity then
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op
@@ -154,7 +154,7 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
     Nat → Option (Plan src pc slots i)
   | 0 => none
   | fuel+1 => do
-    let ⟨(op,imm),rd⟩ ← (DecompilerBase.Formal.decode src pc.toNat).attach
+    let ⟨(op,imm),rd⟩ ← fetch? src pc.toNat
     if cap : slots.length+op.pushArity ≤ 1024+op.popArity then
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op

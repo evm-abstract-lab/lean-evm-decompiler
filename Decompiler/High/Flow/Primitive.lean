@@ -51,14 +51,23 @@ theorem enterValues {src pc op imm port d s env ks vs body}
 
 def Fresh (n : Nat) (xs : List Arg) : Prop := some n ∉ xs.map Arg.binding
 
-private def avoids (n : Nat) : Arg → Bool
+@[inline] private def avoids (n : Nat) : Arg → Bool
   | .literal _ => true
   | .local id | .signed id _ | .bounded id .. | .fragment id .. | .choices id _ => id != n
 
-/-- Check freshness in one pass. The old test built a list of optional
-    names for every instruction, including the long captured suffix. -/
+private def independent (n : Nat) : List Arg → Bool
+  | [] => true
+  | a::xs => avoids n a && independent n xs
+
+private theorem independent_eq (n : Nat) (xs : List Arg) :
+    independent n xs = xs.all (avoids n) := by
+  induction xs <;> simp_all [independent]
+
+/-- Avoid mapping the captured suffix or calling a boxed predicate
+    for every slot of every candidate binding. -/
 instance (n xs) : Decidable (Fresh n xs) :=
-  decidable_of_iff (xs.all (avoids n) = true) (by
+  decidable_of_iff (independent n xs = true) (by
+    rw [independent_eq]
     have eq (a : Arg) : avoids n a = true ↔ a.binding ≠ some n := by
       cases a <;> simp [avoids,Arg.binding]
     simp [Fresh, List.mem_map,List.all_eq_true,eq])
