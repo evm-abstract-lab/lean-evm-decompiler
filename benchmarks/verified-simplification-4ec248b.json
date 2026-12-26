@@ -1,0 +1,865 @@
+{
+  "scope": "Measurements at the named core and reader revisions only. Later changes to propagation, alignment, and the reader are evaluated separately.",
+  "cohorts": [
+    {
+      "seed": "lang-coverage-v1",
+      "inputs": 256,
+      "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+      "key": "dev"
+    },
+    {
+      "seed": "lang-coverage-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
+      "key": "hold"
+    },
+    {
+      "seed": "lang-coverage-validation-v2",
+      "inputs": 512,
+      "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
+      "key": "val"
+    },
+    {
+      "seed": "lang-structured-next-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "c0d77e274cf19041e285873602a015f5a032029bb2f1c16208612d85d832a3cb",
+      "key": "fresh"
+    },
+    {
+      "seed": "lang-projection-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "c1f4e6caef4cc6a24ede083d1715f4cb0e3aad77d2bf2fd97c1750b8814016c6",
+      "key": "extra"
+    },
+    {
+      "seed": "lang-final-structured-20261226-v1",
+      "inputs": 2048,
+      "sampleHashesSha256": "adaca5ad422a8b752bf2760f98813d24953b4714b76efa9b3e5e419de18b1ac3",
+      "excludedHashesSha256": "bd6c2f3bba8bb209bb99f7a806dafe77c4f35bb06d3f68908bb5c956090543d0",
+      "key": "final",
+      "excludedFile": "before-2048.hashes"
+    },
+    {
+      "seed": "lang-frozen-structured-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "f21ca6e58139f6d9c199b3c4487a2e2b55a9cdd726d3a5aa4df1dc443928e7af",
+      "excludedHashesSha256": "095524c80745ed646ad576f585440265c60f26c95ecbb4603d6cc1c736314ee8",
+      "key": "blind",
+      "excludedFile": "before-blind-1024.hashes"
+    },
+    {
+      "seed": "lang-frozen-word-recovery-20261226-v2",
+      "inputs": 1024,
+      "sampleHashesSha256": "ceb5b3b235fd6846d2049950ca8d5856092f34223e98adbe117cb5da367eb6ee",
+      "excludedHashesSha256": "ed845b2176920aed3a8289203a87b03f57cecac9b0dbfb3b591db06b028bc48e",
+      "key": "reserve",
+      "excludedFile": "before-reserve-1024.hashes"
+    },
+    {
+      "seed": "lang-frozen-layouts-20261226-v3",
+      "inputs": 1024,
+      "sampleHashesSha256": "d6d3731554bd87643c26f2985dbe9d4583680f3af5cae96e0699a7acb3553c3e",
+      "excludedHashesSha256": "adfe290dcb16515af195f958a6b5440ef68d969dc39926e849424b18f8d6669f",
+      "key": "sealed",
+      "excludedFile": "before-sealed-1024.hashes"
+    }
+  ],
+  "method": {
+    "cohorts": "scripts/bench_lang_coverage.py fetch_sample in the given order, excluding all previously selected runtime hashes. Hash-list digests use lowercase hex joined with LF and no trailing LF.",
+    "comparison": "The two additional cohorts exclude every earlier group. All size comparisons and cold timings use the intersection of certified inputs within the respective cohort.",
+    "timing": "scripts/bench_lang_coverage.py paired with fresh CLI processes, verify-text and reading enabled, alternating order, three workers with two logical CPUs each. Timeout was 10 seconds per command. No timeouts. File caches remained warm. No quiet CPU quota applied.",
+    "sizeKeys": "formal and chars count ASCII bytes in the formal and reading projections. lines counts reading lines. long and wide mean strictly over 160 and 200 columns. letAll counts formal let and @inline occurrences. bind, cursor, MLOAD, and conditions count reading occurrences of let, abi.cursor, unpack_bytes<uint256>(slice_zero_padded(buffer,..., and if or unless.",
+    "timingKeys": "ms measures formal export, readingMs measures plain export, replayMs measures verification of the exported text against the input runtime. Cold size buckets have an inclusive lower bound and exclusive upper bound.",
+    "batch": "Each sample of batchBelow1KiB uses a single batch-lang process with the 2341 common successes below 1024 input bytes. base8 is the baseline, stage7o is the named core. task-clock and instructions are from perf stat.",
+    "reader": "HTTP transfer, Chromium rendering and optional ABI evidence are separate from the Lean theorem. The two integers in each named sample count old and new reading lines.",
+    "native": "Comparisons use finite inputs against Osaka. Payload equality above the finite observation cap is counted separately. Zero such cases occurred in this sample."
+  },
+  "baseline": "e7471f0187999c19cecdf3d54bc2e3a6f8f36619",
+  "core": "4ec248b5fc5e65404df8f70a9a91baee019360d0",
+  "reader": "19febab9de5c4ab5fec4517d1d2f19e62ed34862",
+  "base": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "binaries": {
+    "baseline": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+    "core": "a92f521ff8afdd721ffd7aa7c21fb1ac90260e388add778f566907877fa726f3",
+    "reader": "ca09037927e2faa565c32f4c40c5f610584e1768d518d41e7323c20b3e9dcf47"
+  },
+  "primary": {
+    "inputs": 7936,
+    "before": 7875,
+    "after": 7876,
+    "common": 7875,
+    "added": [
+      "blind584"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 1175033393,
+        "after": 784247999,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "chars": {
+        "before": 564168823,
+        "after": 387173058,
+        "smaller": 7539,
+        "larger": 0
+      },
+      "lines": {
+        "before": 12670575,
+        "after": 9560951,
+        "smaller": 7497,
+        "larger": 0
+      },
+      "long": {
+        "before": 43642,
+        "after": 22225,
+        "smaller": 1152,
+        "larger": 79
+      },
+      "wide": {
+        "before": 23751,
+        "after": 7669,
+        "smaller": 646,
+        "larger": 25
+      },
+      "letAll": {
+        "before": 9262421,
+        "after": 4393063,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "bind": {
+        "before": 5690394,
+        "after": 3524058,
+        "smaller": 7496,
+        "larger": 2
+      },
+      "inline": {
+        "before": 3572027,
+        "after": 869005,
+        "smaller": 5926,
+        "larger": 34
+      },
+      "cursor": {
+        "before": 722478,
+        "after": 316798,
+        "smaller": 4912,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 555021,
+        "after": 264726,
+        "smaller": 3764,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 1702037,
+        "after": 1516998,
+        "smaller": 2788,
+        "larger": 4
+      }
+    }
+  },
+  "confirmation": {
+    "inputs": 1024,
+    "before": 1015,
+    "after": 1017,
+    "common": 1015,
+    "added": [
+      "again410",
+      "again825"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 144827967,
+        "after": 98244673,
+        "smaller": 970,
+        "larger": 0
+      },
+      "chars": {
+        "before": 68930620,
+        "after": 48232039,
+        "smaller": 969,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1573418,
+        "after": 1201334,
+        "smaller": 963,
+        "larger": 0
+      },
+      "long": {
+        "before": 5255,
+        "after": 2172,
+        "smaller": 144,
+        "larger": 6
+      },
+      "wide": {
+        "before": 3312,
+        "after": 814,
+        "smaller": 89,
+        "larger": 5
+      },
+      "letAll": {
+        "before": 1149839,
+        "after": 547996,
+        "smaller": 970,
+        "larger": 0
+      },
+      "bind": {
+        "before": 700280,
+        "after": 437765,
+        "smaller": 961,
+        "larger": 1
+      },
+      "inline": {
+        "before": 449559,
+        "after": 110231,
+        "smaller": 762,
+        "larger": 5
+      },
+      "cursor": {
+        "before": 88459,
+        "after": 40151,
+        "smaller": 619,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 64681,
+        "after": 31284,
+        "smaller": 478,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 211994,
+        "after": 190411,
+        "smaller": 357,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-frozen-callers-20261226-v4",
+      "inputs": 1024,
+      "sampleHashesSha256": "c01dded1e7f5197eba845e3965a03aeb61af77e0c2ec2685aae2bcad8521b3f2",
+      "overlap": 0,
+      "excluded": 7936,
+      "selection": "Selected after freezing 459798859ba23054339ec26e880dd408baa61c29, after the nine original paired groups. All prior hashes excluded.",
+      "excludedHashesSha256": "1eede0790d784e703311d4a6e5ea17a0f60fc3534a7457ae89ea8248b12958ef"
+    }
+  },
+  "additional": {
+    "inputs": 1024,
+    "before": 1017,
+    "after": 1017,
+    "common": 1017,
+    "added": [],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 152220177,
+        "after": 103088829,
+        "smaller": 974,
+        "larger": 0
+      },
+      "chars": {
+        "before": 73406126,
+        "after": 51058501,
+        "smaller": 973,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1648314,
+        "after": 1258602,
+        "smaller": 970,
+        "larger": 0
+      },
+      "long": {
+        "before": 4663,
+        "after": 2224,
+        "smaller": 144,
+        "larger": 11
+      },
+      "wide": {
+        "before": 2324,
+        "after": 670,
+        "smaller": 74,
+        "larger": 3
+      },
+      "letAll": {
+        "before": 1199982,
+        "after": 576386,
+        "smaller": 974,
+        "larger": 0
+      },
+      "bind": {
+        "before": 740615,
+        "after": 463173,
+        "smaller": 968,
+        "larger": 2
+      },
+      "inline": {
+        "before": 459367,
+        "after": 113213,
+        "smaller": 767,
+        "larger": 3
+      },
+      "cursor": {
+        "before": 92284,
+        "after": 41836,
+        "smaller": 641,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 65520,
+        "after": 32318,
+        "smaller": 486,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 219597,
+        "after": 196161,
+        "smaller": 362,
+        "larger": 1
+      }
+    },
+    "manifest": {
+      "seed": "lang-lifted-decisions-4ec248b-20261227-v1",
+      "key": "unused7",
+      "inputs": 1024,
+      "excluded": 8960,
+      "excludedHashesSha256": "f77fc154e3855f20f548db8d74252ed636dc3e7a4faa1b8260552256ada9b3df",
+      "sampleHashesSha256": "39de6004a237ba85885b099bbc57e2a19c6436672b69952d0ff93f61a1d1ceec",
+      "candidate": "4ec248b5fc5e65404df8f70a9a91baee019360d0"
+    }
+  },
+  "cold": {
+    "count": 7936,
+    "status": {
+      "certified": 7876,
+      "hir-only": 60
+    },
+    "baseline": {
+      "certified": 7875,
+      "hir-only": 61
+    },
+    "gained": [
+      "blind584"
+    ],
+    "lost": [],
+    "comparison": {
+      "common": 7875,
+      "metrics": {
+        "ms": {
+          "baseline": {
+            "sum": 921837,
+            "p50": 55,
+            "p95": 478,
+            "max": 4329
+          },
+          "candidate": {
+            "sum": 728447,
+            "p50": 52,
+            "p95": 318,
+            "max": 2272
+          },
+          "lower": 5606,
+          "higher": 1596
+        },
+        "readingMs": {
+          "baseline": {
+            "sum": 945673,
+            "p50": 54,
+            "p95": 487,
+            "max": 4588
+          },
+          "candidate": {
+            "sum": 726809,
+            "p50": 52,
+            "p95": 314,
+            "max": 2529
+          },
+          "lower": 5640,
+          "higher": 1579
+        },
+        "replayMs": {
+          "baseline": {
+            "sum": 866799,
+            "p50": 54,
+            "p95": 401,
+            "max": 3734
+          },
+          "candidate": {
+            "sum": 720695,
+            "p50": 52,
+            "p95": 304,
+            "max": 2212
+          },
+          "lower": 5580,
+          "higher": 1600
+        },
+        "documentBytes": {
+          "baseline": {
+            "sum": 1175033393,
+            "p50": 45724,
+            "p95": 746068,
+            "max": 6140489
+          },
+          "candidate": {
+            "sum": 784247999,
+            "p50": 38753,
+            "p95": 444307,
+            "max": 2467886
+          },
+          "lower": 7556,
+          "higher": 0
+        },
+        "readingBytes": {
+          "baseline": {
+            "sum": 564168823,
+            "p50": 19042,
+            "p95": 369230,
+            "max": 3231602
+          },
+          "candidate": {
+            "sum": 387173058,
+            "p50": 15780,
+            "p95": 232490,
+            "max": 1503891
+          },
+          "lower": 7539,
+          "higher": 0
+        },
+        "readingLines": {
+          "baseline": {
+            "sum": 12670575,
+            "p50": 490,
+            "p95": 8355,
+            "max": 66818
+          },
+          "candidate": {
+            "sum": 9560951,
+            "p50": 422,
+            "p95": 5417,
+            "max": 37849
+          },
+          "lower": 7497,
+          "higher": 0
+        },
+        "longLines": {
+          "baseline": {
+            "sum": 43642,
+            "p50": 0,
+            "p95": 27,
+            "max": 946
+          },
+          "candidate": {
+            "sum": 22225,
+            "p50": 0,
+            "p95": 9,
+            "max": 910
+          },
+          "lower": 1152,
+          "higher": 79
+        },
+        "bindings": {
+          "baseline": {
+            "sum": 5690394,
+            "p50": 234,
+            "p95": 3645,
+            "max": 23344
+          },
+          "candidate": {
+            "sum": 3524058,
+            "p50": 164,
+            "p95": 2056,
+            "max": 12636
+          },
+          "lower": 7496,
+          "higher": 2
+        },
+        "conversions": {
+          "baseline": {
+            "sum": 361458,
+            "p50": 6,
+            "p95": 219,
+            "max": 4833
+          },
+          "candidate": {
+            "sum": 242799,
+            "p50": 5,
+            "p95": 149,
+            "max": 2336
+          },
+          "lower": 3040,
+          "higher": 4
+        }
+      }
+    }
+  },
+  "coldBySize": {
+    "0-1024": {
+      "common": 2341,
+      "ms": {
+        "before": {
+          "totalMs": 88509,
+          "medianMs": 37,
+          "p95Ms": 41
+        },
+        "after": {
+          "totalMs": 89145,
+          "medianMs": 38,
+          "p95Ms": 42
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 87737,
+          "medianMs": 37,
+          "p95Ms": 41
+        },
+        "after": {
+          "totalMs": 88212,
+          "medianMs": 37,
+          "p95Ms": 42
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 87684,
+          "medianMs": 37,
+          "p95Ms": 41
+        },
+        "after": {
+          "totalMs": 88211,
+          "medianMs": 37,
+          "p95Ms": 42
+        }
+      }
+    },
+    "1024-4096": {
+      "common": 1853,
+      "ms": {
+        "before": {
+          "totalMs": 99242,
+          "medianMs": 48,
+          "p95Ms": 66
+        },
+        "after": {
+          "totalMs": 92639,
+          "medianMs": 47,
+          "p95Ms": 62
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 99236,
+          "medianMs": 48,
+          "p95Ms": 66
+        },
+        "after": {
+          "totalMs": 92128,
+          "medianMs": 47,
+          "p95Ms": 61
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 97916,
+          "medianMs": 48,
+          "p95Ms": 66
+        },
+        "after": {
+          "totalMs": 92154,
+          "medianMs": 47,
+          "p95Ms": 62
+        }
+      }
+    },
+    "4096-8192": {
+      "common": 1676,
+      "ms": {
+        "before": {
+          "totalMs": 144711,
+          "medianMs": 77.0,
+          "p95Ms": 146
+        },
+        "after": {
+          "totalMs": 128913,
+          "medianMs": 70.0,
+          "p95Ms": 122
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 145609,
+          "medianMs": 77.0,
+          "p95Ms": 149
+        },
+        "after": {
+          "totalMs": 128873,
+          "medianMs": 70.0,
+          "p95Ms": 123
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 144643,
+          "medianMs": 77.0,
+          "p95Ms": 145
+        },
+        "after": {
+          "totalMs": 130271,
+          "medianMs": 70.0,
+          "p95Ms": 127
+        }
+      }
+    },
+    "8192-16384": {
+      "common": 1276,
+      "ms": {
+        "before": {
+          "totalMs": 230239,
+          "medianMs": 133.0,
+          "p95Ms": 429
+        },
+        "after": {
+          "totalMs": 178935,
+          "medianMs": 114.0,
+          "p95Ms": 346
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 236623,
+          "medianMs": 134.0,
+          "p95Ms": 449
+        },
+        "after": {
+          "totalMs": 178740,
+          "medianMs": 114.0,
+          "p95Ms": 341
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 221212,
+          "medianMs": 133.0,
+          "p95Ms": 388
+        },
+        "after": {
+          "totalMs": 180902,
+          "medianMs": 118.0,
+          "p95Ms": 329
+        }
+      }
+    },
+    "16384-50000": {
+      "common": 729,
+      "ms": {
+        "before": {
+          "totalMs": 359136,
+          "medianMs": 355,
+          "p95Ms": 1542
+        },
+        "after": {
+          "totalMs": 238815,
+          "medianMs": 262,
+          "p95Ms": 977
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 376468,
+          "medianMs": 382,
+          "p95Ms": 1676
+        },
+        "after": {
+          "totalMs": 238856,
+          "medianMs": 260,
+          "p95Ms": 980
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 315344,
+          "medianMs": 320,
+          "p95Ms": 1386
+        },
+        "after": {
+          "totalMs": 229157,
+          "medianMs": 250,
+          "p95Ms": 884
+        }
+      }
+    }
+  },
+  "batchBelow1KiB": {
+    "base8": [
+      {
+        "repeat": 1,
+        "sourceCount": 2341,
+        "cpuMs": 2252.88,
+        "userInstructions": 18070598231,
+        "outputHashPrefix": "20a34e4671ea5412"
+      },
+      {
+        "repeat": 2,
+        "sourceCount": 2341,
+        "cpuMs": 2254.12,
+        "userInstructions": 18070598905,
+        "outputHashPrefix": "20a34e4671ea5412"
+      },
+      {
+        "repeat": 3,
+        "sourceCount": 2341,
+        "cpuMs": 2256.84,
+        "userInstructions": 18070599535,
+        "outputHashPrefix": "20a34e4671ea5412"
+      }
+    ],
+    "stage7o": [
+      {
+        "repeat": 1,
+        "sourceCount": 2341,
+        "cpuMs": 1941.74,
+        "userInstructions": 14733472153,
+        "outputHashPrefix": "8a0206dd92b7029a"
+      },
+      {
+        "repeat": 2,
+        "sourceCount": 2341,
+        "cpuMs": 2028.49,
+        "userInstructions": 14733648396,
+        "outputHashPrefix": "8a0206dd92b7029a"
+      },
+      {
+        "repeat": 3,
+        "sourceCount": 2341,
+        "cpuMs": 1944.56,
+        "userInstructions": 14733553235,
+        "outputHashPrefix": "8a0206dd92b7029a"
+      }
+    ]
+  },
+  "layouts": {
+    "old": {
+      "artifactBytes": 37103924730,
+      "links": 76208102,
+      "steps": 74583508,
+      "layoutCount": 112217,
+      "branchLinks": 112217,
+      "selectors": 112132,
+      "headLinks": 109470,
+      "words": 109286,
+      "singleCandidate": 67347,
+      "scalarCandidates": 59845,
+      "lengths": 9143,
+      "lengthLinks": 9143,
+      "inputs": 7936,
+      "certified": 7875,
+      "structured": 7594,
+      "arrays": 4462,
+      "fieldLinks": 3628,
+      "fields": 3611,
+      "conditionalWords": 1198,
+      "linear": 281,
+      "hir-only": 61,
+      "sharedBranchLinks": 24,
+      "indexedFields": 17
+    },
+    "new": {
+      "artifactBytes": 36080434303,
+      "links": 75114526,
+      "steps": 70843456,
+      "layoutCount": 112251,
+      "branchLinks": 112251,
+      "selectors": 112166,
+      "headLinks": 109549,
+      "words": 109365,
+      "singleCandidate": 80402,
+      "scalarCandidates": 72836,
+      "lengths": 9244,
+      "lengthLinks": 9244,
+      "inputs": 7936,
+      "certified": 7876,
+      "structured": 7595,
+      "arrays": 4504,
+      "fieldLinks": 3629,
+      "fields": 3612,
+      "conditionalWords": 2573,
+      "linear": 281,
+      "hir-only": 60,
+      "sharedBranchLinks": 30,
+      "indexedFields": 17
+    },
+    "gains": {
+      "singleCandidate": 13056,
+      "scalarCandidates": 12992,
+      "conditionalWords": 1375,
+      "lengths": 101,
+      "words": 79,
+      "arrays": 42,
+      "selectors": 34,
+      "fields": 1
+    },
+    "losses": {
+      "scalarCandidates": 1,
+      "singleCandidate": 1
+    },
+    "byUse": {
+      "total": 12628,
+      "dictionaryAgree": 11013,
+      "dictionaryDisagree": 2,
+      "notComparable": 1613
+    },
+    "observations": "Selector and word keys are counted per runtime. The dictionary is an external check on hints and cannot establish source types."
+  },
+  "samples": {
+    "weth9": [
+      404,
+      356
+    ],
+    "router02": [
+      7048,
+      4860
+    ]
+  },
+  "native": {
+    "focused": {
+      "comparisons": 2157640,
+      "normal": 852935,
+      "reverted": 424876,
+      "exceptional": 879829,
+      "events": 4205362,
+      "storage": 1528338,
+      "cappedPayloads": 0,
+      "activeWordDifferences": 0
+    },
+    "named": {
+      "weth9": 240,
+      "router02": 180
+    }
+  },
+  "verification": {
+    "theorems": [
+      "DecompilerBaseAcceptance.all_modes",
+      "DecompilerBaseAcceptance.default_entry",
+      "DecompilerBaseAcceptance.actual_execution",
+      "DecompilerBaseAcceptance.formal_text",
+      "DecompilerBaseAcceptance.formal_wire",
+      "DecompilerBaseAcceptance.high_command"
+    ],
+    "allowedAxioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "positive": 2,
+    "negative": 13,
+    "chromium": 26,
+    "offline": 2
+  }
+}
