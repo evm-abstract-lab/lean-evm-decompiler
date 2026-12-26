@@ -47,7 +47,7 @@ inductive SiteTree where
   | outerExit (inner : SiteTree)
   | shared (first tail : SiteTree)
   | multiEntry (first routes : SiteTree)
-  | routed (row : Row) (tag : Nat) (dispatches : Bool) (body : SiteTree)
+  | routed (row : Row) (tag : Nat) (kept : Option Nat) (body : SiteTree)
   | loop (noOperands : Bool) (row : Row) (tail : SiteTree)
   | wordResult (store length address exit : Row)
   | immutable (sites : List Immutable.Site)
@@ -130,7 +130,7 @@ def splitIndex (row : Row) : List Sites → Sites
 def simplified (steps : List Packed.Site) (body : Expr) (tail : Sites) : Sites :=
   (steps.foldr (fun step (atOperand,next) => match step with
     | .charge _ r mask => (atOperand,wired atOperand r mask next)
-    | .value r => (true,calculate r next)
+    | .value r | .intermediate r => (true,calculate r next)
     | .sample r => (true,bind r next)) (meterInOperand body,tail)).2
 
 end Sites
@@ -342,7 +342,9 @@ private def atPort (src : ByteArray) (pc : UInt256) (slots : List Arg) (h : Port
         Loops.fitsLayout r.val.fixed slots) then
       if valid : route.pc = pc ∧ Loops.fitsLayout route.fixed slots = true then
         let back := {Sites.returnedWords with tree := .forwarded pc.toNat route.tag.toNat slots}
-        return some ⟨valid.1 ▸ Loops.forward h route seen slots valid.2,back⟩
+        let some body := Loops.forward? (src := src) h route seen slots valid.2
+          | reject pc "different preserved register"
+        return some ⟨valid.1 ▸ body,back⟩
   match ex : h.exit with
   | some q =>
     if e : pc = q.pc then
@@ -743,11 +745,10 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
       throw {pc := pc.toNat,reason := "candidate crosses an enclosing continuation",blocked := some outer}
     if done : src.size ≤ pc.toNat ∧ slots.length ≤ 1024 then
       return ⟨Faults.implicitStop slots done.1 done.2,.implicitStop⟩
-    let some ⟨(op,imm),result⟩ := (Fetch.decode src pc.toNat).attach | do
+    let some ⟨(op,imm),rd⟩ := fetch? src pc.toNat | do
       if missing : DecompilerBase.Formal.decode src pc.toNat = none then
         return ⟨Faults.unknown slots missing,.terminal ⟨pc.toNat,1,(src[pc.toNat]?.getD 0).toNat,0⟩⟩
       else reject pc "inconsistent instruction metadata"
-    have rd := (Fetch.decode_eq src pc.toNat).symm.trans result
     let mut path := visited
     if op == .JUMPDEST then
       let (again, next) := Recurrence.record graph.targets path pc.toNat slots

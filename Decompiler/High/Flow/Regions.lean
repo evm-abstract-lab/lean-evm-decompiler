@@ -37,23 +37,55 @@ private def menu? {α : Type} (tag : α → UInt256) (items : List α) : Option 
     pivot := base
   return root
 
+/-- Keep the outgoing aliases until all destination layouts have
+    stabilized. A block can reach the same destination with different
+    values on different paths. All of them constrain what may be kept. -/
+structure Sends where
+  targets : List Nat := []
+  arrivals : List (Nat × List Arg) := []
+  deriving Inhabited
+
+def Sends.add (s : Sends) (id : Nat) (args : List Arg) : Sends :=
+  ⟨if s.targets.contains id then s.targets else id::s.targets,(id,args)::s.arrivals⟩
+
+private def common {g : Group} (index : Std.HashMap Nat {r : Route // r ∈ g.entries})
+    (height : Nat) (s : Sends) : Nat := Id.run do
+  let mut count := height
+  for (id,args) in s.arrivals do
+    if count == 0 then break
+    let some r := index[id]? | return 0
+    let mut same := 0
+    for a in r.val.ordered args do
+      if a.binding != some (same+1) then break
+      same := same+1
+      if same == count then break
+    count := same
+  return count
+
 private def branch {src} (graph : SourceInfo src) (g : Group) (r : Route)
-    (targets : List {t : Route // t ∈ g.entries}) (left : Nat) :
+    (targets : List {t : Route // t ∈ g.entries}) (keep left : Nat) :
     Attempt (Code src g r × Sites) := do
   let fresh := 2*(g.width+1)
-  if let some w := Window.select targets then
+  let via (w : Window g) : Attempt (Option (Code src g r × Sites)) := do
     let t ← compileAt graph {} (some w.port) [] (r.pc+1) (parameters r) fresh left
-    if t.sites.returns then
-      -- The expression supplying the local tuple is the first child
-      -- of the transfer. The following parallel copy has no source row.
-      let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
-      return (.dispatch w t.region,info)
+    unless t.sites.returns do return none
+    -- The expression supplying the local tuple is the first child
+    -- of the transfer. The following parallel copy has no source row.
+    let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
+    return some (.dispatch w t.region,info)
+  -- A new group may choose a more specific matching route during the
+  -- checked walk. On disagreement try the full local transfer.
+  if keep > 0 then
+    if let some w := Window.select targets keep then
+      if let .ok (some arm) ← tried (via w) then return arm
+  if let some w := Window.select targets then
+    if let some arm ← via w then return arm
   let t ← compileAt graph {} none [] (r.pc+1) (parameters r) fresh left
   return (.terminal t.region,t.sites)
 
 /-- Check the whole family, including entry payments, before using it.
     Every arm incurs work and output cost, also on an exceptional path. -/
-def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array (List Nat)) (budget : Nat) :
+def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (budget : Nat) :
     Attempt (Block src 0 []) := do
   let p := some g.port
   let first ← compileAt graph {} p [] 0 [] 0 budget
@@ -64,12 +96,14 @@ def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array (List Na
     ({} : Std.HashMap Nat {r : Route // r ∈ g.entries})
   for r in g.entries do
     if site : Dispatcher.Valid src r.pc .JUMPDEST none then
-      let proposed := (neighbors[r.tag.toNat]?.getD []).filterMap (fun i => index[i]?)
-      let (code,sites) ← branch graph g r proposed left
+      let sends := neighbors[r.tag.toNat]?.getD {}
+      let proposed := sends.targets.reverse.filterMap (fun i => index[i]?)
+      let keep := common index (Route.arity r.fixed) sends
+      let (code,sites) ← branch graph g r proposed keep left
       let row := sourceRow src r.pc .JUMPDEST
-      let onward := match code with | .dispatch .. => true | .terminal _ => false
+      let kept := match code with | .dispatch w _ => some w.keep | .terminal _ => none
       let info := {sites with
-        tree := .routed row r.tag.toNat onward sites.tree
+        tree := .routed row r.tag.toNat kept sites.tree
         count := sites.count+1}
       left := left - info.weight
       rev := (⟨r,site,code⟩,info)::rev

@@ -76,7 +76,7 @@ def SiteTree.routes : SiteTree → List Layouts.RegionPath
 where
   collect (p : List Nat) : SiteTree → List Layouts.RegionPath → List Layouts.RegionPath
     | .choice left right, tail => collect (1::p) left (collect (2::p) right tail)
-    | .routed _ tag sends _,tail => ⟨tag,sends,p⟩::tail
+    | .routed _ tag kept _,tail => ⟨tag,kept,p⟩::tail
     | _,tail => tail
 
 def Block.observations {src} (block : Block src 0 []) :=

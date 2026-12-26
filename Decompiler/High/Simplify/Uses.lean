@@ -53,7 +53,10 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .literal _ | .buffer | .nextIter => out
   | .var n => used env out n budget
   | .meter fs e => scan env (fs.foldl (fee env) out) budget e
-  | .assign n e => scan env (used env out n 0) budget e
+  -- A temporary used by a parallel copy can have a higher index
+  -- than the register being updated. Moving it through that write
+  -- would invalidate the lexical scope needed by the entire rewrite.
+  | .assign n e => scan env (used env out n 0) 0 e
   | .setBuffer e | .exitLoop e => scan env out budget e
   | .loop _ e => scan env out 10 e
   | .bind w ns v body =>

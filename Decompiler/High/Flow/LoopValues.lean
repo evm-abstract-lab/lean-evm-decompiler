@@ -237,25 +237,75 @@ def back {src} (h : Port) (ordinary : h.routes = []) (slots : List Arg)
     exact prepend (ready.raw h.pc _).live (yieldWords ready Locally.root _ _ (projected (fitsLayout_words matchOK prefixOK) prefixOK))
       (sc.arrive h rfl ordinary s env ks _ _ ready (fitsLayout_words matchOK prefixOK) suffixOK inside)
 
-/-- A transfer supplies the tag and exactly the values established by
-    the current lexical environment. Padding has no source operand. -/
-def forward {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+private def input : Arg → Arg
+  | .literal v => .literal v
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. | .choices n _ => .local n
+
+private theorem inputWord {env a v} (ok : Arg.word env a = some v) :
+    Arg.word env (input a) = some v := by
+  cases a with
+  | literal | «local» => exact ok
+  | signed => simp [input,Arg.word,(Arg.signed_word.mp ok).1]
+  | bounded => simp [input,Arg.word,(Arg.bounded_word.mp ok).1]
+  | fragment => simp [input,Arg.word,(Arg.fragment_word.mp ok).1]
+  | choices => simp [input,Arg.word,(Arg.choices_word.mp ok).1]
+
+private theorem reverseInputs {env args xs} (vals : arguments env args = some xs) :
+    arguments env args.reverse = some xs.reverse := by
+  induction args generalizing xs with
+  | nil => cases vals; rfl
+  | cons a args ih =>
+    rw [arguments_cons] at vals
+    cases hit : a.word env <;> cases more : arguments env args <;> simp [hit,more] at vals
+    subst xs
+    rw [List.reverse_cons,arguments_append,ih more,arguments_cons,hit,List.reverse_cons]
+    rfl
+
+private theorem divideInputs {env args xs} (vals : arguments env args = some xs) (n : Nat) :
+    arguments env ((args.take n).map input) = some (xs.take n) ∧
+    arguments env (args.drop n) = some (xs.drop n) := by
+  induction n generalizing args xs with
+  | zero => exact ⟨rfl,vals⟩
+  | succ n ih =>
+    cases args with
+    | nil => cases vals; exact ⟨rfl,rfl⟩
+    | cons a args =>
+      rw [arguments_cons] at vals
+      cases hit : a.word env <;> cases more : arguments env args <;> simp [hit,more] at vals
+      subst xs
+      obtain ⟨one,two⟩ := ih more
+      rw [List.take_succ_cons,List.map_cons,arguments_cons,inputWord hit,one]
+      exact ⟨rfl,two⟩
+
+/-- Omit only registers read back from their exact incoming names.
+    Require the prefix match at every arrival, after removing the
+    destination's own fixed constants. Retained range facts do not
+    license replacing a word with another word of the same width. -/
+def forward? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
     (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
-    Region src r.pc slots (some h) where
-  body := yieldExpr (.literal r.tag::(Route.project r.fixed slots ++ List.replicate r.padding (.literal 0)))
-  closes := by
-    intro d s env ks xs ready vals sc inside
-    have zeros (n : Nat) : arguments env (List.replicate n (.literal 0)) =
-        some (List.replicate n 0) := by
-      induction n with
-      | zero => rfl
-      | succ n ih => rw [List.replicate_succ,arguments_cons,ih,List.replicate_succ]; rfl
-    have ok := fitsLayout_words matchOK vals
-    have send : arguments env (.literal r.tag::(Route.project r.fixed slots ++ List.replicate r.padding (.literal 0))) =
-        some (r.send xs) := by
-      rw [arguments_cons,arguments_append,projected ok vals,zeros]; rfl
-    exact prepend (ready.raw r.pc xs).live (yieldWords ready Locally.root _ _ send)
-      (sc.forward h rfl r chosen s env ks xs ready ok inside)
+    Option (Region src r.pc slots (some h)) :=
+  let words := r.ordered slots
+  let n := h.saved.args.length
+  if keep : (words.take n).map input = h.saved.args then
+    some {
+      body := yieldExpr (.literal r.tag::(words.drop n ++ List.replicate r.padding (.literal 0)))
+      closes := by
+        intro d s env ks xs ready vals sc inside
+        have zeros (m : Nat) : arguments env (List.replicate m (.literal 0)) =
+            some (List.replicate m 0) := by
+          induction m with
+          | zero => rfl
+          | succ m ih => rw [List.replicate_succ,arguments_cons,ih,List.replicate_succ]; rfl
+        have ok := fitsLayout_words matchOK vals
+        have read : arguments env words = some (r.ordered xs) := reverseInputs (projected ok vals)
+        obtain ⟨same,after⟩ := divideInputs read n
+        rw [keep] at same
+        have send : arguments env (.literal r.tag::(words.drop n ++ List.replicate r.padding (.literal 0))) =
+            some (r.send xs n) := by
+          rw [arguments_cons,arguments_append,after,zeros]; rfl
+        exact prepend (ready.raw r.pc xs).live (yieldWords ready Locally.root _ _ send)
+          (sc.forward h rfl r chosen s env ks xs ready ok same inside) }
+  else none
 
 def leaveLoop {src} {h : Port} {q} (known : h.exit = some q) (slots : List Arg)
     (matchOK : fitsLayout q.fixed slots = true) :

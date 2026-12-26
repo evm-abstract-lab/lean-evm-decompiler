@@ -13,7 +13,10 @@ open Dispatcher (Valid)
 
 variable {src : ByteArray} {g : Group}
 
-def Menu.program (m : Menu src g) := prependFee (.fixed 1) (choose m.arms)
+/-- All nonterminal arms return unit after installing their outputs.
+    The loop owns the single continuation, including for tag-only edges. -/
+def Menu.program (m : Menu src g) :=
+  Expr.seq (prependFee (.fixed 1) (choose m.arms)) .nextIter
 
 def Menu.control (m : Menu src g) (s : State) (env : Locals) (ks : List Kont) (xs : List UInt256) :=
   machine s (locals g.layout.names xs ++ env) (outerStack g.layout ks) (.runLoop (.repeatBody m.program))
@@ -38,15 +41,16 @@ private def boundary (m : Menu src g) (d : Document) (env base : Locals) (ks sta
   extend added _ _ inside _ := .extend added inside
   arrive p same ordinary := by cases same; exact (g.active ordinary).elim
   leave _ impossible := by contradiction
-  forward p same r hit s current stack' vs ready accepted inside := by
+  forward p same r hit s current stack' vs ready accepted _ inside := by
     cases same
     have path := (inside.dropValues ready (yielded (r.send vs))).then
       (send s ready (r.send vs) (Group.filled (g := g) hit accepted))
     exact Open.boundary ⟨0,_,.nil _,s,r,vs,List.replicate r.padding 0,_,
       ready,hit,accepted,List.length_replicate,rfl,rfl,path⟩
 
-/-- At a local handoff, the slots outside the arm's output prefix
-    are not arguments at its destination. Keep their actual old values. -/
+/-- Retained arguments must have the same value in the nested
+    environment as on entry. Only the high, unused part of the bank
+    may contain arbitrary spare words. -/
 private def returning (m : Menu src g) (w : Window g) (d : Document) (env : Locals)
     (ks : List Kont) (old : List UInt256) (size : g.layout.names.length = old.length) :
     Scope src (some w.port) d where
@@ -54,31 +58,45 @@ private def returning (m : Menu src g) (w : Window g) (d : Document) (env : Loca
   values _ _ atEnd := by
     obtain ⟨_,_,_,_,_,_,_,_,_,_,control,_⟩ := atEnd
     exact ⟨_,control⟩
-  valid := Locally (locals g.layout.names old++env)
-    (w.latch::.boundary (.repeatBody m.program)::outerStack g.layout ks)
-  extend added _ _ inside _ := .extend added inside
+  valid current stack := Locally (locals g.layout.names old++env)
+    (w.latch::.next .nextIter::.boundary (.repeatBody m.program)::outerStack g.layout ks) current stack ∧
+    Stable (floor (some w.port)) (locals g.layout.names old++env) current
+  extend added _ _ inside safe := ⟨.extend added inside.1,inside.2.extend added safe⟩
   arrive p same regular := by cases same; exact (w.active regular).elim
   leave _ impossible := by contradiction
-  forward p same r hit s current stack vs ready accepted inside := by
+  forward p same r hit s current stack vs ready accepted kept inside := by
     cases same
-    obtain ⟨width,member⟩ := w.covered r hit
+    obtain ⟨enough,width,member⟩ := w.covered r hit
+    have stable := inside.2 w.port.saved (Port.own w.port)
+    rw [stable,w.saved_count] at kept
+    rw [w.saved_count]
+    rcases old with _|⟨tag,bank⟩
+    · rw [Group.length] at size; contradiction
+    rw [Group.length,List.length_cons] at size
+    have bankSize := Nat.succ.inj size
+    rw [w.heldWords tag bank env bankSize] at kept
     let dest := {r with padding := r.padding + (g.width-w.width)}
-    let rest := old.drop (w.width+1)
-    let extra := List.replicate r.padding (0 : UInt256) ++ rest
-    have len : w.layout.names.length = (r.send vs).length := by
-      simp only [Window.length,Route.send,List.length_cons,List.length_append,List.length_replicate]
-      rw [projected_length accepted,width]
-    have keep : extra.length = dest.padding := by
-      simp only [extra,List.length_append,List.length_replicate,rest,List.length_drop,dest]
-      rw [Group.length] at size
+    let tail := bank.drop w.width
+    let zeros := List.replicate r.padding (0 : UInt256)
+    let extra := zeros ++ tail
+    let next := (r.ordered vs).drop w.keep ++ zeros
+    have len : w.width-w.keep = next.length := by
+      simp only [next,zeros,Route.ordered,List.length_append,List.length_replicate,
+        List.length_drop,List.length_reverse,projected_length accepted]
       omega
-    have link := w.preserveTail (d := d) m.program ready env (outerStack g.layout ks) old (r.send vs) size len
-    have eq : r.send vs ++ rest = incoming dest vs extra := by
-      simp only [Route.send,List.cons_append,List.append_assoc,incoming,dest,extra]
-    have path := (inside.dropValues ready (yielded (r.send vs))).then link
-    change Silent _ _ (m.control s env ks (r.send vs ++ rest)) at path
+    have padSize : extra.length = dest.padding := by
+      simp only [extra,zeros,tail,List.length_append,List.length_replicate,List.length_drop,dest,bankSize]
+    have link := w.preserveTail (d := d) m.program ready env (outerStack g.layout ks)
+      tag r.tag bank next bankSize len
+    have eq : r.tag::(bank.take w.keep ++ (next ++ tail)) = incoming dest vs extra := by
+      rw [Option.some.inj kept]
+      change r.tag::(_ ++ (((r.ordered vs).drop w.keep ++ zeros) ++ tail)) =
+        r.tag::(r.ordered vs ++ (zeros ++ tail))
+      rw [List.append_assoc,← List.append_assoc,List.take_append_drop]
+    have path := (inside.1.dropValues ready (yielded (r.send vs w.keep))).then link
+    change Silent _ _ (m.control s env ks (r.tag::(bank.take w.keep ++ (next ++ tail)))) at path
     rw [eq] at path
-    exact Open.boundary ⟨0,_,.nil _,s,dest,vs,extra,_,ready,member,accepted,keep,rfl,rfl,path⟩
+    exact Open.boundary ⟨0,_,.nil _,s,dest,vs,extra,_,ready,member,accepted,padSize,rfl,rfl,path⟩
 
 private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
     (d : Document) (env : Locals) (ks : List Kont) {s : State} {vs old : List UInt256}
@@ -86,7 +104,7 @@ private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
     (inputs : arguments (locals g.layout.names old++env) (parameters r) = some vs) :
     Open d (Next m d env ks) (raw s (r.pc+1) vs)
       (machine s (locals g.layout.names old++env)
-        (.boundary (.repeatBody m.program)::outerStack g.layout ks) (.eval body.body)) := by
+        (.next .nextIter::.boundary (.repeatBody m.program)::outerStack g.layout ks) (.eval body.body)) := by
   cases body with
   | terminal t =>
     exact Open.weaken (fun _ _ no => False.elim no)
@@ -94,10 +112,13 @@ private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
   | dispatch w t =>
     let sc := returning m w d env ks old size
     let a := locals g.layout.names old++env
-    let b := Kont.boundary (.repeatBody m.program)::outerStack g.layout ks
+    let b := Kont.next .nextIter::.boundary (.repeatBody m.program)::outerStack g.layout ks
     have bind : d.step (machine s a b (.eval (w.wrap t.body))) =
-        some (machine s a (w.latch::b) (.eval t.body),[]) := liveStep live rfl
-    exact Open.before (live.raw _ _).live bind (t.closes d s a _ vs live inputs sc .root)
+        some (machine s a (w.latch::b) (.eval t.body),[]) := by
+      apply liveStep live
+      unfold Window.wrap Window.latch
+      split <;> rfl
+    exact Open.before (live.raw _ _).live bind (t.closes d s a _ vs live inputs sc ⟨.root,.refl⟩)
 
 private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
     (d : Document) (env : Locals) (ks : List Kont)
@@ -111,7 +132,7 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
   let words := incoming r vs spare
   let current := locals layout.names words ++ env
   let outside := outerStack layout ks
-  let latch := Kont.boundary (.repeatBody prog)::outside
+  let latch := Kont.next .nextIter::.boundary (.repeatBody prog)::outside
   let lo := raw s r.pc vs
   let size := Group.length_incoming mem accepted arity
   have liveSize : vs.length ≤ 1024 := by
@@ -122,6 +143,9 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
   have step := instruction (vs := vs) ready site liveSize
   have enter : d.step (m.control s env ks words) =
       some (machine s current (.boundary (.repeatBody prog)::outside) (.eval prog),[]) :=
+    liveStep ready rfl
+  have begin : d.step (machine s current (.boundary (.repeatBody prog)::outside) (.eval prog)) =
+      some (machine s current latch (.eval (prependFee (.fixed 1) expr)),[]) :=
     liveStep ready rfl
   have paid := firstStep ready (feeStep (d := d) (env := current) (ks := latch) ready 1 expr)
   by_cases affordable : 1 ≤ s.gasAvailable
@@ -139,7 +163,7 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
     have suffix := runCode m body d env ks size live inputs
     have rest := (resumeFirst (d := d) (env := current) (ks := latch) live expr).then pick
     obtain ⟨n,path⟩ := rest
-    exact ⟨[],_,_,⟨0,Steps.one low⟩,scopes enter ⟨n,.cons paid path⟩,suffix⟩
+    exact ⟨[],_,_,⟨0,Steps.one low⟩,scopes enter (scopes begin ⟨n,.cons paid path⟩),suffix⟩
   · have failed : Osaka.next lo = fault lo := by
       apply step.trans
       change runOp .JUMPDEST lo none = _
@@ -148,7 +172,7 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
     have low := lowStep ready failed
     rw [instructionEvents ready site] at low
     rw [if_neg affordable] at paid
-    exact ⟨_,_,_,⟨0,Steps.one low⟩,scopes enter ⟨0,Steps.one paid⟩,
+    exact ⟨_,_,_,⟨0,Steps.one low⟩,scopes enter (scopes begin ⟨0,Steps.one paid⟩),
       Open.done (ready.raw r.pc vs).faultDone ready.faultDone⟩
 
 /-- The prologue returns initial values, then each route returns the next

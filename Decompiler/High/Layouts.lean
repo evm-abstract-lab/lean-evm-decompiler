@@ -342,8 +342,16 @@ private def link : List Value → Option Link
     if slots.isEmpty then none else some ⟨tag,slots⟩
   | _ => none
 
+/-- A shortened transfer supplies the tag and changed register interval.
+    Reinsert only the preserved inputs of the *current* arm, in the same
+    order as the certified parallel update. -/
+private def carried (preserved : List Value) : List Value → List Value
+  | [] => []
+  | tag::args => tag::(preserved ++ args)
+
 private structure Facts where
   links : List Link := []
+  preserved : List Value := []
   masks : Masks := {}
   params : Std.HashMap Nat Param := {}
   conditional : Std.HashMap Nat Param := {}
@@ -805,13 +813,19 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
           revise src fun n =>
             if n.checkedWidth && n.bits.any (· ≤ w) then n else n.note w
     scan env (0::path) target body handoff
-  | .literal v => return [((v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown)]
+  | .literal v =>
+    let result := [(v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown]
+    if handoff then
+      if let some hop := link (carried (← get).preserved result) then
+        modify fun s => {s with links := hop::s.links}
+    return result
   | .var i => return [env[i]?.getD .unknown]
   | .buffer => return [.shared]
   | .tuple vs =>
     let values ← arguments env path 0 vs
     if handoff then
-      if let some hop := link values then modify fun s => {s with links := hop::s.links}
+      if let some hop := link (carried (← get).preserved values) then
+        modify fun s => {s with links := hop::s.links}
     return values
   | .bind _ ns v body =>
     let name := match ns with | [n] => n | _ => none
@@ -1001,25 +1015,33 @@ private def classify (a : Param) : Classification :=
     then a.elementFields else []
   ⟨kind,candidate,hint,fields,indexed,isArray⟩
 
-/-- A usage-based candidate requires distinct arithmetic and unsigned
-    consumers of the *same raw head*. A single unsigned comparison, a
-    small range or a conflict in signedness does not establish this.
-    A conditional head can still have both witnesses. Its conditional
-    flag remains independent of this suggestion, which never marks a
-    width as validated. -/
+/-- A materialized nonzero flag can be part of an overflow check.
+    Keep the flag evidence without mistaking it for a validated width. -/
+private def observed (a : Param) : Param :=
+  let numeric := a.uses.any (fun u => u.role == "arithmetic" ||
+    u.operation == "/" || u.operation == "%" || u.operation == "evm.sdiv" || u.operation == "evm.smod")
+  if numeric then {a with hint := {a.hint with arithmetic := true}} else a
+
+/-- A mapping key can just as well be an opaque identifier. Require
+    unsigned division or modulus on that same word. A comparison alone
+    needs a separate arithmetic use or a use as the actual wei amount. -/
+private def supportsUnsigned (u v : Use) : Bool :=
+  u.role == "unsigned" && (v.role == "arithmetic" || v.role == "value" ||
+    (v.role == "mappingKey" && (u.operation == "/" || u.operation == "%"))) &&
+  u.path != v.path
+
+/-- Require two distinct witnesses on the same raw head. Reject a small
+    domain, a signedness conflict or a validated width, even if the
+    conflicting operation has no usable pair of source coordinates. -/
 private def unsignedUses (a : Param) (uses : List Use) : Bool :=
-  !a.conflict && !a.hint.conflict && !a.hint.boolean &&
+  !a.conflict && !a.hint.conflict && !a.hint.checkedWidth && !a.hint.boolHint &&
   a.hint.bits.isNone && a.bound.isNone && !a.smallComparison &&
-  uses.any (·.role == "arithmetic") && uses.any (·.role == "unsigned") &&
-  !(a.uses.any fun u => u.role == "signed" || u.role == "account" || u.role == "slot")
+  !(a.uses.any fun u => u.role == "signed" || u.role == "account" || u.role == "slot") &&
+  uses.any (fun u => uses.any (supportsUnsigned u))
 
 private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
   let spans ← loc[a.path]?
-  -- A materialized nonzero flag does not determine the ABI type of
-  -- an original word which is used in arithmetic on another path.
-  let numeric := a.uses.any (fun u => u.role == "arithmetic" ||
-    u.operation == "/" || u.operation == "%" || u.operation == "evm.sdiv" || u.operation == "evm.smod")
-  let a := if numeric then {a with hint := {a.hint with arithmetic := true}} else a
+  let a := observed a
   let ⟨kind,candidate,hint,fields,indexed,isArray⟩ := classify a
   let extra := if indexed.isEmpty then [] else [("elementFields", fieldsJson loc indexed)]
   let lengthSite := if isArray then a.lengthRead.toList.flatMap (fun f => visibleRange loc f.path) else []
@@ -1069,13 +1091,13 @@ private structure FunctionLayout where
 
 structure RegionPath where
   tag : Nat
-  onward : Bool
+  kept : Option Nat
   reversePath : Path
 
 private structure Continuation where
   term : Expr
   path : Path
-  onward : Bool
+  kept : Option Nat
 
 private abbrev Menu := Std.HashMap Nat Continuation
 
@@ -1084,40 +1106,51 @@ private abbrev Menu := Std.HashMap Nat Continuation
     Paths stay in the syntax of the same emitted program. -/
 private def menu (e : Expr) (routes : List RegionPath) : Menu := Id.run do
   if routes.isEmpty then return {}
-  let .bind true _ _ (.loop [] (.meter _ choices)) := e | return {}
+  let .bind true _ _ (.loop [] (.seq (.meter _ choices) .nextIter)) := e | return {}
   let mut result : Menu := {}
-  for ⟨tag,onward,path⟩ in routes do
+  for ⟨tag,kept,path⟩ in routes do
     let mut term := choices
     for i in path.reverse do
       let .branch _ yes no := term | return {}
       term := if i == 1 then yes else no
-    let mut here := path ++ [0,0,1,0]
-    if onward then
-      let .bind false _ source _ := term | return {}
-      term := source
+    let mut here := path ++ [0,0,0,1,0]
+    if kept.isSome then
+      match term with
+      | .bind false _ source _ | .assign 0 source => term := source
+      | _ => return {}
       here := 0::here
-    result := result.insert tag ⟨term,here,onward⟩
+    result := result.insert tag ⟨term,here,kept⟩
   return result
 
-/-- Follow only an explicit tag with a known outgoing tuple. Truncate
-    the walk on a cycle, a disagreement, or a missing entry. A callee
-    cannot introduce a new head position in the original selector arm. -/
-private def propagate (table : Menu) (args : List Value) (initial : Facts) : Facts := Id.run do
-  if table.isEmpty || initial.params.isEmpty then return initial
+/-- A selector can jump directly to a shared decoder. Its first reads
+    determine the one arm that owns the parameters. Later continuations
+    can contribute uses of these words, but their new heads have no
+    position in the chosen arm. Stop on an ambiguous tag or a cycle. -/
+private def propagate (table : Menu) (args : List Value) (initial : Facts) :
+    Facts × Option Path := Id.run do
+  if table.isEmpty then return (initial,none)
   let mut seen : Std.HashSet Nat := {}
   let mut values := args
   let mut state := {initial with redirected := true,guarded := true}
-  for _ in [:16] do
+  let mut reads := initial
+  let mut decoder := none
+  for _ in [:48] do
     let .num tag::_ := values | break
     if seen.contains tag then break
     let some t := table[tag]? | break
     seen := seen.insert tag
     let env := values.zipIdx.foldl (fun (env : Env Value) pair => env.insert pair.2 pair.1) {}
-    let (out,more) := (scan env t.path none t.term).run state
+    let preserved := values.tail.take (t.kept.getD 0)
+    let (out,more) := (scan env t.path none t.term).run {state with preserved}
+    if reads.params.isEmpty && reads.conditional.isEmpty &&
+        (!more.params.isEmpty || !more.conditional.isEmpty) then
+      reads := more
+      decoder := some t.path
     state := more
-    if !t.onward then break
-    values := out
-  return {initial with params := initial.params.map fun i arg => state.params[i]?.getD arg}
+    if t.kept.isNone then break
+    values := carried preserved out
+  let params := reads.params.map fun i arg => state.params[i]?.getD arg
+  return ({initial with params,conditional := reads.conditional},decoder)
 
 /-- A tag may be reached through more than one branch. Evaluate the
     roles of the surviving original words for each distinct input
@@ -1136,35 +1169,40 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
     seen := seen.insert key
     let some dest := table[jump.tag]? | continue
     let env := jump.slots.foldl (fun (e : Env Value) (slot,i) => e.insert slot (.raw (.head i))) {}
-    let (_,more) := (scan env dest.path none dest.term dest.onward).run
-      {params := known,redirected := true,guarded := true}
+    let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
+    let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
+      {params := known,redirected := true,guarded := true,preserved}
     known := known.map fun i p =>
       match more.params[i]? with
       | some next => retainUses p next
       | none => p
-    if dest.onward then todo := more.links.reverse ++ todo
+    if dest.kept.isSome then todo := more.links.reverse ++ todo
   return {start with params := known,links := []}
 
-private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool) : List Param :=
+private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool) :
+    List Param × Option Path :=
   let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run {masks,branchUses}
-  let s := followUses table (propagate table xs initial)
+  let (first,decoder) := propagate table xs initial
+  let s := followUses table first
   let params := s.conditional.fold (fun m i a => m.insertIfNew i a) s.params
-  params.values.mergeSort (·.word ≤ ·.word)
+  (params.values.mergeSort (·.word ≤ ·.word),decoder)
 
 /-- Analyze a shared continuation once, using its actual syntax path
     as the key. The selector comparisons keep their own positions. -/
 private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses := false) :
     List FunctionLayout := Id.run do
-  let mut cached : Std.HashMap Path (List Param) := {}
+  let mut cached : Std.HashMap Path (List Param × Option Path) := {}
   let mut out := []
   for entry in dispatch {} [0] none body do
     let previous := if entry.shared then cached[entry.path]? else none
-    let params := match previous with
+    let found := match previous with
       | some seen => seen
       | none => parameters masks table entry branchUses
     if entry.shared && previous.isNone then
-      cached := cached.insert entry.path params
-    out := FunctionLayout.mk entry.key entry.comparison entry.path entry.shared params :: out
+      cached := cached.insert entry.path found
+    let (params,decoder) := found
+    out := FunctionLayout.mk entry.key entry.comparison (decoder.getD entry.path)
+      (entry.shared || decoder.isSome) params :: out
   return out.reverse
 
 /-- Interface facts used to compare two complete structuring plans.
@@ -1183,6 +1221,7 @@ inductive Observation where
   deriving DecidableEq, Hashable
 
 private def requirements (k : Nat) (p : Param) : List Observation := Id.run do
+  let p := observed p
   let shape := classify p
   let i := p.word
   let mut out := [Observation.head k i]

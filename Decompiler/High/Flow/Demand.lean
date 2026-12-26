@@ -21,13 +21,14 @@ private structure Requests where
   entries : Array Route := #[]
   pending : Std.Queue Nat := ∅
   marked : Std.HashSet Nat := {}
-  current : List Nat := []
-  successors : Array (List Nat) := #[]
+  current : Sends := {}
+  successors : Array Sends := #[]
   weights : Array Nat := #[]
 
 private def meaning : Arg → Parameter
   | .literal v => .exactWord v
   | .choices _ values => .choices values
+  | .bounded _ lo hi => .bounded lo hi
   | _ => .any
 
 /-- Group equivalent entry layouts, preserving the distinction between
@@ -43,6 +44,10 @@ private def includeLabel (vs : List Nat) (n : Nat) := if vs.contains n then vs e
 
 private def widen (targets : IR.Targets) (old other : Parameter) : Parameter :=
   match old,other with
+  -- A checked mask or a decoded address can be shared by many
+  -- callers. Keep an identical range, widen once on disagreement.
+  -- The final walk uses fitsLayout_words on every incoming edge.
+  | .bounded a b,.bounded c d => if a == c && b == d then old else .any
   | .exactWord a,.exactWord b =>
     if a == b then old
     else if targets.accepts a.toNat && targets.accepts b.toNat then .choices [b.toNat,a.toNat]
@@ -62,7 +67,7 @@ private def record (targets : IR.Targets) (state : Requests) (pc : Nat)
   let key := (pc,signature targets facts)
   if let some id := state.keys[key]? then
     let some entry := state.entries[id]? | return state
-    let state := {state with current := includeLabel state.current id}
+    let state := {state with current := state.current.add id slots}
     let fixed := List.zipWith (widen targets) entry.fixed facts
     if entry.fixed == fixed then return state
     return enqueue {state with entries := state.entries.set! id {entry with fixed}} id
@@ -71,8 +76,8 @@ private def record (targets : IR.Targets) (state : Requests) (pc : Nat)
   return enqueue {state with
     keys := state.keys.insert key id
     entries := state.entries.push entry
-    current := id::state.current
-    successors := state.successors.push []
+    current := state.current.add id slots
+    successors := state.successors.push {}
     weights := state.weights.push 0} id
 
 private def collect (targets : IR.Targets) (state : Requests) : SiteTree → Requests
@@ -141,8 +146,7 @@ private def leading (src : ByteArray) (points : Context.Points) : Std.HashSet (N
 /-- Initial cuts record the actual values reaching candidate joins.
     The exploratory region is never published. Rebuild every selected
     arm with the proposed interface and recheck every transfer. -/
-private def stops {src} (g : SourceInfo src) (points : Context.Points) (protect : Bool) : List Route := Id.run do
-  let keep := if protect then leading src points else {}
+private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool) : List Route := Id.run do
   let mut seen : Std.HashSet (Nat × Nat) := {}
   let mut out := []
   for c in points.states, i in [:points.states.size] do
@@ -150,11 +154,20 @@ private def stops {src} (g : SourceInfo src) (points : Context.Points) (protect 
     if (points.predecessors[i]?.getD []).length < 2 then continue
     if (points.successors[i]?.getD []).all (· ≥ points.states.size) then continue
     let size := c.stack.length
-    if keep.contains (c.pc,size) || seen.contains (c.pc,size) then continue
+    if seen.contains (c.pc,size) then continue
     if seen.size ≥ 4096 then break
     seen := seen.insert (c.pc,size)
-    out := Route.mk (.ofNat c.pc) 0 (List.replicate size .any) 0 ::out
-  return out.reverse
+    out := (c.pc,size)::out
+  -- Prefer to leave the input decoder in place. When many joins
+  -- lead to reads, duplicating the decoder itself can dominate the
+  -- program. In that case also share the decoder. The comparison of
+  -- selector, word and use evidence still applies to the entire plan.
+  if optional && !out.isEmpty then
+    let keep := leading src points
+    let body := out.filter (fun k => !keep.contains k)
+    let fraction := if points.states.size ≤ 4096 then 16 else 8
+    if (seen.size - body.length) * fraction ≤ seen.size then out := body
+  return out.reverse.map fun (pc,size) => ⟨.ofNat pc,0,List.replicate size .any,0⟩
 
 private def score (r : Route) : Nat :=
   r.fixed.foldl (fun n a => match a with
@@ -174,18 +187,15 @@ private def finalize (state : Requests) : Option Group := do
 /-- Track the cost of the most recent proposal for each entry. Replacing
     an outdated estimate refunds its size, never the search work already
     spent. An overlarge optional plan need not be rebuilt for publication. -/
-private def discover {src} (g : SourceInfo src) (points : Context.Points) (protect : Bool)
-    (budget : Nat) :
-    Attempt (Group × Array (List Nat)) := do
-  let initial := stops g points protect
-  if initial.isEmpty then throw {pc := 0,reason := "no shared destination"}
+private def discover {src} (g : SourceInfo src) (initial : List Route) (budget : Nat) :
+    Attempt (Group × Array Sends) := do
   let query := Port.many ⟨0,[],.empty⟩ initial
   let first ← compileAt g {} (some query) [] 0 [] 0 budget
   let mut left := budget-first.sites.weight
   let mut state := collect g.targets {} first.sites.tree
   for _ in [:8192] do
     let some (i,rest) := state.pending.dequeue? | break
-    state := {state with pending := rest,marked := state.marked.erase i,current := []}
+    state := {state with pending := rest,marked := state.marked.erase i,current := {}}
     let some r := state.entries[i]? | throw {pc := 0,reason := "invalid region index"}
     let available := left + state.weights[i]?.getD 0
     let block ← compileAt g {} (some query) [] (r.pc+1) (parameters r) (2*(maxHeight+1)) available
@@ -194,26 +204,32 @@ private def discover {src} (g : SourceInfo src) (points : Context.Points) (prote
     left := available-cost
     state := collect g.targets state block.sites.tree
     state := {state with
-      successors := state.successors.set! i state.current.reverse
+      successors := state.successors.set! i state.current
       weights := state.weights.set! i cost}
     if state.entries.size > maximum then throw {pc := r.pc.toNat,reason := "too many regions"}
   if !state.pending.isEmpty then throw {pc := 0,reason := "region queue is not empty"}
   let some result := finalize state | throw {pc := 0,reason := "no reachable region"}
   return (result,state.successors)
 
-/-- With an incumbent, keep its decoder and limit speculation relative
-    to its size. Without one, allow the full search budget. In either
-    case a miss cannot authorize a different target. -/
+/-- Limit optional speculation relative to the checked tree. A large
+    number of small fragments rarely repays the transfers between them.
+    A recovery attempt without an incumbent gets the full search budget. -/
 def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none) :
     Option (Block src 0 []) := do
   guard (points.states.size < Context.graphLimit src)
   guard (points.states.all fun c => c.stack[maxHeight]?.isNone)
-  let budget := incumbent.elim cap (fun size => min cap (3*size/4 + 32))
+  let initial := stops graph points incumbent.isSome
+  guard (!initial.isEmpty)
+  guard (incumbent.all (fun size => initial.length * maxHeight ≤ size))
+  let budget := incumbent.elim cap (fun size => min cap (2*size/3 + 512))
   let effort := incumbent.elim work (fun size => min work (3*size + 4096))
+  -- On small graphs an early guard can keep the successful path flat.
+  -- On large graphs bound the cost of repeatedly checking its other arm.
+  let guards := if incumbent.isSome && points.states.size ≤ 4096 then graph.guards else {}
   let graph := {graph with
-      allowIndirect := true,contexts := {},guards := {},
+      allowIndirect := true,contexts := {},guards,
       exits := if incumbent.isSome then graph.exits else {}}
-  let .ok (g,successors) _ := discover graph points incumbent.isSome budget effort | none
+  let .ok (g,successors) _ := discover graph initial budget effort | none
   let .ok block _ := build graph g successors budget effort | none
   return block
 

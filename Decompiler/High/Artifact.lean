@@ -162,6 +162,7 @@ private structure RegionSite where
   pc : Nat
   step : Nat
   body : Option Positions.Pair
+  kept : Option Nat
 
 private structure SiteMaps where
   links : Array Json := #[]
@@ -249,6 +250,18 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
     let part := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
     let next := path.child 1
     packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+  | .intermediate r::tail =>
+    -- These writes supplied the first key. They have their own price
+    -- positions, but no longer appear in the final buffer assignment.
+    let digest := match operand.child 0 with
+      | .moved use => use
+      | other => other
+    let links := pending.foldl (fun ls (step,w) =>
+      let part := mappedNode digest step "value" "conservative" [siteOrigin w "byte-writer"]
+      part.elim ls ls.push) links
+    let links := links.value operand rows.size r [siteOrigin r "operation"]
+    let next := path.child 1
+    packedSites next (next.child 0) (rows.push r) links [] tail
   | .value r::tail =>
     let links := links.value operand rows.size r [siteOrigin r "operation"]
     let next := path.child 1
@@ -273,9 +286,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     flowSites (path.child 1) rows links tail
   | .multiEntry initial branches =>
     let (rows,links) := flowSites operand rows links initial
-    flowSites (path.down [1,0,0]) rows links branches
-  | .routed r tag _ tail =>
-    let site : RegionSite := ⟨tag,r.pc,rows.size,firstSpan path⟩
+    flowSites (path.down [1,0,0,0]) rows links branches
+  | .routed r tag kept tail =>
+    let site : RegionSite := ⟨tag,r.pc,rows.size,firstSpan path,kept⟩
     let links := {links with regions := links.regions.push site}
     let entry := mappedNode path rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
     flowSites path (rows.push r) (entry.elim links links.push) tail
@@ -414,9 +427,10 @@ private def regionSites (maps : SiteMaps) : Array Json := Id.run do
   for site in maps.regions do
     let some body := site.body | continue
     let jumps := (uses.getD (site.tag,site.pc) []).reverse
-    blocks := blocks.push (Json.mkObj [
+    let kept := if site.kept.getD 0 == 0 then [] else [("preserved",toJson site.kept)]
+    blocks := blocks.push (Json.mkObj (kept ++ [
       ("tag",toJson site.tag),("pc",toJson site.pc),("step",toJson site.step),
-      ("body",pairJson body),("jumps",toJson jumps)])
+      ("body",pairJson body),("jumps",toJson jumps)]))
   return blocks
 
 private def issuesIn (p : Reading.Profile) (tree : Forest) (doc : EvmLang.High.Document) :

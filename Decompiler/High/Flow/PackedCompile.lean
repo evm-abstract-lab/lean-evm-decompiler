@@ -1,5 +1,6 @@
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.PackedRead
+import Decompiler.High.Flow.Overwrite
 import Decompiler.High.Flow.Algebra
 import Decompiler.High.Flow.StorageKeys
 import Decompiler.Memory.ObjectFrames
@@ -30,6 +31,7 @@ def elidedMask (row : Row) (slots : List Arg) : Option (Nat × Nat) := do
 inductive Site where
   | charge (writer : Bool) (row : Row) (mask : Option (Nat × Nat))
   | value (row : Row)
+  | intermediate (row : Row)
   | sample (row : Row)
 
 structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (image : Image) (port : Option Port) where
@@ -47,6 +49,12 @@ private def before {src pc slots i pc' slots' i' port} (site : Site) (work : Nat
     Plan src pc slots i port :=
   ⟨t.next,t.args,t.fresh,t.count+1,t.work+work,site::t.sites,fun tail => wrap (t.lift tail)⟩
 
+private def digest? (src : ByteArray) (i : Image) (p n : UInt256) :
+    Option ((cut : Shorter i) × Immutable.Digest src cut.image p n) := do
+  if let some value := storageDigest? src i p n then return ⟨⟨i,fun h => h⟩,value⟩
+  let cut ← shorter? i
+  return ⟨cut,← storageDigest? src cut.image p n⟩
+
 private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray → UInt256 → Operation → Row)
     (stepCost : Nat → Nat → Nat) (fs : List Field) (writers : List Nat)
     (pc : UInt256) (slots : List Arg) (fresh : Nat) (i : Image) :
@@ -56,7 +64,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
     if !fs.isEmpty && writers.isEmpty then
       let commit ← commit? (src := src) (pc := pc) (slots := slots) i fs
       return ⟨pc,slots,fresh,0,0,[],commit⟩
-    let ⟨(op,imm),rd⟩ ← (DecompilerBase.Formal.decode src pc.toNat).attach
+    let ⟨(op,imm),rd⟩ ← fetch? src pc.toNat
     if cap : slots.length+op.pushArity ≤ 1024+op.popArity then
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op
@@ -97,17 +105,22 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
             return before (.charge true row none) work t (by subst slots; exact store p v rest checked room)
           | _ => none
         | .Keccak .KECCAK256,none,checked,room => do
-          guard (writers == [pc.toNat])
+          guard (writers.head? == some pc.toNat)
           match hs : slots with
           | .literal off::.literal len::rest =>
-            if ok : Fresh fresh rest ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-              let display ← storageDigest? src i off len
-              let commit ← commit? (src := src) (pc := pc+1) (slots := .local fresh::rest) i fs
-              let lift : Region src (pc+1) (.local fresh::rest) port → Suffix src pc slots i (.resume port) := by
+            let ⟨cut,display⟩ ← digest? src i off len
+            if ok : Fresh fresh rest ∧ Fresh fresh cut.image.live ∧ floor port ≤ fresh then
+              let emit : Suffix src (pc+1) (.local fresh::rest) cut.image (.resume port) →
+                  Suffix src pc slots i (.resume port) := by
                 intro tail
                 subst slots
-                exact Immutable.hashWith off len rest checked room fresh ok.1 ok.2.1 ok.2.2 display (commit tail)
-              return ⟨pc+1,.local fresh::rest,fresh+1,1,work,[.value row],lift⟩
+                exact cut.restore (Immutable.hashWith off len rest checked room fresh ok.1 ok.2.1 ok.2.2 display tail)
+              if !writers.tail.isEmpty then
+                let t ← compileAt? port rowAt stepCost fs writers.tail (pc+1)
+                  (.local fresh::rest) (fresh+1) cut.image fuel
+                return before (.intermediate row) work t emit
+              let commit ← commit? (src := src) (pc := pc+1) (slots := .local fresh::rest) cut.image fs
+              return ⟨pc+1,.local fresh::rest,fresh+1,1,work,[.value row],fun tail => emit (commit tail)⟩
             else none
           | _ => none
         | operation,none,checked,room => do
@@ -229,6 +242,23 @@ def callFrames (img : Graph.Image) (parents : Std.HashMap Nat (List Nat))
     frames := frames.insert first.site f
   return frames
 
+/-- Look for the next complete mapping write in the same straight-line
+    prefix. This scan is only a hint. The checked walk must reach its
+    two actual stores and account for every intermediate operation. -/
+private def following (src : ByteArray) (keys : StorageKeys.Schedule) (start : Nat) :
+    Option (List Nat) := do
+  let mut pc := start
+  for _ in [:32] do
+    let byte ← src[pc]?
+    if byte == 0x52 then
+      let hint ← keys[pc]?
+      let second ← hint.secondStore
+      return [pc,second,hint.digest]
+    guard ((0x5f ≤ byte && byte ≤ 0x9f) || byte == 0x50 ||
+      (1 ≤ byte && byte ≤ 0x1e) || (0x30 ≤ byte && byte ≤ 0x4a))
+    pc := pc + 1 + pushWidth byte
+  none
+
 /-- Stage logical field writes and metadata writes separately. Their
     intervening reload samples the first committed image. The second
     commit likewise precedes the actual length read and the hash.
@@ -246,6 +276,9 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
   if let some hint := keys[pc.toNat]? then
     let stores := pc.toNat :: hint.secondStore.toList
     let fields := stores.map fun _ => Field.uint 256
+    if let some next := following src keys (hint.digest+1) then
+      if let some plan := compileAt? port rowAt stepCost [.uint 256,.uint 256]
+          (stores ++ hint.digest::next) pc slots fresh .initial (min budget 128) then return plan
     if let some plan := compileAt? port rowAt stepCost fields (stores ++ [hint.digest])
         pc slots fresh .initial (min budget 96) then return plan
   let (packet,role) ← proposals.atSite pc.toNat

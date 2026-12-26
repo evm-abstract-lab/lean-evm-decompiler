@@ -39,11 +39,15 @@ private theorem putStep {d : Document} {src s env ks n v next} (r : Ready src s)
   change updater.run n v env = some next at ok
   rw [updater.step,ok]; rfl
 
-def updates : List Nat → List Nat → Expr
-  | n::ns,t::ts => .seq (.assign n (.var t)) (updates ns ts)
-  | _,_ => .nextIter
+/-- A parallel copy can finish in a normal continuation or at an
+    ordinary loop backedge. The final operation runs after all writes. -/
+def updatesThen (after : Expr) : List Nat → List Nat → Expr
+  | n::ns,t::ts => .seq (.assign n (.var t)) (updatesThen after ns ts)
+  | _,_ => after
 
-private theorem readAt {env : Locals} {n v} (unique : (env.map Prod.fst).Nodup)
+abbrev updates := updatesThen .nextIter
+
+theorem readAt {env : Locals} {n v} (unique : (env.map Prod.fst).Nodup)
     (mem : (n,v) ∈ env) : env.lookup n = some v := by
   induction env with
   | nil => contradiction
@@ -61,7 +65,7 @@ theorem keys {ids ws} (len : ids.length = ws.length) : (locals ids ws).map Prod.
   | cons n ns ih =>
     rcases ws with _|⟨x,xs⟩ <;> simp_all [locals]
 
-private theorem readTail {env tail : Locals} {n v} (h : env.lookup n = some v) :
+theorem readTail {env tail : Locals} {n v} (h : env.lookup n = some v) :
     (env++tail).lookup n = some v := by rw [List.lookup_append,h]; rfl
 
 theorem boundLookup {ids words} (same : ids.length = words.length) (unique : ids.Nodup)
@@ -69,13 +73,13 @@ theorem boundLookup {ids words} (same : ids.length = words.length) (unique : ids
     (locals ids words++outer).lookup id = some (.uint value) :=
   readTail (readAt (by simpa only [keys same] using unique) mem)
 
-private theorem writeWords {d src s} (r : Ready src s) (ks : List Kont) (outer : Locals)
+theorem writeWords {d src s} (r : Ready src s) (after : Expr) (ks : List Kont) (outer : Locals)
     (ids : List Nat) : ∀ (temps : List Nat) (old new : List UInt256) (pre : Locals),
     ids.length = temps.length → ids.length = old.length → ids.length = new.length →
     ids.Nodup → (∀ n ∈ ids, n ∉ pre.map Prod.fst) →
     (∀ t v, (t,.uint v) ∈ locals temps new → pre.lookup t = some (.uint v)) →
-    Silent d (machine s (pre++(locals ids old++outer)) ks (.eval (updates ids temps)))
-      (machine s (pre++(locals ids new++outer)) ks (.eval .nextIter)) := by
+    Silent d (machine s (pre++(locals ids old++outer)) ks (.eval (updatesThen after ids temps)))
+      (machine s (pre++(locals ids new++outer)) ks (.eval after)) := by
   induction ids with
   | nil =>
     intro temps old new pre ht ho hn _ _ _
@@ -92,7 +96,7 @@ private theorem writeWords {d src s} (r : Ready src s) (ks : List Kont) (outer :
     let tailEnv := locals ids os++outer
     let entry := pre++(id,.uint o)::tailEnv
     let modified := pre++(id,.uint v)::tailEnv
-    let next := updates ids ts
+    let next := updatesThen after ids ts
     let assign := Expr.assign id (.var t)
     have read : entry.lookup t = some (.uint v) :=
       readTail (reads t v (List.mem_cons_self ..))
@@ -130,7 +134,15 @@ theorem updateAll {d src s} (r : Ready src s) (ks : List Kont) (outer : Locals)
     Silent d (machine s (locals temps new++(locals ids old++outer)) ks (.eval (updates ids temps)))
       (machine s (locals temps new++(locals ids new++outer)) ks (.eval .nextIter)) := by
   have shape := keys (ht.symm.trans hn)
-  exact writeWords r ks outer ids temps old new _ ht ho hn unique (by simpa [shape] using apart)
+  exact writeWords r .nextIter ks outer ids temps old new _ ht ho hn unique (by simpa [shape] using apart)
     (fun k v mem => readAt (by simpa [shape] using uniqueTemps) mem)
+
+/-- An assignment to the tag leaves the other registers intact, even
+    when the vector of temporary values is still in scope. -/
+theorem writeTag {d : Document} {src s} (r : Ready src s) (ks : List Kont) (pre tail : Locals)
+    (old next : UInt256) (fresh : 0 ∉ pre.map Prod.fst) :
+    d.step (machine s (pre++(0,.uint old)::tail) (.assign 0::ks) (.values [.uint next])) =
+      some (machine s (pre++(0,.uint next)::tail) ks (.values [.unit]),[]) :=
+  putStep r (putAt pre 0 (.uint old) (.uint next) tail fresh)
 
 end Decompiler.High.Flow.Loops

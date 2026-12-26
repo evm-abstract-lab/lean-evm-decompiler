@@ -387,8 +387,13 @@ def project {α : Type} : List Parameter → List α → List α
   | _::fs,x::xs => x :: project fs xs
   | _,_ => []
 
-def send (r : Route) (ws : List UInt256) :=
-  r.tag :: (project r.fixed ws ++ List.replicate r.padding 0)
+/-- Number the nonconstant registers from the bottom. Growing or
+    shrinking a caller's active operands leaves the preserved registers
+    at exactly the same addresses. -/
+def ordered {α : Type} (r : Route) (ws : List α) := (project r.fixed ws).reverse
+
+def send (r : Route) (ws : List UInt256) (keep : Nat := 0) :=
+  r.tag :: ((r.ordered ws).drop keep ++ List.replicate r.padding 0)
 
 end Route
 
@@ -446,8 +451,10 @@ structure Scope (src : ByteArray) (port : Option Port) (d : Document) where
     Ready src s → Port.accepts p.fixed xs → arguments env p.saved.args = some kept → valid env ks →
     Open d cut (raw s p.pc (xs++kept)) ⟨s,.values (yielded (Route.project p.fixed xs)),env,ks⟩
   forward : ∀ (p : Port), port = some p → ∀ r ∈ p.routes, ∀ s env ks xs,
-    Ready src s → Port.accepts r.fixed xs → valid env ks →
-    Open d cut (raw s r.pc xs) ⟨s,.values (yielded (r.send xs)),env,ks⟩
+    Ready src s → Port.accepts r.fixed xs →
+    arguments env p.saved.args = some ((r.ordered xs).take p.saved.args.length) →
+    valid env ks →
+    Open d cut (raw s r.pc xs) ⟨s,.values (yielded (r.send xs p.saved.args.length)),env,ks⟩
   leave : ∀ q, port.bind Port.exit = some q → ∀ s env ks xs kept,
     Ready src s → Port.accepts q.fixed xs → arguments env q.saved.args = some kept → valid env ks →
     Open d cut (raw s q.pc (xs++kept)) ⟨s,.transfer (some (yielded (Route.project q.fixed xs))),env,ks⟩
