@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.Location
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.ErrorWindow
 import Decompiler.High.Flow.Algebra

@@ -1,3 +1,4 @@
+import Decompiler.High.WordAlignment
 import Decompiler.High.Flow.ZeroBranch
 import Decompiler.High.Flow.ByteValues
 import Decompiler.Reading.ScalarViews
@@ -120,24 +121,6 @@ theorem value (v : UInt256) :
 private def increment (v : UInt256) : UInt256 := UInt256.add 31 v
 private def quotient (v : UInt256) : UInt256 := UInt256.div (increment v) 32
 
-private theorem clearLowFive (x : UInt256) :
-    UInt256.land (UInt256.lnot 31) x = UInt256.mul (UInt256.div x 32) 32 := by
-  let mask := (UInt256.lnot 31).toNat
-  have lower : (mask &&& x.toNat) % 2^5 = 0 := by
-    rw [Nat.and_mod_two_pow,show mask % 2^5 = 0 by decide,Nat.zero_and]
-  have upper : (mask &&& x.toNat) / 2^5 = x.toNat / 32 := by
-    rw [Nat.and_div_two_pow,show mask / 2^5 = 2^251-1 by decide,Nat.and_comm,
-      Nat.and_two_pow_sub_one_of_lt_two_pow]
-    exact (Nat.div_lt_iff_lt_mul (by decide : 0 < 2^5)).mpr x.val.isLt
-  have shape : mask &&& x.toNat = x.toNat / 32 * 32 := by
-    have split := Nat.mod_add_div (mask &&& x.toNat) (2^5)
-    rw [lower,upper,Nat.zero_add,Nat.mul_comm] at split
-    exact split.symm
-  apply congrArg UInt256.mk
-  apply Fin.ext
-  change (mask &&& x.toNat)%UInt256.size = (x.toNat / 32 * 32)%UInt256.size
-  rw [shape]
-
 /-- The mask may be a pushed word or computed using NOT. Restrict the
     otherwise equivalent arithmetic to a single observed input. -/
 private def mask? {src pc} (c : Chain src pc (fun v => [increment v])) :
@@ -154,7 +137,7 @@ private def mask? {src pc} (c : Chain src pc (fun v => [increment v])) :
     (by intro v; simp only [List.length_cons,List.length_nil]; decide)
     (fun _ _ => rfl) (by
       intro s v ws h
-      have eq : UInt256.land (UInt256.lnot 31) (increment v) = ceil32Word v := clearLowFive _
+      have eq : UInt256.land (UInt256.lnot 31) (increment v) = ceil32Word v := WordAlignment.clearLowFive _
       dsimp only
       rw [← eq]; rfl)
   return (result,heights)

@@ -136,26 +136,36 @@ def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   | some (f,r) => .node f r children
   | none => .missing
 
-/-- A folded comparison consumes a single-use word. Recreate its
-    wrapping conversion for the original traversal. Both the test and
-    the old word point at the new comparison. The constant zero has no
-    surviving expression. The ordinal disambiguates reused local names. -/
+/-- Reconstruct the original shape of a moved operand at its actual
+    use. An alignment owns the sum and mask. The sole surviving input
+    is the argument of the ABI primitive. All fees stay at their
+    original positions. -/
 private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
-    (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
+    (name : String) (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
   if st.reductions.isEmpty then return pos
-  let [.var i,.literal _] := args | return pos
+  let [a,b] := args | return pos
+  if name == "&" then
+    for (operand,left) in [(a,true),(b,false)] do
+      let .var i := operand | continue
+      let some (.aligned sumFirst inputFirst) := st.reductions[(cursor,i)]? | continue
+      if sumFirst != left then continue
+      let sum := group pos (if inputFirst then [pos.child 0,.missing] else [.missing,pos.child 0])
+      let mask := group pos [.missing]
+      return group pos (if sumFirst then [sum,mask] else [mask,sum])
+    return pos
+  let (.var i,.literal _) := (a,b) | return pos
   let some edit := st.reductions[(cursor,i)]? | return pos
-  let test := match edit with
-    | .predicate => pos
-    | .negation => pos.child 0
-  return group pos [group pos [test],.missing]
+  match edit with
+  | .predicate => return group pos [group pos [pos],.missing]
+  | .negation => return group pos [group pos [pos.child 0],.missing]
+  | .aligned .. => return pos
 
 /-- Pure right sides have no bindings. Once the user's span is known,
     propagate its children backwards through earlier substitutions. -/
 private def observeTerm (names : Aliases) (cursor : Nat) (pos : SpanIndex) (st : Changes) :
     EvmLang.High.Expr → Changes
   | .var n => useSite names n pos st
-  | .apply _ _ args => walk (beforeReduction st cursor pos args) 0 st args
+  | .apply name _ args => walk (beforeReduction st cursor pos name args) 0 st args
   | _ => st
 where
   walk (node : SpanIndex) : Nat → Changes → List EvmLang.High.Expr → Changes
@@ -201,8 +211,8 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
     let (yes,st) := restore names (1::path) (pos.child 1) st a
     let (no,st) := restore names (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
-  | .apply _ _ xs =>
-    let node := beforeReduction st st.cursor pos xs
+  | .apply name _ xs =>
+    let node := beforeReduction st st.cursor pos name xs
     let (args,st) := restoreList names path node 0 st xs
     (group pos args,st)
   | .tuple xs | .invoke _ xs =>

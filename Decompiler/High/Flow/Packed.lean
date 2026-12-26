@@ -16,7 +16,7 @@ open Immutable (Image Holds Suffix)
 
 private def wordArgs : Image → Option (List Arg)
   | .initial => some []
-  | .arithmetic prev .. => wordArgs prev
+  | .arithmetic prev .. | .read prev .. => wordArgs prev
   | .store prev p v => return (← wordArgs prev) ++ [p,v]
   | _ => none
 
@@ -30,7 +30,7 @@ private theorem replay {src base env i mem args} (h : Holds src base env i mem)
   | initial =>
     obtain rfl := Option.some.inj writes
     exact ⟨[],rfl,rfl⟩
-  | arithmetic _ _ _ _ ih => exact ih writes
+  | arithmetic _ _ _ _ ih | read _ _ _ ih => exact ih writes
   | @store prev prior p v off val _ pos value ih =>
     cases old : wordArgs prev with
     | none => simp [wordArgs,old] at writes

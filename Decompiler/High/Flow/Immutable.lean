@@ -653,54 +653,6 @@ structure Forward (i : Image) (p : Arg) where
   read : ∀ {src base env mem off}, Holds src base env i mem → Arg.word env p = some off →
     value.word env = some (MachineState.readWord mem off.toNat)
 
-def forward? (p : Arg) : (i : Image) → Option (Forward i p)
-  | .arithmetic prev .. => do
-    let old ← forward? p prev
-    return ⟨old.value,by
-      intro src base env mem addr h pos
-      cases h with | arithmetic prior _ _ _ => exact old.read prior pos⟩
-  | .read prev q v => do
-    if eq : q = p then
-      return ⟨v,by
-        subst q
-        intro src base env mem off h pos
-        cases h with
-        | read _ place value => cases place.symm.trans pos; exact value⟩
-    else
-      let old ← forward? p prev
-      return ⟨old.value,by
-        intro src base env mem off h pos
-        cases h with
-        | read before _ _ => exact old.read before pos⟩
-  | .store prev q v => do
-    if eq : q = p then
-      return ⟨v,by
-        subst q
-        intro src base env mem off h pos
-        cases h with
-        | store _ place value =>
-          cases place.symm.trans pos
-          rw [MachineState.readWord,Proof.Memory.inside_slice _ _ _ _ _ (Nat.le_refl _)
-            (by simp),Nat.sub_self,Bytes.wholeWord,Proof.Memory.decode_be32]
-          exact value⟩
-    else
-      match hq : q,hp : p with
-      | .literal dst,.literal off =>
-        if away : off.toNat+32 ≤ dst.toNat ∨ dst.toNat+32 ≤ off.toNat then
-          let old ← forward? p prev
-          return ⟨old.value,by
-            intro src base env mem addr h pos
-            cases h with
-            | store before place _ =>
-              have prior := old.read before pos
-              subst p; subst q
-              cases place; cases pos
-              rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _ (by rw [Proof.Memory.be32_size]; omega)]
-              exact prior⟩
-        else none
-      | _,_ => none
-  | _ => none
-
 def forwardLoad {src pc i b} (p : Arg) (args : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::args).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
     (known : Forward i p) (tail : Suffix src (pc+1) (known.value::args) i b) :

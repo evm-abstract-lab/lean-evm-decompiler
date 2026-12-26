@@ -1562,6 +1562,61 @@ def check_shared_decisions(temp):
     verify_text(temp / "nested.evm", source, doc["text"].replace("memory(3, x2", "memory(3, x1"), 1)
 
 
+def check_recovered_words(temp):
+    # The proofs establish equality for all inputs. Here we check that
+    # scheduling finds the shape, that the codec survives text replay,
+    # and that the original charge or value still has an artifact span.
+    def inspect(source):
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        return doc, [(rows[m["step"]]["opcode"], m["role"],
+                      doc["text"][m["start"]:m["end"]],
+                      doc["reading"][m["readingStart"]:m["readingEnd"]])
+                     for m in data["mapping"]]
+
+    for bias, name in [(31, "ceil32"), (63, "dynamic_size")]:
+        for before, after in [("", ""), ("90", ""), ("", "90"), ("90", "90")]:
+            source = f"5f3560{bias:02x}" + before + "015f50601f19" + after + "165f5260205ff3"
+            doc, links = inspect(source)
+            term = f"abi.{name}(evm.calldataload(0))"
+            assert doc["reading"] == f"return pack_bytes<uint256>({term})"
+            assert {op for op, role, _, view in links if role == "value" and view == term} == {1, 0x16}
+            assert [op for op, role, fee, _ in links
+                    if role == "resource" and op in (1, 0x19, 0x16) and fee == "3"] == [1, 0x19, 0x16]
+        verify_text(temp / "alignment.evm", source, doc["text"])
+    for source in ("5f35601e015f50601f19165f5260205ff3", "5f35603f015f50601e19165f5260205ff3"):
+        assert "evm.not(" in inspect(source)[0]["reading"]
+
+    source = "5f358060043501600a565b035f5500"
+    doc, _ = inspect(source)
+    assert "evm.sstore(0, abi.head(0))" in doc["reading"]
+    assert [r["pc"] for r in doc["certificate"]["rows"]][7:10] == [9, 10, 11]
+    assert " + " in inspect("5f3560203560043501600c565b035f5500")[0]["reading"]
+    assert "evm.bad_jump()" in inspect("5f358060043501600b565b035f5500")[0]["reading"]
+
+    for middle, safe in [("348260200152", True), ("346020830352", True),
+                         ("348260100160100152", True), ("3482601f0152", False),
+                         ("34601f830352", False), ("3460203552", False)]:
+        source = "5f358051" + middle + "8151035f5500"
+        doc, links = inspect(source)
+        reads = [(role, full) for op, role, full, _ in links if op == 0x51]
+        assert len(reads) == 2
+        assert ("evm.sstore(0, 0)" in doc["reading"]) == safe
+        if safe:
+            assert reads[-1] == ("resource", "memory(3, x0, 32, 0)")
+        else:
+            assert [role for role, _ in reads] == ["value", "value"]
+
+    for dst in (95, 96):
+        source = f"3460405260205f60{dst:02x}396040515f5260205ff3"
+        doc, links = inspect(source)
+        assert (doc["reading"] == "return pack_bytes<uint256>(evm.callvalue())") == (dst == 96)
+        assert any(op == 0x39 and role == "resource" for op, role, _, _ in links)
+
+
 def check_reload_sites(temp):
     # At the 32-byte boundary an additional word can coexist with the
     # known one. Inward shifts of one byte overlap on either side.
@@ -2187,6 +2242,7 @@ def main():
         check_forwarded_replies(path.parent)
         check_shared_decisions(path.parent)
         check_reload_sites(path.parent)
+        check_recovered_words(path.parent)
         check_reply_functions(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)

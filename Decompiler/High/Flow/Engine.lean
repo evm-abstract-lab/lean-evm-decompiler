@@ -959,7 +959,11 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
           if let some plan := Packed.reload? graph sourceRow (visitCost src) pc slots fresh (fuel+1) port false then
             spend pc (plan.work - stepCost slots.length)
             let t ← compileAt graph path port barriers plan.next plan.args plan.fresh (fuel - (plan.count - 1))
-            return ⟨Packed.resume (plan.lift t.region),Sites.simplified plan.sites t.region.body t.sites⟩
+            let writes := plan.sites.any fun s => match s with | .charge true .. => true | _ => false
+            let sites := if writes then
+                ⟨.packed plan.sites t.sites.tree,plan.count+t.sites.count,t.sites.returns,t.sites.breaks,t.sites.grouped⟩
+              else Sites.simplified plan.sites t.region.body t.sites
+            return ⟨Packed.resume (plan.lift t.region),sites⟩
           match hs : slots with
           | p::rest =>
             if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
@@ -1082,7 +1086,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
                 let t ← next (Packed.readArg a fresh::slots) (fresh+1)
                 return ⟨Packed.direct a (ok.1 ▸ checked) slots (by rw [ok.1]; exact cap) fresh ok.2 safe t.region,
                   .bind row t.sites⟩
-          if let some plan := Packed.simplify? src sourceRow (visitCost src) pc operation slots fresh (fuel+1) port then
+          if let some plan := Packed.simplify? graph barriers sourceRow (visitCost src) pc operation slots fresh (fuel+1) port then
             spend pc (plan.work-stepCost slots.length)
             let t ← compileAt graph path port barriers plan.next plan.args plan.fresh
               (fuel - (plan.count-1))

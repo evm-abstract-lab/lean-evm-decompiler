@@ -60,7 +60,10 @@ private def shape (s : Shape) : Expr → Option Shape
   | .var n => some ⟨mixHash s.code 31,n::s.reads,s.weight+1⟩
   | .apply name fs es =>
     if candidate name then
-      shapes {s with code := mixHash s.code (fs.foldl column (mixHash (hash name) (hash fs.length))), weight := s.weight+1+fs.length} es
+      -- Keep the cost of the equivalent add, mask and two constants.
+      let nodes := if name == "abi.ceil32" || name == "abi.dynamic_size" then 5 else 1
+      let code := mixHash s.code (fs.foldl column (mixHash (hash name) (hash fs.length)))
+      shapes {s with code, weight := s.weight+nodes+fs.length} es
     else none
   | _ => none
 termination_by structural e => e

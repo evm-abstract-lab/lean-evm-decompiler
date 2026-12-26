@@ -103,7 +103,7 @@ private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : E
     | .apply name fs es => do
       let st := if last then {st with cursor := st.cursor+1} else st
       let args ← rewriteList plan fuel q st es
-      if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=") then
+      if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&") then
         if let some r := Reduction.apply? (name := name) (fs := fs) args.valid then
           let edits := {args.edits with
             reductions := args.edits.reductions.insert (st.cursor,r.source) r.shape}

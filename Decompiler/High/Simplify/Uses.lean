@@ -75,7 +75,13 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
         | some n => env.insert n out.size
         | none => ns.foldl (fun (acc : Env) (x : Option Nat) => x.elim acc acc.erase) env
       let next := out.push (if candidate.isSome then {} else ⟨2,0⟩)
-      scan locals (scan env next 12 v) 12 body
+      -- A direct return has the entire line to itself. Keeping a
+      -- large, single-use word solely to return its name adds one
+      -- declaration without shortening the result expression.
+      let room := match candidate,body with
+        | some k,.var j | some k,.meter _ (.var j) => if k == j then 64 else 12
+        | _,_ => 12
+      scan locals (scan env next 12 v) room body
   | .branch c a b => scan env (scan env (scan env out 10 c) budget a) budget b
   | .andThen a b | .orElse a b | .seq a b | .whileDo a b =>
     scan env (scan env out budget a) budget b

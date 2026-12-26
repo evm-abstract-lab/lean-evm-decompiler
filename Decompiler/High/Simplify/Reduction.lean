@@ -1,4 +1,5 @@
 import Decompiler.High.Simplify.Code
+import Decompiler.High.Simplify.Alignment
 
 /-!
 Reduce pure scalar operations only after substitution. Distinguish an
@@ -149,6 +150,7 @@ private theorem opposite (env : Locals) (a b : Expr) {op alt} (proof : inverted 
 inductive Projection where
   | predicate
   | negation
+  | aligned (sumFirst inputFirst : Bool)
 
 abbrev Sites := Std.HashMap (Nat × Nat) Projection
 
@@ -191,6 +193,20 @@ structure Result (q : Scope) (e : Expr) where
     test from one replacement occurrence. -/
 def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
     (args : Codes q es xs) : Option (Result q (.apply name fs es)) := do
+  if op : name = "&" ∧ fs = [] then
+    let [a,b] := es | none
+    let t ← Alignment.form? xs
+    let .var i := if t.sumFirst then a else b | none
+    let limit := 1048576
+    if safe : simple limit (.apply name fs es) = true ∧
+        simple limit (.apply t.name [] [t.arg]) = true then
+      return ⟨.apply t.name [] [t.arg],i,.aligned t.sumFirst t.inputFirst,
+        .reduce safe.1 safe.2 (by
+          intro x y h
+          apply ((Code.apply (name := name) (fs := fs) args).compute_eq h safe.1).trans
+          rw [op.1,op.2]
+          exact t.equal y)⟩
+    return ← none
   let [.var i,.literal _] := es | none
   let t ← form? name fs xs
   let limit := 1048576

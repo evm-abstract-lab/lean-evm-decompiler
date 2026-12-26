@@ -58,7 +58,14 @@ private def digest? (src : ByteArray) (i : Image) (p n : UInt256) :
   let cut ← shorter? i
   return ⟨cut,← storageDigest? src cut.image p n⟩
 
-private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray → UInt256 → Operation → Row)
+/-- One checked jump into a short arithmetic helper. Both the transfer
+    and the first JUMPDEST stay in the fee and source sequences. -/
+private structure Edge (src : ByteArray) where
+  site : Nat
+  addr : UInt256
+  legal : Decode.isValidJumpDest src addr.toNat = true
+
+private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Option Port) (rowAt : ByteArray → UInt256 → Operation → Row)
     (stepCost : Nat → Nat → Nat) (fs : List Field) (writers : List Nat)
     (pc : UInt256) (slots : List Arg) (fresh : Nat) (i : Image) :
     Nat → Option (Plan src pc slots i port)
@@ -72,12 +79,12 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op
         let work := stepCost pc.toNat slots.length
-        let next := fun stack id => compileAt? (src := src) port rowAt stepCost fs writers (pc+1) stack id i fuel
+        let next := fun stack id => compileAt? (src := src) edge port rowAt stepCost fs writers (pc+1) stack id i fuel
         let go : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Option (Plan src pc slots i port) := fun
         | .Push p,arg,checked,room => do
           let ⟨(v,w),rule⟩ ← pushInput? p arg
-          let t ← compileAt? port rowAt stepCost fs writers (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
+          let t ← compileAt? edge port rowAt stepCost fs writers (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
           return before (.charge false row none) work t fun tail =>
             wire checked room (fun _ _ => rfl) (fun s env vs _ vals h => by
               refine ⟨v::vs,?_,paidPush p arg v w rule s pc vs h⟩
@@ -100,6 +107,24 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
             let t ← next rest fresh
             return before (.charge false row none) work t (by subst slots; exact wire checked room (fun _ _ => rfl) popStep)
           | _ => none
+        | .StackMemFlow .JUMP,none,checked,room => do
+          let some hop := edge | none
+          guard (pc.toNat == hop.site)
+          match hs : slots with
+          | .literal addr::rest =>
+            if exactAddr : addr = hop.addr then
+              let t ← compileAt? edge port rowAt stepCost fs writers addr rest fresh i fuel
+              return before (.charge false row none) work t (by
+                subst slots
+                exact wire checked room (fun _ _ => rfl) (jumpStep (addr := addr) (exactAddr ▸ hop.legal)))
+            else none
+          | _ => none
+        | .StackMemFlow .JUMPDEST,none,checked,room => do
+          let some hop := edge | none
+          guard (pc == hop.addr)
+          let t ← next slots fresh
+          return before (.charge false row none) work t
+            (wire checked room (fun _ _ => rfl) (fun _ _ vs _ vals _ => ⟨vs,vals,rfl⟩))
         | .StackMemFlow .MLOAD,none,checked,room => do
           guard (writers.head? == some pc.toNat)
           match hs : slots with
@@ -118,7 +143,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
                 exact Immutable.forwardLoad p rest checked room known (finish tail)
               return ⟨pc+1,stack,fresh,1,work,[.charge false row none],lift⟩
             if ok : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-              let t ← compileAt? port rowAt stepCost fs writers.tail (pc+1)
+              let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1)
                 (.local fresh::rest) (fresh+1) (.read i p (.local fresh)) fuel
               return before (.value row) work t (by
                 subst slots
@@ -129,7 +154,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
           guard (writers.head? == some pc.toNat)
           match hs : slots with
           | p::v::rest =>
-            let t ← compileAt? port rowAt stepCost fs writers.tail (pc+1) rest fresh (.store i p v) fuel
+            let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1) rest fresh (.store i p v) fuel
             return before (.charge true row none) work t (by subst slots; exact store p v rest checked room)
           | _ => none
         | .Keccak .KECCAK256,none,checked,room => do
@@ -144,7 +169,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
                 subst slots
                 exact cut.restore (Immutable.hashWith off len rest checked room fresh ok.1 ok.2.1 ok.2.2 display tail)
               if !writers.tail.isEmpty then
-                let t ← compileAt? port rowAt stepCost fs writers.tail (pc+1)
+                let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1)
                   (.local fresh::rest) (fresh+1) cut.image fuel
                 return before (.intermediate row) work t emit
               let commit ← commit? (src := src) (pc := pc+1) (slots := .local fresh::rest) cut.image fs
@@ -156,7 +181,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
             if fs.isEmpty && writers.isEmpty && !addressRead a then return ← none
             if eq : a.op = operation then
               if free : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-                let t ← compileAt? port rowAt stepCost fs writers (pc+1) (readArg a fresh::slots)
+                let t ← compileAt? edge port rowAt stepCost fs writers (pc+1) (readArg a fresh::slots)
                   (fresh+1) i fuel
                 return before (.sample row) work t
                   (sample a (eq ▸ checked) slots (by rw [eq]; exact room) fresh free.1 free.2.1 free.2.2)
@@ -199,7 +224,7 @@ private def compileAt? {src : ByteArray} (port : Option Port) (rowAt : ByteArray
                     exact Immutable.reuseBinary op checked a b rest room hit.val
                       (fun h x y => hit.property h x y))
                 if free : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-                  let t ← compileAt? port rowAt stepCost fs writers (pc+1) (.local fresh::rest) (fresh+1)
+                  let t ← compileAt? edge port rowAt stepCost fs writers (pc+1) (.local fresh::rest) (fresh+1)
                     (.arithmetic i op a b (.local fresh)) fuel
                   return before (.value row) work t (by
                     subst slots; subst operation
@@ -263,14 +288,57 @@ private def candidate (src : ByteArray) (pc : Nat) (op : Operation) (slots : Lis
     next := next + 1 + pushWidth byte
   return false
 
+private def shuffle (op : UInt8) : Bool :=
+  op == 0x50 || (0x5f ≤ op && op ≤ 0x9f)
+
+private def reserved (pc : Nat) (p : Port) :=
+  p.pc.toNat == pc || p.exit.any (·.pc.toNat == pc) || p.index.contains pc
+
+/-- A sum and its inverse often straddle a statically called decoder.
+    Bound the total search by the same prefix length as the scalar walk.
+    Respect enclosing loop boundaries, return joins and menu entries.
+    The hint only schedules the existing equation check. -/
+private def crossing? {src} (g : SourceInfo src) (port : Option Port) (barriers : List Port)
+    (start : Nat) (op : Operation) (slots : List Arg) : Option (Edge src) := do
+  guard ((op == .ADD || op == .SUB) && g.continuations.isEmpty)
+  let a::b::_ := slots | none
+  guard (a.binding.isSome && b.binding.isSome)
+  let mut pc := start+1
+  let mut prev := start
+  for i in [:13] do
+    let byte ← src[pc]?
+    if byte == 0x56 then
+      let width := pc-prev-1
+      guard (width > 0 && width ≤ 3)
+      let mut off := 0
+      for j in [prev+1:pc] do off := off*256 + (← src[j]?).toNat
+      guard (off > pc && src[off]? == some 0x5b)
+      guard (!port.any (reserved off) && !barriers.any (reserved off))
+      let mut dest := off+1
+      for _ in [:13-i] do
+        let next ← src[dest]?
+        if (op == .ADD && next == 3) || (op == .SUB && next == 1) then
+          let addr := UInt256.ofNat off
+          if ok : g.targets.accepts addr.toNat then return ⟨pc,addr,g.target ok⟩
+          else return ← none
+        guard (shuffle next)
+        dest := dest + 1 + pushWidth next
+      return ← none
+    guard (shuffle byte)
+    prev := pc
+    pc := pc + 1 + pushWidth byte
+  none
+
 /-- Empty field and writer lists select a bounded scalar-only prefix.
-    Stop at the last actual reuse. Only the four native address producers
-    can be sampled, and no load, store, branch or join is traversed. -/
-def simplify? (src : ByteArray) (rowAt : ByteArray → UInt256 → Operation → Row)
-    (stepCost : Nat → Nat → Nat) (pc : UInt256) (op : Operation) (slots : List Arg) (fresh budget : Nat) (port : Option Port) :
+    Stop at the last actual reuse. The optional edge must be a forward
+    jump to a non-reserved entry with a matching inverse operation. -/
+def simplify? {src} (g : SourceInfo src) (barriers : List Port)
+    (rowAt : ByteArray → UInt256 → Operation → Row) (stepCost : Nat → Nat → Nat)
+    (pc : UInt256) (op : Operation) (slots : List Arg) (fresh budget : Nat) (port : Option Port) :
     Option (Plan src pc slots .initial port) := do
-  guard (candidate src pc.toNat op slots)
-  compileAt? port rowAt stepCost [] [] pc slots fresh .initial (min budget 16)
+  let edge ← if candidate src pc.toNat op slots then some none
+    else (crossing? g port barriers pc.toNat op slots).map some
+  compileAt? edge port rowAt stepCost [] [] pc slots fresh .initial (min budget 16)
 
 /-- The same SSA analysis used for HIR proposes outgoing call frames.
     Parent edges only order candidates. No path completeness, byte
@@ -294,10 +362,11 @@ def callFrames (img : Graph.Image) (parents : Std.HashMap Nat (List Nat))
     final load has an independent proof for its complete address. Do not
     consume the beginning of another structured memory operation. -/
 private def reloadAt {src : ByteArray} (g : SourceInfo src) (start : Nat) (p : Arg) (write : Bool) :
-    Option (List Nat) := do
+    Option (List Nat × Nat) := do
   let mut pc := start+1
   let mut low := none
   let mut sites := [start]
+  let mut stores := write.toNat
   for _ in [:20] do
     let op ← src[pc]?
     if op == 0x51 then
@@ -305,12 +374,15 @@ private def reloadAt {src : ByteArray} (g : SourceInfo src) (start : Nat) (p : A
       let different := match p,low with
         | .literal addr,some b => addr.toNat % 256 != b
         | _,_ => false
-      if !different then return (pc::sites).reverse
-      guard (!write && sites.length < 3)
+      if !different then return ((pc::sites).reverse,stores)
+      -- Reads before the first write still see the original image.
+      -- Avoid copying the pending store list into an intermediate read.
+      guard (stores == 0 && sites.length < 3)
       sites := pc::sites
     else if op == 0x52 then
-      guard (write && sites.length < 3 && low.isSome)
+      guard (stores < 3 && sites.length < 5)
       guard (!g.frames.contains pc && !g.keys.contains pc && !g.packed.sites.contains pc)
+      stores := stores+1
       sites := pc::sites
     else
       guard ((0x5f ≤ op && op ≤ 0x9f) || op == 0x50 || (1 ≤ op && op ≤ 0x1e) ||
@@ -331,10 +403,10 @@ def reload? {src : ByteArray} (graph : SourceInfo src) (rowAt : ByteArray → UI
     (stepCost : Nat → Nat → Nat) (pc : UInt256) (slots : List Arg) (fresh budget : Nat)
     (port : Option Port) (write : Bool) : Option (Plan src pc slots .initial port) := do
   let p::_ := slots | none
-  let sites ← reloadAt graph pc.toNat p write
-  guard (!write || !Immutable.terminalAhead src pc.toNat (min budget 48))
-  let fields := if write then List.replicate (sites.length-1) (Field.uint 256) else []
-  compileAt? port rowAt stepCost fields sites pc slots fresh .initial (min budget 21)
+  let (sites,stores) ← reloadAt graph pc.toNat p write
+  guard (stores == 0 || !Immutable.terminalAhead src pc.toNat (min budget 48))
+  let fields := List.replicate stores (Field.uint 256)
+  compileAt? none port rowAt stepCost fields sites pc slots fresh .initial (min budget 21)
 
 /-- Look for the next complete mapping write in the same straight-line
     prefix. This scan is only a hint. The checked walk must reach its
@@ -367,14 +439,14 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
     let fs := Field.fixed 4 :: frame.fields.tail.map (fun _ => Field.uint 256)
     let writers := frame.fields.map (·.site)
     guard (writers.head? == some pc.toNat)
-    return ← compileAt? port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
+    return ← compileAt? none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
   if let some hint := keys[pc.toNat]? then
     let stores := pc.toNat :: hint.secondStore.toList
     let fields := stores.map fun _ => Field.uint 256
     if let some next := following src keys (hint.digest+1) then
-      if let some plan := compileAt? port rowAt stepCost [.uint 256,.uint 256]
+      if let some plan := compileAt? none port rowAt stepCost [.uint 256,.uint 256]
           (stores ++ hint.digest::next) pc slots fresh .initial (min budget 128) then return plan
-    if let some plan := compileAt? port rowAt stepCost fields (stores ++ [hint.digest])
+    if let some plan := compileAt? none port rowAt stepCost fields (stores ++ [hint.digest])
         pc slots fresh .initial (min budget 96) then return plan
   let (packet,role) ← proposals.atSite pc.toNat
   let (fs,writers) ← match role with
@@ -382,6 +454,6 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
     | .header => some ([Field.uint 256,Field.uint 256],[packet.headerStore,packet.cursorStore])
     | _ => none
   guard (writers.head? == some pc.toNat && writers.length ≥ 2)
-  compileAt? port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
+  compileAt? none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
 
 end Decompiler.High.Flow.Packed
