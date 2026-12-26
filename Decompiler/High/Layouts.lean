@@ -315,11 +315,11 @@ private inductive Value where
   | endAt (word stride : Nat)
   | payload (word stride : Nat)
   | mem (id delta : Nat)
-  | memAt (id stride : Nat) (root : Option Nat)
+  | memAt (id delta stride : Nat) (root : Option Nat)
   | overwritten (id : Nat)
   | overlay
-  | copyTo (id word stride : Nat)
-  | memSlice (id stride : Nat)
+  | copyTo (id delta word stride : Nat)
+  | memSlice (id delta stride : Nat)
   | shared
   deriving BEq, Inhabited
 
@@ -357,7 +357,9 @@ private structure Facts where
   masks : Masks := {}
   params : Std.HashMap Nat Param := {}
   conditional : Std.HashMap Nat Param := {}
-  copies : Std.HashMap Nat (Nat × Nat) := {}
+  -- The same pointer can denote several arrays at different offsets.
+  -- Keep the most recent payload start, input head and byte stride.
+  copies : Std.HashMap Nat (Nat × Nat × Nat) := {}
   fresh : Nat := 0
   guarded : Bool := false
   redirected : Bool := false
@@ -507,6 +509,7 @@ private def addN (v : Value) (n : Nat) : Value :=
   | .indexed i k off =>
     if off+n < k && (off+n)%32 == 0 then .indexed i k (off+n) else .unknown
   | .mem id off => .mem id (plus off)
+  | .memAt id off k root => .memAt id (plus off) k root
   | .scaled r stride off => .scaled r stride (plus off)
   | _ => if n == 0 then v else .unknown
 
@@ -540,7 +543,7 @@ private def plus (a b : Value) : Value :=
     else if root.isNone && n ≥ 32 && n - 32 < k && n%32 == 0 then .indexed i k (n-32)
     else .unknown
   | .mem id off, .scaled root k delta | .scaled root k delta, .mem id off =>
-    if off + delta == 32 then .memAt id k root else .unknown
+    .memAt id ((off + delta) % EvmSemantics.UInt256.size) k root
   | _,_ => .unknown
 
 private def extent (v : Value) (i : Nat) : Option Nat :=
@@ -558,8 +561,8 @@ private def window (xs pos count : Value) : Scan Value := do
   | .data,.member i off 32,.count j p k =>
     if i == j && off == p then memberShape i off k
     return .unknown
-  | .shared,.memAt id k none,.num 32 => return .memSlice id k
-  | .shared,.mem id 32,.num 32 => return .memSlice id 32
+  | .shared,.memAt id off k none,.num 32 => return .memSlice id off k
+  | .shared,.mem id off,.num 32 => return .memSlice id off 32
   | _,_,_ => return .unknown
 
 /-- Recover the exact number of bits set in a proper, byte-aligned
@@ -690,17 +693,20 @@ private def operation (op : String) (fs : List Field) (args : List Value)
       | .num off => off == 0 || off == 32
       | _ => false) then return .overlay
     return .unknown
-  | "overlay",[],[.shared,.mem id 32,.payload i k] => return .copyTo id i k
-  | "overlay",[],[.shared,.memAt id k (some i),_] =>
+  -- Forwarding the free-memory cursor can turn a fresh base into
+  -- a nonzero displacement of an earlier one. Keep that displacement
+  -- on the copy, its length-scaled sentinel and every later load.
+  | "overlay",[],[.shared,.mem id off,.payload i k] => return .copyTo id off i k
+  | "overlay",[],[.shared,.memAt id off k (some i),_] =>
     -- The usual zero sentinel is placed exactly after the copied data.
-    if (← get).copies[id]? == some (i,k) then return .overlay else return .overwritten id
-  | "overlay",[],[.shared,.mem id _,_] | "overlay",[],[.shared,.memAt id _ _,_] =>
+    if (← get).copies[id]? == some (off,i,k) then return .overlay else return .overwritten id
+  | "overlay",[],[.shared,.mem id _,_] | "overlay",[],[.shared,.memAt id _ _ _,_] =>
     return .overwritten id
   | "overlay",[],[.shared,_,_] => return .overlay
   | "unpack_bytes",[.uint 256],[v] =>
-    if let .memSlice id k := v then
-      if let some (i,stride) := (← get).copies[id]? then
-        if stride == k then
+    if let .memSlice id off k := v then
+      if let some (start,i,stride) := (← get).copies[id]? then
+        if start == off && stride == k then
           update i fun a => {a with indexed := true}
           return ← indexedRead i k 0
     let id := (← get).fresh
@@ -961,8 +967,8 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     return []
   | .setBuffer v =>
     let val := single (← scan env (0::path) none v)
-    if let .copyTo id i k := val then
-      modify fun s => {s with copies := s.copies.insert id (i,k)}
+    if let .copyTo id off i k := val then
+      modify fun s => {s with copies := s.copies.insert id (off,i,k)}
     else if let .overwritten id := val then
       modify fun s => {s with copies := s.copies.erase id}
     else if val == .overlay then pure ()

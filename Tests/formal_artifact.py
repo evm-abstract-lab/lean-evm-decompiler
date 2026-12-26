@@ -1002,6 +1002,29 @@ def check_layout_evidence(temp):
     arg["evidence"].remove("validated")
     assert verify(temp / "boolean.json", data, 1, source)["mismatches"] == ["layouts"]
 
+    # An earlier allocation can move the effective array start. The
+    # pointer, byte displacement and stride must all agree. A write at
+    # the exact length-scaled end can leave the candidate intact.
+    def copied(offset, read, index="", middle="", reload=False, sentinel=False):
+        cursor = "604051602001604052604051" if reload else "604051"
+        before = prefix[:-6] + cursor + "6004356004018035602002"
+        moves = "809160200183" if sentinel else "9060200182"
+        code = before + moves + f"60{offset:02x}0137" + middle + f"60{read:02x}01" + index
+        return parameters(code + "5173" + "ff"*20 + "16" + out)[0]
+
+    assert copied(32, 32, reload=True)["candidate"] == "address[]"
+    assert copied(64, 64, "3460200201")["candidate"] == "address[]"
+    for delta in (0, 32, 64, 65):
+        value = copied(delta, delta)
+        assert value["candidate"] == "address[]" and value["stride"] == 32
+        assert {"copy", "length", "index", "mask"} <= set(value["evidence"])
+        assert copied(delta, delta + 1)["candidate"] == "unknown[]"
+    assert copied(64, 64, "3460400201")["candidate"] == "unknown[]"
+    assert copied(64, 64, middle="5f8160400152")["candidate"] == "unknown[]"
+    for delta, expected in [(64, "address[]"), (65, "unknown[]")]:
+        mark = f"8160{delta:02x}01015f90525f5450"
+        assert copied(64, 64, middle=mark, sentinel=True)["candidate"] == expected
+
     # Preserve the length's source while reassociating selector-relative
     # offsets. Neither another head nor an off-by-one check is sufficient.
     def array(word="80", stride="a0", delta="602401"):
