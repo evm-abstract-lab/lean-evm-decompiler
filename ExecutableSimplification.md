@@ -98,9 +98,69 @@ src=600435602435105f50156010575f5ffd5b00
 
 [候选扫描](Decompiler/High/Flow/PackedCompile.lean)按指令长度跳过立即数。
 它最多向前看 20 条指令，先用地址末字节排除不相等的字面量。
-[`Immutable.forward?`](Decompiler/High/Flow/Immutable.lean)用完整地址和
+[`Immutable.forward?`](Decompiler/High/Flow/Location.lean)用完整地址和
 写入顺序检查遇到的每个窗口。读取仍按当时的高水位付费。若该字随后控制
 `JUMP`，只有验证过的完整值才能用作常量目标。
+
+两次读取也可以使用同一个未知基址。下面的两段程序都先读 `p` 处的字，
+再把调用金额写入另一个字，最后把两次读取之差作为 `SSTORE` 的值。
+
+```sh
+"$cli" 5f3580513482602001528151035f5500
+"$cli" 5f3580513482601f01528151035f5500
+```
+
+第一段写在 `p + 32`，正文里可直接读到 `evm.sstore(0, 0)`。第二段写在
+`p + 31`，可能覆盖原字的最后一个字节。地址计算按 256 位回绕，实际写入
+则从算好的地址开始按自然数连续展开。若两个偏移为 `a ≤ b`，证明要求
+`a + 32 ≤ b` 和 `b + 32 ≤ a + 2^256` 同时成立。第二个条件排除跨零点的重叠。
+遇到未知地址、重叠字节或无法证明的跨度，保留实际读取。
+
+## 在条件分支后还能知道哪些值
+
+```sh
+src=60a560205260806040523415610013575f5ffd5b602051604051015f5500
+"$cli" "$src"
+"$cli" --formal "$src"
+```
+
+这里把 165 写入字节 32，把 128 写入字节 64。调用金额非零时回滚。
+另一条路径先读取两个字再相加。高级程序可以写成 `evm.sstore(0, 293)`。
+正式文件仍有两次 `memory(3, …, 32, 0)` 读取计费。任何一次付不起费用，
+后面的存储写入就不会发生。
+
+[内存与局部变量](Decompiler/High/Track/Facts.lean)最多保留每个字节快照中
+八个有证据的完整字。它从空的事实集合开始，不假定某种编译器的空闲指针初值。
+同名局部变量重新绑定时先替换旧的证据。每次实际的打包写入都会按顺序使
+可能重叠的字失效，逻辑宽度为四字节的字段也按完整的 32 字节写入检查。
+有证据的短常量可以进入内存计费参数，实际费用仍取决于访问发生时的内存高水位。
+
+[条件与退出](Decompiler/High/Track/Control.lean)区分继续执行的分支和已经退出的分支。
+只有每条继续执行的路径都能建立同一个内存事实时，后面的语句才能使用这个事实。
+例如，失败分支写入一个不同的值再回滚时，成功分支上的原值仍然有效。
+如果写入后两条路径汇合，就不能据此把旧值传播到汇合点。
+[原生操作](Decompiler/High/Track/Native.lean)保留环境读取、存储观察和异常。
+遇到未支持的操作或遍历预算用尽，[遍历器](Decompiler/High/Track/Compile.lean)
+保留原来的后续表达式。[模拟证明](Decompiler/High/Track/Run.lean)将变换后的程序
+接回原有执行证书，也覆盖以无限循环结束的后续代码。
+
+## 怎样识别对齐和指针差
+
+```sh
+"$cli" 5f35601f90015f50601f1990165f5260205ff3
+"$cli" 5f35603f015f50601f19165f5260205ff3
+"$cli" 5f358060043501600a565b035f5500
+```
+
+前两条分别得到 `abi.ceil32(evm.calldataload(0))` 和
+`abi.dynamic_size(evm.calldataload(0))`。后一种还包含编码长度所占的一个字。
+[对齐等式](Decompiler/High/Simplify/Alignment.lean)允许加法、位与两侧交换，
+并覆盖输入接近最大字值时的溢出。掩码或加数不符时保留原来的运算。
+
+第三条在相加和相减之间有一次直接的 `JUMP`。
+[检查过的短路径](Decompiler/High/Flow/PackedCompile.lean)验证目标、实际指令、
+操作数身份和外层区域边界，因而可以从 `(a + b) - b` 得到 `a`。
+跳转与目标处的 `JUMPDEST` 在证书和费用序列中仍各占一个位置。
 
 ## 连续构造映射键时为什么能省掉一次写入
 
@@ -142,6 +202,21 @@ src=60243560043560076020525f5260405f206020525f5260405f20545f5260605ff3
 [fedMessage](Decompiler/High/Flow/Feed.lean)证明首个实参的执行、事件和异常情况，
 [preparedMessage](Decompiler/High/Flow/Message.lean)接着证明消息调用及其返回。
 在两条指令间加上 `PUSH0 POP` 会改变剩余 gas，此时保留独立绑定。
+
+## 纯计算函数需要哪些实参
+
+```sh
+"$cli" --stdin < Tests/Fixtures/shared-scalars.hex
+"$cli" --formal --stdin < Tests/Fixtures/shared-scalars.hex
+```
+
+这段程序有 12 个调用点。每次从一个字计算出四个中间结果。
+[实参选择](Decompiler/High/Outline/Inputs.lean)先尝试只传入用到的字。
+检查成功时，声明为 `fn f0(x0: uint256) -> (uint256*4)`，
+第一个调用是 `f0(x0)`。看正式文件时，能在第一个实参上看到该次调用的费用。
+[调用证明](Decompiler/High/Outline/Invoke.lean)保证实参按原顺序读取。
+如果函数依赖传入的内存，仍需要 `bytes` 实参。返回字节图像时还要检查
+[对应的版本](Decompiler/High/Outline/Outputs.lean)确实可用。
 
 ## 一条回滚消息如何共用代码
 
@@ -257,8 +332,21 @@ src=60243560043560076020525f5260405f206020525f5260405f20545f5260605ff3
 若参数首次出现在共享区域，就把那段区域标为共用正文。后续区域可以补充这些
 参数的用途。界面只把位于同一段正文中的头部读取列为该分支的参数。
 
+## 如何读基准结果
+
+[计时与样本清单](benchmarks/verified-simplification-4ec248b.json)固定了
+`e7471f0` 和 `4ec248b` 两份提交。九组共 7,936 份独立运行时代码，
+其中 7,875 份在两版中都生成了证书。计时和正文大小按这个交集计算。
+两个 1,024 份的确认组分别排除了此前所有样本。
+进程启动成本在很短的输入上占比很高。复测时应分别报告逐份执行和批量执行。
+这份记录早于本文中的跨分支常量传播、相对地址和纯字实参改动。
+
 ## 方法来源
 
+- [LLVM 2026 别名分析教程](https://www.llvm.org/devmtg/2026-04/slides/tutorial/tutorial_popov.pdf#page=67)
+  讨论了基址、偏移差和访问宽度的关系。[CompCert 的抽象内存域](https://compcert.org/doc/html/compcert.backend.ValueDomain.html)
+  展示了如何把写入后的抽象信息与真实内存读取联系起来。这里另行证明 EVM
+  字地址回绕、写入后读取、分支退出和各个计费位置的语义。
 - [迭代数据流分析](https://www.cs.cornell.edu/courses/cs4120/2022sp/notes/iterative/)和
   [确定性不动点计算](https://thakur.cs.ucdavis.edu/assets/pubs/POPL2020.pdf)
   讨论了处理顺序与重复工作。本实现使用两个有界队列，优先重新计算输入信息

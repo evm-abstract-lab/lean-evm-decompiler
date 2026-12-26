@@ -201,7 +201,7 @@ theorem applyThree {d : Document} {src s t u env ks name e1 e2 e3 a b c out}
   exact (Silent.one enter).then ((evalArg r r' first).then ((evalArg r' r' second).then
     ((evalArg r' r'' third).then (compute (rev := [c,b,a]) r'' op))))
 
-private theorem padded (a : ByteArray) (start count : Nat) :
+theorem padded (a : ByteArray) (start count : Nat) :
     Octets.padded a.data.toList start count = (MachineState.readPadded a start count).data.toList := by
   apply List.ext_getElem?
   intro i

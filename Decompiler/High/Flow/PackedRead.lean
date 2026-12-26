@@ -12,7 +12,7 @@ open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Immutable (Image Holds Suffix)
 open Dispatcher (Valid)
 
-private theorem readMemory (a : Read) (s : State) (mem : ByteArray) :
+theorem readMemory (a : Read) (s : State) (mem : ByteArray) :
     runOp a.op {s with memory := mem} none = {runOp a.op s none with memory := mem} ∧
     (runOp a.op s none).memory = s.memory := by
   unfold runOp

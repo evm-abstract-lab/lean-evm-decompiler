@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.Track.Compile
 import Decompiler.High.Simplify.Rewrite
 import Decompiler.High.Outline.Rewrite
 import Decompiler.High.Publication
@@ -46,7 +47,9 @@ structure Plan where
   typed : Publication.Typed evidence := none
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
-  let e := block.evidence
+  let e := if src.data.contains 0x51 && src.data.contains 0x52 then
+      (Track.optimize? block.region).getD block.evidence
+    else block.evidence
   let sites := some block.sites.tree
   let scalar : Plan := match Simplify.optimize? e.document.body with
     | none => {evidence := e, sites}

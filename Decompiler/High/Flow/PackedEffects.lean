@@ -64,7 +64,7 @@ private theorem replaceMemory (a : Effect) (ok : independent a = true) (base : S
   · rw [dif_neg h,dif_neg h]
     rfl
 
-private theorem storageMemory (a : Effect) (ok : independent a = true) (base : State) (mem : ByteArray)
+theorem storageMemory (a : Effect) (ok : independent a = true) (base : State) (mem : ByteArray)
     (pc : UInt256) (vs : List UInt256) (inputs : a.op.popArity ≤ vs.length) :
     let s := raw base pc vs
     runOp a.op {s with memory := mem} none = {runOp a.op s none with memory := mem} ∧

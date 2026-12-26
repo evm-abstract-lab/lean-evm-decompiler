@@ -1562,6 +1562,45 @@ def check_shared_decisions(temp):
     verify_text(temp / "nested.evm", source, doc["text"].replace("memory(3, x2", "memory(3, x1"), 1)
 
 
+def check_guarded_images(temp):
+    # Check integration with the emitted code, price positions and
+    # independent text replay, including an unaligned overlapping write.
+    def guarded(before, failed="5f5ffd"):
+        start = before + "3415"
+        jump = len(start + failed) // 2 + 4
+        return start + "61" + f"{jump:04x}" + "57" + failed + "5b"
+
+    init = "6080604052"
+    use = "6040515f5500"
+    for between, literal in [
+        ("5f5450", True), ("60043550", True), ("33606052", True),
+        ("33605f52", False), ("33602052", True), ("33602152", False),
+        ("3360043552", False), ("5f5f5f5f5f5f5af150", False),
+    ]:
+        src = guarded(init) + between + use
+        data = artifact(src)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert ("evm.sstore(0, 128)" in doc["reading"]) == literal
+        assert ("abi.cursor(buffer)" in doc["reading"]) != literal
+        assert "memory(3, 64, 32, 0)" in doc["text"]
+    # A returning arm may overwrite the slot. A reverting arm cannot
+    # affect the value observed at the following store.
+    fallthrough = guarded(init, "33604052") + use
+    assert "abi.cursor(buffer)" in artifact(fallthrough)["formal"]["reading"]
+    closed = guarded(init, "336040525f5ffd") + use
+    assert "evm.sstore(0, 128)" in artifact(closed)["formal"]["reading"]
+
+    source = guarded("60a5602052" + init) + "602051604051015f5500"
+    doc = artifact(source)["formal"]
+    assert "evm.sstore(0, 293)" in doc["reading"]
+    assert "evm.sstore(0, 293)" in doc["text"]
+    verify_text(temp / "known-words.evm", source, doc["text"])
+    changed = doc["text"].replace("evm.sstore(0, 293)", "evm.sstore(0, 292)", 1)
+    verify_text(temp / "wrong-word.evm", source, changed, code=1)
+
+
 def check_scalar_helpers(temp):
     # Twelve callers have distinct argument names. Only the first price
     # list belongs at the use, with all subsequent prices in the body.
@@ -2288,6 +2327,7 @@ def main():
         check_shared_decisions(path.parent)
         check_reload_sites(path.parent)
         check_recovered_words(path.parent)
+        check_guarded_images(path.parent)
         check_scalar_helpers(path.parent)
         check_reply_functions(path.parent)
         check_interval_positions(path.parent)
