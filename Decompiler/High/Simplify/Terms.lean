@@ -11,13 +11,33 @@ environmental sample is never a replayable expression.
 namespace Decompiler.High.Simplify
 open DecompilerBase.Structured EvmLang EvmLang.High EvmSemantics EVM Flow
 
-/-- Only the signature of the fixed language decides purity and arity. -/
-def unaryOutput (op : String) (fs : List Field) : Bool :=
+private def fromSignature (op : String) (fs : List Field) : Bool :=
   ((pureTypes op fs).map (fun t => t.2.length)) == some 1
+
+/-- The frequent closed signatures reduce in the kernel. This saves the
+    allocation of names, input lists and primitive closures on each pass.
+    Unlisted cases (including user layouts) consult the language directly. -/
+private def specialize : (op : String) → (fs : List Field) → {v : Bool // v = fromSignature op fs}
+  | "+", [] | "-", [] | "*", [] | "/", [] | "%", [] | "&", [] | "|", [] | "^", []
+  | "<<", [] | ">>", [] | "==", [] | "!=", [] | "<", [] | ">", [] | "<=", [] | ">=", []
+  | "bool.word", [] | "evm.iszero", [] | "evm.not", [] | "evm.exp", []
+  | "overlay", [] | "slice_zero_padded", [] | "slice", [] | "evm.keccak256", []
+  | "slot.mapping", [] | "slot.array", []
+  | "pack_bytes", [.uint 256] | "unpack_bytes", [.uint 256] => ⟨true,rfl⟩
+  | "evm.sload", [] | "evm.calldataload", [] | "evm.callvalue", [] | "evm.caller", []
+  | "evm.calldatasize", [] | "evm.gas", [] | "evm.returndatasize", [] => ⟨false,rfl⟩
+  | op,fs => ⟨fromSignature op fs,rfl⟩
+
+def unaryOutput (op : String) (fs : List Field) : Bool := (specialize op fs).val
+
+theorem unaryOutput_eq (op : String) (fs : List Field) :
+    unaryOutput op fs = (((pureTypes op fs).map (fun t => t.2.length)) == some 1) :=
+  (specialize op fs).property
 
 private theorem single_value {op fs vs result} (kind : unaryOutput op fs = true)
     (ok : pureValues op fs vs = some result) : ∃ v, result = [v] := by
-  unfold unaryOutput pureTypes valueSignature at kind
+  rw [unaryOutput_eq] at kind
+  unfold pureTypes valueSignature at kind
   unfold pureValues valueEval at ok
   simp only [bind,Option.bind_eq_some_iff] at ok
   obtain ⟨item,same,_,_,vals,_,_,out,final⟩ := ok
@@ -109,7 +129,7 @@ private theorem calculate {op fs} {d : Document} {s env ks} (live : State.isDone
     Arrives d (machine s env ks (.args (.prim op fs) args.reverse []))
       ((oneValue op fs args).map fun v => machine s env ks (.values [v])) := by
   cases typed : pureTypes op fs with
-  | none => simp [unaryOutput,typed] at unary
+  | none => simp [unaryOutput_eq,typed] at unary
   | some shape =>
     have step : d.step (machine s env ks (.args (.prim op fs) args.reverse [])) = (do
         let vs ← pureValues op fs args

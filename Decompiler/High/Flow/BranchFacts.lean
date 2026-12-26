@@ -45,6 +45,7 @@ private theorem forget {env a b v} (ok : compatible a b = true) (read : Arg.word
   cases a <;> cases b <;> simp [compatible] at ok <;> try contradiction
   all_goals try (subst_vars; exact read)
   case signed.signed => obtain ⟨rfl,rfl⟩ := ok; exact read
+  case choices.choices => obtain ⟨rfl,rfl⟩ := ok; exact read
   case fragment.fragment => obtain ⟨rfl,rfl,rfl⟩ := ok; exact read
   case bounded.local n lo hi m =>
     subst m

@@ -114,14 +114,14 @@ private def splitPrices (pos : SpanIndex) (fees : List EvmLang.High.Fee) : SpanI
 /-- In the old occurrence tree a scalar has a meter and a value.
     Use the original price position and the *new* consuming position.
     With no consumer only the checkpoint remains. -/
-private def atUse (pos : SpanIndex) (use : SpanIndex) : Nat → SpanIndex
+private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex) : Nat → SpanIndex
   | 0 => .moved use
   | n+1 => match pos with
-    | .price f r first past next => .price f r first past (atUse next use n)
+    | .price f r first past next => .price {f with reversePath := path} r first past (atUse path next use n)
     | .node f r [next] =>
       match next with
       | .node inner .. | .price inner .. =>
-        .price f r (f.first+5) (inner.first-2) (atUse next use n)
+        .price {f with reversePath := path} r (f.first+5) (inner.first-2) (atUse path next use n)
       | _ => .missing
     | _ => .missing
 
@@ -147,7 +147,10 @@ where
     | i, st, x::xs => walk (i+1) (observeTerm names (pos.child i) st x) xs
 
 mutual
-private def restore (names : Aliases) (pos : SpanIndex) (st : Changes) :
+/-- Paths used to index eliminated source masks belong to the input tree.
+    Keep the physical offsets of each price, while restoring its lexical
+    path before substitution. An unused value may have no new use site. -/
+private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanIndex) (st : Changes) :
     EvmLang.High.Expr → SpanIndex × Changes
   | .literal _ | .buffer | .nextIter => (pos,st)
   | .var n => (pos,useSite names n pos st)
@@ -158,48 +161,48 @@ private def restore (names : Aliases) (pos : SpanIndex) (st : Changes) :
       match ns, rhs with
       | [some n], .meter fees e =>
         let (prices,next) := splitPrices pos fees
-        let (tail,after) := restore (names.insert n id) next {st with todo := st.todo.tail} body
+        let (tail,after) := restore (names.insert n id) (1::path) next {st with todo := st.todo.tail} body
         let use := after.uses.getD id .missing
         let next := observeTerm names use {after with uses := after.uses.erase id} e
-        (group pos [atUse prices use fees.length,tail],next)
+        (group pos [atUse (0::path) prices use fees.length,tail],next)
       | _, _ => (.missing,st)
     else
-      let (first,st) := restore names (pos.child 0) st rhs
-      let (rest,st) := restore names (pos.child 1) st body
+      let (first,st) := restore names (0::path) (pos.child 0) st rhs
+      let (rest,st) := restore names (1::path) (pos.child 1) st body
       (group pos [first,rest],st)
   | .meter fees e =>
-    let (child,st) := restore names (pos.afterMeter fees) st e
-    (replaceAfter pos child fees.length,st)
+    let (child,st) := restore names (0::path) (pos.afterMeter fees) st e
+    (replaceAfter path pos child fees.length,st)
   | .assign _ e | .setBuffer e | .exitLoop e | .loop _ e =>
-    let (child,st) := restore names (pos.child 0) st e
+    let (child,st) := restore names (0::path) (pos.child 0) st e
     (group pos [child],st)
   | .seq a b | .andThen a b | .orElse a b | .forIn _ a b | .whileDo a b | .builder _ a b =>
-    let (first,st) := restore names (pos.child 0) st a
-    let (rest,st) := restore names (pos.child 1) st b
+    let (first,st) := restore names (0::path) (pos.child 0) st a
+    let (rest,st) := restore names (1::path) (pos.child 1) st b
     (group pos [first,rest],st)
   | .branch c a b =>
-    let (test,st) := restore names (pos.child 0) st c
-    let (yes,st) := restore names (pos.child 1) st a
-    let (no,st) := restore names (pos.child 2) st b
+    let (test,st) := restore names (0::path) (pos.child 0) st c
+    let (yes,st) := restore names (1::path) (pos.child 1) st a
+    let (no,st) := restore names (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
   | .tuple xs | .apply _ _ xs | .invoke _ xs =>
-    let (args,st) := restoreList names pos 0 st xs
+    let (args,st) := restoreList names path pos 0 st xs
     (group pos args,st)
 termination_by structural e => e
 where
-  replaceAfter (index next : SpanIndex) : Nat → SpanIndex
+  replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : Nat → SpanIndex
     | 0 => next
     | n+1 => match index with
-      | .price f r first past rest => .price f r first past (replaceAfter rest next n)
+      | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
       | .node f r _ => .node f r [next]
       | _ => .missing
 
-private def restoreList (names : Aliases) (pos : SpanIndex) (i : Nat) (st : Changes) :
+private def restoreList (names : Aliases) (path : EvmLang.High.Path) (pos : SpanIndex) (i : Nat) (st : Changes) :
     List EvmLang.High.Expr → List SpanIndex × Changes
   | [] => ([],st)
   | e::es =>
-    let (first,st) := restore names (pos.child i) st e
-    let (rest,st) := restoreList names pos (i+1) st es
+    let (first,st) := restore names (i::path) (pos.child i) st e
+    let (rest,st) := restoreList names path pos (i+1) st es
     (first::rest,st)
 termination_by structural es => es
 end
@@ -207,6 +210,6 @@ end
 def sourceSites (index : SpanIndex) (edits : Option (EvmLang.High.Expr × List Nat)) : SpanIndex :=
   match edits with
   | none => index
-  | some (source,removed) => (restore {} index {todo := removed} source).1
+  | some (source,removed) => (restore {} [0] index {todo := removed} source).1
 
 end Decompiler.High.Positions

@@ -17,7 +17,7 @@ def Eval (d : Document) (s : State) (env : Locals) (e : Expr) (value : Scalar) :
 
 def operand : Arg → Operand
   | .literal v => .const v.toNat
-  | .local n | .signed n _ | .bounded n .. | .fragment n .. => .var n
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. | .choices n _ => .var n
 
 theorem resolve {env a w} (read : Arg.word env a = some w) :
     (operand a).resolve env = some w.toNat := by
@@ -28,6 +28,9 @@ theorem resolve {env a w} (read : Arg.word env a = some w) :
     simp [operand,Operand.resolve,found,Scalar.numeric]
   | bounded id lo hi =>
     have found := (Arg.bounded_word.mp read).1
+    simp [operand,Operand.resolve,found,Scalar.numeric]
+  | choices id labels =>
+    have found := (Arg.choices_word.mp read).1
     simp [operand,Operand.resolve,found,Scalar.numeric]
   | fragment id bits low =>
     have found := (Arg.fragment_word.mp read).1

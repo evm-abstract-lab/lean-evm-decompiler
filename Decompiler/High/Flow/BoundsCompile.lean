@@ -23,7 +23,15 @@ private def maskStep {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (r
     if ok : mask.toNat = 2^width-1 ∧ hi ≤ mask.toNat+1 then
       return ⟨.bounded id lo hi::rest,false,fun t => by
         rw [h]
-        exact dropMask left mask id lo hi width rest site cap ok.1 ok.2 t⟩
+        exact dropMask left mask (.bounded id lo hi) width rest site cap ok.1
+          (fun read => Nat.le_of_lt_succ (Nat.lt_of_lt_of_le (Arg.bounded_word.mp read).2.2 ok.2)) t⟩
+  | .choices id labels =>
+    let width := mask.toNat.log2 + 1
+    if ok : mask.toNat = 2^width-1 ∧ ∀ n ∈ labels, n ≤ mask.toNat then
+      return ⟨.choices id labels::rest,false,fun t => by
+        rw [h]
+        exact dropMask left mask (.choices id labels) width rest site cap ok.1
+          (fun read => ok.2 _ (Arg.choices_word.mp read).2) t⟩
   | _ => pure ()
   return ⟨.bounded fresh 0 (mask.toNat+1)::rest,true,recordMask left mask arg rest site cap fresh free safe⟩
 

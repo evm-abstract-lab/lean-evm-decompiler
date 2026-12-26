@@ -40,6 +40,10 @@ theorem arg_eval {d : Document} {src s env arg w ks} (r : Ready src s) (word : A
     have found := (Arg.bounded_word.mp word).1
     change (do let v ← env.lookup id; some (machine s env ks (.values [v]),[])) = _
     rw [found]; rfl
+  | choices id labels =>
+    have found := (Arg.choices_word.mp word).1
+    change (do let v ← env.lookup id; some (machine s env ks (.values [v]),[])) = _
+    rw [found]; rfl
   | fragment id bits low =>
     have found := (Arg.fragment_word.mp word).1
     change (do let v ← env.lookup id; some (machine s env ks (.values [v]),[])) = _

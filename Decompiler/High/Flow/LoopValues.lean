@@ -6,6 +6,10 @@ open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 private def fitsWord (a : Arg) : Parameter → Bool
   | .any => true
   | .exactWord v => a == .literal v
+  | .choices labels => match a with
+    | .literal v => labels.contains v.toNat
+    | .choices _ known => known.all labels.contains
+    | _ => false
   | .bounded lo hi =>
     let r := Bounds.interval a
     lo ≤ r.1 && r.2 ≤ hi
@@ -17,6 +21,14 @@ private theorem fitsWord_value {f a env x} (ok : fitsWord a f = true)
   | exactWord v =>
     have same : a = .literal v := by simpa [fitsWord] using ok
     subst a; cases read; rfl
+  | choices labels =>
+    cases a <;> try contradiction
+    case literal v =>
+      cases read
+      exact List.contains_iff_mem.mp ok
+    case choices id known =>
+      have mem := (Arg.choices_word.mp read).2
+      exact List.contains_iff_mem.mp ((List.all_eq_true.mp (show known.all labels.contains = true from ok)) _ mem)
   | bounded lo hi =>
     have inside := Bounds.within read
     simp only [fitsWord,Bool.and_eq_true,decide_eq_true_eq] at ok
@@ -183,24 +195,72 @@ theorem Stable.extend {limit base env} (s : Stable limit base env) (added : Loca
     (safe : ∀ n ∈ added.map Prod.fst, limit ≤ n) : Stable limit base (added++env) :=
   fun saved h => (saved_extend saved added (fun n m => Nat.le_trans h (safe n m))).trans (s saved h)
 
-/-- Send only the active prefix. Each arrival has to exhibit the very
+theorem projected_length {fs vs} (ok : Port.accepts fs vs) :
+    (Route.project fs vs).length = Route.arity fs := by
+  induction fs generalizing vs with
+  | nil => cases vs <;> rfl
+  | cons f fs ih =>
+    cases vs with
+    | nil => contradiction
+    | cons x vs =>
+      have rest := ih ok.2
+      cases f <;> simp only [Route.project,Route.arity,List.length_cons,rest]
+
+theorem projected {env fs args xs} (ok : Port.accepts fs xs)
+    (read : arguments env args = some xs) :
+    arguments env (Route.project fs args) = some (Route.project fs xs) := by
+  induction fs generalizing args xs with
+  | nil => cases args <;> cases xs <;> rfl
+  | cons f fs ih =>
+    cases args with
+    | nil => cases read; contradiction
+    | cons a args =>
+      rw [arguments_cons] at read
+      cases av : a.word env <;> simp [av] at read
+      cases tail : arguments env args <;> simp [tail] at read
+      subst xs
+      have rest := ih ok.2 tail
+      cases f <;> simp only [Route.project,arguments_cons,av,rest] <;> rfl
+
+/-- Send only the changing components of the active prefix. Each arrival has to exhibit the very
     same captured operands. Matching a stack height alone is insufficient. -/
-def back {src} (h : Port) (slots : List Arg) (matchOK : fitsLayout h.fixed slots = true) :
+def back {src} (h : Port) (ordinary : h.routes = []) (slots : List Arg)
+    (matchOK : fitsLayout h.fixed slots = true) :
     Region src h.pc (slots++h.saved.args) (some h) where
-  body := yieldExpr slots
+  body := yieldExpr (Route.project h.fixed slots)
   closes := by
     intro d s env ks xs ready vals sc inside
     rw [arguments_append] at vals
     cases prefixOK : arguments env slots <;> simp [prefixOK] at vals
     cases suffixOK : arguments env h.saved.args <;> simp [suffixOK] at vals
     subst xs
-    exact prepend (ready.raw h.pc _).live (yieldWords ready Locally.root slots _ prefixOK)
-      (sc.arrive h rfl s env ks _ _ ready (fitsLayout_words matchOK prefixOK) suffixOK inside)
+    exact prepend (ready.raw h.pc _).live (yieldWords ready Locally.root _ _ (projected (fitsLayout_words matchOK prefixOK) prefixOK))
+      (sc.arrive h rfl ordinary s env ks _ _ ready (fitsLayout_words matchOK prefixOK) suffixOK inside)
+
+/-- A transfer supplies the tag and exactly the values established by
+    the current lexical environment. Padding has no source operand. -/
+def forward {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+    (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
+    Region src r.pc slots (some h) where
+  body := yieldExpr (.literal r.tag::(Route.project r.fixed slots ++ List.replicate r.padding (.literal 0)))
+  closes := by
+    intro d s env ks xs ready vals sc inside
+    have zeros (n : Nat) : arguments env (List.replicate n (.literal 0)) =
+        some (List.replicate n 0) := by
+      induction n with
+      | zero => rfl
+      | succ n ih => rw [List.replicate_succ,arguments_cons,ih,List.replicate_succ]; rfl
+    have ok := fitsLayout_words matchOK vals
+    have send : arguments env (.literal r.tag::(Route.project r.fixed slots ++ List.replicate r.padding (.literal 0))) =
+        some (r.send xs) := by
+      rw [arguments_cons,arguments_append,projected ok vals,zeros]; rfl
+    exact prepend (ready.raw r.pc xs).live (yieldWords ready Locally.root _ _ send)
+      (sc.forward h rfl r chosen s env ks xs ready ok inside)
 
 def leaveLoop {src} {h : Port} {q} (known : h.exit = some q) (slots : List Arg)
     (matchOK : fitsLayout q.fixed slots = true) :
     Region src q.pc (slots++q.saved.args) (some h) where
-  body := .exitLoop (yieldExpr slots)
+  body := .exitLoop (yieldExpr (Route.project q.fixed slots))
   closes := by
     intro d s env ks xs ready vals sc inside
     rw [arguments_append] at vals
@@ -208,12 +268,12 @@ def leaveLoop {src} {h : Port} {q} (known : h.exit = some q) (slots : List Arg)
     cases suffixOK : arguments env q.saved.args <;> simp [suffixOK] at vals
     rename_i sent kept
     subst xs
-    have enter : d.step (machine s env ks (.eval (.exitLoop (yieldExpr slots)))) =
-        some (machine s env (.leave::ks) (.eval (yieldExpr slots)),[]) := liveStep ready rfl
-    have give : d.step (machine s env (.leave::ks) (.values (yielded sent))) =
-        some (machine s env ks (.transfer (some (yielded sent))),[]) := liveStep ready rfl
+    have enter : d.step (machine s env ks (.eval (.exitLoop (yieldExpr (Route.project q.fixed slots))))) =
+        some (machine s env (.leave::ks) (.eval (yieldExpr (Route.project q.fixed slots))),[]) := liveStep ready rfl
+    have give : d.step (machine s env (.leave::ks) (.values (yielded (Route.project q.fixed sent)))) =
+        some (machine s env ks (.transfer (some (yielded (Route.project q.fixed sent)))),[]) := liveStep ready rfl
     apply prepend (ready.raw q.pc _).live ((Silent.one enter).then
-      ((yieldWords ready Locally.root slots sent prefixOK).then (Silent.one give)))
+      ((yieldWords ready Locally.root _ _ (projected (fitsLayout_words matchOK prefixOK) prefixOK)).then (Silent.one give)))
     exact sc.leave q known s env ks sent kept ready (fitsLayout_words matchOK prefixOK) suffixOK inside
 
 end Decompiler.High.Flow.Loops

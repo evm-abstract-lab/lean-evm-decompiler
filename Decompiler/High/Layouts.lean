@@ -33,6 +33,25 @@ private def ends : Expr → Bool
      "evm.bad_branch", "evm.stack_underflow"].contains n
   | _ => false
 
+/-- An early failure differs from a normal terminal answer when looking
+    for a decoder. Only follow the other arm through a failed guard. -/
+private def aborts : Expr → Bool
+  | .meter _ e | .bind _ _ _ e | .seq _ e => aborts e
+  | .branch _ yes no => aborts yes && aborts no
+  | .apply n _ _ =>
+    match n with
+    | "revert" | "invalid" | "evm.bad_jump" | "evm.bad_branch" | "evm.stack_underflow" => true
+    | _ => false
+  | _ => false
+
+/-- Even a function that always reverts may have a real argument
+    decoder. Distinguish its empty rejection arm from a block that
+    decodes the fields and then constructs a diagnostic payload. -/
+private def rejection (e : Expr) : Nat :=
+  match bare e with
+  | .apply "revert" [] [.literal (.bytes [])] => 2
+  | _ => (aborts e).toNat
+
 private def literal? (e : Expr) : Option Nat := do
   let .literal v := bare e | none
   return (← v.numeric).toNat
@@ -144,6 +163,11 @@ private def selected (body : Expr) (path : Path) (after : Option Arm) : Arm :=
   | .literal .unit, some a => a
   | _, _ => {body,path}
 
+private def chooser : Expr → Bool
+  | .meter _ e | .bind _ _ _ e | .seq _ e => chooser e
+  | .branch _ a b => !((literal? a).isSome && (literal? b).isSome)
+  | _ => false
+
 private def dispatch (env : Env Route) (p : Path) (after : Option Arm) : Expr → List Entry
   | .meter _ e => dispatch env (0::p) after e
   | .bind writable ns v body =>
@@ -152,11 +176,7 @@ private def dispatch (env : Env Route) (p : Path) (after : Option Arm) : Expr �
       | _, _ => (ns.filterMap id).foldl (·.erase ·) env
     -- A shared return tail can put the entire dispatcher on the RHS
     -- of a binding. Do not count a materialized comparison twice.
-    let inner := match bare v with
-      | .branch _ a b =>
-        if (literal? a).isSome && (literal? b).isSome then []
-        else dispatch env (0::p) none v
-      | _ => []
+    let inner := if chooser v then dispatch env (0::p) none v else []
     inner ++ dispatch next (1::p) after body
   | .seq g body =>
     let only := exclusive env (0::p) g
@@ -230,6 +250,11 @@ private structure FieldRead where
   hint : Narrow := {}
   nested : Option Nat := none
 
+private structure Use where
+  role : String
+  operation : String
+  path : Path
+
 private structure Param where
   word : Nat
   name : Option Nat
@@ -248,6 +273,7 @@ private structure Param where
   indexed : Bool := false
   lengthUse : Bool := false
   conflict : Bool := false
+  uses : List Use := []
 
 private def Param.witness (a : Param) (stride : Nat) : Param :=
   {a with stride := some stride, conflict := a.conflict || a.stride.any (· != stride)}
@@ -296,6 +322,7 @@ private structure Facts where
   conditional : Std.HashMap Nat Param := {}
   copies : Std.HashMap Nat (Nat × Nat) := {}
   fresh : Nat := 0
+  guarded : Bool := false
 
 private abbrev Scan := StateM Facts
 
@@ -304,6 +331,42 @@ private def update (i : Nat) (f : Param → Param) : Scan Unit := do
     match s.params[i]? with
     | none => s
     | some a => {s with params := s.params.insert i (f a)}
+
+/-- These are direct operand uses, independent of any source-level
+    signature. In particular arithmetic alone does not determine an
+    integer type. Keep a single physical witness for each distinct role. -/
+private def role (op : String) (path : Path) (kind : String) : Value → Scan Unit
+  | .raw (.head i) => update i fun a =>
+    if a.uses.any (·.role == kind) then a else {a with uses := ⟨kind,op,path⟩::a.uses}
+  | _ => pure ()
+
+private def roles (op : String) (path : Path) (args : List Value) : Scan Unit := do
+  let record := role op path
+  match op,args with
+  | "evm.slt",[a,b] | "evm.sgt",[a,b] | "evm.sdiv",[a,b] | "evm.smod",[a,b] =>
+    record "signed" a
+    record "signed" b
+  | "<",[a,b] | ">",[a,b] | "<=",[a,b] | ">=",[a,b] | "/",[a,b] | "%",[a,b] =>
+    record "unsigned" a
+    record "unsigned" b
+  | "+",[a,b] | "-",[a,b] | "*",[a,b] =>
+    record "arithmetic" a
+    record "arithmetic" b
+  | "evm.call_into",g::account::value::_ | "evm.callcode_into",g::account::value::_ =>
+    record "gas" g
+    record "account" account
+    record "value" value
+  | "evm.delegatecall_into",g::account::_ | "evm.staticcall_into",g::account::_ =>
+    record "gas" g
+    record "account" account
+  | "evm.balance",[a] | "evm.extcodesize",[a] | "evm.extcodehash",[a]
+  | "evm.accountCode",[a] | "evm.selfdestruct",[a] => record "account" a
+  | "evm.create_from",v::_ | "evm.create2_from",v::_ => record "value" v
+  | "slot.mapping",[_,key] => record "mappingKey" key
+  | "slot.array",[_,idx] | "abi.element",[_,idx] => record "index" idx
+  | "evm.sload",k::_ | "evm.sstore",k::_ | "evm.tload",k::_ | "evm.tstore",k::_ =>
+    record "slot" k
+  | _,_ => pure ()
 
 private def memberShape (i off stride : Nat) : Scan Unit :=
   update i fun a =>
@@ -340,7 +403,7 @@ private def head (word : Nat) (name : Option Nat) (path : Path) : Scan Value := 
   -- Do not emit a rounded byte offset in JSON or allocate an array with
   -- one slot per unobserved word for a sparse input.
   if 4 + word*32 ≥ 2^53 then return .unknown
-  modify fun s => {s with params := s.params.insertIfNew word {word,name,path}}
+  modify fun s => {s with params := s.params.insertIfNew word {word,name,path,conditional := s.guarded}}
   return .raw (.head word)
 
 /-- Two indexed elements with identical stride and field position may
@@ -534,6 +597,7 @@ private def binary (name : String) (a b : Value) : Scan Value := do
 
 private def operation (op : String) (fs : List Field) (args : List Value)
     (name : Option Nat) (path : Path) : Scan Value := do
+  if fs.isEmpty && !(← get).params.isEmpty then roles op path args
   match op,fs,args with
   | "evm.calldatasize",[],[] => return .size 0
   | "evm.calldata",[],[] => return .data
@@ -689,8 +753,11 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
   | .branch c yes no =>
     let cond := single (← scan env (0::path) none c)
     if let .sameBits src width code equal := cond then
-      if let .literal .unit := bare (if equal then yes else no) then
-        if ends (if equal then no else yes) then validated src width code
+      let success := if equal then yes else no
+      let failure := if equal then no else yes
+      if aborts failure then validated src width code
+      else if let .literal .unit := bare success then
+        if ends failure then validated src width code
     if literal? yes == some 1 && literal? no == some 0 then return [cond]
     if let .literal .unit := bare yes then
       armHeads (2::path) none no
@@ -704,6 +771,30 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     if let .exitLoop _ := bare no then
       armHeads (2::path) none no
       return ← scan env (1::path) target yes
+    -- A decoder may consist of a cascade of successful blocks with a
+    -- REVERT at each alternative. Only one arm can supply later values.
+    -- Retain the conditional nature and exact position of its reads.
+    let left := rejection yes
+    let right := rejection no
+    if left != right then
+      let outer := (← get).guarded
+      modify fun s => {s with guarded := true}
+      let result ← if left > right then do
+          armHeads (1::path) none yes
+          unless (← get).copies.isEmpty do
+            let old ← get
+            let _ ← scan env (1::path) none yes
+            modify (elementUses old)
+          scan env (2::path) target no
+        else do
+          armHeads (2::path) none no
+          unless (← get).copies.isEmpty do
+            let old ← get
+            let _ ← scan env (2::path) none no
+            modify (elementUses old)
+          scan env (1::path) target yes
+      modify fun s => {s with guarded := outer}
+      return if left > 0 && right > 0 then [] else result
     armHeads (1::path) none yes
     armHeads (2::path) none no
     unless (← get).copies.isEmpty do
@@ -807,6 +898,11 @@ private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
   let extra := if indexed.isEmpty then [] else [("elementFields", fieldsJson loc indexed)]
   let lengthSite := if isArray then a.lengthRead.toList.flatMap (fun f => visibleRange loc f.path) else []
   let extra := if lengthSite.isEmpty then extra else ("lengthRead",Lean.Json.mkObj lengthSite)::extra
+  let uses := a.uses.reverse.filterMap fun u =>
+    let witness := visibleRange loc u.path
+    if witness.isEmpty then none else some <| Lean.Json.mkObj (witness ++
+      [("role",Lean.toJson u.role), ("operation",Lean.toJson u.operation)])
+  let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
   let evidence := [("head",true),("conditional",a.conditional),("base",!a.fields.isEmpty),
     ("length",isArray),("bounds",a.bounds),("copy",a.copied),
     ("index",a.indexed || (isArray && a.fields.any (·.offset ≥ 32))),
@@ -888,7 +984,7 @@ private def via (body : Expr) (masks : Masks) (find : List Path → Locations) :
   let layouts := functions masks body
   let requests := layouts.flatMap fun f =>
     f.path :: f.arm :: f.params.flatMap fun a =>
-      a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path))
+      a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path) ++ a.uses.map (·.path))
   let loc := find requests
   Lean.toJson (layouts.filterMap (render loc))
 

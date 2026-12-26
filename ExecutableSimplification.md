@@ -1,0 +1,80 @@
+# 如何检查简化后的高级程序
+
+先用一个包含一次乘法的入口，分别读正文和完整文件。
+
+```sh
+lake build decompile
+cli=.lake/build/bin/decompile
+src=5f3560e01c6312345678146011575f80fd5b6004356007025f5260205ff3
+dir=$(mktemp -d)
+"$cli" "$src"
+"$cli" --formal "$src" > "$dir/program.evm"
+"$cli" verify-text "$dir/program.evm" --source "$src"
+"$cli" --artifact "$src" > "$dir/artifact.json"
+"$cli" verify-exact "$dir/artifact.json" --source "$src"
+```
+
+入口比较的常量是 `0x12345678`。参数区的第一个字出现在 `7 * abi.head(0)` 里。
+在制品中，`layouts[0].params[0]` 给出了这次读取的两套 UTF-8 字节区间，
+`uses` 记录它参与乘法的位置。乘法本身无法区分源声明中的整数类型，因而
+`candidate` 仍为 `unknown`。
+
+## 哪些值可以省掉
+
+1. [分支与循环](Decompiler/High/Flow/Loop.lean)在入口保留确定的字面量。
+   例如，三项中只有中间一项是固定的返回地址时，汇合只需传两个值。
+   `Loops.projected` 证明传递的表达式给出对应的运行时值，
+   `Loops.slotWords` 证明可以重建完整向量。容量检查仍然使用原始高度。
+   如果某条到达边不满足约束，编译器不能采用这次汇合。
+2. [局部替换](Decompiler/High/Simplify/Rewrite.lean)可以移除未使用的纯计算，
+   或把一个只读一次的值放进使用它的表达式。动态费用引用也计作读取。
+   消失的绑定保留原来的付费顺序，连续的费用可以共用一对括号。
+   若某个检查点耗尽 gas，仍在该检查点结束。
+3. [函数提取](Decompiler/High/Outline/Verified.lean)把重复的直线计算变成
+   可执行的声明和调用。每个调用显式传入初始缓冲区和所需局部值，
+   接收仍然存活的结果和必要的新缓冲区。搜索以指纹筛选候选。
+   每个候选都要重新构造函数体、核对实际声明、证明费用和结果的对应关系。
+   `f0` 等编号由当前程序生成，无法据此还原 Solidity 私有函数的名字。
+4. [多入口循环](Decompiler/High/Flow/MultiEntry.lean)处理部分普通结构化搜索
+   无法闭合的程序。[有界工作队列](Decompiler/High/Flow/Demand.lean)收集入口
+   和可能的返回地址。最终构造重新检查每条传入边、每个候选目标和非法跳转。
+   循环标签选择已构造的分支，每次进入都执行原始 `JUMPDEST` 对应的检查点。
+   这个办法仍可能生成较宽的元组。深递归、未知内存和过大的目标集可能耗尽预算。
+
+## 正确性边界
+
+| 要核对的问题 | 可从这里开始 |
+|---|---|
+| 指令查表和直接读取立即数是否处理了截断与代码末尾 | [`Fetch.decode_eq`](Decompiler/High/Flow/Fetch.lean) 对任意字节数组与地址给出和固定解码器的等式 |
+| 使用不同数量的临时变量与内部调用后，如何保持执行轨迹 | [`Simplify.preserve`](Decompiler/High/Simplify/Sound.lean) 把原程序的执行证书传给新程序 |
+| 提取时做过类型检查，导出时还能否复用 | [`Publication.requestUsing_eq` 与 `outputUsing_eq`](Decompiler/High/Publication.lean) 保证两条路径的结果相同，仍核对实际源字节及完整文件回读 |
+| 终端、批量输出和下载文件对应哪份程序 | [高层接口](Decompiler/High.lean)和[制品接口](Decompiler/High/Artifact.lean)把实际返回对象接入固定契约 |
+
+高级语言的保证以成功导出为前提。预算不足时仍保留原有 HIR、诊断和独立的
+完整轨迹定理。固定的语言、基础层和验证流程见[正确性边界](SoundnessBase.md)。
+
+## 参数证据与阅读器
+
+分析读取[改写前的计算](Decompiler/High/Layouts.lean)，再经由
+[局部值位置](Decompiler/High/Positions.lean)和[函数调用位置](Decompiler/High/CallPositions.lean)
+定位到最终文件。一个未使用的掩码可能已经从正文中消失，仍能说明该位置做过截断。
+晚于分支才读取的参数保留 `conditional` 标记。对仅在失败路径中使用的已复制数组，
+允许保留元素用途，禁止把该路径的内存写入传播到后续执行。
+
+入口、参数用途、字段与签名字典都属于阅读提示。例如，低 160 位也可表示
+`uint160`，动态字节串的布局兼容 `bytes` 和 `string`。选择器可碰撞。
+改变位置或候选类型会导致制品重放出现差异，执行语义和提示准确度需要分开评估。
+
+## 方法来源
+
+- [Wegman 和 Zadeck 的条件常量传播](https://bears.ece.ucsb.edu/class/ece253/papers/wegman91.pdf)与
+  [Braun 等人的 SSA 构造](https://jnamaral.github.io/CDOL/papers/BraunCC13.pdf)
+  启发了沿可达边保留常量和缩小汇合元组的做法。
+- [Shrnkr](https://arxiv.org/pdf/2409.11157)、
+  [ReFun](https://2026.splashcon.org/details/oopsla-2026/141/ReFun-Reconstructing-Function-Boundaries-in-EVM-Bytecode)
+  和 [Beyond Relooper](https://www.cs.tufts.edu/~nr/pubs/relooper.pdf)
+  分别提供了控制上下文选择、内部返回识别与结构化控制流的参考。
+- [结构抽象与重复计算识别](https://drops.dagstuhl.de/storage/16dagstuhl-seminar-proceedings/dsp-vol08261/DagSemProc.08261.7/DagSemProc.08261.7.pdf)、
+  [LLVM 的 MachineOutliner](https://llvm.org/doxygen/MachineOutliner_8cpp_source.html)
+  和 [Monniaux 与 Six 的形式化公共子表达式消除](https://arxiv.org/pdf/2105.01344)
+  提供了候选搜索、收益估算和验证思路。这里的执行证明针对本项目的计费语义。

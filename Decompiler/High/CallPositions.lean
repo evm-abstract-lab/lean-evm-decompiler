@@ -129,13 +129,17 @@ private def afterGroup (first : Nat) : SpanIndex → SpanIndex
     if f.first == first then afterGroup first next else .price f r a b next
   | other => other
 
+private def consumer : SpanIndex → SpanIndex
+  | .moved use => consumer use
+  | other => other
+
 /-- The use analysis stores reverse paths, with one node per attribute
     rather than one per individual price in an attribute. -/
 def findSyntax (index : SpanIndex) (path : Path) : Option Pair := do
   let 0::children := path.reverse | none
-  let result := children.foldl (fun here i => match here with
-    | .price f .. => afterGroup f.first here
-    | _ => here.child i) index
-  firstSpan result
+  let result := children.foldl (fun here i => match consumer here with
+    | .price f r a b next => afterGroup f.first (.price f r a b next)
+    | atUse => atUse.child i) index
+  firstSpan (consumer result)
 
 end Decompiler.High.Positions

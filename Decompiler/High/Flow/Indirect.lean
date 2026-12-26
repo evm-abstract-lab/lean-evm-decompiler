@@ -16,12 +16,19 @@ private def possible (a : Arg) (pc : Nat) : Bool :=
   let bounds := Bounds.interval a
   if bounds.1 ≤ pc && pc < bounds.2 then
     match a with
+    | .choices _ labels => labels.contains pc
     | .fragment _ bits low => bits > 256 || pc % 2^bits == low
     | _ => true
   else false
 
+def candidates {src} (g : SourceInfo src) : Arg → List Nat
+  | .choices _ labels => labels
+  | _ => g.targets.pcs
+
 def destinations {src} (g : SourceInfo src) (a : Arg) : List UInt256 :=
-  (g.targets.pcs.filter (possible a)).map UInt256.ofNat
+  ((candidates g a).filter fun n => match a with
+    | .choices .. => g.targets.accepts n
+    | _ => possible a n).map UInt256.ofNat
 
 private theorem complete {src env a v} (g : SourceInfo src) (read : Arg.word env a = some v)
     (valid : Decode.isValidJumpDest src v.toNat = true) : v ∈ destinations g a := by
@@ -30,11 +37,17 @@ private theorem complete {src env a v} (g : SourceInfo src) (read : Arg.word env
     unfold possible
     simp only [range.1,range.2,decide_true,Bool.and_self,if_true]
     cases a <;> try rfl
-    simp [(Arg.fragment_word.mp read).2]
-  unfold destinations
-  rw [g.compiled]
-  exact List.mem_map.mpr ⟨_,List.mem_filter.mpr ⟨(IR.Targets.mem_compile ..).mpr valid,test⟩,
-    by unfold UInt256.ofNat UInt256.toNat; simp⟩
+    · simp [(Arg.fragment_word.mp read).2]
+    · exact List.contains_iff_mem.mpr (Arg.choices_word.mp read).2
+  have physical : v.toNat ∈ g.targets.pcs := by
+    rw [g.compiled]; exact (IR.Targets.mem_compile ..).mpr valid
+  refine List.mem_map.mpr ⟨v.toNat,List.mem_filter.mpr ?_,by
+    unfold UInt256.ofNat UInt256.toNat; simp⟩
+  cases a <;> try exact ⟨physical,test⟩
+  exact ⟨(Arg.choices_word.mp read).2,by
+    change g.targets.accepts v.toNat = true
+    rw [g.compiled, IR.Targets.accepts_compile]
+    exact valid⟩
 
 structure Arm (src : ByteArray) (rest : List Arg) (port : Option Port) where
   addr : UInt256

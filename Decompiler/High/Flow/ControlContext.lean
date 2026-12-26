@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.Fetch
 import Std.Data.HashMap.Lemmas
 import Decompiler.Graph.Flow
 import Decompiler.High.Flow.Arithmetic
@@ -17,7 +18,7 @@ structure Cursor where
 
 @[inline] private def word? : Arg → Option UInt256
   | .literal v => some v
-  | .local _ | .signed .. | .bounded .. | .fragment .. => none
+  | .local _ | .signed .. | .bounded .. | .fragment .. | .choices .. => none
 
 def words (slots : List Arg) : Words := slots.map word?
 
@@ -101,7 +102,7 @@ def retests (src : ByteArray) (dest : Nat) : Bool := Id.run do
   -- Both heights coincide, so preserve their common continuation.
   if dest ≥ 4 && src[dest-4]? == some 0x57 && src[dest-3]? == some 0x50 then return false
   let testPC := if src[dest+1]? == some 0x15 then dest+2 else dest+1
-  let some (.Push _,some (_,next)) := DecompilerBase.Formal.decode src testPC | return false
+  let some (.Push _,some (_,next)) := Fetch.decode src testPC | return false
   return src[testPC+1+next]? == some 0x57
 
 /-- A decoder can replace a retained zero flag with one after
@@ -121,20 +122,20 @@ private def guardedBackedge (src : ByteArray) (jump dest : Nat) : Bool := Id.run
   for _ in [:16] do
     let some b := src[pc]? | return false
     if b == 0x57 then
-      let some (.Push _,some (back,width)) := DecompilerBase.Formal.decode src (pc+1) | return false
+      let some (.Push _,some (back,width)) := Fetch.decode src (pc+1) | return false
       return back.toNat < jump && src[pc+2+width]? == some 0x56
     unless (0x5f ≤ b && b ≤ 0x9f) || (1 ≤ b && b ≤ 0x1e) do return false
     pc := pc+1+pushWidth b
   return false
 
 private def negatedCall? (src : ByteArray) (jump start : Nat) (move : UInt8) : Option UInt256 := do
-  let (.Push _,some (dest,w)) ← DecompilerBase.Formal.decode src start | none
+  let (.Push _,some (dest,w)) ← Fetch.decode src start | none
   let dup := start+1+w
   guard (src[dup]? == some move)
-  let (.Push _,some (z,width)) ← DecompilerBase.Formal.decode src (dup+1) | none
+  let (.Push _,some (z,width)) ← Fetch.decode src (dup+1) | none
   let sub := dup+2+width
   guard (z == 0 && src[sub]? == some 0x03)
-  let (.Push _,some (back,k)) ← DecompilerBase.Formal.decode src (sub+1) | none
+  let (.Push _,some (back,k)) ← Fetch.decode src (sub+1) | none
   guard (src[sub+2+k]? == some 0x56 && dest.toNat == sub+3+k && guardedBackedge src jump back.toNat)
   return dest
 
@@ -143,11 +144,11 @@ private def negatedCall? (src : ByteArray) (jump start : Nat) (move : UInt8) : O
     Recognize the subsequent call without assuming that the check passed. -/
 def negatedReturn? (src : ByteArray) (jump : Nat) : Option UInt256 :=
   negatedCall? src jump (jump+1) 0x82 <|> do
-    let (.Push _,some (_,w)) ← DecompilerBase.Formal.decode src (jump+1) | none
+    let (.Push _,some (_,w)) ← Fetch.decode src (jump+1) | none
     let pos := jump+2+w
     let dup := if src[pos]? == some 0x19 then pos+1 else pos
     guard (src[dup]? == some 0x82 && src[dup+1]? == some 0x12 && src[dup+2]? == some 0x15)
-    let (.Push _,some (target,n)) ← DecompilerBase.Formal.decode src (dup+3) | none
+    let (.Push _,some (target,n)) ← Fetch.decode src (dup+3) | none
     guard (src[dup+4+n]? == some 0x57 && src[target.toNat]? == some 0x5b)
     negatedCall? src jump (target.toNat+1) 0x82
 
@@ -165,7 +166,7 @@ structure Reciprocal where
   taken : Bool
 
 private def literalAt (src : ByteArray) (pc : Nat) : Option (Nat × Nat) := do
-  let (.Push _,some (n,w)) ← DecompilerBase.Formal.decode src pc | none
+  let (.Push _,some (n,w)) ← Fetch.decode src pc | none
   return (n.toNat,pc+1+w)
 
 private def reciprocal? (src : ByteArray) (pc : Nat) : Option Reciprocal := do
@@ -212,7 +213,7 @@ def divisions (src : ByteArray) : Divisions := Id.run do
   return hints
 
 private def zeroLoad? (src : ByteArray) (push : Nat) : Option Nat := do
-  let (.Push p,imm) ← DecompilerBase.Formal.decode src push | none
+  let (.Push p,imm) ← Fetch.decode src push | none
   guard (p.width.val == 0 || imm.any (fun (v,_) => v == 0))
   let load := push+1+p.width.val
   guard (src[load]? == some 0x51)
@@ -252,7 +253,7 @@ private def dispatchHints (src : ByteArray) (targets : IR.Targets) (initial : Cu
     let (c,remaining)::rest := pending | break
     pending := rest
     if remaining == 0 || c.stack.length > 160 then continue
-    let some (op,imm) := DecompilerBase.Formal.decode src c.pc | continue
+    let some (op,imm) := Fetch.decode src c.pc | continue
     if (op == .MOD || op == .AND) && indexed src c.pc then
       if let a::b::tail := c.stack then
         let bound := if op == .MOD then b.map (·.toNat) else (b <|> a).map (·.toNat+1)
@@ -299,7 +300,7 @@ private def block (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) 
   for _ in [:512] do
     if c.pc ≥ src.size then return (⟨[],none,false,untouched,none⟩,hidden)
     if c.pc != start.pc && src[c.pc]? == some 0x5b then return (⟨[c],none,false,untouched,none⟩,hidden)
-    let some (op,imm) := DecompilerBase.Formal.decode src c.pc | return (⟨[],none,true,untouched,none⟩,hidden)
+    let some (op,imm) := Fetch.decode src c.pc | return (⟨[],none,true,untouched,none⟩,hidden)
     if start.pc == 0 && (op == .MOD || op == .AND) && indexed src c.pc then
       let entries := dispatchHints src targets c
       if !entries.isEmpty then return (⟨entries,none,false,0,none⟩,0)
@@ -588,11 +589,21 @@ private def loopExits (targets : IR.Targets) (states : Array Cursor) (edges : Ar
       node := p
   return loops
 
+/-- Candidate split points for a bounded retry after the ordinary
+    tree search. Reuse the actual predecessor and successor vectors
+    instead of decoding the entire program a second time. -/
+structure Points where
+  states : Array Cursor
+  predecessors : Array (List Nat)
+  successors : Array (List Nat)
+
+def graphLimit (src : ByteArray) := min 32768 (max 128 (4*src.size))
+
 /-- Build a context-sensitive block graph first. In particular, the same
     Solidity helper called from two return addresses has two successors.
     Compute ordinary and normal immediate postdominators on this graph. -/
 def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
-    Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) := Id.run do
+    Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) × Points := Id.run do
   let entry : Cursor := ⟨0,[]⟩
   let mut ids : Std.HashMap Key Nat := ({} : Std.HashMap Key Nat).insert (key targets entry) 0
   let mut states := #[entry]
@@ -602,7 +613,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
   let mut memo : Array (Option Cached) := #[]
   let mut returns : Std.HashSet Key := {}
   let mut parents : Std.HashMap Nat (List Nat) := {}
-  let limit := min 32768 (max 128 (4*src.size))
+  let limit := graphLimit src
   for i in [:limit] do
     let some start := states[i]? | break
     -- A checked tuple layout retains jump labels but turns ordinary values
@@ -687,6 +698,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
         let saved := untouchedSuffix edges succ i node (min (site.2.length-2) target.stack.length)
         plans := plans.insert site (target,saved)
   let dom := Graph.immediateDominators succ pred 0
-  return (plans,loopExits targets states edges succ pred dom normalPost,guards,returns,parents)
+  return (plans,loopExits targets states edges succ pred dom normalPost,guards,returns,parents,
+    ⟨states,pred,succ⟩)
 
 end Decompiler.High.Flow.Context

@@ -16,7 +16,7 @@ private def normalize (targets : IR.Targets) (names : Std.HashMap Nat Nat)
   | .literal v::rest =>
     let code := if targets.accepts v.toNat then 3*v.toNat+2 else 0
     normalize targets names (code::acc) rest
-  | .local n::rest | .signed n _::rest | .bounded n ..::rest | .fragment n ..::rest =>
+  | .local n::rest | .signed n _::rest | .bounded n ..::rest | .fragment n ..::rest | .choices n _::rest =>
     let fresh := names.size
     let entry := names.getThenInsertIfNew? n fresh
     let index := entry.1.getD fresh

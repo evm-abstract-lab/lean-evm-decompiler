@@ -254,7 +254,7 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
 private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (sites : Flow.SiteTree)
     (operand : SpanIndex := path.child 0) : Array Row × SiteMaps :=
   match sites with
-  | .returnedWords | .leftLoop | .implicitStop => (rows,links)
+  | .returnedWords | .forwarded .. | .leftLoop | .implicitStop => (rows,links)
   | .badIf r tail =>
     let condition := mappedNode (path.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
     flowSites (path.down [2,0]) (rows.push r) (condition.elim links links.push) tail
@@ -262,6 +262,12 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
   | .shared first tail =>
     let (rows,links) := flowSites operand rows links first
     flowSites (path.child 1) rows links tail
+  | .multiEntry initial branches =>
+    let (rows,links) := flowSites operand rows links initial
+    flowSites (path.down [1,0,0,0]) rows links branches
+  | .routed r tail =>
+    let entry := mappedNode path rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
+    flowSites path (rows.push r) (entry.elim links links.push) tail
   | .loop noArgs r tail =>
     let headerPath := if noArgs then path else path.child 1
     let header := mappedNode headerPath rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
@@ -395,13 +401,17 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, calls⟩ =>
+  | some ⟨e, some sites, edits, calls, _⟩ =>
     let tree := spanIndex e.document out
     let index := expandCalls tree calls
-    let (rows,maps) := flowSites (sourceSites index.root edits) #[] {} sites
-    let layouts := match calls with
-      | some (body,_) => Layouts.analyzeOccurrences body maps.masks (findSyntax index.root)
-      | none => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+    let original := sourceSites index.root edits
+    let (rows,maps) := flowSites original #[] {} sites
+    -- A removed conversion can still be the only evidence for a width.
+    -- Read the original computations and link to the emitted occurrences.
+    let layouts := match edits,calls with
+      | some (body,_),_ | none,some (body,_) =>
+        Layouts.analyzeOccurrences body maps.masks (findSyntax original)
+      | none,none => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
     ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index)
   | _ =>
     match DecompilerBase.Formal.analyze src with
@@ -437,7 +447,7 @@ def artifactWith (p : Reading.Profile) (source : ByteArray) : Json := Id.run do
     let hir := (recoverProgram source).toHIR
     (hirImage hir,toJson (disassembly hir.source))
   let plan := prepare p source
-  let program := Publication.output (fun _ => plan.map Plan.evidence) source
+  let program := Publication.outputUsing Plan.evidence Plan.typed plan source
   let (high,locations,layouts) := match program with
     | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
     | .ok out => formalJson p source out plan.toOption
@@ -452,8 +462,9 @@ theorem artifactWith_correct (p : Reading.Profile) :
     DecompilerBase.Structured.WireCorrect (generateWith p) (artifactWith p) := by
   intro src
   dsimp only
-  have actual : Publication.output (fun _ => (prepare p src).map Plan.evidence) src =
-      (generateWith p src).high := rfl
+  have actual : Publication.outputUsing Plan.evidence Plan.typed (prepare p src) src =
+      (generateWith p src).high :=
+    Publication.outputUsing_eq Plan.evidence Plan.typed (prepare p src) src
   cases h : (generateWith p src).high with
   | error err =>
     simp only [artifactWith,Id.run,actual,h]

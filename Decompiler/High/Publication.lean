@@ -58,6 +58,48 @@ theorem request_eq {α} (full : Bool) (select : String × String → α) (produc
       (if bound src e e.document.pretty rfl then _ else _ : Except Diagnostic Output).map _
     split <;> rfl
 
+/-- An optimization can require a successful static check before it
+    commits to an edited document. Reuse that result only when the
+    witness refers to the very same document being published. -/
+abbrev Typed (e : Evidence) := Option (PLift (e.document.valid = true))
+
+private def reuse (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
+    (printed : e.document.pretty = text) : Bool :=
+  decide (e.source = src) && e.document.roundtrips text printed &&
+    (typed.isSome || e.document.valid)
+
+private theorem reuse_eq (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
+    (printed : e.document.pretty = text) :
+    reuse src e typed text printed = bound src e text printed := by
+  cases typed with
+  | none => rfl
+  | some proof => simp [reuse,bound,proof.down]
+
+variable {α β : Type} (evidence : α → Evidence) (typed : ∀ a, Typed (evidence a))
+  (plan : Except Diagnostic α) (source : ByteArray)
+
+def outputUsing : Except Diagnostic Output := do
+  let a ← plan
+  let out := packet (evidence a).document
+  if reuse source (evidence a) (typed a) out.text rfl then return out else throw rejected
+
+theorem outputUsing_eq : outputUsing evidence typed plan source =
+    output (fun _ => plan.map evidence) source := by
+  cases plan <;> simp only [outputUsing,output,Except.map,bind,Except.bind]
+  erw [reuse_eq]
+
+def requestUsing (full : Bool) (select : String × String → β) : Except Diagnostic β := do
+  let a ← plan
+  let pair := (evidence a).document.texts full
+  if reuse source (evidence a) (typed a) pair.1 rfl then return select pair
+  else throw rejected
+
+theorem requestUsing_eq (full : Bool) (select : String × String → β) :
+    requestUsing evidence typed plan source full select =
+      request full select (fun _ => plan.map evidence) source := by
+  cases plan <;> simp only [requestUsing,request,Except.map,bind,Except.bind]
+  erw [reuse_eq]
+
 def text (full : Bool) (produce : Producer) (src : ByteArray) : Except Diagnostic String :=
   request full Prod.snd produce src
 

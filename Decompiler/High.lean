@@ -43,6 +43,7 @@ structure Plan where
       The public certificate, checks, and both texts use the new body. -/
   edits : Option (EvmLang.High.Expr × List Nat) := none
   calls : Option (EvmLang.High.Expr × List Outline.Use) := none
+  typed : Publication.Typed evidence := none
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let e := block.evidence
@@ -57,7 +58,8 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
     | some compact =>
       {scalar with
         evidence := compact.evidence
-        calls := some (scalar.evidence.document.body,compact.calls)}
+        calls := some (scalar.evidence.document.body,compact.calls)
+        typed := some ⟨compact.typed⟩}
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region
@@ -76,7 +78,7 @@ def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Pl
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
-    {plan with evidence := attach plan.evidence}
+    {plan with evidence := attach plan.evidence,typed := plan.typed}
   let closed (e : Evidence) : Plan :=
     match emptyWindow? src e.document.body with
     | some block => region block
@@ -147,15 +149,19 @@ theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src o
 /-- Avoid running the layout analysis just to print the checked document.
     The equality below binds both choices to the actual public delivery. -/
 def commandWith (p : Reading.Profile) (full : Bool) (src : ByteArray) : Except Diagnostic String :=
-  Publication.text full (producerWith p) src
+  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src full Prod.snd
+
+private theorem commandWith_eq (p : Reading.Profile) (full : Bool) (src : ByteArray) :
+    commandWith p full src = Publication.text full (producerWith p) src :=
+  Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src full Prod.snd
 
 def command := commandWith .evm64
 
 theorem commandWith_correct (p : Reading.Profile) : CommandCorrect (generateWith p) (commandWith p) :=
-  fun full src => Publication.text_eq full (producerWith p) src
+  fun full src => (commandWith_eq p full src).trans (Publication.text_eq full (producerWith p) src)
 
 theorem high_command_correct : CommandCorrect generate command :=
-  fun full src => Publication.text_eq full producer src
+  commandWith_correct .evm64
 
 theorem commandWith_sound {p src text} (ok : commandWith p true src = .ok text) :
     FinalTextCorrect src text := by
@@ -173,11 +179,12 @@ theorem command_sound {src text} (ok : command true src = .ok text) :
 /-- The native language stream uses this path to recover both outputs
     in one invocation, without constructing the navigation tables. -/
 def commandPair (p : Reading.Profile) (src : ByteArray) : Except Diagnostic (String × String) :=
-  Publication.request false id (producerWith p) src
+  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src false id
 
 theorem commandPair_correct (p : Reading.Profile) (src : ByteArray) :
     commandPair p src = (generateWith p src).high.map (fun out => (out.text,out.reading)) :=
-  Publication.request_eq false id (producerWith p) src
+  (Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src false id).trans
+    (Publication.request_eq false id (producerWith p) src)
 
 theorem commandPair_sound {p src text reading} (ok : commandPair p src = .ok (text,reading)) :
     FinalTextCorrect src text ∧ commandWith p true src = .ok text ∧
@@ -211,7 +218,7 @@ theorem verifyText_iff (source : ByteArray) (text : String) :
   dsimp only
   split
   · cases commandWith (replayProfile text) true source <;> simp
-  · exact Publication.matchesSource_iff _ _ _
+  · rw [commandWith_eq]; exact Publication.matchesSource_iff _ _ _
 
 theorem verifyText_sound {source : ByteArray} {text : String}
     (accepted : verifyText source text = true) : FinalTextCorrect source text := by

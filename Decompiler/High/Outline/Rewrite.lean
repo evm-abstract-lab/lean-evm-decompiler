@@ -54,6 +54,7 @@ def Plan.apply? (plan : Plan) (body : Expr) :
 structure Result where
   evidence : Evidence
   calls : List Use
+  typed : evidence.document.valid = true
 
 def apply? (e : Evidence) (plan : Plan) : Option Result := do
   guard (!plan.functions.isEmpty)
@@ -61,8 +62,8 @@ def apply? (e : Evidence) (plan : Plan) : Option Result := do
   let calls ← r.edits.removed.reverse.mapM (fun i => plan.sites[i]?)
   guard (calls.length == plan.sites.size)
   let candidate := Simplify.publish e r
-  guard candidate.document.valid
-  return ⟨candidate,calls⟩
+  if ok : candidate.document.valid then return ⟨candidate,calls,ok⟩
+  else none
 
 def optimize? (e : Evidence) : Option Result :=
   apply? e (Search.search e.document.body)

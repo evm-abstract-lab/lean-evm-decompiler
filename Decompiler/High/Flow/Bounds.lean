@@ -33,6 +33,7 @@ private theorem binding {env a v id} (ok : Arg.word env a = some v) (key : a.bin
   | literal => contradiction
   | signed n neg => cases key; exact (Arg.signed_word.mp ok).1
   | bounded n lo hi => cases key; exact (Arg.bounded_word.mp ok).1
+  | choices n labels => cases key; exact (Arg.choices_word.mp ok).1
   | fragment n bits low => cases key; exact (Arg.fragment_word.mp ok).1
   | «local» n =>
     cases key
@@ -274,26 +275,25 @@ private theorem land_comm (x y : UInt256) : x.land y = y.land x := by
 def maskArgs (left : Bool) (mask : UInt256) (arg : Arg) : Arg × Arg :=
   if left then (.literal mask,arg) else (arg,.literal mask)
 
-def dropMask {src pc port} (left : Bool) (mask : UInt256) (id lo hi k : Nat) (rest : List Arg)
+def dropMask {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (k : Nat) (rest : List Arg)
     (site : Valid src pc .AND none) (cap : rest.length+1 ≤ 1024)
-    (width : mask.toNat = 2^k-1) (small : hi ≤ mask.toNat+1)
-    (tail : Region src (pc+1) (.bounded id lo hi::rest) port) :
-    let ab := maskArgs left mask (.bounded id lo hi)
+    (width : mask.toNat = 2^k-1)
+    (small : ∀ {env v}, arg.word env = some v → v.toNat ≤ mask.toNat)
+    (tail : Region src (pc+1) (arg::rest) port) :
+    let ab := maskArgs left mask arg
     Region src pc (ab.1::ab.2::rest) port :=
-  let ab := maskArgs left mask (.bounded id lo hi)
-  reuse (binaryRule .and) site ab.1 ab.2 (.bounded id lo hi) rest rfl rfl cap (by
+  let ab := maskArgs left mask arg
+  reuse (binaryRule .and) site ab.1 ab.2 arg rest rfl rfl cap (by
     intro env x y first second
     change _ = some (x.land y)
     cases left
     · have eq : mask = y := Option.some.inj second
       subst y
-      have upper := (Arg.bounded_word.mp (show Arg.word env (.bounded id lo hi) = some x from first)).2.2
-      rw [masked _ _ k width (by omega)]
+      rw [masked x _ k width (small first)]
       exact first
     · have eq : mask = x := Option.some.inj first
       subst x
-      have upper := (Arg.bounded_word.mp (show Arg.word env (.bounded id lo hi) = some y from second)).2.2
-      rw [land_comm,masked _ _ k width (by omega)]
+      rw [land_comm,masked y _ k width (small second)]
       exact second) tail
 
 def recordMask {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (rest : List Arg)

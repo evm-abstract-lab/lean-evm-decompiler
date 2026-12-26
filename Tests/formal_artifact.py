@@ -724,6 +724,30 @@ def check_layout_evidence(temp):
         assert entry["selector"] == "0x12345678"
         return entry["params"]
 
+    # A relocated operand must link to the consuming expression in both
+    # texts. Its arithmetic role does not imply a declared Solidity type.
+    for body, role, op in [("600702", "arithmetic", "*"), ("600712", "signed", "evm.slt"),
+                           ("600711", "unsigned", ">")]:
+        source = prefix + body + out
+        data = artifact(source)
+        [arg] = data["layouts"][0]["params"]
+        assert arg["candidate"] == "unknown"
+        [use] = arg["uses"]
+        assert (use["role"], use["operation"]) == (role, op)
+        for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            assert op in data["formal"][view].encode()[use[lo]:use[hi]].decode()
+        assert verify(temp / "operand.json", data, source=source)["ok"]
+        use["operation"] = "invented"
+        assert verify(temp / "operand.json", data, 1, source)["mismatches"] == ["layouts"]
+
+    # An unused scalar may disappear, while the actual input narrowing
+    # remains observable to the layout walk on the original expression.
+    dead_cast = prefix + "8073" + "ff" * 20 + "165000"
+    dead = artifact(dead_cast)
+    [arg] = dead["layouts"][0]["params"]
+    assert arg["candidate"] == "address" and "mask" in arg["evidence"]
+    assert "cast<address>" not in dead["formal"]["reading"]
+
     # An actual redundant AND is different evidence from an inequality
     # alone, even when both render the very same reading.
     bound = "6101008110"

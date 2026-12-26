@@ -25,6 +25,12 @@ return evm.keccak256(bytes.zeros(32))
 
 表中 `decompile` 是构建得到的 `.lake/build/bin/decompile`。默认正文和 `--formal` 来自同一份高级程序。显式的 `--reading` 是另一套基于 HIR 的启发式分析视图，它的伪代码没有高级语言的文本等价定理。
 
+## 阅读与核对简化结果
+
+从[一个带参数的短例子](ExecutableSimplification.md)开始，可以追踪被内联的值、
+汇合时省去的固定参数、显式缓冲区和函数调用。参数用途还会链接到对应运算。
+原始类型无法唯一确定时，候选和执行保证分别展示。
+
 ## 独立的 soundness 基础层
 
 IR 的语法、结构化区域和参考执行语义由

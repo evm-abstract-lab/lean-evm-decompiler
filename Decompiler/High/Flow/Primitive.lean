@@ -53,7 +53,7 @@ def Fresh (n : Nat) (xs : List Arg) : Prop := some n ∉ xs.map Arg.binding
 
 private def avoids (n : Nat) : Arg → Bool
   | .literal _ => true
-  | .local id | .signed id _ | .bounded id .. | .fragment id .. => id != n
+  | .local id | .signed id _ | .bounded id .. | .fragment id .. | .choices id _ => id != n
 
 /-- Check freshness in one pass. The old test built a list of optional
     names for every instruction, including the long captured suffix. -/
@@ -73,7 +73,7 @@ theorem arguments_extend {env n value xs} (fresh : Fresh n xs) :
     have av : a.word ((n,value)::env) = a.word env := by
       cases a with
       | literal => rfl
-      | «local» k | signed k _ | bounded k _ _ | fragment k _ _ =>
+      | «local» k | signed k _ | bounded k _ _ | fragment k _ _ | choices k _ =>
         have ne : k ≠ n := by rintro rfl; exact distinct rfl
         simp [Arg.word,List.lookup,show (k == n) = false from beq_eq_false_iff_ne.mpr ne]
     rw [arguments_cons,arguments_cons,av,ih free]

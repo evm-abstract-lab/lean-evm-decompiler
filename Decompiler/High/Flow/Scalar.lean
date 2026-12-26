@@ -126,14 +126,14 @@ theorem condition_evaluates {src d s env ks e b} (r : Ready src s)
 def constants : List Arg → Option (List UInt256)
   | [] => some []
   | .literal v::xs => (constants xs).map (v :: ·)
-  | .local _::_ | .signed ..::_ | .bounded ..::_ | .fragment ..::_ => none
+  | .local _::_ | .signed ..::_ | .bounded ..::_ | .fragment ..::_ | .choices ..::_ => none
 
 theorem constants_read {xs vs} (static : constants xs = some vs) (env : Locals) : arguments env xs = some vs := by
   induction xs generalizing vs with
   | nil => exact static
   | cons x xs ih =>
     cases x with
-    | «local» | signed | bounded | fragment => contradiction
+    | «local» | signed | bounded | fragment | choices => contradiction
     | literal n =>
       cases tail : constants xs with
       | none => simp [constants,tail] at static
