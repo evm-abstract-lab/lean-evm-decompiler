@@ -8,10 +8,23 @@ discarded words are then unavailable, also in hidden fee arguments.
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Flow
 
+private def hide (visible : Std.HashSet Nat) : List Nat → Std.HashSet Nat
+  | [] => visible
+  | n::ns => hide (visible.erase n) ns
+
+private theorem mem_hide (visible : Std.HashSet Nat) (ns : List Nat) (n : Nat) :
+    n ∈ hide visible ns ↔ n ∈ visible ∧ n ∉ ns := by
+  induction ns generalizing visible with
+  | nil => simp [hide]
+  | cons k ns ih =>
+    simp [hide,ih,Std.HashSet.mem_erase,ne_comm,and_comm,and_left_comm,and_assoc]
+
+/-- Scope changes cost one deletion per local in the extracted block.
+    A long sequence of calls can have many surrounding bindings. -/
 def ScopeAfter (q : Scope) (bound live : List Nat) : Scope :=
   { table := q.table
     limit := max q.limit (bound.foldl max 0 + 1)
-    names := (q.names.filter (fun n => !bound.contains n)).insertMany live }
+    names := (hide q.names bound).insertMany live }
 
 private theorem covered (q : Scope) {bound live : List Nat} {n : Nat}
     (mem : n ∈ bound) : n < (ScopeAfter q bound live).limit := by
@@ -57,7 +70,7 @@ theorem restored {xs ys : Locals} {bound live : List Nat} (active : q.table ≠ 
   simp only [ScopeAfter,Std.HashMap.getElem?_empty]
   intro ok
   have visible : (n ∈ q.names ∧ n ∉ bound) ∨ n ∈ live := by
-    simpa [Scope.visible,active] using ok
+    simpa [Scope.visible,active,mem_hide] using ok
   rcases visible with ⟨here,miss⟩|used
   · have before := h n
     have free : q.visible n = true := by simp [Scope.visible,here]

@@ -137,8 +137,15 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     | stuck bad => exact ⟨_,.closed (active.trans open'.symm) bad⟩
     | exit l t lo hi => exact ⟨_,.exit active open' l t lo hi⟩
     | success ok =>
-      obtain ⟨_,xs,ys,ext,rfl,rfl⟩ := ok
-      exact ⟨_,.eval (.fragment stack ext) body⟩
+      cases ok with
+      | nextExpr ext =>
+        cases ext with
+        | same => exact ⟨_,.eval stack body⟩
+        | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+      | operand ext =>
+        cases ext with
+        | same => exact ⟨_,.values (.push stack (.collect .prim .nil))⟩
+        | frame ext => exact ⟨_,.values (.push (.fragment stack ext) (.collect .prim .nil))⟩
   obtain ⟨j,nextStep⟩ := nextStep
   cases n with
   | zero =>

@@ -45,7 +45,7 @@ variable {d d' : Document} {s : State} {ρ : Names} {x y : Locals} {m : ByteArra
 
 /-- A moved pure computation returns the same scalar or the original
     machine gets stuck after a finite, event-free prefix. -/
-private theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
+theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
     (t : Value ρ e) (after : ∀ val, Pair d d' resume
       (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
     Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) := by

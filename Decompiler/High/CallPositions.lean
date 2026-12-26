@@ -36,6 +36,14 @@ private structure Inside where
   remaining : Nat
   after : SpanIndex
   changesBuffer : Bool
+  direct : Bool
+  terminal : Bool
+
+/-- The final primitive stays at its call site. The argument and the
+    prices immediately before it now occupy the function's last term. -/
+private def finalOperand (statement : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r a b next => .price f r a b (finalOperand statement next)
+  | term => group statement [term]
 
 private structure State where
   pos : Nat := 0
@@ -57,10 +65,11 @@ private def line (path : Path) (defPos : SpanIndex) (within : Inside) (first : O
   let rhs := attach (0::path) (first.getD price) payload fees.length
   let dirty := writes || within.changesBuffer
   if within.remaining == 1 then
-    let tail := if dirty then within.after.child 1 else within.after
+    let tail := if within.terminal then finalOperand within.after (defPos.child 1)
+      else if dirty && !within.direct then within.after.child 1 else within.after
     ⟨rhs,tail,{state with active := none}⟩
   else
-    let next : Inside := ⟨within.remaining-1,within.after,dirty⟩
+    let next := {within with remaining := within.remaining-1, changesBuffer := dirty}
     ⟨rhs,defPos.child 1,{state with active := some next}⟩
 
 private def relocated (defs : Array SpanIndex) (path : Path) (pos : SpanIndex)
@@ -69,10 +78,21 @@ private def relocated (defs : Array SpanIndex) (path : Path) (pos : SpanIndex)
   let site::pending := st.pending | none
   guard (site.first + 1 == st.pos)
   let head ← defs[site.function]?
-  let call := pos.child 0
+  let direct := site.live.isEmpty && !site.terminal
+  let call := if direct then pos.down [0,0] else pos.child 0
+  let endAt := if site.terminal then pos else pos.child 1
   let loc ← firstSpan call
   let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
-  return line path head ⟨site.count,pos.child 1,false⟩ (some (call.child 0)) next e writes
+  return line path head ⟨site.count,endAt,false,direct,site.terminal⟩ (some (call.child 0)) next e writes
+
+/-- A single word argument introduces no bindings. Its primitive, the
+    word itself, and all charges remain in the caller's projection. -/
+private def packed (pos : SpanIndex) (st : State) : State := Id.run do
+  let next := {st with pos := st.pos+1}
+  let site::pending := st.pending | return next
+  unless site.first == st.pos && site.count == 1 do return next
+  let some loc := firstSpan (pos.child 0) | return next
+  return {next with pending, links := st.links.push ⟨site.function,loc,1⟩}
 
 mutual
 private def expand (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (st : State) :
@@ -103,7 +123,12 @@ private def expand (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (st 
     let (yes,st) := expand defs (1::path) (pos.child 1) st a
     let (no,st) := expand defs (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
-  | .tuple xs | .apply _ _ xs | .invoke _ xs =>
+  | .apply name fs xs =>
+    if (Outline.Packing.parse? (.apply name fs xs)).isSome then (pos,packed pos st)
+    else
+      let (args,st) := expandList defs path pos 0 st xs
+      (group pos args,st)
+  | .tuple xs | .invoke _ xs =>
     let (args,st) := expandList defs path pos 0 st xs
     (group pos args,st)
 termination_by structural e => e

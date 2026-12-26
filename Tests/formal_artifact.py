@@ -657,6 +657,59 @@ def structured_contracts(temp):
             assert replay["behavior"] == "certified" and replay["mapping"] == "rejected"
 
 
+def check_prefixed_words(temp):
+    # Two different selectors, a mix of exits and both numeric spellings.
+    # Check serialized links and mutation rejection, not the algebra of packing.
+    code = bytearray()
+    expected = {}
+    for i in range(14):
+        if i < 13:
+            code.extend([0x60, i, 0x35, 0x61, 0, 0, 0x57])
+            fix = len(code) - 3
+        code.extend(bytes.fromhex("33600401604052" + "604051600401604052" * 11))
+        prefix = ["4e487b71", "12345678"][i % 2]
+        code.extend(bytes.fromhex("63" + prefix + "60e01b5f52"))
+        word = "fd" * 32 if i == 1 else "010000" if i == 2 else f"{17+i:02x}"
+        code.append(0x5F + len(word) // 2)
+        code.extend(bytes.fromhex(word + "60045260245f"))
+        expected[len(code)] = ("revert" if i % 3 else "return", prefix, int(word, 16))
+        code.append(0xFD if i % 3 else 0xF3)
+        if i < 13:
+            code[fix:fix + 2] = len(code).to_bytes(2, "big")
+            code.append(0x5B)
+    source = code.hex()
+    assert source == (Path(__file__).parent / "Fixtures/shared-words.hex").read_text().strip()
+    data = artifact(source)
+    doc = data["formal"]
+    cert = doc["certificate"]
+    assert {s["step"] for s in data["mapping"]} == set(range(len(cert["rows"])))
+    for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+        text = doc[view]
+        calls = {}
+        for f in cert["functions"]:
+            body = f["body"]
+            m = re.fullmatch(r'\(hex"(\w{8})" \+\+ pack_bytes<uint256>\(x0\)\)', text[body[lo]:body[hi]])
+            if not m:
+                continue
+            assert len(f["calls"]) == 7
+            for use in f["calls"]:
+                calls[use[lo]] = (m[1], text[use[lo]:use[hi]])
+        found = {}
+        for s in data["mapping"]:
+            pc = cert["rows"][s["step"]]["pc"]
+            if s["role"] != "statement" or pc not in expected:
+                continue
+            op, arg = text[s[lo]:s[hi]].split(" ", 1)
+            prefix, call = calls[s[lo] + len(op) + 1]
+            assert call == arg
+            found[pc] = (op, prefix, int(arg.split("(")[1][:-1], 0))
+        assert found == expected and len(calls) == len(found)
+    assert verify(temp / "words.json", data, source=source)["ok"]
+    for before, after in [('hex"12345678"', 'hex"12345679"'), ("(0x10000)", "(0x10001)")]:
+        assert before in doc["text"]
+        verify_text(temp / "words.evm", source, doc["text"].replace(before, after, 1), code=1)
+
+
 def check_layout_evidence(temp):
     # A dispatcher can itself be the first statement of a shared tail.
     source = "5f3560e01c80631122334414601b576355667788146025575f5ffd5b50602a600155602b565b602b6002555b00"
@@ -1052,11 +1105,26 @@ def check_error_windows(temp, data):
                               (3670, "words", "UniswapV2Router: EXPIRED")]:
         hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
         assert hits
+        names = set()
         for loc in hits:
             text = formal["text"][loc["start"]:loc["end"]]
             visible = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
-            assert text == visible == f'revert abi.error_{mode}(buffer, ascii"{message}")'
-            assert f'ascii"{message}"' in text and "overlay(" not in text
+            match = re.fullmatch(r"revert f(\d+)\(buffer\)", visible)
+            assert match and text.startswith("revert f" + match[1] + "(@gas(") and text.endswith(" buffer)")
+            helper = formal["certificate"]["functions"][int(match[1])]
+            names.add(helper["id"])
+            assert any(call["start"] == loc["start"] + 7 and call["end"] == loc["end"] and
+                       call["readingStart"] == loc["readingStart"] + 7 and call["readingEnd"] == loc["readingEnd"]
+                       for call in helper["calls"])
+            block = helper["body"]
+            for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+                body = formal[view][block[lo]:block[hi]]
+                # Both the cursor reload and the final window need the exact message.
+                assert body.count(f'abi.error_{mode}_window(x0, x1, ascii"{message}", ') == 2
+                assert "overlay(" not in body
+        assert len(names) == 1
+        changed = formal["text"].replace('ascii"' + message + '"', 'ascii"wrong"', 1)
+        verify_text(temp / f"shared-{mode}.evm", data["source"][2:], changed, code=1)
 
     # A nonzero byte after the declared string is part of the actual
     # word store. It must prevent lifting to a zero-padded word frame.
@@ -1665,6 +1733,7 @@ def main():
         structured_contracts(path.parent)
         check_layouts(path.parent)
         check_abi_types(path.parent)
+        check_prefixed_words(path.parent)
         check_layout_evidence(path.parent)
         check_budget_and_call_frames(path)
         check_forwarded_replies(path.parent)

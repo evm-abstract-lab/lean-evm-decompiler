@@ -225,6 +225,10 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
             if let some old := forward? p i then
               let t ← next (old.value::rest) fresh i
               return charged row work false t (by subst slots; exact forwardLoad p rest checked room old t.suffix)
+            if let some view := Errors.stored? src i then
+              if ok : Fresh fresh slots ∧ Fresh fresh i.live then
+                let t ← next (.local fresh::rest) (fresh+1) (.read i p (.local fresh))
+                return named row work t (by subst slots; exact load p rest checked room fresh ok.1 ok.2 t.suffix view)
             if pending i then
               if ok : Fresh fresh slots ∧ Fresh (fresh+1) slots then
                 let t ← next (.local (fresh+1)::rest) (fresh+2) (.read (.saved fresh) p (.local (fresh+1)))
@@ -260,9 +264,25 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
               guard (frame.halt == pc.toNat)
               let view ← Errors.projection? src frame.toFrame i
               return ⟨by subst slots; exact window .reverted p n rest checked room view,[.terminal row],1,work⟩
+            if let some view := Errors.stored? src i then
+              return ⟨by subst slots; exact window .reverted p n rest checked room view,[.terminal row],1,work⟩
             return ⟨by subst slots; exact window .reverted p n rest checked room,[.terminal row],1,work⟩
           | _ => none
         | operation,none,checked,room => do
+          -- A local cursor can feed consecutive address computations
+          -- even with no second MLOAD. Retain those equations only for
+          -- a prospective error frame and check its exact bytes later.
+          if add : operation = .ADD then
+            if error.isNone && Errors.startsMessage i && (constants (slots.take 2)).isNone then
+              match hs : slots with
+              | a::b::rest =>
+                if safe : Fresh fresh slots ∧ Fresh fresh i.live then
+                  let t ← next (.local fresh::rest) (fresh+1) (.arithmetic i .add a b (.local fresh))
+                  return named row work t (by
+                    subst slots
+                    subst operation
+                    exact remember .add checked a b rest room fresh safe.1 safe.2 (Nat.zero_le _) t.suffix)
+              | _ => pure ()
           -- A constant selector or message word can be assembled by SHL
           -- or NOT. Fold it with the ordinary checked operator before
           -- asking the affine cursor equations about dynamic addresses.

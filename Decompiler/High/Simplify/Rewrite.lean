@@ -57,13 +57,15 @@ structure Step (q : Scope) (src : Expr) where
 structure Strategy where
   uses : Usage.Census := #[]
   outlining : Bool := false
+  endpoint : Expr → Bool := fun _ => false
   replace : (q : Scope) → Nat → (e : Expr) → Option (Step q e) := fun _ _ _ => none
 
 mutual
 private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : Expr) → Option (Result q e)
   | 0,_,_,_ => none
   | fuel+1,q,st,e => do
-    if plan.outlining && Flow.meterInOperand e then
+    let last := plan.outlining && plan.endpoint e
+    if plan.outlining && (Flow.meterInOperand e || last) then
       if let some edit := plan.replace q st.cursor e then
         let next := {cursor := st.cursor + edit.count, removed := st.cursor::st.removed : Edits}
         let t ← rewrite plan fuel edit.next next edit.input
@@ -97,6 +99,7 @@ private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : E
       let a ← rewrite plan fuel q st value
       return ⟨.setBuffer a.value,a.edits,.setBuffer a.valid⟩
     | .apply name fs es => do
+      let st := if last then {st with cursor := st.cursor+1} else st
       let args ← rewriteList plan fuel q st es
       return ⟨.apply name fs args.values,args.edits,.apply args.valid⟩
     | .tuple es => do

@@ -82,7 +82,7 @@ theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
     | extract h _ => have bad := h.statement; contradiction
   case apply =>
     cases rewrite with
-    | extract h _ => have bad := h.statement; contradiction
+    | extract h _ => rw [boundary_not_simple h.statement limit] at pure; contradiction
     | apply h =>
       rw [readTerm,readTerm,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
 termination_by structural a

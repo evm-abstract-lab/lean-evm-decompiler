@@ -23,11 +23,24 @@ structure Extension (q next : Scope) (xs ys : Locals) : Prop where
   nonempty : xs ≠ []
   agrees : ∀ old new, q.agree old new → next.agree (xs++old) (ys++new)
 
-def Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr)
-    (old new : Machine) : Prop :=
-  ∃ s xs ys, Extension q next xs ys ∧
-    old = machine s (xs++x) (popMany xs a) (.eval u) ∧
-    new = machine s (ys++y) (popBlock ys b) (.eval v)
+/-- A block of stores alone introduces no local scope on either side.
+    In that case there is no stack cleanup and no silent pop to count. -/
+inductive Completion : Scope → Scope → Locals → Locals → Prop where
+  | same (q : Scope) : Completion q q [] []
+  | frame {q next xs ys} : Extension q next xs ys → Completion q next xs ys
+
+/-- A fragment may hand control back at its lexical successor or just
+    before the same primitive consumes its last argument. The latter
+    still executes the primitive on both machines. -/
+inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) :
+    Machine → Machine → Prop where
+  | nextExpr {s xs ys} : Completion q next xs ys →
+      Resume q next x y a b u v (machine s (xs++x) (popMany xs a) (.eval u))
+        (machine s (ys++y) (popBlock ys b) (.eval v))
+  | operand {s xs name value} : Completion q next xs [] →
+      Resume q next x y a b u v
+        (machine s (xs++x) (.collect (.prim name []) [] []::popMany xs a) (.values [value]))
+        (machine s y (.collect (.prim name []) [] []::b) (.values [value]))
 
 /-- Besides normal return, a partial value may get stuck on the original
     side, or the next charge may halt both sides with the same events.
@@ -49,10 +62,21 @@ def Prepared (s : State) (x : Locals) (ks : List Kont) (e : Expr) (entered : Boo
   if entered then machine s x (feeStack e ks) (.eval (feeOperand e))
   else machine s x ks (.eval e)
 
+/-- Alongside ordinary statements, allow a complete effectful primitive.
+    This excludes every replayable term and every outer price list. -/
+def boundary : Expr → Bool
+  | .apply name fields _ => !unaryOutput name fields
+  | e => meterInOperand e
+
+theorem boundary_not_simple {e : Expr} (h : boundary e = true) (n : Nat) :
+    simple n e = false := by
+  cases e <;> try rfl
+  all_goals simp_all [boundary,meterInOperand,simple,admissible]
+
 /-- A fragment begins at an existing statement boundary. A preceding
     contraction may already have entered the target's first operand. -/
 structure Fragment (q next : Scope) (source target u v : Expr) : Prop where
-  statement : meterInOperand source = true
+  statement : boundary source = true
   runs : ∀ (d d' : Document), q.table = d'.functions → ∀ s : State, s.isDone = false →
     ∀ x y, q.agree x y → ∀ a b pre,
       Both d d' (Resume q next x y a b u v) (machine s x a (.eval source)) (Prepared s y b target pre)

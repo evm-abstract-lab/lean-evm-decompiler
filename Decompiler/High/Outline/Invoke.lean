@@ -81,6 +81,27 @@ theorem enter {i prices ids} (live : s.isDone = false) (pre : Bool) :
         some (machine s y ks (.eval (call i prices ns)),[]) := by rw [step_live live]; rfl
     exact scopes begin (scopes prepare ⟨0,Steps.one take⟩)
 
+/-- A buffer-only return goes to the setter before the caller's
+    continuation. No local is allocated to immediately read it back. -/
+theorem enterImage {i prices} (live : s.isDone = false) (pre : Bool) :
+    Segment (language d) (Prepared s y b (.seq (.setBuffer (call i prices ns)) v) pre) []
+      (machine s y (gather i ns (.setBuffer::.next v::b)) (.eval (Meters prices .buffer))) := by
+  let ks := Kont.setBuffer::.next v::b
+  let t := Target.fn i
+  let args := Meters prices .buffer::ns.map Expr.var
+  have install : d.step (machine s y (.next v::b) (.eval (.setBuffer (call i prices ns)))) =
+      some (machine s y ks (.eval (call i prices ns)),[]) := by rw [step_live live]; rfl
+  have prepare : d.step (machine s y ks (.eval (call i prices ns))) =
+      some (machine s y ks (.args t [] args),[]) := by rw [step_live live]; rfl
+  have take : d.step (machine s y ks (.args t [] args)) =
+      some (machine s y (gather i ns ks) (.eval (Meters prices .buffer)),[]) := by rw [step_live live]; rfl
+  cases pre with
+  | true => exact scopes install (scopes prepare ⟨0,Steps.one take⟩)
+  | false =>
+    have begin : d.step (machine s y b (.eval (.seq (.setBuffer (call i prices ns)) v))) =
+        some (machine s y (.next v::b) (.eval (.setBuffer (call i prices ns))),[]) := by rw [step_live live]; rfl
+    exact scopes begin (scopes install (scopes prepare ⟨0,Steps.one take⟩))
+
 theorem invoke {args : List Scalar} (live : s.isDone = false)
     (captured : select y ns = some args)
     (params : f.params.map Prod.fst = 0 :: List.range' 1 ns.length)

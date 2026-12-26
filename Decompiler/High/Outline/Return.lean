@@ -59,7 +59,7 @@ private theorem returned {ns vs} (live : s.isDone = false) (read : select y ns =
     rw [hit]; rfl
   · exact tuple
 
-private theorem returnFrom (live : s.isDone = false) (vs : List Scalar) (count : Nat) :
+theorem returnFrom (live : s.isDone = false) (vs : List Scalar) (count : Nat) :
     Silent d (machine s x (List.replicate count (.pop 1) ++ .restore y::a) (.values vs))
       (machine s y a (.values vs)) := by
   induction count generalizing x with
@@ -148,9 +148,51 @@ theorem finish {xs z : Locals} (r : Results q ls ρ) (live : s.isDone = false)
         rw [List.lookup_append]; simp [add,out.updated n h]
       exact storeImage live present
   refine ⟨_,machine (withMemory s m) (add++y) ks (.eval v),⟨0,.nil _⟩,?_,live,live,
-    .success ⟨_,xs,add,out.restored,rfl,rfl⟩⟩
+    .success (.nextExpr (.frame out.restored))⟩
   apply (returned live out.selected).then
   apply (returnFrom live out.values count).then
   exact (Silent.one (bindResult live out.shape r.produced)).then commit
+
+/-- If a shared computation returns only the new buffer, its caller
+    installs the byte value directly. Source temporaries disappear from
+    the successor scope. A writes-only block need not generate any. -/
+def afterImage (q : Scope) (ls : List Line) : Scope :=
+  if (boundNames ls).isEmpty then q else ScopeAfter q (boundNames ls) []
+
+theorem imageCompletion {xs : Locals} (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
+    (bound : xs.map Prod.fst = boundNames ls) :
+    Completion q (afterImage q ls) xs [] := by
+  unfold afterImage
+  split
+  · rename_i empty
+    have absent := List.isEmpty_iff.mp empty
+    have nil : xs = [] := List.map_eq_nil_iff.mp (bound.trans absent)
+    subst xs
+    exact .same _
+  · rename_i nonempty
+    exact .frame (restored active clean bound (by simp) (by simp)
+      (fun eq => nonempty (by simp [eq])))
+
+theorem returnImage {xs z : Locals} (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
+    (live : s.isDone = false) (bound : xs.map Prod.fst = boundNames ls)
+    (reached : Matches ρ (xs++x) z m) (count : Nat) :
+    Pair d d' (Resume q (afterImage q ls) x y a b u v)
+      (machine (withMemory s m) (xs++x) (popMany xs a) (.eval u))
+      (machine s z (List.replicate count (.pop 1) ++ .restore y::.setBuffer::.next v::b)
+        (.eval (yieldValues [ρ.current]))) := by
+  have selected : select z [ρ.current] = some [contents m] := by
+    rw [select_cons,reached.buffer]; rfl
+  have store : d'.step (machine s y (.setBuffer::.next v::b) (.values [contents m])) =
+      some (machine (withMemory s m) y (.next v::b) (.values [.unit]),[]) := by
+    rw [step_live live]
+    change some (machine (withMemory s ⟨m.data.toList.toArray⟩) y (.next v::b) (.values [.unit]),[]) = _
+    simp
+  have go : d'.step (machine (withMemory s m) y (.next v::b) (.values [.unit])) =
+      some (machine (withMemory s m) y b (.eval v),[]) := by
+    rw [step_live (show (withMemory s m).isDone = false from live)]; rfl
+  refine ⟨_,machine (withMemory s m) y b (.eval v),⟨0,.nil _⟩,?_,live,live,
+    .success (.nextExpr (imageCompletion active clean bound))⟩
+  exact (returned live selected).then ((returnFrom live _ count).then
+    ((Silent.one store).then (.one go)))
 
 end Decompiler.High.Outline
