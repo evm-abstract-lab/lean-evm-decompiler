@@ -60,6 +60,10 @@ inductive Code : Scope → Expr → Expr → Prop where
   | exitLoop {q a b} : Code q a b → Code q (.exitLoop a) (.exitLoop b)
   | nextIter {q} : Code q .nextIter .nextIter
   | apply {q name fs es es'} : Codes q es es' → Code q (.apply name fs es) (.apply name fs es')
+  | reduce {q : Scope} {name fs es op gs args limit} :
+      simple limit (.apply name fs es) = true → simple limit (.apply op gs args) = true →
+      (∀ {x y}, q.agree x y → compute x (.apply name fs es) = compute y (.apply op gs args)) →
+      Code q (.apply name fs es) (.apply op gs args)
   | meter {q : Scope} {fs : List Fee} {a b} :
       fs.all q.keepFee = true → Code q a b → Code q (.meter fs a) (.meter fs b)
 inductive Codes : Scope → List Expr → List Expr → Prop where
@@ -85,6 +89,7 @@ theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
     | extract h _ => rw [boundary_not_simple h.statement limit] at pure; contradiction
     | apply h =>
       rw [readTerm,readTerm,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
+    | reduce _ _ same => exact same ok
 termination_by structural a
 
 theorem Codes.compute_eq {q : Scope} {old new : Locals} {limit xs ys}

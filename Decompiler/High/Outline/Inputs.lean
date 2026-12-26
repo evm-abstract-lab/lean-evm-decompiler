@@ -36,6 +36,18 @@ private theorem indexed {args : List Nat} {values : List Scalar}
       obtain ⟨lo,hi,val,word,bound⟩ := ih more (base+1) lookup
       exact ⟨by omega,by omega,val,word,by rw [beq_eq_false_iff_ne.mpr (show b ≠ base by omega)]; exact bound⟩
 
+def scalarNames (ns : List Nat) : Names := ⟨ns.zip (List.range' 0 ns.length),0,ns.length⟩
+
+def scalarEnv (ns : List Nat) (vs : List Scalar) : Locals :=
+  (List.range' 0 ns.length).zip vs
+
+theorem scalarReads {values : List Scalar} (read : select x ns = some values) :
+    Reads (scalarNames ns) x (scalarEnv ns values) := by
+  intro i j get
+  obtain ⟨_,hi,v,first,second⟩ := indexed read 0 i j get
+  rw [Nat.zero_add] at hi
+  exact ⟨hi,v,first,second⟩
+
 theorem initial_matches {values : List Scalar} (mem : ByteArray) (read : select x ns = some values) :
     Matches (initial ns) x (capturedEnv ns values mem) mem where
   buffer := by simp [capturedEnv,initial]

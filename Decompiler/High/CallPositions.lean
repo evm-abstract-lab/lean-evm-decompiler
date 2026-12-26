@@ -78,19 +78,26 @@ private def relocated (defs : Array SpanIndex) (path : Path) (pos : SpanIndex)
   let site::pending := st.pending | none
   guard (site.first + 1 == st.pos)
   let head ← defs[site.function]?
-  let direct := site.live.isEmpty && !site.terminal
+  if site.form == .selection then
+    let fees := (Outline.Occurrences.unmeter e).1
+    let outer := pos.child 0
+    let call := if fees.isEmpty then outer else outer.afterMeter fees
+    let loc ← firstSpan call
+    let next := {st with pending, links := st.links.push ⟨site.function,loc,1⟩}
+    return ⟨attach (0::path) outer head fees.length,pos.child 1,next⟩
+  let direct := site.live.isEmpty && site.form != .payload
   let call := if direct then pos.down [0,0] else pos.child 0
-  let endAt := if site.terminal then pos else pos.child 1
+  let endAt := if site.form == .payload then pos else pos.child 1
   let loc ← firstSpan call
   let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
-  return line path head ⟨site.count,endAt,false,direct,site.terminal⟩ (some (call.child 0)) next e writes
+  return line path head ⟨site.count,endAt,false,direct,site.form == .payload⟩ (some (call.child 0)) next e writes
 
 /-- A single word argument introduces no bindings. Its primitive, the
     word itself, and all charges remain in the caller's projection. -/
 private def packed (pos : SpanIndex) (st : State) : State := Id.run do
   let next := {st with pos := st.pos+1}
   let site::pending := st.pending | return next
-  unless site.first == st.pos && site.count == 1 do return next
+  unless site.first == st.pos && site.form == .packing do return next
   let some loc := firstSpan (pos.child 0) | return next
   return {next with pending, links := st.links.push ⟨site.function,loc,1⟩}
 

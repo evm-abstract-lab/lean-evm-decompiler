@@ -123,6 +123,7 @@ structure Site where
   last : Nat := 0
   frame : Option (Nat × UInt64) := none
   packed : Option Octets := none
+  selection : Bool := false
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -151,6 +152,40 @@ private def site (name : Option Nat) (v next : Expr) : Option Site := do
     line := ⟨name,fees,value⟩,term := term.code,full,operands := term.reads.reverse,
     charges := (fees.foldl feeReads []).reverse,weight := term.weight,next := more,
     ending := if more || name.isNone then none else terminal? next}
+
+private def resultShape (s : Shape) (e : Expr) : Option Shape := do
+  let (fees,out) := unmeter e
+  let s := {s with
+    code := fees.foldl feeHash (mixHash s.code (hash fees.length))
+    reads := fees.foldl feeReads s.reads
+    weight := s.weight + 1 + min 10 fees.length}
+  match out with
+  | .tuple es => shapes {s with code := mixHash s.code (hash es.length)} es
+  | plain => shape {s with code := mixHash s.code 313} plain
+
+/-- Label only a complete decision with straight-line scalar arms.
+    Include fees as operands and distinguish repeated captures. This
+    is a proposal, never the check which authorizes a call. -/
+private def selection? (v : Expr) : Option Site := do
+  let (fees,value) := unmeter v
+  let .branch c a b := value | none
+  let test ← shape {code := 1301} c
+  let first ← resultShape test a
+  let last ← resultShape first b
+  let mut inputs : List (Nat × Nat) := []
+  let mut code := last.code
+  for n in last.reads.reverse do
+    let k := inputs.length
+    let id := (inputs.lookup n).getD k
+    if id == k then
+      guard (k < 6)
+      inputs := (n,k)::inputs
+    code := mixHash code (hash id)
+  let args := inputs.reverse.map Prod.fst
+  guard (!args.isEmpty)
+  return {
+    line := ⟨none,fees,value⟩,term := code,full := code,operands := args,
+    charges := fees.foldl feeReads [],weight := last.weight,next := false,selection := true}
 
 private def insert (env : Symbols) (s : Site) (log : Log) : Log :=
   let mark := seen env log.size
@@ -201,7 +236,9 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
       | none => visit (env.insert (s.line.name.getD 0) log.size) (insert env s log) body
     | none =>
       let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
-      visit env' (visit env (log.push none) rhs) body
+      match if w then none else selection? rhs with
+      | some s => visit env' (insert env s log) body
+      | none => visit env' (visit env (log.push none) rhs) body
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail

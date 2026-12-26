@@ -45,15 +45,16 @@ variable {d d' : Document} {s : State} {ρ : Names} {x y : Locals} {m : ByteArra
 
 /-- A moved pure computation returns the same scalar or the original
     machine gets stuck after a finite, event-free prefix. -/
-theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
-    (t : Value ρ e) (after : ∀ val, Pair d d' resume
+theorem termValue {image} (live : s.isDone = false) (reads : Reads ρ x y)
+    (buf : image = true → y.lookup ρ.current = some (contents m))
+    (t : Term image ρ e) (after : ∀ val, Pair d d' resume
       (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
     Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) := by
   have left := evaluateWith (d := d) true x a
     (show (withMemory s m).isDone = false from live) e t.source
   have right := evaluate (d := d') y b live t.term t.pure
   change Arrives _ _ ((readTerm (some (contents m)) x e).map _) at left
-  rw [t.equal agreement] at left
+  rw [t.equal reads buf] at left
   cases result : compute y t.term with
   | none =>
     rw [result] at left
@@ -62,6 +63,12 @@ theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
   | some val =>
     rw [result] at left right
     exact before left right (after val)
+
+theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
+    (t : Value ρ e) (after : ∀ val, Pair d d' resume
+      (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
+    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) :=
+  termValue live agreement.lookup (fun _ => agreement.buffer) t after
 
 private theorem letStep {n : Nat} (live : s.isDone = false) (val : Scalar) :
     d.step (machine s x (.bind [some n] v::a) (.values [val])) =
@@ -88,7 +95,7 @@ private theorem save {n fs} (t : Translation ρ ⟨some n,fs,e⟩)
     (enter live y b (t.localLine.wrap v) false)
   change Pair _ _ _ (machine _ x (.bind [some n] u::a) (.eval (Meters fs e)))
       (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees t.value.term)))
-  apply t.prices.run agreement live
+  apply t.prices.run agreement.lookup live
   intro z active preserved
   apply value active agreement t.value
   intro val
@@ -105,7 +112,7 @@ private theorem store {fs} (t : Translation ρ ⟨none,fs,e⟩)
     (enter live y b (t.localLine.wrap v) false)
   change Pair _ _ _ (machine _ x (.next u::a) (.eval (Meters fs (.setBuffer e))))
       (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees t.value.term)))
-  apply t.prices.run agreement live
+  apply t.prices.run agreement.lookup live
   intro z active preserved
   have begin : d.step (machine (withMemory z m) x (.next u::a) (.eval (.setBuffer e))) =
       some (machine (withMemory z m) x (.setBuffer::.next u::a) (.eval e),[]) := by

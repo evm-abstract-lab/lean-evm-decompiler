@@ -43,9 +43,42 @@ private def remainder {q ls names} (out : Delivery q ls names) (suffix : Expr) :
   | .payload p .. =>
     if exactTail : p.src.source = suffix then some ⟨.literal .unit,exactTail⟩ else none
 
+private def chooseCall (q : Simplify.Scope) (site : Use) (e : Expr) :
+    Option {t : Expr // Simplify.Code q e t} := do
+  let ns := site.inputs
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  let ⟨body,result⟩ ← Selection.lower (scalarNames ns) e
+  if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ n ∈ ns, q.visible n = true) ∧
+      f.name = site.function ∧ f.params.map Prod.fst = List.range' 0 ns.length ∧ f.body = body then
+    return ⟨.invoke f.name (ns.map Expr.var),by
+      obtain ⟨active,clean,known,identity,params,same⟩ := ok
+      have chosen : Selection.Selects (scalarNames ns) e f.body := same.symm ▸ result
+      have lookup : q.table.find? (·.name == f.name) = some f := by rw [identity]; exact found
+      exact .extract (Selection.share chosen active clean known lookup params _ _) (.literal .unit)⟩
+  else none
+
+private def selectedRhs (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option {t : Expr // Simplify.Code q e t}
+  | .meter fs body => do
+    let ⟨v,code⟩ ← chooseCall q site body
+    if paid : fs.all q.keepFee then return ⟨.meter fs v,.meter paid code⟩
+    else none
+  | e => chooseCall q site e
+
+private def selectAt (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false names rhs body => do
+    let ⟨out,code⟩ ← selectedRhs q site rhs
+    if ok : q.clear names then
+      return ⟨body,q.extend (names.filterMap id),1,Expr.bind false names out,
+        fun tail => .bind ok code tail⟩
+    else none
+  | _ => none
+
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
-  if site.count == 1 then
+  if site.form == .selection then return ← selectAt q site e
+  if site.form == .packing then
     let p ← Packing.parse? e
     let id := site.function
     if ok : p.source = e ∧ Simplify.unaryOutput p.name [] = false ∧
@@ -57,7 +90,7 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
     else none
   let first ← readLine e
   let rest ← readLines first.tail (site.count-1)
-  let ending ← if site.terminal then Ending.parse? rest.tail |>.map some else some none
+  let ending ← if site.form == .payload then Ending.parse? rest.tail |>.map some else some none
   let r ← recipe? q first.line rest.lines site.inputs site.live ending
   let ⟨f,checked⟩ ← declared? r site.function
   let ⟨suffix,matched⟩ ← remainder r.outputs rest.tail

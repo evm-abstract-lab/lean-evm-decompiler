@@ -40,8 +40,45 @@ dir=$(mktemp -d)
    和可能的返回地址。最终构造重新检查每条传入边、每个候选目标和非法跳转。
    循环标签选择已构造的分支，每次进入都执行原始 `JUMPDEST` 对应的检查点。
    [分支入口](Decompiler/High/Flow/Routes.lean)按标签分组，检查每个入口能选中自己的函数体。
-   [并行赋值](Decompiler/High/Flow/PrefixTransfer.lean)只写入后继需要的前缀。
-   这个办法仍可能生成较宽的元组。深递归、未知内存和过大的目标集可能耗尽预算。
+   [并行赋值](Decompiler/High/Flow/PrefixTransfer.lean)先保留所有出边都能原样传递的寄存器，
+   再写入发生变化的部分，最后更新标签。只需传递标签时直接写入它。
+   即使两个局部值的类型和位宽相同，仍要核对它们是不是同一个绑定。
+   深递归、未知内存和过大的目标集仍可能耗尽预算。
+
+## 怎样读一个被简化的条件
+
+```sh
+src=600435602435105f50156010575f5ffd5b00
+"$cli" "$src"
+"$cli" --formal "$src"
+```
+
+这段代码先读取两个参数，再执行 `LT`。比较与 `ISZERO` 之间还有一次压栈和弹栈。
+原来的正文要先读 `bool.word((abi.head(1) < x0))`，再判断这个字是否为零。
+现在能直接读到 `unless (abi.head(1) >= x0) { revert hex"" }`。
+两个比较、压栈、弹栈和跳转的收费仍逐项出现在正式文件中。
+[局部重写](Decompiler/High/Simplify/Reduction.lean)区分无符号比较和生成整数的有符号原语。
+它检查原表达式和替换表达式是否纯，并证明对所有符合词法关系的环境，两边计算出
+同一个值或都没有结果。[小步证明](Decompiler/High/Simplify/Execute.lean)再处理失败前的静默步骤。
+
+多个地方重复同一次选择时，[选择函数](Decompiler/High/Outline/Selection.lean)
+可以接收几个数值，返回一个或多个选中的结果。例如根据两个地址的大小决定一对值的顺序。
+调用不会复制整个缓冲区。执行只经过选中的一臂，分支内的价格保留在原来的条件下。
+
+## 连续构造映射键时为什么能省掉一次写入
+
+```sh
+src=60243560043560076020525f5260405f206020525f5260405f20545f5260605ff3
+"$cli" --formal "$src"
+```
+
+先在字节 0 和 32 写入第一个键和根槽，计算一次 `slot.mapping`。
+随后在相同的两个位置写入第二个键和第一次的结果，再计算第二个槽。
+最后要返回一段 96 字节的内存，因此只证明两次槽计算的输入正确还不够。
+[覆盖证明](Decompiler/High/Flow/Overwrite.lean)核对最终字节数组的长度和每个字节，
+包括原本的尾部及扩容时补的零。两个散列和四次临时写入仍各自收费，
+第一对写入可以在制品中定位到第一条槽计算。若中间读取了内存，或者第二对写入
+未覆盖先前的位置，保留单独的缓冲区更新。
 
 ## 为什么一次调用能少一个变量
 
@@ -77,6 +114,8 @@ dir=$(mktemp -d)
 | 要核对的问题 | 可从这里开始 |
 |---|---|
 | 指令查表和直接读取立即数是否处理了截断与代码末尾 | [`Fetch.decode_eq`](Decompiler/High/Flow/Fetch.lean) 对任意字节数组与地址给出和固定解码器的等式 |
+| 提前查看下一条指令能否接受不完整的 PUSH | [`fetchSite_iff`](Decompiler/High/Flow/CheckedDecode.lean) 证明成功读取当且仅当对应的实际指令位置有效 |
+| 直接扫描字符串是否改变正式文件的语法 | [`Scanned.parseRaw_eq`](Decompiler/High/Scanned.lean) 对任意字符串证明与固定解析器结果相同，涵盖引号、非法输入及原有上限 |
 | 使用不同数量的临时变量与内部调用后，如何保持执行轨迹 | [`Simplify.preserve`](Decompiler/High/Simplify/Sound.lean) 把原程序的执行证书传给新程序 |
 | 提取时做过类型检查，导出时还能否复用 | [`Publication.requestUsing_eq` 与 `outputUsing_eq`](Decompiler/High/Publication.lean) 保证两条路径的结果相同，仍核对实际源字节及完整文件回读 |
 | 共享跳转能否选中错误的分支 | [`Menu.pick`](Decompiler/High/Flow/Routes.lean) 要求标签与入口一一核对，并从传入的值恢复原始操作数 |
@@ -110,11 +149,18 @@ dir=$(mktemp -d)
 边界换算，涵盖两种操作数顺序和四种比较。参数身份、哪条分支会失败、哪条路径可达
 仍属于分析结果。对动态类型的头部，这一检查可能约束偏移量。
 
-如果同一原值同时参与算术和无符号运算，且没有发现小范围检查、截断或冲突证据，
-候选可标记为 `uint256`。这时 `evidence` 包含 `byUse`，`bits` 为空，两个
-`uses` 都能跳转到原表达式。单独一次比较或乘法不足以触发这条规则。
+如果同一原值有两个不同的用途，且没有发现小范围检查、截断或冲突证据，
+候选可标记为 `uint256`。其中一处须为无符号运算，另一处须为算术或实际传入的
+调用金额。如果另一处是映射键，则要求无符号运算为除法或取模，普通比较不足以推断。
+这时 `evidence` 包含 `byUse`，`bits` 为空，两个 `uses` 都能跳转到对应表达式。
+把一个字转成非零标记后仍对原字做数值运算时，记录这两种用途。
 替换控制流前，[结构比较](Decompiler/High/Flow/Compile.lean)检查已有的选择器、
 头部、字段、步长和直接用途等证据。发布制品时再追踪分支内的额外用途并定位到两份文本。
+
+多条入边都给出相同取值范围时，分支入口可以保留该范围。任一边不一致就放宽约束。
+构造执行证书时仍逐边验证。对于共享解码器，沿着确定的标签和实参跟随代码。
+若参数首次出现在共享区域，就把那段区域标为共用正文。后续区域可以补充这些
+参数的用途。界面只把位于同一段正文中的头部读取列为该分支的参数。
 
 ## 方法来源
 
@@ -129,6 +175,9 @@ dir=$(mktemp -d)
   [LLVM 的 MachineOutliner](https://llvm.org/doxygen/MachineOutliner_8cpp_source.html)
   和 [Monniaux 与 Six 的形式化公共子表达式消除](https://arxiv.org/pdf/2105.01344)
   提供了候选搜索、收益估算和验证思路。这里的执行证明针对本项目的计费语义。
+- [Bhat 等人的 SSA 局部重写证明](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ITP.2024.9)
+  提供了分离局部等式与上下文保持证明的思路。[LLVM 的死存储消除](https://llvm.org/docs/doxygen/DeadStoreElimination_8cpp_source.html)
+  讨论了覆盖范围及中间读取的影响。这里用完整的字节数组等式处理映射键所在的临时内存。
 - [Esuer](https://arxiv.org/pdf/2505.14437)讨论了同一基本块在不同跳转上下文中的复用。
   [SigRec](https://arxiv.org/pdf/2305.07067)和
   [EVMpress](https://softsec.kaist.ac.kr/~sangkilc/papers/kim-cbt25.pdf)

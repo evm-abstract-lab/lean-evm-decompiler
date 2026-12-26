@@ -96,6 +96,7 @@ private structure Changes where
   cursor : Nat := 0
   todo : List Nat
   uses : Std.HashMap Nat SpanIndex := {}
+  reductions : Simplify.Reduction.Sites := {}
 
 private abbrev Aliases := Std.HashMap Nat Nat
 
@@ -135,16 +136,31 @@ def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   | some (f,r) => .node f r children
   | none => .missing
 
+/-- A folded comparison consumes a single-use word. Recreate its
+    wrapping conversion for the original traversal. Both the test and
+    the old word point at the new comparison. The constant zero has no
+    surviving expression. The ordinal disambiguates reused local names. -/
+private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
+    (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
+  if st.reductions.isEmpty then return pos
+  let [.var i,.literal _] := args | return pos
+  let some edit := st.reductions[(cursor,i)]? | return pos
+  let test := match edit with
+    | .predicate => pos
+    | .negation => pos.child 0
+  return group pos [group pos [test],.missing]
+
 /-- Pure right sides have no bindings. Once the user's span is known,
     propagate its children backwards through earlier substitutions. -/
-private def observeTerm (names : Aliases) (pos : SpanIndex) (st : Changes) : EvmLang.High.Expr → Changes
+private def observeTerm (names : Aliases) (cursor : Nat) (pos : SpanIndex) (st : Changes) :
+    EvmLang.High.Expr → Changes
   | .var n => useSite names n pos st
-  | .apply _ _ args => walk 0 st args
+  | .apply _ _ args => walk (beforeReduction st cursor pos args) 0 st args
   | _ => st
 where
-  walk : Nat → Changes → List EvmLang.High.Expr → Changes
+  walk (node : SpanIndex) : Nat → Changes → List EvmLang.High.Expr → Changes
     | _, st, [] => st
-    | i, st, x::xs => walk (i+1) (observeTerm names (pos.child i) st x) xs
+    | i, st, x::xs => walk node (i+1) (observeTerm names cursor (node.child i) st x) xs
 
 mutual
 /-- Paths used to index eliminated source masks belong to the input tree.
@@ -163,7 +179,7 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
         let (prices,next) := splitPrices pos fees
         let (tail,after) := restore (names.insert n id) (1::path) next {st with todo := st.todo.tail} body
         let use := after.uses.getD id .missing
-        let next := observeTerm names use {after with uses := after.uses.erase id} e
+        let next := observeTerm names (id+1) use {after with uses := after.uses.erase id} e
         (group pos [atUse (0::path) prices use fees.length,tail],next)
       | _, _ => (.missing,st)
     else
@@ -185,7 +201,11 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
     let (yes,st) := restore names (1::path) (pos.child 1) st a
     let (no,st) := restore names (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
-  | .tuple xs | .apply _ _ xs | .invoke _ xs =>
+  | .apply _ _ xs =>
+    let node := beforeReduction st st.cursor pos xs
+    let (args,st) := restoreList names path node 0 st xs
+    (group pos args,st)
+  | .tuple xs | .invoke _ xs =>
     let (args,st) := restoreList names path pos 0 st xs
     (group pos args,st)
 termination_by structural e => e
@@ -207,9 +227,10 @@ private def restoreList (names : Aliases) (path : EvmLang.High.Path) (pos : Span
 termination_by structural es => es
 end
 
-def sourceSites (index : SpanIndex) (edits : Option (EvmLang.High.Expr × List Nat)) : SpanIndex :=
+def sourceSites (index : SpanIndex) (edits : Option (EvmLang.High.Expr × Simplify.Edits)) : SpanIndex :=
   match edits with
   | none => index
-  | some (source,removed) => (restore {} [0] index {todo := removed} source).1
+  | some (source,edits) =>
+    (restore {} [0] index {todo := edits.removed.reverse,reductions := edits.reductions} source).1
 
 end Decompiler.High.Positions

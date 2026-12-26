@@ -690,6 +690,8 @@ def check_shared_transfers(temp):
     regions = cert["regions"]
     assert regions and {r["tag"] for r in regions} == set(range(len(regions)))
     assert {m["step"] for m in data["mapping"]} == set(range(len(cert["rows"])))
+    assert formal["reading"].count("continue") == 1
+    assert {r.get("preserved", 0) for r in regions} == {0, 1, 2}
     widths = set()
     for r in regions:
         row = cert["rows"][r["step"]]
@@ -700,11 +702,22 @@ def check_shared_transfers(temp):
             assert body[lo] < body[hi] <= len(formal[view].encode())
             for jump in r["jumps"]:
                 part = formal[view].encode()[jump[lo]:jump[hi]].decode()
-                assert part.startswith(f"({r['tag']}, ") and part.endswith(")")
+                assert (part == str(r["tag"]) or
+                        (part.startswith(f"({r['tag']}, ") and part.endswith(")")))
                 widths.add(part.count(", "))
-    assert len(widths) >= 2
+    assert widths == {0, 1, 3}
+    # The first two incoming values are still live at this callee.
+    # The local transfer updates x3 and the tag, in that order.
+    [local] = [r for r in regions if r["tag"] == 0]
+    block = local["body"]
+    body = formal["reading"][block["readingStart"]:block["readingEnd"]]
+    assert local["preserved"] == 2 and re.search(r"x3 = x5;\s+x0 = x4$", body)
+    assert not re.search(r"\bx[12] = ", body)
     path = temp / "transfers.json"
     assert verify(path, data, source=source)["ok"]
+    local["preserved"] -= 1
+    assert verify(path, data, 1, source)["mismatches"] == ["formal"]
+    local["preserved"] += 1
     regions[0]["jumps"][0]["end"] += 1
     assert verify(path, data, 1, source)["mismatches"] == ["formal"]
 
@@ -895,6 +908,23 @@ def check_layout_evidence(temp):
         assert verify(temp / "limit.json", data, 1, source)["mismatches"] == ["layouts"]
     assert "upperBound" not in parameters(guarded("60058111", "602002"))[0]
 
+    # The word used as a mapping key also participates in unsigned
+    # division. An ordering check on the key alone has weaker evidence.
+    key = prefix + "805f52600360205260405f205490"
+    [index] = parameters(key + "04" + out)
+    assert index["candidate"] == "uint256" and index["evidence"] == ["head", "byUse"]
+    assert {(u["role"], u["operation"]) for u in index["uses"]} == {
+        ("mappingKey", "slot.mapping"), ("unsigned", "/")}
+    assert parameters(key + "10" + out)[0]["candidate"] == "unknown"
+    # Change just the source of a call value. The unsigned comparison
+    # by itself cannot support the same candidate.
+    send = prefix + "803411601e575f5ffd5b5f5f5f5f"
+    [amount] = parameters(send + "84602a5af15000")
+    assert amount["candidate"] == "uint256" and amount["bits"] is None
+    assert {(u["role"], u["operation"]) for u in amount["uses"]} == {
+        ("unsigned", ">"), ("value", "evm.call_into")}
+    assert parameters(send + "5f602a5af15000")[0]["candidate"] == "unknown"
+
     # An unused scalar may disappear, while the actual input narrowing
     # remains observable to the layout walk on the original expression.
     dead_cast = prefix + "8073" + "ff" * 20 + "165000"
@@ -1058,7 +1088,14 @@ def check_abi_types(temp):
 
     for suffix in ("", "-viair"):
         amounts = load("amounts" + suffix)
-        assert types(amounts["0x00dd6eef"]) == ["unknown"]
+        # Amounts.normalize(uint256) also returns a nonzero flag. Only
+        # the via-IR decoder exposes both raw uses of the amount.
+        [amount] = amounts["0x00dd6eef"]
+        assert amount["candidate"] == ("uint256" if suffix else "unknown")
+        assert set(amount["evidence"]) == {"head", "arithmetic", "nonzero"} | ({"byUse"} if suffix else set())
+        assert {(u["role"], u["operation"]) for u in amount["uses"]} == (
+            {("arithmetic", "+"), ("unsigned", ">")} if suffix else {("arithmetic", "+")})
+        assert amount["bits"] is None
         assert types(amounts["0x31d6ef6d"]) == ["bool", "uint256" if suffix else "unknown"]
         if suffix:
             [flag, amount] = amounts["0x31d6ef6d"]
@@ -1291,6 +1328,45 @@ def check_shared_errors(temp):
 
 
 def check_storage_and_constants(temp):
+    # A zero test after a stack shuffle consumes a substituted word.
+    # The old comparison and both calldata occurrences still have exact
+    # links, even for an in-place inversion and an @inline argument.
+    source = "600435602435105f50156010575f5ffd5b00"
+    data = artifact(source)
+    formal = data["formal"]
+    rows = formal["certificate"]["rows"]
+    assert "unless (abi.head(1) >= x0)" in formal["reading"]
+    for pc, expected in [(2, "abi.head(0)"), (5, "abi.head(1)"), (6, "(abi.head(1) >= x0)")]:
+        [loc] = [m for m in data["mapping"] if m["role"] == "value" and rows[m["step"]]["pc"] == pc]
+        assert formal["reading"][loc["readingStart"]:loc["readingEnd"]] == expected
+    assert verify(temp / "inverted.json", data, source=source)["mapping"] == "replayed"
+    verify_text(temp / "inverted.evm", source, formal["text"].replace(" >= ", " < "), 1)
+
+    # Overwritten scratch words keep their charges and point to the
+    # first key. Only the surviving writes point at the final assignment.
+    first = "60243560043560076020525f5260405f20"
+    last = "6020525f5260405f20545f5260605ff3"
+    source = first + last
+    data = artifact(source)
+    formal = data["formal"]
+    rows = formal["certificate"]["rows"]
+    assert formal["reading"].count("slot.mapping(") == 2
+    assert formal["reading"].count("abi.packed_store") == 1
+    assert formal["text"].count("memory(30, 0, 64, 6)") == 2
+    for pc in (10, 12):
+        hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc]
+        assert {m["role"] for m in hits} == {"resource", "value"}
+        [key] = [m for m in hits if m["role"] == "value"]
+        assert key["origins"][0]["kind"] == "byte-writer"
+        assert formal["reading"][key["readingStart"]:key["readingEnd"]].startswith("slot.mapping(7, ")
+    assert verify(temp / "overwritten.json", data, source=source)["mapping"] == "replayed"
+    verify_text(temp / "overwritten.evm", source,
+                formal["text"].replace("memory(3, 32, 32, 0)", "3", 1), 1)
+    # A reload before the second pair, or an earlier write outside the
+    # overwritten interval, still has its own visible buffer assignment.
+    for code in [first + "5f5150" + last, "60243560076040526020604020" + last]:
+        assert artifact(code)["formal"]["reading"].count("abi.packed_store") == 2
+
     # These tests cover the slot spelling, instruction links (including
     # both deferred writes), dynamic prices and the native JSON verifier.
     samples = [
@@ -1788,23 +1864,40 @@ def router_roundtrip(temp):
     assert any(len(fn["calls"]) >= 10 for fn in helpers)
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
+        node = fn["body"]
+        pure_choice = formal["reading"][node["readingStart"]:node["readingEnd"]].startswith("if ")
         for view, first, past in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             payload = formal[view].encode()
             block = fn["body"]
             prefix = payload[:block[first]].splitlines()[-2]
-            assert prefix.startswith(f"fn f{i}(x0: bytes".encode())
+            first_type = "uint256" if pure_choice else "bytes"
+            assert prefix.startswith(f"fn f{i}(x0: {first_type}".encode())
             assert payload[block[past]:block[past] + 4] == b"\n}\n\n"
             last = block[past]
             for use in fn["calls"]:
                 assert last < use[first] < use[past] <= len(payload)
                 invocation = payload[use[first]:use[past]]
                 assert invocation.startswith(f"f{i}(".encode()) and invocation.endswith(b")")
-                if view == "reading":
+                if pure_choice:
+                    assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
+                    assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
+                elif view == "reading":
                     assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
                 last = use[past]
     assert "set x" in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
-    # The address ordering branch returns the two changed addresses only.
-    assert re.search(r"let \(x\d+, x\d+\) = if \(x\d+ < 0xc02a", formal["reading"])
+    # The same address ordering decision is used under different prices.
+    # Check both taken paths, their independent gas lists and actual callers.
+    token = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    [sorter] = [fn for fn in helpers if formal["reading"].startswith(
+        f"if (x0 < {token})", fn["body"]["readingStart"])]
+    body = sorter["body"]
+    order = formal["text"][body["start"]:body["end"]]
+    assert f"@gas(1, 3, 3) ({token}, x0)" in order
+    assert f"@gas(3, 3, 3, 8) (x0, {token})" in order
+    assert len(sorter["calls"]) > 4
+    assert re.search(r"let \(x\d+, x\d+\) = f" + str(sorter["id"]) + r"\(x\d+\);", formal["reading"])
+    changed = order.replace("@gas(1, 3, 3)", "@gas(1, 3, 4)")
+    verify_text(temp / "choice.evm", source, formal["text"].replace(order, changed, 1), code=1)
     assert re.search(r"let \(x(\d+), _\) = evm\.call_into\([^\n]*\n\s*unless x\1 ", formal["reading"])
     assert "unless (bool.word((bool.word(" not in formal["reading"]
     assert "revert slice(evm.returndata(), 0, " in formal["reading"]

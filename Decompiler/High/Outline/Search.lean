@@ -1,5 +1,6 @@
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
+import Decompiler.High.Outline.Selection
 import EvmLang.Check
 
 /-!
@@ -11,12 +12,21 @@ function at each selected occurrence.
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High EvmSemantics Occurrences
 
+/-- The caller structure determines how to check a proposed extraction
+    and how to map each original step into its declaration. -/
+inductive Form where
+  | linear
+  | payload
+  | selection
+  | packing
+  deriving BEq, Inhabited
+
 structure Proposal where
   first : Nat
   count : Nat
   inputs : List Nat
   live : List Nat
-  terminal : Bool := false
+  form : Form
   deriving Inhabited
 
 structure Use extends Proposal where
@@ -35,7 +45,7 @@ private structure Group where
   count : Nat
   weight : Nat
   score : Nat
-  terminal : Bool := false
+  form : Form
   deriving Inhabited
 
 private abbrev Buckets := Std.HashMap UInt64 (List Nat)
@@ -51,7 +61,7 @@ private def firstWindows (log : Log) : Buckets := Id.run do
     let some c := log[i+2]?.join | continue
     unless c.next do continue
     let some d := log[i+3]?.join | continue
-    if d.frame.isSome || d.packed.isSome then continue
+    if d.frame.isSome || d.packed.isSome || d.selection then continue
     let key := mixHash (mixHash a.term b.full) (mixHash c.full d.full)
     classes := classes.alter key fun old => some (i::old.getD [])
   return classes
@@ -67,7 +77,7 @@ private def expand (log : Log) (starts : List Nat) (count weight : Nat)
         let some last := log[i+count-1]?.join | continue
         unless last.next do continue
         let some s := log[i+count]?.join | continue
-        if s.frame.isSome || s.packed.isSome then continue
+        if s.frame.isSome || s.packed.isSome || s.selection then continue
         next := next.alter s.full fun old => some (i::old.getD [])
     -- A strictly longer region with exactly the same uses subsumes
     -- this one. At a split keep the common part as well.
@@ -80,25 +90,65 @@ private def expand (log : Log) (starts : List Nat) (count weight : Nat)
       result := expand log part.reverse (count+1) (weight+step.weight) result (gas+1)
     if !covered then
       let score := (count + weight) * (starts.length-1)
-      if score ≥ 32 then result := result.push ⟨starts,count,weight,score,false⟩
+      if score ≥ 32 then result := result.push ⟨starts,count,weight,score,.linear⟩
     return result
+
+private def ordinary (s : Site) : Bool :=
+  !s.selection && s.packed.isNone && s.frame.isNone
+
+/-- A pair of words with two varying inputs can share a single update.
+    Keep literal mapping roots at the use rather than making a distinct
+    function for every root. -/
+private def pair (s : Site) : Bool :=
+  match s.line.name,s.line.value with
+  | none,.apply "abi.packed_store" _ [.buffer,.literal (.uint a),.var _,.literal (.uint b),.var _] =>
+    (a == 0 && b == 32) || (a == 32 && b == 0)
+  | _,_ => false
+
+private abbrev Windows := Std.HashMap (UInt64 × Nat) (Nat × List Nat)
+
+private def note (table : Windows) (key : UInt64) (count weight start : Nat) : Windows :=
+  table.alter (key,count) fun g => some (weight,start::(g.map Prod.snd).getD [])
+
+private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Windows := Id.run do
+  let table := if pair p then note table p.term 1 p.weight i else table
+  unless p.next do return table
+  let some b := log[i+1]?.join | return table
+  unless ordinary b do return table
+  let key := mixHash p.term b.full
+  let weight := p.weight + b.weight
+  let table := if p.line.name.isNone && b.line.name.isNone then note table key 2 weight i else table
+  unless b.next do return table
+  let some c := log[i+2]?.join | return table
+  unless ordinary c do return table
+  return note table (mixHash key c.full) 3 (weight+c.weight) i
+
+private def minimumUses (count : Nat) : Nat := if count == 1 then 6 else if count == 2 then 8 else 5
 
 /-- A terminal value can consume every local in a straight-line run.
     Search bounded suffixes, omitting just the leading price from the
-    key because that one stays with each invocation. -/
-private def terminalGroups (log : Log) (groups : Array Group) : Array Group := Id.run do
-  let mut buckets : Std.HashMap (UInt64 × Nat) (Nat × List Nat) := {}
+    key because that one stays with each invocation. Reuse the scan
+    for isolated decisions, byte encoders and consecutive stores. -/
+private def completeGroups (log : Log) (groups : Array Group) : Array Group := Id.run do
+  let mut buckets : Windows := {}
   let mut messages : Std.HashMap (UInt64 × Nat) (List Nat) := {}
+  let mut selections : Buckets := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
+  let mut short : Windows := {}
   for back in [:log.size] do
     let last := log.size-1-back
     let some point := log[last]?.join | continue
+    if point.selection then
+      selections := selections.alter point.term fun group => some (last::group.getD [])
+      continue
     if let some bytes := point.packed then
       words := words.alter bytes fun group => some (last::group.getD [])
       continue
     if let some (size,key) := point.frame then
       messages := messages.alter (key,size) fun group => some (last::group.getD [])
       continue
+    short := shortWindows log point last short
+    if point.line.name.isNone then continue
     let some exit := point.ending | continue
     let mut code := exit.code
     let mut weight := exit.weight
@@ -108,21 +158,40 @@ private def terminalGroups (log : Log) (groups : Array Group) : Array Group := I
       if step.line.name.isNone || (i > 0 && !step.next) then break
       weight := weight+step.weight
       if i ≥ 2 && weight ≥ 15 then
-        let key := (mixHash code step.term,i+1)
-        buckets := buckets.alter key fun group => some (weight,first::(group.map Prod.snd).getD [])
+        buckets := note buckets (mixHash code step.term) (i+1) weight first
       code := mixHash code step.full
   let mut result := groups
+  for (_,starts) in selections do
+    let i::_::_::_ := starts | continue
+    let some step := log[i]?.join | continue
+    let weight := step.weight
+    let score := (starts.length-1)*weight
+    if score ≥ 20 then result := result.push ⟨starts,1,weight,score,.selection⟩
   -- Defer both one-line forms until after multi-line savings are known.
   for (_,starts) in words do
-    if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,true⟩
+    if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,.packing⟩
   for ((_,count),starts) in messages do
     if starts.length ≥ 16 then
-      result := result.push ⟨starts,count,40,0,true⟩
+      result := result.push ⟨starts,count,40,0,.payload⟩
   for ((_,count),(weight,starts)) in buckets do
     let _::_::_ := starts | continue
     let score := (weight+count)*(starts.length-1)
-    if score ≥ 48 then result := result.push ⟨starts,count,weight,score,true⟩
-  return result
+    -- Let a four-line window compete across different messages when
+    -- the complete suffix has few uses. Longer or frequent exits also
+    -- avoid copying the tail computation and its prices at every use.
+    let savings := if count ≤ 4 && starts.length ≤ 4 then score else 2*score
+    if score ≥ 48 then result := result.push ⟨starts,count,weight,savings,.payload⟩
+  let mut tiny := #[]
+  for ((_,count),(weight,starts)) in short do
+    let n := starts.length
+    if n ≥ minimumUses count then
+      tiny := tiny.push (Group.mk starts count weight (weight*(n-1)) .linear)
+  return result.qsort preferred ++ tiny.qsort preferred
+where
+  preferred (a b : Group) :=
+    a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
+      (a.starts.headD 0 == b.starts.headD 0 &&
+        ((a.form == .payload && b.form != .payload) || (a.form == b.form && a.count > b.count)))))
 
 private def groups (log : Log) : Array Group := Id.run do
   let mut out := #[]
@@ -132,8 +201,7 @@ private def groups (log : Log) : Array Group := Id.run do
     for j in [i:i+4] do
       if let some s := log[j]?.join then weight := weight + s.weight
     out := expand log starts 4 weight out 30
-  return (terminalGroups log out).qsort fun a b => a.score > b.score ||
-    (a.score == b.score && a.starts.headD 0 < b.starts.headD 0)
+  return completeGroups log out
 
 /-- Names are numbered by first use for inputs and by statement position
     for internal values. An edge to a fee counts as an ordinary use.
@@ -168,28 +236,72 @@ private def candidate (log : Log) (first count : Nat) (terminal : Bool) : Option
   if terminal then guard (!dirty)
   else if dirty then guard (live.isEmpty || live.length < inside.length)
   else guard (!live.isEmpty)
-  return (key,⟨first,count,(free.reverse.map Prod.fst),live.reverse,terminal⟩)
+  return (key,⟨first,count,(free.reverse.map Prod.fst),live.reverse,if terminal then .payload else .linear⟩)
 
 private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
   let first::rest ← (log.extract p.first (p.first+p.count)).toList.mapM id' | none
   let fn ← lower (initial p.inputs) (stripped first rest)
   let live ← p.live.mapM fun n => fn.finalNames.refs.lookup n
   let outputs := if writes (first::rest) then live ++ [fn.finalNames.current] else live
-  let body ← if p.terminal then do
+  let body ← if p.form == .payload then do
       let goal ← (log[p.first+p.count-1]?.join).bind (·.ending)
       let result ← Payload.prepare fn.finalNames goal.exit
       pure (block fn.lines result.term)
     else some (block fn.lines (yieldValues outputs))
   let params : List (Nat × Ty) := ((0,.bytes) :: (List.range' 1 p.inputs.length).map fun n => (n,.number))
   let ty ← infer {vars := params.map fun (n,k) => (n,(k,false))} body
-  guard (if p.terminal then ty == [.bytes] else ty.length == outputs.length)
+  guard (if p.form == .payload then ty == [.bytes] else ty.length == outputs.length)
   return ⟨id,params,ty,body⟩
 where
   id' : Option Site → Option Line := Option.map Site.line
 
+private def selection? (id : Nat) (s : Site) : Option Func := do
+  let n := s.operands.length
+  let ⟨body,_⟩ ← Selection.lower (scalarNames s.operands) s.line.value
+  let params : List (Nat × Ty) := (List.range' 0 n).map fun k => (k,.number)
+  let ty ← infer {vars := params.map fun (k,t) => (k,(t,false))} body
+  guard (!ty.isEmpty && ty.length ≤ 6)
+  return ⟨id,params,ty,body⟩
+
 private def freeAt (busy : Array Bool) (first count : Nat) : Bool := Id.run do
   for i in [first:first+count] do if busy[i]?.getD true then return false
   return true
+
+/-- A three-statement region can already occupy just two visible lines.
+    A call with a live result followed by a buffer update also needs two.
+    In that case reserve space for the declaration and for any inputs
+    that cease to be textually inlined at the use. -/
+private def compactUpdate (log : Log) (first : Nat) : Bool := Id.run do
+  let mut write := false
+  let mut short := false
+  for j in [first:first+3] do
+    let some s := log[j]?.join | return false
+    match s.line.name with
+    | none => write := true
+    | some name =>
+      if j < first+2 && s.last == j+1 && s.weight ≤ 10 then
+        if (log[j+1]?.join).any (·.operands.contains name) then short := true
+  return write && short
+
+/-- Use narrow function numbers at the most frequent sites. This also
+    shortens repeated table lookups when checking and executing calls.
+    Bodies contain no calls at this stage. The normal proof construction
+    subsequently checks each use against its actual reordered entry. -/
+private def number (table : Array Func) (sites : Std.HashMap Nat Use) (saved : Nat) : Plan := Id.run do
+  if table.size ≤ 10 then return ⟨table.toList,sites,saved⟩
+  let mut count := Array.replicate table.size 0
+  for (_,use) in sites do count := count.modify use.function (· + 1)
+  let counts := count
+  let ranked := table.qsort fun a b =>
+    let x := counts[a.name]?.getD 0
+    let y := counts[b.name]?.getD 0
+    x > y || (x == y && a.name < b.name)
+  let mut order := Array.replicate table.size 0
+  for item in ranked, i in [:ranked.size] do order := order.set! item.name i
+  let ids := order
+  let functions := ranked.mapIdx fun n f => {f with name := n}
+  let calls := sites.map fun _ use => {use with function := ids[use.function]?.getD use.function}
+  return ⟨functions.toList,calls,saved⟩
 
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
@@ -199,14 +311,26 @@ def collect (log : Log) : Plan := Id.run do
   let mut lines := 0
   for family in groups log do
     if table.size ≥ 128 then break
-    if family.count == 1 then
+    if family.form == .selection then
+      let i::_::_::_ := family.starts | continue
+      let some step := log[i]?.join | continue
+      let id := table.size
+      let some f := selection? id step | continue
+      table := table.push f
+      for pos in family.starts do
+        if let some hit := log[pos]?.join then
+          sites := sites.insert pos ⟨⟨pos,1,hit.operands,[],.selection⟩,id⟩
+      saved := saved + family.score
+      lines := lines + 4*family.starts.length - 8
+      continue
+    if family.form == .packing then
       if lines < 4 then continue
       let i::_::_ := family.starts | continue
       let some bytes := (log[i]?.join).bind (·.packed) | continue
       let id := table.size
       table := table.push (Packing.declaration id bytes)
       for pos in family.starts do
-        sites := sites.insert pos ⟨⟨pos,1,[],[],true⟩,id⟩
+        sites := sites.insert pos ⟨⟨pos,1,[],[],.packing⟩,id⟩
       saved := saved + 6 * (family.starts.length-1)
       lines := lines-4
       continue
@@ -214,7 +338,7 @@ def collect (log : Log) : Plan := Id.run do
     let mut last := 0
     for i in family.starts do
       if i < last || !freeAt busy i family.count then continue
-      let some (key,p) := candidate log i family.count family.terminal | continue
+      let some (key,p) := candidate log i family.count (family.form == .payload) | continue
       last := i + family.count
       choices := choices.alter key fun old => some (p::old.getD [])
     for (_,occurs) in choices do
@@ -224,22 +348,28 @@ def collect (log : Log) : Plan := Id.run do
       -- Allow for the declaration, result tuple and installation of
       -- the final image. A short wrapper used twice often takes more
       -- lines than the original program, especially after joining lets.
-      let cost := if p.terminal then 0 else if p.live.isEmpty then 1 else 2
-      if (p.count-cost) * (n-1) < 6 then continue
+      let cost := if p.form == .payload then 0 else if p.live.isEmpty then 1 else 2
+      let short := p.count < 4 && p.form != .payload
+      if short && p.live.isEmpty then
+        if n < minimumUses p.count || (p.count == 1 && lines < 4) then continue
+      else if (p.count-cost) * (n-1) < 6 then continue
+      if short && p.count == 3 && !p.live.isEmpty && lines < n+6 && compactUpdate log p.first then
+        continue
       let frame := (log[p.first]?.join).any (·.frame.isSome)
       if frame && (n < 16 || lines < p.count+4) then continue
       let gain := (n-1) * (family.weight + p.count)
-      let overhead := (5+p.inputs.length+p.live.length) * n + 8
+      let overhead := ((if short then 3 else 5)+p.inputs.length+p.live.length) * n + 8
       if gain ≤ overhead + 6 then continue
       let id := table.size
       let some f := function? log id p | continue
       table := table.push f
       saved := saved + (gain-overhead)
-      lines := if frame then lines-(p.count+4) else lines+((p.count-cost)*(n-1)-6)
+      lines := if p.count == 1 then lines-4 else if frame then lines-(p.count+4)
+        else lines+((p.count-cost)*(n-1)-6)
       for offer in occurs do
         sites := sites.insert offer.first ⟨offer,id⟩
         for i in [offer.first:offer.first+offer.count] do busy := busy.set! i true
-  return ⟨table.toList,sites,saved⟩
+  return number table sites saved
 
 def search (e : Expr) := collect (scan e)
 

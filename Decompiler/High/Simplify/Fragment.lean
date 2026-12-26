@@ -41,6 +41,8 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
       Resume q next x y a b u v
         (machine s (xs++x) (.collect (.prim name []) [] []::popMany xs a) (.values [value]))
         (machine s y (.collect (.prim name []) [] []::b) (.values [value]))
+  | returned {s values} : Resume q next x y a b u v
+        (machine s x a (.values values)) (machine s y b (.values values))
 
 /-- Besides normal return, a partial value may get stuck on the original
     side, or the next charge may halt both sides with the same events.
@@ -62,9 +64,10 @@ def Prepared (s : State) (x : Locals) (ks : List Kont) (e : Expr) (entered : Boo
   if entered then machine s x (feeStack e ks) (.eval (feeOperand e))
   else machine s x ks (.eval e)
 
-/-- Alongside ordinary statements, allow a complete effectful primitive.
-    This excludes every replayable term and every outer price list. -/
+/-- A whole decision or effectful primitive may also be checked as a
+    fragment. Exclude every replayable term and every outer price list. -/
 def boundary : Expr → Bool
+  | .branch .. => true
   | .apply name fields _ => !unaryOutput name fields
   | e => meterInOperand e
 

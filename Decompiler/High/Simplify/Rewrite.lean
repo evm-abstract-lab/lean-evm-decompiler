@@ -1,4 +1,5 @@
 import Decompiler.High.Simplify.Sound
+import Decompiler.High.Simplify.Reduction
 import Decompiler.High.Simplify.Uses
 
 /-!
@@ -14,6 +15,7 @@ open EvmLang EvmLang.High DecompilerBase.Structured
 structure Edits where
   cursor : Nat := 0
   removed : List Nat := []
+  reductions : Reduction.Sites := {}
 
 structure Result (q : Scope) (source : Expr) where
   value : Expr
@@ -101,6 +103,11 @@ private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : E
     | .apply name fs es => do
       let st := if last then {st with cursor := st.cursor+1} else st
       let args ← rewriteList plan fuel q st es
+      if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=") then
+        if let some r := Reduction.apply? (name := name) (fs := fs) args.valid then
+          let edits := {args.edits with
+            reductions := args.edits.reductions.insert (st.cursor,r.source) r.shape}
+          return ⟨r.value,edits,r.valid⟩
       return ⟨.apply name fs args.values,args.edits,.apply args.valid⟩
     | .tuple es => do
       let args ← rewriteList plan fuel q st es

@@ -32,20 +32,20 @@ theorem beginBoth {old new head start}
 
 structure PriceInput (ρ : Names) (a : Operand) where
   operand : Operand
-  equal : ∀ {x y m}, Matches ρ x y m → a.resolve x = operand.resolve y
+  equal : ∀ {x y}, Reads ρ x y → a.resolve x = operand.resolve y
 
 def priceInput (ρ : Names) : (a : Operand) → Option (PriceInput ρ a)
   | .const k => some ⟨.const k,fun _ => rfl⟩
   | .var n => do
     let ⟨i,read⟩ ← (ρ.refs.lookup n).attach
     return ⟨.var i,by
-      intro x y m h
-      obtain ⟨_,_,a,b⟩ := h.lookup n i read
+      intro x y h
+      obtain ⟨_,_,a,b⟩ := h n i read
       rw [Operand.resolve,Operand.resolve,a,b]⟩
 
 structure Price (ρ : Names) (f : Fee) where
   fee : Fee
-  equal : ∀ {x y m}, Matches ρ x y m → ∀ w, f.quote x w = fee.quote y w
+  equal : ∀ {x y}, Reads ρ x y → ∀ w, f.quote x w = fee.quote y w
   direct : ∀ x (s : State), f.quote x s.activeWords.toNat = none → charge x s f = none
 
 def liftPrice (ρ : Names) : (f : Fee) → Option (Price ρ f)
@@ -97,7 +97,7 @@ theorem exit_memory (s : State) (m : ByteArray) : observeExit (withMemory s m) =
 
 def Meters (fs : List Fee) (body : Expr) := if fs.isEmpty then body else .meter fs body
 
-private theorem chargeAll {fs gs} (matches' : Matches ρ x y m)
+private theorem chargeAll {fs gs} (matches' : Reads ρ x y)
     (costs : Prices ρ fs gs) (live : s.isDone = false)
     (done : ∀ t : State, t.isDone = false → t.memory = s.memory →
       Pair d d' resume (machine (withMemory t m) x a (.eval src)) (machine t y b (.eval dst))) :
@@ -138,7 +138,7 @@ private theorem chargeAll {fs gs} (matches' : Matches ρ x y m)
       | true =>
         exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,live,live,.exit lo hi running running⟩
 
-theorem Prices.run {fs gs} (costs : Prices ρ fs gs) (matches' : Matches ρ x y m)
+theorem Prices.run {fs gs} (costs : Prices ρ fs gs) (matches' : Reads ρ x y)
     (live : s.isDone = false)
     (done : ∀ t : State, t.isDone = false → t.memory = s.memory →
       Pair d d' resume (machine (withMemory t m) x a (.eval src)) (machine t y b (.eval dst))) :

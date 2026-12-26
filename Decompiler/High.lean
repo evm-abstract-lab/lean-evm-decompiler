@@ -41,7 +41,7 @@ structure Plan where
   sites : Option Flow.SiteTree := none
   /-- The pre-edit lexical layout is used only to locate original sites.
       The public certificate, checks, and both texts use the new body. -/
-  edits : Option (EvmLang.High.Expr × List Nat) := none
+  edits : Option (EvmLang.High.Expr × Simplify.Edits) := none
   calls : Option (EvmLang.High.Expr × List Outline.Use) := none
   typed : Publication.Typed evidence := none
 
@@ -51,7 +51,7 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let scalar : Plan := match Simplify.optimize? e.document.body with
     | none => {evidence := e, sites}
     | some out =>
-      {evidence := Simplify.publish e out, sites, edits := some (e.document.body, out.edits.removed.reverse)}
+      {evidence := Simplify.publish e out, sites, edits := some (e.document.body,out.edits)}
   if block.sites.count < 256 then scalar
   else match Outline.optimize? scalar.evidence with
     | none => scalar

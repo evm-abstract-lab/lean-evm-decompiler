@@ -78,7 +78,7 @@ theorem finish {q : Scope} {ls m u v} {xs z : Locals} (p : Payload ρ)
       (machine (withMemory s m) (xs++x) (popMany xs a) (.eval p.src.source))
       (machine s z (List.replicate count (.pop 1) ++ .restore y::p.pending::b)
         (.eval p.term)) := by
-  apply p.prices.run reached live
+  apply p.prices.run reached.lookup live
   intro t ready kept
   let base := withMemory t m
   let env := xs ++ x

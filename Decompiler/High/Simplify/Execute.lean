@@ -60,6 +60,30 @@ private theorem metered {fees : List Fee} (live : s.isDone = false)
         rw [paid]; rfl
       exact .one step (.eval stack (.meter more body))
 
+/-- Replacing a pure application may change the number of local steps.
+    A failed read still has a finite silent path to a stuck machine.
+    No assumption of totality or well-typed locals is needed here. -/
+private theorem reduced {limit op gs args} (live : s.isDone = false)
+    (stack : Stacks d'.functions q x y a b)
+    (source : simple limit u = true) (target : simple limit (.apply op gs args) = true)
+    (same : compute x u = compute y (.apply op gs args)) :
+    Advances d d' k (machine s x a (.eval u)) (machine s y b (.eval (.apply op gs args))) := by
+  cases value : compute x u with
+  | some val =>
+    exact fun {_ _} actual => Advances.segments (y' := machine s y b (.values [val])) live (replay live source value a)
+      (replay live target (same.symm.trans value) b) (.values stack) actual
+  | none =>
+    have run := evaluate (d := d) x a live u source
+    rw [value] at run
+    obtain ⟨stuck,⟨n,path⟩,ready,bad⟩ := run
+    cases n with
+    | zero => cases path; exact fun {_ _} actual => Advances.stuck bad actual
+    | succ n =>
+      have step : d'.step (machine s y b (.eval (.apply op gs args))) =
+          some (machine s y b (.args (.prim op gs) [] args),[]) := by rw [step_live live]; rfl
+      exact fun {_ _} actual => Advances.segments (y' := machine s y b (.args (.prim op gs) [] args)) live ⟨n,path⟩ ⟨0,Steps.one step⟩
+        (.closed (ready.trans live.symm) bad) actual
+
 theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v) :
     Advances d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)) := by
   by_cases live : s.isDone = false
@@ -82,6 +106,7 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | exitLoop h => exact Advances.pair live rfl rfl (.eval (.push stack .leave) h)
     | nextIter => exact Advances.pair live rfl rfl (.transfer stack)
     | apply h => exact Advances.pair live rfl rfl (.args stack .prim h)
+    | reduce input output same => exact reduced live stack input output (same stack.agree)
     | meter prices h => exact metered live stack prices h
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 

@@ -123,21 +123,35 @@ theorem Advances.silent {n m x' y'} (notDone : y.done = false)
   | zero => cases steps; exact ⟨k,y',m,moved,more,by omega⟩
   | succ n => exact Follows.wait (.silent notDone steps moved more) (by omega)
 
+/-- Two nonempty silent prefixes can be compared independently of their
+    lengths. The first target step provides progress for this source step. -/
+theorem Advances.segments {x' y' : Machine} {j} (target : y'.done = false)
+    (path : Segment (language d) x [] x') (moved : Segment (language d') y [] y')
+    (last : Related d d' j x' y') : Advances d d' k x y := by
+  obtain ⟨n,path⟩ := path
+  obtain ⟨m,moved⟩ := moved
+  intro z es first
+  obtain ⟨rfl,left⟩ := split_silent path first
+  cases n with
+  | zero =>
+    cases left
+    exact ⟨j,_,_,moved,last,by omega⟩
+  | succ n =>
+    exact ⟨_,_,_,moved,.silent target left (.nil y') last,by omega⟩
 
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) :
     Advances d d' k (machine s x a (.eval src)) (Prepared s y b dst pre) := by
-  obtain ⟨p,r,⟨n,path⟩,⟨m,moved⟩,active,open',out⟩ :=
+  obtain ⟨p,r,path,moved,active,open',out⟩ :=
     h.runs d d' stack.library s live x y stack.agree a b pre
-  intro z es first
-  obtain ⟨rfl,left⟩ := split_silent path first
   have nextStep : ∃ j, Related d d' j p r := by
     cases out with
     | stuck bad => exact ⟨_,.closed (active.trans open'.symm) bad⟩
     | exit l t lo hi => exact ⟨_,.exit active open' l t lo hi⟩
     | success ok =>
       cases ok with
+      | returned => exact ⟨_,.values stack⟩
       | nextExpr ext =>
         cases ext with
         | same => exact ⟨_,.eval stack body⟩
@@ -147,11 +161,6 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
         | same => exact ⟨_,.values (.push stack (.collect .prim .nil))⟩
         | frame ext => exact ⟨_,.values (.push (.fragment stack ext) (.collect .prim .nil))⟩
   obtain ⟨j,nextStep⟩ := nextStep
-  cases n with
-  | zero =>
-    cases left
-    exact ⟨j,_,_,moved,nextStep,by omega⟩
-  | succ n =>
-    exact ⟨_,_,_,moved,.silent open' left (.nil r) nextStep,by omega⟩
+  exact fun {_ _} step => Advances.segments open' path moved nextStep step
 
 end Decompiler.High.Simplify
