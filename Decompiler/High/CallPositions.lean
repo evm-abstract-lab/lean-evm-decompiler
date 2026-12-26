@@ -1,0 +1,141 @@
+import Decompiler.High.Positions
+
+/-!
+Recover the occurrence tree expected by the physical site trace. An
+outlined body owns the internal operation spans. The invocation owns
+the leading prices, and the continuation follows the optional assignment
+of the new buffer. Keep both coordinates for every declaration and call.
+-/
+namespace Decompiler.High.Positions
+open EvmLang.High
+
+abbrev Pair := Span × Span
+
+structure Call where
+  function : Nat
+  location : Pair
+  statements : Nat
+
+structure Index where
+  root : SpanIndex
+  calls : Array Call := #[]
+
+/-- The first price list is on the first argument. All later lists are
+    on the corresponding expression in the declaration. Rebind only
+    the internal syntax path used for local data-flow facts. -/
+private def attach (path : Path) (meter body : SpanIndex) : Nat → SpanIndex
+  | 0 => body
+  | n+1 =>
+    match meter with
+    | .price f r a b next =>
+      .price {f with reversePath := path} {r with reversePath := path}
+        a b (attach path next body n)
+    | _ => .missing
+
+private structure Inside where
+  remaining : Nat
+  after : SpanIndex
+  changesBuffer : Bool
+
+private structure State where
+  pos : Nat := 0
+  pending : List Outline.Use
+  active : Option Inside := none
+  links : Array Call := #[]
+
+private structure Line where
+  value : SpanIndex
+  tail : SpanIndex
+  state : State
+
+private def line (path : Path) (defPos : SpanIndex) (within : Inside) (first : Option SpanIndex)
+    (state : State) (e : EvmLang.High.Expr) (writes : Bool) : Line :=
+  let price := defPos.child 0
+  let fees := (Outline.Occurrences.unmeter e).1
+  let body := if first.isSome || fees.isEmpty then price else price.afterMeter fees
+  let payload := if writes then group body [body] else body
+  let rhs := attach (0::path) (first.getD price) payload fees.length
+  let dirty := writes || within.changesBuffer
+  if within.remaining == 1 then
+    let tail := if dirty then within.after.child 1 else within.after
+    ⟨rhs,tail,{state with active := none}⟩
+  else
+    let next : Inside := ⟨within.remaining-1,within.after,dirty⟩
+    ⟨rhs,defPos.child 1,{state with active := some next}⟩
+
+private def relocated (defs : Array SpanIndex) (path : Path) (pos : SpanIndex)
+    (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
+  if let some within := st.active then return line path pos within none st e writes
+  let site::pending := st.pending | none
+  guard (site.first + 1 == st.pos)
+  let head ← defs[site.function]?
+  let call := pos.child 0
+  let loc ← firstSpan call
+  let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
+  return line path head ⟨site.count,pos.child 1,false⟩ (some (call.child 0)) next e writes
+
+mutual
+private def expand (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (st : State) :
+    EvmLang.High.Expr → SpanIndex × State
+  | .literal _ | .var _ | .buffer | .nextIter => (pos,st)
+  | .bind _ _ a b | .seq a b =>
+    let state := {st with pos := st.pos+1}
+    let writes := match (Outline.Occurrences.unmeter a).2 with | .setBuffer _ => true | _ => false
+    let parts := match relocated defs path pos state a writes with
+      | some entry => entry
+      | none =>
+        let (first,state) := expand defs (0::path) (pos.child 0) state a
+        ⟨first,pos.child 1,state⟩
+    let (tail,after) := expand defs (1::path) parts.tail parts.state b
+    (group pos [parts.value,tail],after)
+  | .meter fs e =>
+    let (body,st) := expand defs (0::path) (pos.afterMeter fs) st e
+    (attach path pos body fs.length,st)
+  | .assign _ e | .setBuffer e | .exitLoop e | .loop _ e =>
+    let (child,st) := expand defs (0::path) (pos.child 0) st e
+    (group pos [child],st)
+  | .andThen a b | .orElse a b | .forIn _ a b | .whileDo a b | .builder _ a b =>
+    let (first,st) := expand defs (0::path) (pos.child 0) st a
+    let (rest,st) := expand defs (1::path) (pos.child 1) st b
+    (group pos [first,rest],st)
+  | .branch c a b =>
+    let (test,st) := expand defs (0::path) (pos.child 0) st c
+    let (yes,st) := expand defs (1::path) (pos.child 1) st a
+    let (no,st) := expand defs (2::path) (pos.child 2) st b
+    (group pos [test,yes,no],st)
+  | .tuple xs | .apply _ _ xs | .invoke _ xs =>
+    let (args,st) := expandList defs path pos 0 st xs
+    (group pos args,st)
+termination_by structural e => e
+
+private def expandList (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (i : Nat) (st : State) :
+    List EvmLang.High.Expr → List SpanIndex × State
+  | [] => ([],st)
+  | e::es =>
+    let (first,st) := expand defs (i::path) (pos.child i) st e
+    let (rest,st) := expandList defs path pos (i+1) st es
+    (first::rest,st)
+termination_by structural es => es
+end
+
+def expandCalls (tree : Forest) : Option (EvmLang.High.Expr × List Outline.Use) → Index
+  | none => ⟨tree.main,#[]⟩
+  | some (body,sites) =>
+    let (root,st) := expand tree.functions [0] tree.main {pending := sites} body
+    ⟨root,st.links⟩
+
+private def afterGroup (first : Nat) : SpanIndex → SpanIndex
+  | .price f r a b next =>
+    if f.first == first then afterGroup first next else .price f r a b next
+  | other => other
+
+/-- The use analysis stores reverse paths, with one node per attribute
+    rather than one per individual price in an attribute. -/
+def findSyntax (index : SpanIndex) (path : Path) : Option Pair := do
+  let 0::children := path.reverse | none
+  let result := children.foldl (fun here i => match here with
+    | .price f .. => afterGroup f.first here
+    | _ => here.child i) index
+  firstSpan result
+
+end Decompiler.High.Positions

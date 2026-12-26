@@ -884,16 +884,26 @@ private def positions (requests : List Path) (formal reading : List Span) : Loca
       paths := ps.dropWhile (· == p)
   return result
 
+private def via (body : Expr) (masks : Masks) (find : List Path → Locations) : Lean.Json :=
+  let layouts := functions masks body
+  let requests := layouts.flatMap fun f =>
+    f.path :: f.arm :: f.params.flatMap fun a =>
+      a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path))
+  let loc := find requests
+  Lean.toJson (layouts.filterMap (render loc))
+
 /-- Project candidate layouts onto an existing pair of checked projections.
     Offsets always come from the two distinct spans of the same AST node. -/
 def analyzeWithSpans (doc : Document) (formal reading : List Span)
     (masks : Masks := {}) : Lean.Json :=
-  let layouts := functions masks doc.body
-  let requests := layouts.flatMap fun f =>
-    f.path :: f.arm :: f.params.flatMap fun a =>
-      a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path))
-  let loc := positions requests formal reading
-  Lean.toJson (layouts.filterMap (render loc))
+  via doc.body masks (fun paths => positions paths formal reading)
+
+/-- Follow the pre-extraction computations for type evidence. Resolve
+    the resulting paths in the actual document at the corresponding call
+    or declaration. Selectors and implicit input reads stay in the caller. -/
+def analyzeOccurrences (body : Expr) (masks : Masks) (resolve : Path → Option (Span × Span)) : Lean.Json :=
+  via body masks fun paths => paths.foldl (fun (acc : Locations) path =>
+    (resolve path).elim acc (acc.insert path)) {}
 
 /-- Standalone replay for a parsed document without cached positions. -/
 def analyze (doc : Document) : Lean.Json :=

@@ -1,4 +1,4 @@
-import Decompiler.High.Positions
+import Decompiler.High.CallPositions
 import Decompiler.High
 import Decompiler.High.Provenance
 import Decompiler.High.Selector
@@ -367,39 +367,65 @@ where
     | [], _, acc => acc
     | x::xs, i, acc => visitArgs xs (i+1) (excludedAccesses p (pos.child i) acc x)
 
+private def pairJson (spans : Positions.Pair) := Json.mkObj [
+  ("start",toJson spans.1.first),("end",toJson spans.1.past),
+  ("readingStart",toJson spans.2.first),("readingEnd",toJson spans.2.past)]
+
+private def functionSites (tree : Forest) (index : Positions.Index) : Array Json := Id.run do
+  let mut calls : Array (Array Json) := Array.replicate tree.functions.size #[]
+  for site in index.calls do
+    calls := calls.modify site.function (·.push (pairJson site.location))
+  let mut defs := #[]
+  for root in tree.functions, i in [:tree.functions.size] do
+    let some spans := firstSpan root | continue
+    defs := defs.push (Json.mkObj [("id",toJson i),("body",pairJson spans),
+      ("calls",Json.arr (calls[i]?.getD #[]))])
+  return defs
+
+private def issuesIn (p : Reading.Profile) (tree : Forest) (doc : EvmLang.High.Document) :
+    Array Json := Id.run do
+  unless p == .evm64 do return #[]
+  let mut issues := #[]
+  for root in tree.functions, fn in doc.functions do
+    issues := excludedAccesses p root issues fn.body
+  return excludedAccesses p tree.main issues doc.body
+
 private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
-    (plan : Option Plan) : String × List Row × Array Json × Json × Array Json :=
+    (plan : Option Plan) : String × List Row × Array Json × Json × Array Json × Array Json :=
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits⟩ =>
-    let index := spanIndex e.document out
-    let (rows,maps) := flowSites (sourceSites index edits) #[] {} sites
-    let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
-    let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
-    ("structured",rows.toList,maps.links,layouts,issues)
+  | some ⟨e, some sites, edits, calls⟩ =>
+    let tree := spanIndex e.document out
+    let index := expandCalls tree calls
+    let (rows,maps) := flowSites (sourceSites index.root edits) #[] {} sites
+    let layouts := match calls with
+      | some (body,_) => Layouts.analyzeOccurrences body maps.masks (findSyntax index.root)
+      | none => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+    ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index)
   | _ =>
     match DecompilerBase.Formal.analyze src with
-    | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[])
+    | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[],#[])
     | .error _ =>
       match Dispatcher.recognize src, Dispatcher.rows? src with
       | some q, some (yes,no) =>
         let (kind,rows,links) := branching p src out q yes no
-        (kind,rows,links,Json.arr #[],#[])
+        (kind,rows,links,Json.arr #[],#[],#[])
       | _, _ =>
         match Dispatcher.entryRows? src with
-        | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[])
+        | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[],#[])
         | none =>
-          ("unavailable",[],#[],Json.arr #[],#[])
+          ("unavailable",[],#[],Json.arr #[],#[],#[])
 
 private def formalJson (p : Reading.Profile) (src : ByteArray) (out : Output) (plan : Option Plan) :
     Json × Json × Json :=
-  let (kind,rows,links,layouts,issues) := traceData p src out plan
+  let (kind,rows,links,layouts,issues,functions) := traceData p src out plan
   let version := version p
+  let helpers := if functions.isEmpty then [] else [("functions",Json.arr functions)]
   (Json.mkObj [("status","certified"),("text",toJson out.text),("reading",toJson out.reading),
-    ("certificate",Json.mkObj [("source",toJson (rawHex src)),("kind",toJson kind),
+    ("certificate",Json.mkObj (helpers ++ [("source",toJson (rawHex src)),("kind",toJson kind),
       ("profile",version.getObjValD "profile"),("fork",version.getObjValD "fork"),
-      ("excludedAccesses",Json.arr issues),("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))])],Json.arr links,layouts)
+      ("excludedAccesses",Json.arr issues),("model",version.getObjValD "model"),("rows",toJson (rows.map rowJson))]))],Json.arr links,layouts)
 
 /-- Export the exact checked projections. Navigation can be independently
     replayed, and has no role in authorizing a successful result. -/

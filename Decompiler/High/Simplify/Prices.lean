@@ -6,13 +6,13 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
   {n : Nat} {e e' u v : Expr} {more : List Fee} {inner : Expr}
 
-private theorem entered (stack : Stacks q x y a b) (body : Code q u v) :
+private theorem entered (stack : Stacks d'.functions q x y a b) (body : Code q u v) :
     ∃ k, Related d d' k (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
   cases v <;> first | exact ⟨1,.eval stack body⟩ | exact ⟨2,.inside stack body rfl⟩
 
 /-- Paying the last old price leaves either a pending empty meter in
     the target or the first original price of the next expression. -/
-private theorem finish (live : s.isDone = false) (stack : Stacks q x y a b)
+private theorem finish (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (input : simple n e = true) (output : simple n e' = true)
     (term : Code q e e') (body : Code (q.define n e') u v)
     (shape : (more = [] ∧ feeOperand v = inner) ∨ feeOperand v = .meter more inner) :
@@ -47,7 +47,7 @@ private theorem finish (live : s.isDone = false) (stack : Stacks q x y a b)
     obtain ⟨j,path⟩ := rest
     exact ⟨_,.silent (m := m) (n := j) live (.cons first path) back next⟩
 
-theorem Advances.charging {f fs} (stack : Stacks q x y a b)
+theorem Advances.charging {f fs} (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (bill : (f::fs).all q.keepFee = true)
     (input : simple n e = true) (output : simple n e' = true)
     (term : Code q e e') (body : Code (q.define n e') u v)
@@ -90,7 +90,7 @@ private theorem enter (live : s.isDone = false) (fees : List Fee) (v : Expr) (y 
       (machine s y (feeStack v b) (.eval (appendPrices fees (feeOperand v)))) := by
   cases v <;> first | exact ⟨0,.nil _⟩ | (apply Silent.one; rw [step_live live]; rfl)
 
-theorem Advances.omit {f fs} (live : s.isDone = false) (stack : Stacks q x y a b)
+theorem Advances.omit {f fs} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (bill : (f::fs).all q.keepFee = true) (input : simple n e = true)
     (output : simple n e' = true) (term : Code q e e') (body : Code (q.define n e') u v) :
     Advances d d' 1 (machine s x a (.eval (.bind false [some n] (.meter (f::fs) e) u)))
@@ -105,7 +105,7 @@ theorem Advances.omit {f fs} (live : s.isDone = false) (stack : Stacks q x y a b
     rw [h] at path
     exact ⟨0,_,m,path,.charging stack fresh bill input output term body (afterPrices h),by omega⟩
 
-theorem Advances.enteredOmit {f fs} (live : s.isDone = false) (stack : Stacks q x y a b)
+theorem Advances.enteredOmit {f fs} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (bill : (f::fs).all q.keepFee = true) (input : simple n e = true)
     (output : simple n e' = true) (term : Code q e e') (body : Code (q.define n e') u v)
     (inside : meterInOperand (payFirst (f::fs) v) = true) :

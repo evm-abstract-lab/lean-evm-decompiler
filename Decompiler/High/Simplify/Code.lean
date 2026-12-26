@@ -1,5 +1,4 @@
-import Decompiler.High.Simplify.Scope
-import Decompiler.High.Flow.Wiring
+import Decompiler.High.Simplify.Fragment
 
 /-!
 Checked rewrites of a lexical expression. Removing one immutable binding
@@ -38,11 +37,12 @@ mutual
     hypothesis about the accuracy of the liveness or cost estimate. -/
 inductive Code : Scope → Expr → Expr → Prop where
   | literal {q} (v) : Code q (.literal v) (.literal v)
-  | var {q} (n) : Code q (.var n) (q.read n)
+  | var {q : Scope} (n) : q.visible n = true → Code q (.var n) (q.read n)
   | buffer {q} : Code q .buffer .buffer
   | setBuffer {q a b} : Code q a b → Code q (.setBuffer a) (.setBuffer b)
-  | bind {q : Scope} {w ns a b u v} : q.clear ns = true → Code q a b → Code q u v →
+  | bind {q : Scope} {w ns a b u v} : q.clear ns = true → Code q a b → Code (q.extend (ns.filterMap id)) u v →
       Code q (.bind w ns a u) (.bind w ns b v)
+  | extract {q next src dst a b} : Fragment q next src dst a b → Code next a b → Code q src dst
   | omit {q : Scope} {n f fs e e' a b} :
       q.limit ≤ n → (f::fs).all q.keepFee = true →
       simple n e = true → simple n e' = true → Code q e e' →
@@ -70,24 +70,32 @@ end
 mutual
 theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
     (ok : q.agree old new) (rewrite : Code q a b) (pure : simple limit a = true) :
-    compute old a = compute new b := by
+    readTerm none old a = readTerm none new b := by
   cases a <;> try contradiction
-  case literal => cases rewrite; rfl
-  case var n => cases rewrite; exact ok.read n
+  case literal =>
+    cases rewrite with
+    | literal => rfl
+    | extract h _ => have bad := h.statement; contradiction
+  case var n =>
+    cases rewrite with
+    | var _ allowed => exact ok.read n allowed
+    | extract h _ => have bad := h.statement; contradiction
   case apply =>
-    cases rewrite with | apply h =>
-      rw [compute,compute,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
+    cases rewrite with
+    | extract h _ => have bad := h.statement; contradiction
+    | apply h =>
+      rw [readTerm,readTerm,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
 termination_by structural a
 
 theorem Codes.compute_eq {q : Scope} {old new : Locals} {limit xs ys}
     (ok : q.agree old new) (rewrite : Codes q xs ys) (pure : simpleList limit xs = true) :
-    computeList old xs = computeList new ys := by
+    readTerms none old xs = readTerms none new ys := by
   cases xs with
   | nil => cases rewrite; rfl
   | cons =>
     cases rewrite with | cons a rest =>
       obtain ⟨x,xs⟩ := (Bool.and_eq_true _ _).mp pure
-      rw [computeList,computeList,a.compute_eq ok x,rest.compute_eq ok xs]
+      rw [readTerms,readTerms,a.compute_eq ok x,rest.compute_eq ok xs]
 termination_by structural xs
 end
 

@@ -6,7 +6,7 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
   {u v : Expr} {k : Nat}
 
-private theorem effect {c : Control} {name reply} (live : s.isDone = false) (stack : Stacks q x y a b)
+private theorem effect {c : Control} {name reply} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (invoked : ∀ doc env ks, transition doc (machine s env ks c) =
       afterNative (machine s env ks c) name reply) :
     Advances d d' k (machine s x a c) (machine s y b c) := by
@@ -23,7 +23,7 @@ private theorem effect {c : Control} {name reply} (live : s.isDone = false) (sta
     | false => rw [same] at run; exact .one run (by simp only [Bool.false_eq_true,if_false]; exact .child stack)
 
 private theorem prim (name : String) (fs : List Field) (vs : List Scalar) (live : s.isDone = false)
-    (stack : Stacks q x y a b) :
+    (stack : Stacks d'.functions q x y a b) :
     Advances d d' k (machine s x a (.args (.prim name fs) vs [])) (machine s y b (.args (.prim name fs) vs [])) := by
   let c := Control.args (.prim name fs) vs []
   have execute (doc env ks) : transition doc (machine s env ks c) =
@@ -60,7 +60,7 @@ private theorem prim (name : String) (fs : List Field) (vs : List Scalar) (live 
         simp [result]
       exact .one run (.values stack)
 
-private theorem args {t vs es es'} (stack : Stacks q x y a b)
+private theorem args {t vs es es'} (stack : Stacks d'.functions q x y a b)
     (target : Direct t) (terms : Codes q es es') :
     Advances d d' k (machine s x a (.args t vs es)) (machine s y b (.args t vs es')) := by
   by_cases live : s.isDone = false
@@ -73,7 +73,7 @@ private theorem args {t vs es es'} (stack : Stacks q x y a b)
       exact Advances.pair live rfl rfl (.eval (.push stack (.collect target rest)) first)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
-private theorem initial (stack : Stacks q x y a b) (body : Code q u v) :
+private theorem initial (stack : Stacks d'.functions q x y a b) (body : Code q u v) :
     Advances d d' k (machine s x a (.start u)) (machine s y b (.start v)) := by
   by_cases live : s.isDone = false
   · cases active : precompileActive s with
@@ -106,6 +106,10 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
   | charging stack fresh safe left right h body shape =>
     exact Advances.charging stack fresh safe left right h body shape
   | silent live path steps next => exact Advances.silent live path steps next
+  | exit _ _ lo hi left right =>
+    intro z es step
+    cases Option.some.inj (lo.symm.trans step)
+    exact .one hi (.closed (left.trans right.symm) (Document.halted left))
   | closed _ bad => exact Advances.stuck bad
   | args stack direct code => exact args stack direct code
   | @run _ s _ _ _ _ _ _ stack body =>
@@ -122,8 +126,9 @@ theorem simulation (d d' : Document) : Simulation (language d) (language d') (Re
 
 /-- Transport the base's certificate for every invocation of the actual
     source. This is independent of parsing, rendering and the entry cap. -/
-def preserve {src} (original : Certificate src d) {body} (change : Code {} d.body body) :
-    Certificate src {d with body} :=
+def preserve {src} (original : Certificate src d) {body functions}
+    (change : Code {table := functions} d.body body) :
+    Certificate src {d with body, functions} :=
   transport original (simulation _ _) fun _ => ⟨0,.start .empty change⟩
 
 end Decompiler.High.Simplify

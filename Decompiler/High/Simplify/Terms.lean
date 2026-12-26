@@ -29,16 +29,17 @@ private theorem single_value {op fs vs result} (kind : unaryOutput op fs = true)
 
 mutual
 /-- `limit` excludes any local which the continuation could shadow. -/
-def simple (limit : Nat) : Expr → Bool
+def admissible (buffer : Bool) (limit : Nat) : Expr → Bool
+  | .buffer => buffer
   | .literal _ => true
   | .var n => n < limit
-  | .apply op fs es => unaryOutput op fs && simpleList limit es
+  | .apply op fs es => unaryOutput op fs && admissibleList buffer limit es
   | _ => false
 termination_by structural e => e
 
-def simpleList (limit : Nat) : List Expr → Bool
+def admissibleList (buffer : Bool) (limit : Nat) : List Expr → Bool
   | [] => true
-  | a::as => simple limit a && simpleList limit as
+  | a::as => admissible buffer limit a && admissibleList buffer limit as
 termination_by structural es => es
 end
 
@@ -47,19 +48,28 @@ def oneValue (op : String) (fs : List Field) (vs : List Scalar) : Option Scalar 
   return v
 
 mutual
-def compute (env : Locals) : Expr → Option Scalar
+def readTerm (image : Option Scalar) (env : Locals) : Expr → Option Scalar
+  | .buffer => image
   | .literal v => some v
   | .var n => env.lookup n
-  | .apply op fs es => (computeList env es).bind (oneValue op fs)
+  | .apply op fs es => (readTerms image env es).bind (oneValue op fs)
   | _ => none
 termination_by structural e => e
 
-def computeList (env : Locals) : List Expr → Option (List Scalar)
+def readTerms (image : Option Scalar) (env : Locals) : List Expr → Option (List Scalar)
   | [] => some []
-  | a::as => do return (← compute env a)::(← computeList env as)
+  | a::as => do return (← readTerm image env a)::(← readTerms image env as)
 termination_by structural es => es
 end
 
+
+abbrev simple := admissible false
+abbrev simpleList := admissibleList false
+abbrev compute := readTerm none
+abbrev computeList := readTerms none
+
+def image (s : State) (allow : Bool) : Option Scalar :=
+  if allow then some (.bytes s.memory.data.toList) else none
 
 theorem step_live {d : Document} {s : State} {env ks c}
     (live : s.isDone = false) :
@@ -123,15 +133,19 @@ private theorem calculate {op fs} {d : Document} {s env ks} (live : State.isDone
       exact Silent.one step
 
 mutual
-theorem evaluate {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : List Kont)
-    (live : s.isDone = false) (e : Expr) (ok : simple limit e = true) :
-    Arrives d (machine s env ks (.eval e)) ((compute env e).map fun v => machine s env ks (.values [v])) := by
+theorem evaluateWith (allow : Bool) {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : List Kont)
+    (live : s.isDone = false) (e : Expr) (ok : admissible allow limit e = true) :
+    Arrives d (machine s env ks (.eval e)) ((readTerm (image s allow) env e).map fun v => machine s env ks (.values [v])) := by
   cases e <;> try contradiction
+  case buffer =>
+    have h : allow = true := ok
+    subst allow
+    apply Silent.one; rw [step_live live]; rfl
   case literal =>
-    rw [compute]
+    rw [readTerm]
     apply Silent.one; rw [step_live live]; rfl
   case var n =>
-    rw [compute]
+    rw [readTerm]
     have step : d.step (machine s env ks (.eval (.var n))) = (do
         let v ← env.lookup n
         some (machine s env ks (.values [v]),[])) := by rw [step_live live]; rfl
@@ -144,11 +158,11 @@ theorem evaluate {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : L
       exact Silent.one step
   case apply op fs es =>
     obtain ⟨kind,args⟩ := Bool.and_eq_true _ _ |>.mp ok
-    rw [compute]
+    rw [readTerm]
     have init : d.step (machine s env ks (.eval (.apply op fs es))) =
         some (machine s env ks (.args (.prim op fs) [] es),[]) := by rw [step_live live]; rfl
     apply Arrives.before init
-    apply Arrives.chain (evaluateList env ks live (.prim op fs) [] es args)
+    apply Arrives.chain (evaluateList allow env ks live (.prim op fs) [] es args)
     · intro vs result
       rw [result,List.append_nil]
       exact calculate live kind vs
@@ -156,10 +170,10 @@ theorem evaluate {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : L
       rw [bad]; rfl
 termination_by structural e
 
-theorem evaluateList {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : List Kont)
-    (live : s.isDone = false) (t : Target) (rev : List Scalar) (es : List Expr) (ok : simpleList limit es = true) :
+theorem evaluateList (allow : Bool) {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : List Kont)
+    (live : s.isDone = false) (t : Target) (rev : List Scalar) (es : List Expr) (ok : admissibleList allow limit es = true) :
     Arrives d (machine s env ks (.args t rev es))
-      ((computeList env es).map fun vs => machine s env ks (.args t (vs.reverse ++ rev) [])) := by
+      ((readTerms (image s allow) env es).map fun vs => machine s env ks (.args t (vs.reverse ++ rev) [])) := by
   cases es with
   | nil => exact ⟨0,.nil _⟩
   | cons e es =>
@@ -167,19 +181,24 @@ theorem evaluateList {limit : Nat} {d : Document} {s : State} (env : Locals) (ks
     let k := Kont.collect t rev es
     have begin : d.step (machine s env ks (.args t rev (e::es))) =
         some (machine s env (k::ks) (.eval e),[]) := by rw [step_live live]; rfl
-    rw [computeList]
+    rw [readTerms]
     apply Arrives.before begin
-    apply Arrives.chain (evaluate env (k::ks) live e x)
+    apply Arrives.chain (evaluateWith allow env (k::ks) live e x)
     · intro v read
       have collect : d.step (machine s env (k::ks) (.values [v])) =
           some (machine s env ks (.args t (v::rev) es),[]) := by rw [step_live live]; rfl
       apply Arrives.before collect
-      have tail := evaluateList (d := d) env ks live t (v::rev) es xs
+      have tail := evaluateList allow (d := d) env ks live t (v::rev) es xs
       rw [read]
-      cases gets : computeList env es <;> simpa [gets] using tail
+      cases gets : readTerms (image s allow) env es <;> simpa [gets] using tail
     · intro bad; rw [bad]; rfl
 termination_by structural es
 end
+
+theorem evaluate {limit : Nat} {d : Document} {s : State} (env : Locals) (ks : List Kont)
+    (live : s.isDone = false) (e : Expr) (ok : simple limit e = true) :
+    Arrives d (machine s env ks (.eval e)) ((compute env e).map fun v => machine s env ks (.values [v])) :=
+  evaluateWith false env ks live e ok
 
 theorem replay {limit : Nat} {d : Document} {s : State} {env e v}
     (live : s.isDone = false) (ok : simple limit e = true) (read : compute env e = some v)

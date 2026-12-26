@@ -6,7 +6,7 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
   {u v : Expr} {k : Nat}
 
-private theorem readName (live : s.isDone = false) (stack : Stacks q x y a b) (n : Nat) :
+private theorem readName (live : s.isDone = false) (stack : Stacks d'.functions q x y a b) (n : Nat) (ok : q.visible n = true) :
     Advances d d' k (machine s x a (.eval (.var n))) (machine s y b (.eval (q.read n))) := by
   intro z es source
   rw [step_live live] at source
@@ -20,7 +20,7 @@ private theorem readName (live : s.isDone = false) (stack : Stacks q x y a b) (n
     have same := stack.agree n
     cases key : q.subst[n]? with
     | none =>
-      have read : y.lookup n = some val := by rw [key] at same; exact same.symm.trans lookup
+      have read : y.lookup n = some val := by rw [key] at same; exact (same ok).1.symm.trans lookup
       have step : d'.step (machine s y b (.eval (q.read n))) =
           some (machine s y b (.values [val]),[]) := by
         simp only [Scope.read,key,Option.getD_none,step_live live]
@@ -36,7 +36,7 @@ private theorem readName (live : s.isDone = false) (stack : Stacks q x y a b) (n
       exact ⟨a.length,_,j+1,steps,.values stack,by omega⟩
 
 private theorem metered {fees : List Fee} (live : s.isDone = false)
-    (stack : Stacks q x y a b) (safe : fees.all q.keepFee = true) (body : Code q u v) :
+    (stack : Stacks d'.functions q x y a b) (safe : fees.all q.keepFee = true) (body : Code q u v) :
     Advances d d' k (machine s x a (.eval (.meter fees u))) (machine s y b (.eval (.meter fees v))) := by
   cases fees with
   | nil => exact Advances.pair live rfl rfl (.eval stack body)
@@ -60,14 +60,15 @@ private theorem metered {fees : List Fee} (live : s.isDone = false)
         rw [paid]; rfl
       exact .one step (.eval stack (.meter more body))
 
-theorem Advances.eval (stack : Stacks q x y a b) (code : Code q u v) :
+theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v) :
     Advances d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)) := by
   by_cases live : s.isDone = false
   · cases code with
     | literal | buffer => exact Advances.pair live rfl rfl (.values stack)
-    | var n => exact readName live stack n
+    | var n ok => exact readName live stack n ok
     | setBuffer h => exact Advances.pair live rfl rfl (.eval (.push stack .setBuffer) h)
     | bind safe first body => exact Advances.pair live rfl rfl (.eval (.push stack (.bind safe body)) first)
+    | extract h body => exact Advances.fragment live stack h body false
     | «omit» fresh bill term term' h body => exact Advances.omit live stack fresh bill term term' h body
     | assign safe h => exact Advances.pair live rfl rfl (.eval (.push stack (.assign safe)) h)
     | seq first body => exact Advances.pair live rfl rfl (.eval (.push stack (.next body)) first)
@@ -84,14 +85,17 @@ theorem Advances.eval (stack : Stacks q x y a b) (code : Code q u v) :
     | meter prices h => exact metered live stack prices h
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
-theorem Advances.inside (stack : Stacks q x y a b) (code : Code q u v) (pre : meterInOperand v = true) :
+theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u v) (pre : meterInOperand v = true) :
     Advances d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
   by_cases live : s.isDone = false
   · cases code <;> try contradiction
     case bind safe first body => exact Advances.idle live rfl (.eval (.push stack (.bind safe body)) first) (by decide)
     case seq first body => exact Advances.idle live rfl (.eval (.push stack (.next body)) first) (by decide)
     case «omit» => exact Advances.enteredOmit live stack (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) pre
-    case var n =>
+    case extract =>
+      apply Advances.fragment (pre := true) live stack <;> assumption
+    case var =>
+      rename_i n allowed
       have invariant := stack.agree n
       cases key : q.subst[n]? with
       | none => simp [Scope.read,key,meterInOperand] at pre

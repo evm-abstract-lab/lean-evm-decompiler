@@ -1573,6 +1573,27 @@ def router_roundtrip(temp):
     assert "@inline" not in formal["reading"] and "@use(" not in formal["reading"]
     assert formal["text"].count("@inline ") == formal["text"].count("@use(") > 0
     assert formal["text"].count("@frame(") == formal["reading"].count("revert abi.error_") > 0
+    # A repeated range has one real declaration and several distinct
+    # invocations. Body prices can be shared. Leading prices cannot.
+    helpers = formal["certificate"]["functions"]
+    assert len(helpers) == formal["text"].count("\nfn f") > 0
+    assert any(len(fn["calls"]) >= 10 for fn in helpers)
+    for i, fn in enumerate(helpers):
+        assert fn["id"] == i and len(fn["calls"]) >= 2
+        for view, first, past in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            payload = formal[view].encode()
+            block = fn["body"]
+            prefix = payload[:block[first]].splitlines()[-2]
+            assert prefix.startswith(f"fn f{i}(x0: bytes".encode())
+            assert payload[block[past]:block[past] + 4] == b"\n}\n\n"
+            last = block[past]
+            for use in fn["calls"]:
+                assert last < use[first] < use[past] <= len(payload)
+                invocation = payload[use[first]:use[past]]
+                assert invocation.startswith(f"f{i}(".encode()) and invocation.endswith(b")")
+                if view == "reading":
+                    assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
+                last = use[past]
     assert "set x" in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
     # The address ordering branch returns the two changed addresses only.
     assert re.search(r"let \(x\d+, x\d+\) = if \(x\d+ < 0xc02a", formal["reading"])
@@ -1610,6 +1631,7 @@ def router_roundtrip(temp):
     assert {loc["step"] for loc in data["mapping"]} == set(range(len(rows)))
     assert formal["text"].encode() == cli("--formal", "--stdin", stdin=source.encode())
     verify_text(temp / "router.evm", source, formal["text"])
+    verify_text(temp / "router.evm", source, formal["text"].replace("fn f0(", "fn f9999(", 1), 1)
     check_error_windows(temp, data)
 
 

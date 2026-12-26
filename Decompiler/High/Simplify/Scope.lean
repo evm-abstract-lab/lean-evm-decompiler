@@ -1,5 +1,6 @@
 import Decompiler.High.Simplify.Terms
 import Std.Data.HashMap.Lemmas
+import Std.Data.HashSet.Lemmas
 
 /-!
 Lexical side conditions for delayed pure words. The limit only grows
@@ -13,34 +14,56 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow
 
 mutual
 theorem compute_congr {env other : Locals} {limit} (agree : ∀ n < limit, env.lookup n = other.lookup n)
-    (e : Expr) (ok : simple limit e = true) : compute env e = compute other e := by
+    (e : Expr) (ok : simple limit e = true) : readTerm none env e = readTerm none other e := by
   cases e <;> try contradiction
   case literal => rfl
   case var n => exact agree n (of_decide_eq_true ok)
   case apply op fs es =>
-    rw [compute,compute,computeList_congr agree es (Bool.and_eq_true _ _ |>.mp ok).2]
+    rw [readTerm,readTerm,computeList_congr agree es (Bool.and_eq_true _ _ |>.mp ok).2]
 termination_by structural e
 
 theorem computeList_congr {env other : Locals} {limit} (agree : ∀ n < limit, env.lookup n = other.lookup n)
-    (es : List Expr) (ok : simpleList limit es = true) : computeList env es = computeList other es := by
+    (es : List Expr) (ok : simpleList limit es = true) : readTerms none env es = readTerms none other es := by
   cases es with
   | nil => rfl
   | cons e es =>
     obtain ⟨x,xs⟩ := (Bool.and_eq_true _ _).mp ok
-    rw [computeList,computeList,compute_congr agree e x,computeList_congr agree es xs]
+    rw [readTerms,readTerms,compute_congr agree e x,computeList_congr agree es xs]
 termination_by structural es
 end
 
 structure Scope where
   limit : Nat := 0
   subst : Std.HashMap Nat Expr := {}
+  table : List Func := []
+  names : Std.HashSet Nat := {}
+
+def Scope.visible (q : Scope) (n : Nat) : Bool := q.table.isEmpty || q.names.contains n
+
+/-- Outlining needs definite availability, including a captured word
+    used only after the first charge. Substitution without declarations
+    does not need to record every retained name. -/
+def Scope.extend (q : Scope) (ids : List Nat) : Scope :=
+  if q.table.isEmpty then q else {q with names := q.names.insertMany ids}
+
+theorem Scope.extend_table (q : Scope) (ids : List Nat) : (q.extend ids).table = q.table := by
+  unfold extend; split <;> rfl
+
+theorem Scope.extend_limit (q : Scope) (ids : List Nat) : (q.extend ids).limit = q.limit := by
+  unfold extend; split <;> rfl
+
+theorem Scope.extend_visible (q : Scope) (ids : List Nat) (n : Nat) :
+    (q.extend ids).visible n = true ↔ q.visible n = true ∨ n ∈ ids := by
+  unfold extend
+  split <;> simp_all [visible]
+
 
 def Scope.define (q : Scope) (n : Nat) (e : Expr) : Scope :=
-  ⟨n+1,q.subst.insert n e⟩
+  {q with limit := n+1, subst := q.subst.insert n e}
 
 def Scope.read (q : Scope) (n : Nat) : Expr := q.subst[n]?.getD (.var n)
 
-def Scope.retains (q : Scope) (n : Nat) : Bool := !q.subst.contains n
+def Scope.retains (q : Scope) (n : Nat) : Bool := q.visible n && !q.subst.contains n
 
 def Scope.clear (q : Scope) (names : List (Option Nat)) : Bool :=
   names.all (fun name => name.all (q.limit ≤ ·))
@@ -48,27 +71,35 @@ def Scope.clear (q : Scope) (names : List (Option Nat)) : Bool :=
 def Scope.agree (q : Scope) (old new : Locals) : Prop :=
   ∀ n, match q.subst[n]? with
   | some e => n < q.limit ∧ simple n e = true ∧ old.lookup n = compute new e
-  | none => old.lookup n = new.lookup n
+  | none => q.visible n = true →
+      old.lookup n = new.lookup n ∧ (q.table ≠ [] → old.lookup n ≠ none)
 
 namespace Scope
 
 variable {q : Scope} {old new : Locals}
 
-theorem start : agree {} [] [] := by
+theorem start (table : List Func) : agree {table} [] [] := by
   intro n
-  simp
+  simp [visible]
 
 theorem agree.present (ok : q.agree old new) {n} (yes : q.retains n = true) :
     old.lookup n = new.lookup n := by
   have miss : q.subst[n]? = none := Std.HashMap.getElem?_eq_none
     (fun mem => by simp [retains,Std.HashMap.mem_iff_contains.mp mem] at yes)
-  simpa only [miss] using ok n
-
-theorem agree.read (ok : q.agree old new) (n : Nat) : old.lookup n = compute new (q.read n) := by
   have h := ok n
-  cases key : q.subst[n]? <;> simp [key,Scope.read,compute] at h ⊢
-  exact h
-  exact h.2.2
+  rw [miss] at h
+  exact (h ((Bool.and_eq_true _ _).mp yes).1).1
+
+theorem agree.read (ok : q.agree old new) (n : Nat) (allowed : q.visible n = true) :
+    old.lookup n = compute new (q.read n) := by
+  have h := ok n
+  cases key : q.subst[n]? with
+  | none =>
+    rw [key] at h
+    simpa [Scope.read,key,compute,readTerm] using (h allowed).1
+  | some v =>
+    rw [key] at h
+    simpa [Scope.read,key] using h.2.2
 
 theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
     (pure : simple n e = true) (value : compute new e = some v) :
@@ -79,36 +110,43 @@ theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
   · subst i; simp [List.lookup,pure,value]
   · have h := ok i
     cases key : q.subst[i]? with
-    | none => simpa [List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
+    | none => simpa [visible,List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
     | some rhs =>
       rw [key] at h
       simpa [List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq)] using
         And.intro (Nat.lt_succ_of_le (Nat.le_trans (Nat.le_of_lt h.1) safe)) h.2
 
 theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.map Prod.fst, q.limit ≤ n) :
-    q.agree (add++old) (add++new) := by
-  induction add with
-  | nil => exact ok
-  | cons head tail ih =>
-    obtain ⟨n,v⟩ := head
-    have above : q.limit ≤ n := safe n (List.mem_cons_self ..)
-    have rest := ih (fun _ mem => safe _ (List.mem_cons_of_mem _ mem))
-    intro i
-    have read := rest i
-    cases key : q.subst[i]? with
+    (q.extend (add.map Prod.fst)).agree (add++old) (add++new) := by
+  intro i
+  have read := ok i
+  have same : (q.extend (add.map Prod.fst)).subst = q.subst := by unfold extend; split <;> rfl
+  rw [same,extend_limit,extend_table]
+  cases key : q.subst[i]? with
+  | none =>
+    rw [key] at read
+    intro seen
+    rw [extend_visible] at seen
+    simp only [List.lookup_append]
+    cases hit : add.lookup i with
     | none =>
-      rw [key] at read
-      simp only [List.cons_append,List.lookup]
-      split <;> first | rfl | exact read
-    | some rhs =>
-      rw [key] at read
-      obtain ⟨below,pure,eq⟩ := read
-      refine ⟨below,pure,?_⟩
-      have ne : n ≠ i := by omega
-      have keep : ∀ k < i, (tail++new).lookup k = ((n,v)::tail++new).lookup k := by
-        intro k small
-        simp [List.lookup,beq_eq_false_iff_ne.mpr (show k ≠ n by omega)]
-      simpa [List.lookup,ne,beq_eq_false_iff_ne.mpr (Ne.symm ne)] using eq.trans (compute_congr keep rhs pure)
+      have absent : i ∉ add.map Prod.fst := by
+        rintro mem
+        obtain ⟨x,inList,rfl⟩ := List.mem_map.mp mem
+        simpa using List.lookup_eq_none_iff.mp hit x inList
+      simpa using read (seen.resolve_right absent)
+    | some v => simp
+  | some rhs =>
+    rw [key] at read
+    obtain ⟨below,pure,eq⟩ := read
+    refine ⟨below,pure,?_⟩
+    have drop (k : Nat) (env : Locals) (small : k < q.limit) :
+        (add++env).lookup k = env.lookup k := by
+      have miss : add.lookup k = none := List.lookup_eq_none_iff.mpr
+        (fun x mem => bne_iff_ne.mpr (fun eq => (Nat.not_le.mpr small) (safe k (List.mem_map.mpr ⟨x,mem,eq.symm⟩))))
+      simp [List.lookup_append,miss]
+    rw [drop i old below,eq]
+    exact compute_congr (fun k low => (drop k new (Nat.lt_trans low below)).symm) rhs pure
 
 def keep (q : Scope) : Operand → Bool
   | .const _ => true

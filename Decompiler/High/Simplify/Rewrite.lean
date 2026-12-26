@@ -40,92 +40,122 @@ private def move? (uses : Usage.Census) (i : Nat) (q : Scope) (w : Bool)
       return ⟨q.define n e',f::fs,by
         intro a b h
         cases checked with
+        | extract h _ => have invalid := h.statement; contradiction
         | meter paid term => exact .omit ok.1 paid ok.2.1 ok.2.2 term h⟩
     else none
   | _,_,_,_ => none
 
-mutual
-private def rewrite (uses : Usage.Census) (q : Scope) (st : Edits) :
-    (e : Expr) → Option (Result q e)
-  | .literal v => some ⟨.literal v,st,.literal v⟩
-  | .var n => some ⟨q.read n,st,.var n⟩
-  | .buffer => some ⟨.buffer,st,.buffer⟩
-  | .nextIter => some ⟨.nextIter,st,.nextIter⟩
-  | .meter fees e => do
-    if yes : fees.all q.keepFee then
-      let a ← rewrite uses q st e
-      return ⟨.meter fees a.value,a.edits,.meter yes a.valid⟩
-    else none
-  | .bind w ns rhs body => do
-    let i := st.cursor
-    let v ← rewrite uses q {st with cursor := i+1} rhs
-    if let some plan := move? uses i q w ns rhs v.value v.valid then
-      let t ← rewrite uses plan.env {v.edits with removed := i::v.edits.removed} body
-      return ⟨payFirst plan.fees t.value,t.edits,plan.valid t.valid⟩
-    if ok : q.clear ns then
-      let t ← rewrite uses q v.edits body
-      return ⟨.bind w ns v.value t.value,t.edits,.bind ok v.valid t.valid⟩
-    else none
-  | .assign n rhs => do
-    if safe : q.limit ≤ n then
-      let a ← rewrite uses q st rhs
-      return ⟨.assign n a.value,a.edits,.assign safe a.valid⟩
-    else none
-  | .setBuffer value => do
-    let a ← rewrite uses q st value
-    return ⟨.setBuffer a.value,a.edits,.setBuffer a.valid⟩
-  | .apply name fs es => do
-    let args ← rewriteList uses q st es
-    return ⟨.apply name fs args.values,args.edits,.apply args.valid⟩
-  | .tuple es => do
-    let args ← rewriteList uses q st es
-    return ⟨.tuple args.values,args.edits,.tuple args.valid⟩
-  | .seq a b => do
-    let x ← rewrite uses q st a
-    let y ← rewrite uses q x.edits b
-    return ⟨.seq x.value y.value,y.edits,.seq x.valid y.valid⟩
-  | .branch c a b => do
-    let test ← rewrite uses q st c
-    let x ← rewrite uses q test.edits a
-    let y ← rewrite uses q x.edits b
-    return ⟨.branch test.value x.value y.value,y.edits,.branch test.valid x.valid y.valid⟩
-  | .andThen a b => do
-    let x ← rewrite uses q st a
-    let y ← rewrite uses q x.edits b
-    return ⟨.andThen x.value y.value,y.edits,.andThen x.valid y.valid⟩
-  | .orElse a b => do
-    let x ← rewrite uses q st a
-    let y ← rewrite uses q x.edits b
-    return ⟨.orElse x.value y.value,y.edits,.orElse x.valid y.valid⟩
-  | .loop ks body => do
-    let t ← rewrite uses q st body
-    return ⟨.loop ks t.value,t.edits,.loop t.valid⟩
-  | .exitLoop value => do
-    let t ← rewrite uses q st value
-    return ⟨.exitLoop t.value,t.edits,.exitLoop t.valid⟩
-  | _ => none
-termination_by structural e => e
+/-- A hook can replace a whole prefix, provided the remaining source
+    and every admissible rewrite of its tail are accounted for. -/
+structure Step (q : Scope) (src : Expr) where
+  input : Expr
+  next : Scope
+  count : Nat
+  wrap : Expr → Expr
+  sound : ∀ {out}, Code next input out → Code q src (wrap out)
 
-private def rewriteList (uses : Usage.Census) (q : Scope) (st : Edits) :
-    (es : List Expr) → Option (Args q es)
-  | [] => some ⟨[],st,.nil⟩
-  | a::as => do
-    let x ← rewrite uses q st a
-    let xs ← rewriteList uses q x.edits as
+structure Strategy where
+  uses : Usage.Census := #[]
+  outlining : Bool := false
+  replace : (q : Scope) → Nat → (e : Expr) → Option (Step q e) := fun _ _ _ => none
+
+mutual
+private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : Expr) → Option (Result q e)
+  | 0,_,_,_ => none
+  | fuel+1,q,st,e => do
+    if plan.outlining && Flow.meterInOperand e then
+      if let some edit := plan.replace q st.cursor e then
+        let next := {cursor := st.cursor + edit.count, removed := st.cursor::st.removed : Edits}
+        let t ← rewrite plan fuel edit.next next edit.input
+        return ⟨edit.wrap t.value,t.edits,edit.sound t.valid⟩
+    match (dependent := true) e with
+    | .literal v => some ⟨.literal v,st,.literal v⟩
+    | .var n => if ok : q.visible n then some ⟨q.read n,st,.var n ok⟩ else none
+    | .buffer => some ⟨.buffer,st,.buffer⟩
+    | .nextIter => some ⟨.nextIter,st,.nextIter⟩
+    | .meter fees e => do
+      if yes : fees.all q.keepFee then
+        let a ← rewrite plan fuel q st e
+        return ⟨.meter fees a.value,a.edits,.meter yes a.valid⟩
+      else none
+    | .bind w ns rhs body => do
+      let i := st.cursor
+      let v ← rewrite plan fuel q {st with cursor := i+1} rhs
+      if let some move := move? plan.uses i q w ns rhs v.value v.valid then
+        let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
+        return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
+      if ok : q.clear ns then
+        let t ← rewrite plan fuel (q.extend (ns.filterMap id)) v.edits body
+        return ⟨.bind w ns v.value t.value,t.edits,.bind ok v.valid t.valid⟩
+      else none
+    | .assign n rhs => do
+      if safe : q.limit ≤ n then
+        let a ← rewrite plan fuel q st rhs
+        return ⟨.assign n a.value,a.edits,.assign safe a.valid⟩
+      else none
+    | .setBuffer value => do
+      let a ← rewrite plan fuel q st value
+      return ⟨.setBuffer a.value,a.edits,.setBuffer a.valid⟩
+    | .apply name fs es => do
+      let args ← rewriteList plan fuel q st es
+      return ⟨.apply name fs args.values,args.edits,.apply args.valid⟩
+    | .tuple es => do
+      let args ← rewriteList plan fuel q st es
+      return ⟨.tuple args.values,args.edits,.tuple args.valid⟩
+    | .seq a b => do
+      let st := if plan.outlining then {st with cursor := st.cursor+1} else st
+      let x ← rewrite plan fuel q st a
+      let y ← rewrite plan fuel q x.edits b
+      return ⟨.seq x.value y.value,y.edits,.seq x.valid y.valid⟩
+    | .branch c a b => do
+      let test ← rewrite plan fuel q st c
+      let x ← rewrite plan fuel q test.edits a
+      let y ← rewrite plan fuel q x.edits b
+      return ⟨.branch test.value x.value y.value,y.edits,.branch test.valid x.valid y.valid⟩
+    | .andThen a b => do
+      let x ← rewrite plan fuel q st a
+      let y ← rewrite plan fuel q x.edits b
+      return ⟨.andThen x.value y.value,y.edits,.andThen x.valid y.valid⟩
+    | .orElse a b => do
+      let x ← rewrite plan fuel q st a
+      let y ← rewrite plan fuel q x.edits b
+      return ⟨.orElse x.value y.value,y.edits,.orElse x.valid y.valid⟩
+    | .loop ks body => do
+      let t ← rewrite plan fuel q st body
+      return ⟨.loop ks t.value,t.edits,.loop t.valid⟩
+    | .exitLoop value => do
+      let t ← rewrite plan fuel q st value
+      return ⟨.exitLoop t.value,t.edits,.exitLoop t.valid⟩
+    | _ => none
+termination_by structural fuel => fuel
+
+private def rewriteList (plan : Strategy) :
+    Nat → (q : Scope) → Edits → (es : List Expr) → Option (Args q es)
+  | 0,_,_,_ => none
+  | _+1,_,st,[] => some ⟨[],st,.nil⟩
+  | fuel+1,q,st,a::as => do
+    let x ← rewrite plan fuel q st a
+    let xs ← rewriteList plan fuel q x.edits as
     return ⟨x.value::xs.values,xs.edits,.cons x.valid xs.valid⟩
-termination_by structural es => es
+termination_by structural fuel => fuel
 end
+
+/-- The depth cap is a refusal criterion. Running out of this bound
+    never becomes a language transition or a change in EVM behavior. -/
+def applyPlan (plan : Strategy) (table : List Func) (body : Expr) :
+    Option (Result {table} body) :=
+  rewrite plan 1048576 {table} {} body
 
 def optimize? (body : Expr) : Option (Result {} body) := do
   let uses := Usage.count body
-  let out ← rewrite uses {} {} body
+  let out ← applyPlan {uses} [] body
   guard (!out.edits.removed.isEmpty && out.edits.cursor == uses.size)
   return out
 
-def publish (e : Evidence) (r : Result {} e.document.body) : Evidence :=
-  ⟨e.source,{e.document with body := r.value},preserve e.proof r.valid⟩
+def publish (e : Evidence) {table : List Func} (r : Result {table} e.document.body) : Evidence :=
+  ⟨e.source,{e.document with body := r.value, functions := table},preserve e.proof r.valid⟩
 
-theorem published_program (e : Evidence) (r : Result {} e.document.body) :
+theorem published_program (e : Evidence) {table : List Func} (r : Result {table} e.document.body) :
     (publish e r).source = e.source ∧ (publish e r).document.body = r.value ∧
     (publish e r).document.entryGas = e.document.entryGas ∧ (publish e r).document.code = e.document.code :=
   ⟨rfl,rfl,rfl,rfl⟩

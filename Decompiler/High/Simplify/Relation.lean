@@ -11,24 +11,24 @@ namespace Decompiler.High.Simplify
 open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 
 inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
-  | start {q s x y a b u v} : Stacks q x y a b → Code q u v →
+  | start {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 0 (machine s x a (.start u)) (machine s y b (.start v))
-  | eval {q s x y a b u v} : Stacks q x y a b → Code q u v →
+  | eval {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v))
-  | inside {q s x y a b u v} : Stacks q x y a b → Code q u v → meterInOperand v = true →
+  | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true →
       Related d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v)))
-  | values {q s x y a b vs} : Stacks q x y a b →
+  | values {q s x y a b vs} : Stacks d'.functions q x y a b →
       Related d d' a.length (machine s x a (.values vs)) (machine s y b (.values vs))
-  | transfer {q s x y a b vs} : Stacks q x y a b →
+  | transfer {q s x y a b vs} : Stacks d'.functions q x y a b →
       Related d d' a.length (machine s x a (.transfer vs)) (machine s y b (.transfer vs))
-  | run {q s x y a b u v} : Stacks q x y a b → Code q u v →
+  | run {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 0 (machine s x a (.runLoop (.repeatBody u))) (machine s y b (.runLoop (.repeatBody v)))
-  | args {q s x y a b t vs us us'} : Stacks q x y a b → Direct t → Codes q us us' →
+  | args {q s x y a b t vs us us'} : Stacks d'.functions q x y a b → Direct t → Codes q us us' →
       Related d d' 0 (machine s x a (.args t vs us)) (machine s y b (.args t vs us'))
-  | child {q s x y a b name} : Stacks q x y a b →
+  | child {q s x y a b name} : Stacks d'.functions q x y a b →
       Related d d' 0 (machine s x a (.child name)) (machine s y b (.child name))
   | charging {q : Scope} {s x y a b n f fs u v e e' more inner} :
-      Stacks q x y a b → q.limit ≤ n → (f::fs).all q.keepFee = true →
+      Stacks d'.functions q x y a b → q.limit ≤ n → (f::fs).all q.keepFee = true →
       simple n e = true → simple n e' = true → Code q e e' → Code (q.define n e') u v →
       ((more = [] ∧ feeOperand v = inner) ∨ feeOperand v = .meter more inner) →
       Related d d' 0 (machine s x (.bind [some n] u::a) (.eval (.meter (f::fs) e)))
@@ -36,6 +36,8 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
   | silent {k m n x y x' y'} : y.done = false →
       Steps (language d) (n+1) x [] x' → Steps (language d') m y [] y' →
       Related d d' k x' y' → Related d d' (k+n+1) x y
+  | exit {x y a b events} : x.done = false → y.done = false → d.step x = some (a,events) →
+      d'.step y = some (b,events) → a.done = true → b.done = true → Related d d' 0 x y
   | closed {x y} : x.done = y.done → d.step x = none → Related d d' 0 x y
 
 variable {d d' : Document} {k : Nat} {x y z : Machine} {es : List Event}
@@ -48,6 +50,7 @@ def Advances (d d' : Document) (k : Nat) (x y : Machine) : Prop :=
 
 theorem Related.done (ok : Related d d' k x y) : x.done = y.done := by
   cases ok <;> try rfl
+  case exit => exact Eq.trans (by assumption : x.done = false) (Eq.symm (by assumption : y.done = false))
   case closed => assumption
   case silent =>
     rename_i path notDone moved
@@ -119,5 +122,29 @@ theorem Advances.silent {n m x' y'} (notDone : y.done = false)
   cases n with
   | zero => cases steps; exact ⟨k,y',m,moved,more,by omega⟩
   | succ n => exact Follows.wait (.silent notDone steps moved more) (by omega)
+
+
+theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
+    {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) :
+    Advances d d' k (machine s x a (.eval src)) (Prepared s y b dst pre) := by
+  obtain ⟨p,r,⟨n,path⟩,⟨m,moved⟩,active,open',out⟩ :=
+    h.runs d d' stack.library s live x y stack.agree a b pre
+  intro z es first
+  obtain ⟨rfl,left⟩ := split_silent path first
+  have nextStep : ∃ j, Related d d' j p r := by
+    cases out with
+    | stuck bad => exact ⟨_,.closed (active.trans open'.symm) bad⟩
+    | exit l t lo hi => exact ⟨_,.exit active open' l t lo hi⟩
+    | success ok =>
+      obtain ⟨_,xs,ys,ext,rfl,rfl⟩ := ok
+      exact ⟨_,.eval (.fragment stack ext) body⟩
+  obtain ⟨j,nextStep⟩ := nextStep
+  cases n with
+  | zero =>
+    cases left
+    exact ⟨j,_,_,moved,nextStep,by omega⟩
+  | succ n =>
+    exact ⟨_,_,_,moved,.silent open' left (.nil r) nextStep,by omega⟩
 
 end Decompiler.High.Simplify

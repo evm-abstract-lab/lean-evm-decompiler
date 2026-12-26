@@ -79,7 +79,7 @@ inductive Direct : Target → Prop where
   | prim {op fs} : Direct (.prim op fs)
 
 inductive Frame (q : Scope) : Kont → Kont → Prop where
-  | bind {ns a b} : q.clear ns = true → Code q a b → Frame q (.bind ns a) (.bind ns b)
+  | bind {ns a b} : q.clear ns = true → Code (q.extend (ns.filterMap id)) a b → Frame q (.bind ns a) (.bind ns b)
   | assign {n} : q.limit ≤ n → Frame q (.assign n) (.assign n)
   | setBuffer : Frame q .setBuffer .setBuffer
   | next {a b} : Code q a b → Frame q (.next a) (.next b)
@@ -90,39 +90,62 @@ inductive Frame (q : Scope) : Kont → Kont → Prop where
   | loop {a b} : Code q a b →
       Frame q (.boundary (.repeatBody a)) (.boundary (.repeatBody b))
 
-inductive Stacks : Scope → Locals → Locals → List Kont → List Kont → Prop where
-  | empty : Stacks {} [] [] [] []
-  | push {q x y a b k l} : Stacks q x y a b → Frame q k l →
-      Stacks q x y (k::a) (l::b)
-  | block {q x y a b} (xs : Locals) : Stacks q x y a b → (∀ n ∈ xs.map Prod.fst, q.limit ≤ n) →
-      Stacks q (xs++x) (xs++y) (.pop xs.length::a) (.pop xs.length::b)
+inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont → List Kont → Prop where
+  | empty : Stacks decls {table := decls} [] [] [] []
+  | push {q x y a b k l} : Stacks decls q x y a b → Frame q k l →
+      Stacks decls q x y (k::a) (l::b)
+  | block {q x y a b} (xs : Locals) : Stacks decls q x y a b → (∀ n ∈ xs.map Prod.fst, q.limit ≤ n) →
+      Stacks decls (q.extend (xs.map Prod.fst)) (xs++x) (xs++y) (.pop xs.length::a) (.pop xs.length::b)
   | remove {q : Scope} {x y a b n v e} :
-      Stacks q x y a b → q.limit ≤ n → simple n e = true → compute y e = some v →
-      Stacks (q.define n e) ((n,v)::x) y (.pop 1::a) b
+      Stacks decls q x y a b → q.limit ≤ n → simple n e = true → compute y e = some v →
+      Stacks decls (q.define n e) ((n,v)::x) y (.pop 1::a) b
+
+  | fragment {q next x y a b xs ys} : Stacks decls q x y a b → Extension q next xs ys →
+      Stacks decls next (xs++x) (ys++y) (popMany xs a) (popBlock ys b)
 
 namespace Stacks
-variable {q : Scope} {x y : Locals} {a b : List Kont}
+variable {decls : List Func} {q : Scope} {x y : Locals} {a b : List Kont}
 
-theorem agree (stack : Stacks q x y a b) : q.agree x y := by
+theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
   induction stack with
-  | empty => exact Scope.start
+  | empty => rfl
+  | push _ _ ih | remove _ _ _ _ ih => exact ih
+  | block xs _ _ ih => exact (Scope.extend_table ..).trans ih
+  | fragment _ valid ih => exact valid.table.trans ih
+
+theorem agree (stack : Stacks decls q x y a b) : q.agree x y := by
+  induction stack with
+  | empty => exact Scope.start _
   | push _ _ ih => exact ih
   | block xs _ safe ih => exact ih.push xs safe
   | remove _ safe simple read ih => exact ih.define safe simple read
+  | fragment _ valid ih => exact valid.agrees _ _ ih
 
-theorem assign {n v next} (stack : Stacks q x y a b) (safe : q.limit ≤ n)
+private theorem untouched (n : Nat) (v : Scalar) (xs env : Locals)
+    (absent : n ∉ xs.map Prod.fst) : update.run n v (xs ++ env) =
+      (update.run n v env).map (xs ++ ·) := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    obtain ⟨k,w⟩ := x
+    simp only [List.map_cons,List.mem_cons,not_or] at absent
+    rw [List.cons_append,update.cons,if_neg (mt eq_of_beq absent.1),ih absent.2]
+    cases update.run n v env <;> rfl
+
+theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n)
     (write : update.run n v x = some next) :
-    ∃ after, update.run n v y = some after ∧ Stacks q next after a b := by
+    ∃ after, update.run n v y = some after ∧ Stacks decls q next after a b := by
   induction stack generalizing next with
   | empty => rw [update.nil] at write; contradiction
   | push _ pair ih =>
     obtain ⟨after,put,rest⟩ := ih safe write
     exact ⟨after,put,.push rest pair⟩
   | block xs _ bound ih =>
+    rw [Scope.extend_limit] at safe
     rcases writePrefix xs write with ⟨ys,same,rfl,put⟩|⟨rest,next,rfl,f⟩
     · have len : xs.length = ys.length := by simpa using congrArg List.length same.symm
       refine ⟨_,put _,?_⟩
-      rw [len]
+      rw [len,← same]
       exact .block ys (by assumption) (by rw [same]; exact bound)
     · obtain ⟨_,put,h⟩ := ih safe next
       exact ⟨_,f _ _ put,.block xs h bound⟩
@@ -138,6 +161,15 @@ theorem assign {n v next} (stack : Stacks q x y a b) (safe : q.limit ≤ n)
       have keep := compute_congr (fun k (less : k < id) =>
         otherNames put (show k ≠ n by omega)) _ pure
       exact ⟨after,put,.remove rel fresh pure (keep.symm.trans read)⟩
+
+  | @fragment prev current old new ks ls xs ys _ ext ih =>
+    have absent (zs : Locals) (low : ∀ z ∈ zs.map Prod.fst, z < current.limit) :
+        n ∉ zs.map Prod.fst := fun hit => Nat.not_lt.mpr safe (low n hit)
+    rw [untouched n v xs old (absent xs ext.left)] at write
+    obtain ⟨rest,put,rfl⟩ := Option.map_eq_some_iff.mp write
+    obtain ⟨after,changed,stack⟩ := ih (Nat.le_trans ext.grows safe) put
+    refine ⟨ys ++ after,?_,.fragment stack ext⟩
+    rw [untouched n v ys new (absent ys ext.right),changed]; rfl
 
 end Stacks
 end Decompiler.High.Simplify

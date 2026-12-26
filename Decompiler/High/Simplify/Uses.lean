@@ -86,6 +86,9 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
     let remaining := match op with
       | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" | "evm.delegatecall_into"
       | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 0
+      -- Retain the identity of a decoded base even when the value
+      -- is only sampled once. The ABI evidence can then name it.
+      | "evm.calldataload" | "abi.element" | "abi.field" => 0
       | "overlay" => min 6 left
       | "abi.packed_store" => min 4 left
       | "bool.word" | "cast" => left - 2

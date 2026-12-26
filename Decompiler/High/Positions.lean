@@ -22,7 +22,7 @@ private def shapes (tail : List Shape) : EvmLang.High.Expr → List Shape
   | .literal _ | .var _ | .buffer | .nextIter => .node 0::tail
   | .meter fs v =>
       let kind := match fs with
-        | _::_::_ => Shape.group fs
+        | _::_ => Shape.group fs
         | _ => Shape.node 1
       shapes (kind::tail) v
   | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes (.node 1::tail) v
@@ -61,7 +61,11 @@ private def collectChildren (acc : List SpanIndex) :
   | n+1, tree::rest => collectChildren (tree::acc) n rest
   | _, rest => (acc,rest)
 
-def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output) : SpanIndex := Id.run do
+structure Forest where
+  main : SpanIndex
+  functions : Array SpanIndex
+
+def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output) : Forest := Id.run do
   let mut stack := []
   let text := out.text.toUTF8
   let kinds := doc.functions.foldr (fun f acc => shapes acc f.body) (shapes [] doc.body)
@@ -71,9 +75,9 @@ def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Out
       let (children,rest) := collectChildren [] n stack
       stack := SpanIndex.node a b children::rest
     | .group prices =>
-      let child::rest := stack | return .missing
+      let child::rest := stack | return ⟨.missing,#[]⟩
       stack := priceIndex text a b prices child::rest
-  return stack.headD .missing
+  return ⟨stack.headD .missing,stack.tail.reverse.toArray⟩
 
 def SpanIndex.child : SpanIndex → Nat → SpanIndex
   | .node _ _ children, i => children[i]?.getD .missing
@@ -121,12 +125,12 @@ private def atUse (pos : SpanIndex) (use : SpanIndex) : Nat → SpanIndex
       | _ => .missing
     | _ => .missing
 
-private def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
+def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
   | .node f r _ | .price f r .. => some (f,r)
   | _ => none
 
-private def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
+def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match firstSpan pos with
   | some (f,r) => .node f r children
   | none => .missing
