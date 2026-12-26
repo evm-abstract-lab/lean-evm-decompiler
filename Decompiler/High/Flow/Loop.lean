@@ -155,6 +155,38 @@ private def bodyScope {src h parent} (p : Layout h) (body : Expr) (d : Document)
       exact prepend (ready.raw q.pc (vs++kept)).live escaped
         (sc.arrive q rfl regular s outside ks vs kept ready accepted (same.symm.trans saved) active)
 
+/-- Assign a nonempty register vector just outside an arbitrary loop
+    boundary. Locals below the vector may include an untouched part of
+    a larger interface. -/
+theorem install {d src h s} (p : Layout h) (program : Expr) (r : Ready src s)
+    (outer : Locals) (ks : List Kont) (old next : List UInt256) (oldSize : p.names.length = old.length)
+    (nextSize : p.names.length = next.length) (nonempty : p.names ≠ []) :
+    Silent d (machine s (locals p.names old++outer)
+      (.bind (p.temps.map some) (updates p.names p.temps)::.boundary (.repeatBody program)::ks)
+      (.values (yielded next)))
+      (machine s (locals p.names next++outer) ks (.runLoop (.repeatBody program))) := by
+  have nonemptyWords : next ≠ [] := by rintro rfl; exact nonempty (List.length_eq_zero_iff.mp nextSize)
+  have output : yielded next = next.map Scalar.uint := by cases next <;> first | contradiction | rfl
+  rw [output]
+  let e := locals p.names next++outer
+  let input := locals p.temps next
+  let boundary := Kont.boundary (.repeatBody program) :: ks
+  have bind := bindWordsStep (d := d) (ks := boundary) (env := locals p.names old++outer) r p.temps next
+    (updates p.names p.temps) (p.tempShape.symm.trans nextSize)
+  have moves := updateAll (d := d) r (.pop p.temps.length::boundary) outer p.names p.temps old next
+    p.tempShape oldSize nextSize p.distinct p.tempDistinct p.separate
+  have size : input.length = p.temps.length := locals_length (p.tempShape.symm.trans nextSize)
+  have go : d.step (machine s (input++e) (.pop p.temps.length::boundary) (.eval .nextIter)) =
+      some (machine s (input++e) (.pop p.temps.length::boundary) (.transfer none),[]) := liveStep r rfl
+  have restore : d.step (machine s (input++e) (.pop p.temps.length::boundary) (.transfer none)) =
+      some (machine s e boundary (.transfer none),[]) := by
+    apply liveStep r
+    change some (machine s ((input++e).drop p.temps.length) boundary (.transfer none),[]) = _
+    rw [← size,List.drop_left]
+  have repeatLoop : d.step (machine s e boundary (.transfer none)) =
+      some (machine s e ks (.runLoop (.repeatBody program)),[]) := liveStep r rfl
+  exact (Silent.one bind).then (moves.then ((Silent.one go).then ((Silent.one restore).then (Silent.one repeatLoop))))
+
 /-- Parallel loop assignments capture every outgoing operand first, then
     write mutable loop-carried variables only in the restored lexical scope. -/
 theorem restart {d src h s} (p : Layout h) (body : Expr) (r : Ready src s)
@@ -175,31 +207,8 @@ theorem restart {d src h s} (p : Layout h) (body : Expr) (r : Ready src s)
     have b : d.step (machine s orig boundary (.eval .nextIter)) =
         some (machine s orig boundary (.transfer none),[]) := liveStep r rfl
     exact (Silent.one a).then ((Silent.one b).then (Silent.one (liveStep r rfl)))
-  have nonempty := empty
-  have nonemptyWords : next ≠ [] := by rintro rfl; exact nonempty (List.length_eq_zero_iff.mp nextSize)
-  have output : yielded next = next.map Scalar.uint := by cases next <;> first | contradiction | rfl
-  rw [output]
-  let e := locals p.names next++outer
-  let input := locals p.temps next
-  let boundary := Kont.boundary (.repeatBody (outerBody p body)) :: outerStack p ks
-  have bind := bindWordsStep (d := d) (ks := boundary) (env := locals p.names old++outer) r p.temps next
-    (updates p.names p.temps) (p.tempShape.symm.trans nextSize)
-  have moves := updateAll (d := d) r (.pop p.temps.length::boundary) outer p.names p.temps old next
-    p.tempShape oldSize nextSize p.distinct p.tempDistinct p.separate
-  have size : input.length = p.temps.length := locals_length (p.tempShape.symm.trans nextSize)
-  have go : d.step (machine s (input++e) (.pop p.temps.length::boundary) (.eval .nextIter)) =
-      some (machine s (input++e) (.pop p.temps.length::boundary) (.transfer none),[]) := liveStep r rfl
-  have restore : d.step (machine s (input++e) (.pop p.temps.length::boundary) (.transfer none)) =
-      some (machine s e boundary (.transfer none),[]) := by
-    apply liveStep r
-    change some (machine s ((input++e).drop p.temps.length) boundary (.transfer none),[]) = _
-    rw [← size,List.drop_left]
-  have repeatLoop : d.step (machine s e boundary (.transfer none)) =
-      some (machine s e (outerStack p ks) (.runLoop (.repeatBody (outerBody p body))),[]) := liveStep r rfl
-  have latch : latchStack p body ks = Kont.bind (p.temps.map some) (updates p.names p.temps)::boundary := by
-    simp [latchStack,show p.names.isEmpty = false from List.isEmpty_eq_false_iff.mpr nonempty,boundary]
-  rw [latch]
-  exact (Silent.one bind).then (moves.then ((Silent.one go).then ((Silent.one restore).then (Silent.one repeatLoop))))
+  rw [latchStack, show p.names.isEmpty = false from List.isEmpty_eq_false_iff.mpr empty]
+  exact install p _ r _ _ _ _ oldSize nextSize empty
 
 private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc+1) (slotNames p.names h.fixed ++ h.saved.args) (some (h.inLoop parent)))
     (site : Valid src h.pc .JUMPDEST none) (capacity : h.fixed.length + h.saved.args.length ≤ 1024)

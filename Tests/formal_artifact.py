@@ -657,6 +657,90 @@ def structured_contracts(temp):
             assert replay["behavior"] == "certified" and replay["mapping"] == "rejected"
 
 
+def check_shared_transfers(temp):
+    # This small layered graph has two possible successors at every level.
+    # Vary the active prefix between one and three words. The public
+    # reader must locate each handoff, including label zero.
+    code = bytearray.fromhex("5f3560e01c631122334414610012575f5ffd")
+    labels = {}
+    jumps = []
+    height = 0
+    for i in range(12):
+        width = [1, 2, 3, 2, 1][i % 5]
+        for side in range(2 if i else 1):
+            labels[i, side] = len(code)
+            code.append(0x5B)
+            code.extend([0x34 if side else 0x33] * max(0, width - height))
+            code.extend([0x50] * max(0, height - width))
+            if i < 11:
+                code.extend([0x60, i + 4, 0x35])
+                for branch, op in [(1, 0x57), (0, 0x56)]:
+                    jumps.append((len(code) + 1, (i + 1, branch)))
+                    code.extend([0x61, 0, 0, op])
+            else:
+                code.extend([0x5F, 0x52, 0x60, 0x20, 0x5F, 0xF3 if side else 0xFD])
+        height = width
+    for pos, key in jumps:
+        code[pos:pos + 2] = labels[key].to_bytes(2, "big")
+    source = code.hex()
+    assert source == (Path(__file__).parent / "Fixtures/shared-transfers.hex").read_text().strip()
+    data = artifact(source)
+    formal = data["formal"]
+    cert = formal["certificate"]
+    regions = cert["regions"]
+    assert regions and {r["tag"] for r in regions} == set(range(len(regions)))
+    assert {m["step"] for m in data["mapping"]} == set(range(len(cert["rows"])))
+    widths = set()
+    for r in regions:
+        row = cert["rows"][r["step"]]
+        assert r["pc"] == row["pc"] and row["opcode"] == 0x5B and row["gas"] == 1
+        assert r["jumps"]
+        for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            body = r["body"]
+            assert body[lo] < body[hi] <= len(formal[view].encode())
+            for jump in r["jumps"]:
+                part = formal[view].encode()[jump[lo]:jump[hi]].decode()
+                assert part.startswith(f"({r['tag']}, ") and part.endswith(")")
+                widths.add(part.count(", "))
+    assert len(widths) >= 2
+    path = temp / "transfers.json"
+    assert verify(path, data, source=source)["ok"]
+    regions[0]["jumps"][0]["end"] += 1
+    assert verify(path, data, 1, source)["mismatches"] == ["formal"]
+
+
+def check_adjacent_gas(temp):
+    # The GAS sample and the enclosing interaction have distinct bytecode
+    # locations, including when the language discards the call result.
+    for opcode, inputs, name in [(0xF1, 6, "call"), (0xF2, 6, "callcode"),
+                                 (0xF4, 5, "delegatecall"), (0xFA, 5, "staticcall")]:
+        begin = "5f" * inputs + "5a"
+        finish = f"{opcode:02x}5000"
+        source = begin + finish
+        data = artifact(source)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        assert len(rows) == inputs + 4
+        assert {x["step"] for x in data["mapping"]} == set(range(len(rows)))
+        for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            text = doc[view]
+            assert text.count("evm.gas()") == 1
+            spans = {rows[x["step"]]["opcode"]: (x[lo], x[hi])
+                     for x in data["mapping"] if x["role"] in ("value", "statement")}
+            gas, call = spans[0x5A], spans[opcode]
+            assert text[slice(*gas)] == "evm.gas()"
+            assert text[slice(*call)].startswith(f"evm.{name}_into(evm.gas(), ")
+            assert call[0] < gas[0] < gas[1] < call[1]
+        path = temp / "gas-arg.evm"
+        verify_text(path, source, doc["text"])
+        verify_text(path, source, doc["text"].replace("evm.gas()", "evm.number()"), code=1)
+        # The sample precedes two additional paid instructions. Its value
+        # cannot be obtained by reading the gas balance at the later call.
+        apart = artifact(begin + "5f50" + finish)["formal"]
+        assert apart["status"] == "certified" and " = evm.gas();" in apart["reading"]
+        assert f"evm.{name}_into(evm.gas()" not in apart["reading"]
+
+
 def check_prefixed_words(temp):
     # Two different selectors, a mix of exits and both numeric spellings.
     # Check serialized links and mutation rejection, not the algebra of packing.
@@ -792,6 +876,24 @@ def check_layout_evidence(temp):
         assert verify(temp / "operand.json", data, source=source)["ok"]
         use["operation"] = "invented"
         assert verify(temp / "operand.json", data, 1, source)["mismatches"] == ["layouts"]
+
+    # Guard orientation and the exact spans survive rendering and replay.
+    # A small checked domain is compatible with several ABI declarations.
+    for test, op, left, limit in [("60058110", "<", True, "5"), ("80600511", ">", False, "5"),
+                                  ("6005811115", "<=", True, "6"), ("8060051015", ">=", False, "6")]:
+        source = guarded(test, "602002")
+        data = artifact(source)
+        [arg] = data["layouts"][0]["params"]
+        bound = arg["upperBound"]
+        assert arg["candidate"] == "unknown" and "validated" not in arg["evidence"]
+        assert bound["operation"] == op and bound["wordFirst"] is left and bound["exclusive"] == limit
+        for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            formula = data["formal"][view][bound[lo]:bound[hi]]
+            assert re.fullmatch(r"\(" + (r"x\d+ " + op + " 5" if left else "5 " + op + r" x\d+") + r"\)", formula)
+        assert verify(temp / "limit.json", data, source=source)["ok"]
+        bound["exclusive"] = "256"
+        assert verify(temp / "limit.json", data, 1, source)["mismatches"] == ["layouts"]
+    assert "upperBound" not in parameters(guarded("60058111", "602002"))[0]
 
     # An unused scalar may disappear, while the actual input narrowing
     # remains observable to the layout walk on the original expression.
@@ -957,10 +1059,20 @@ def check_abi_types(temp):
     for suffix in ("", "-viair"):
         amounts = load("amounts" + suffix)
         assert types(amounts["0x00dd6eef"]) == ["unknown"]
-        assert types(amounts["0x31d6ef6d"]) == ["bool", "unknown"]
+        assert types(amounts["0x31d6ef6d"]) == ["bool", "uint256" if suffix else "unknown"]
+        if suffix:
+            [flag, amount] = amounts["0x31d6ef6d"]
+            assert "validated" in flag["evidence"] and "byUse" in amount["evidence"]
+            assert {u["role"] for u in amount["uses"]} == {"arithmetic", "unsigned"}
         assert types(amounts["0xde2e0cf3"]) == ["bool"]
-        assert types(amounts["0xba88c3b7"]) == ["unknown", "unknown"]
-        assert types(amounts["0x2bec1547"]) == ["unknown"]
+        # The checked product uses the first input in both MUL and DIV.
+        # The other input has only a MUL witness.
+        product = amounts["0xba88c3b7"]
+        assert types(product) == ["uint256", "unknown"]
+        assert product[0]["evidence"] == ["head", "byUse"] and product[0]["bits"] is None
+        assert {(u["role"], u["operation"]) for u in product[0]["uses"]} == {
+            ("arithmetic", "*"), ("unsigned", "/")}
+        assert types(amounts["0x2bec1547"]) == ["uint256" if suffix else "unknown"]
 
         typed = load("typed" + suffix)
         values = typed["0x8fe91bc2"]
@@ -968,7 +1080,7 @@ def check_abi_types(temp):
         assert all("validated" in p["evidence"] for p in values)
         assert all("signextend" in p["evidence"] for p in values[:4])
         assert all("leftAligned" in p["evidence"] for p in values[4:])
-        assert types(typed["0x486a892d"]) == ["int24[]", "bytes4[]", "unknown"]
+        assert types(typed["0x486a892d"]) == ["int24[]", "bytes4[]", "unknown" if suffix else "uint256"]
         assert types(typed["0x559d9c06"]) == ["unknown", "unknown"]
         # An output conversion alone does not check the raw input.
         assert types(typed["0x85b39782"]) == ["unknown"]
@@ -989,6 +1101,7 @@ def check_abi_types(temp):
         [first] = records["0x27ffbaa4"]
         row, index = records["0x96e6e0f3"]
         assert first["stride"] == row["stride"] == 160 and index["kind"] == "word"
+        assert index["candidate"] == "uint256" and "byUse" in index["evidence"]
         assert fields(first) == [(32, "address"), (64, "uint8"), (96, "uint128"),
                                  (128, "unknown"), (160, "bool")]
         assert fields(row) == [] and fields(row, "elementFields") == [(0, "address"), (64, "uint128")]
@@ -1426,7 +1539,8 @@ def check_paid_empty_and_status(temp):
         source = prefix + "90811560" + dest + "57505f5260205ff35b5f5ffd"
         data = artifact(source)
         formal = data["formal"]
-        assert 'if !(x2) { revert hex"" };' in formal["reading"]
+        assert re.search(r'let \((x\d+), _\) = evm\.\w+_into\(evm\.gas\(\), [^\n]+\n'
+                         r'if !\(\1\) \{ revert hex"" \};', formal["reading"])
         assert 'return pack_bytes<uint256>(1)' in formal["reading"]
         assert 'bool.word(' not in formal["reading"]
         rows = formal["certificate"]["rows"]
@@ -1435,7 +1549,9 @@ def check_paid_empty_and_status(temp):
         assert formal["text"][price["start"]:price["end"]] == "3"
         assert verify(temp / "copied.json", data, source=source)["ok"]
         other = cli(source.replace("908115", "908015")).decode()
-        assert "if (x0 == 0)" in other and "return pack_bytes<uint256>(x2)" in other
+        assert "if (x0 == 0)" in other
+        assert re.search(r'let \((x\d+), _\) = evm\.\w+_into\(evm\.gas\(\), [^\n]+\n'
+                         r'let (x\d+) = bool.word\(\1\);[^\n]*\n[^\n]*\nreturn pack_bytes<uint256>\(\2\)', other)
 
 
 def check_branch_ranges(temp):
@@ -1733,7 +1849,9 @@ def main():
         structured_contracts(path.parent)
         check_layouts(path.parent)
         check_abi_types(path.parent)
+        check_shared_transfers(path.parent)
         check_prefixed_words(path.parent)
+        check_adjacent_gas(path.parent)
         check_layout_evidence(path.parent)
         check_budget_and_call_frames(path)
         check_forwarded_replies(path.parent)

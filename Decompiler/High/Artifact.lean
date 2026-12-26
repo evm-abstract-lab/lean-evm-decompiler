@@ -160,9 +160,17 @@ private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option 
   return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
+private structure RegionSite where
+  tag : Nat
+  pc : Nat
+  step : Nat
+  body : Option Positions.Pair
+
 private structure SiteMaps where
   links : Array Json := #[]
   masks : Layouts.Masks := {}
+  regions : Array RegionSite := #[]
+  jumps : Array (Nat × Nat × Positions.Pair) := #[]
 
 private def SiteMaps.push (a : SiteMaps) (loc : Json) : SiteMaps :=
   {a with links := a.links.push loc}
@@ -254,7 +262,11 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
 private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (sites : Flow.SiteTree)
     (operand : SpanIndex := path.child 0) : Array Row × SiteMaps :=
   match sites with
-  | .returnedWords | .forwarded .. | .leftLoop | .implicitStop => (rows,links)
+  | .returnedWords | .leftLoop | .implicitStop => (rows,links)
+  | .forwarded pc tag _ =>
+    match firstSpan path with
+    | some atUse => (rows,{links with jumps := links.jumps.push (tag,pc,atUse)})
+    | none => (rows,links)
   | .badIf r tail =>
     let condition := mappedNode (path.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
     flowSites (path.down [2,0]) (rows.push r) (condition.elim links links.push) tail
@@ -264,8 +276,10 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     flowSites (path.child 1) rows links tail
   | .multiEntry initial branches =>
     let (rows,links) := flowSites operand rows links initial
-    flowSites (path.down [1,0,0,0]) rows links branches
-  | .routed r tail =>
+    flowSites (path.down [1,0,0]) rows links branches
+  | .routed r tag _ tail =>
+    let site : RegionSite := ⟨tag,r.pc,rows.size,firstSpan path⟩
+    let links := {links with regions := links.regions.push site}
     let entry := mappedNode path rows.size "statement" "conservative" [siteOrigin r "loop-entry"]
     flowSites path (rows.push r) (entry.elim links links.push) tail
   | .loop noArgs r tail =>
@@ -316,6 +330,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
     let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
     flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail
+  | .firstInput r tail =>
+    let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    flowSites path (rows.push r) (direct.elim links links.push) tail operand
   | .message numeric r tail =>
     let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
     let next := if numeric then path.down [1,1] else path.child 1
@@ -388,6 +405,23 @@ private def functionSites (tree : Forest) (index : Positions.Index) : Array Json
       ("calls",Json.arr (calls[i]?.getD #[]))])
   return defs
 
+/-- A tag distinguishes entry contexts, including two different
+    interfaces at the same PC. Keep the target and every use in both
+    projections. The physical row is the charged JUMPDEST. -/
+private def regionSites (maps : SiteMaps) : Array Json := Id.run do
+  if maps.regions.isEmpty then return #[]
+  let mut uses : Std.HashMap (Nat × Nat) (List Json) := {}
+  for (tag,pc,loc) in maps.jumps do
+    uses := uses.alter (tag,pc) fun prev => some (pairJson loc :: prev.getD [])
+  let mut blocks := #[]
+  for site in maps.regions do
+    let some body := site.body | continue
+    let jumps := (uses.getD (site.tag,site.pc) []).reverse
+    blocks := blocks.push (Json.mkObj [
+      ("tag",toJson site.tag),("pc",toJson site.pc),("step",toJson site.step),
+      ("body",pairJson body),("jumps",toJson jumps)])
+  return blocks
+
 private def issuesIn (p : Reading.Profile) (tree : Forest) (doc : EvmLang.High.Document) :
     Array Json := Id.run do
   unless p == .evm64 do return #[]
@@ -397,7 +431,7 @@ private def issuesIn (p : Reading.Profile) (tree : Forest) (doc : EvmLang.High.D
   return excludedAccesses p tree.main issues doc.body
 
 private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
-    (plan : Option Plan) : String × List Row × Array Json × Json × Array Json × Array Json :=
+    (plan : Option Plan) : String × List Row × Array Json × Json × Array Json × Array Json × Array Json :=
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
@@ -408,30 +442,32 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
     let (rows,maps) := flowSites original #[] {} sites
     -- A removed conversion can still be the only evidence for a width.
     -- Read the original computations and link to the emitted occurrences.
-    let layouts := match edits,calls with
-      | some (body,_),_ | none,some (body,_) =>
-        Layouts.analyzeOccurrences body maps.masks (findSyntax original)
-      | none,none => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
-    ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index)
+    let layouts := match edits,calls,maps.regions.isEmpty with
+      | none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+      | _,_,_ =>
+        let body := (edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
+        Layouts.analyzeOccurrences body maps.masks (findSyntax original) sites.routes
+    ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with
-    | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[],#[])
+    | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[],#[],#[])
     | .error _ =>
       match Dispatcher.recognize src, Dispatcher.rows? src with
       | some q, some (yes,no) =>
         let (kind,rows,links) := branching p src out q yes no
-        (kind,rows,links,Json.arr #[],#[],#[])
+        (kind,rows,links,Json.arr #[],#[],#[],#[])
       | _, _ =>
         match Dispatcher.entryRows? src with
-        | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[],#[])
+        | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[],#[],#[])
         | none =>
-          ("unavailable",[],#[],Json.arr #[],#[],#[])
+          ("unavailable",[],#[],Json.arr #[],#[],#[],#[])
 
 private def formalJson (p : Reading.Profile) (src : ByteArray) (out : Output) (plan : Option Plan) :
     Json × Json × Json :=
-  let (kind,rows,links,layouts,issues,functions) := traceData p src out plan
+  let (kind,rows,links,layouts,issues,functions,regions) := traceData p src out plan
   let version := version p
   let helpers := if functions.isEmpty then [] else [("functions",Json.arr functions)]
+  let helpers := if regions.isEmpty then helpers else ("regions",Json.arr regions)::helpers
   (Json.mkObj [("status","certified"),("text",toJson out.text),("reading",toJson out.reading),
     ("certificate",Json.mkObj (helpers ++ [("source",toJson (rawHex src)),("kind",toJson kind),
       ("profile",version.getObjValD "profile"),("fork",version.getObjValD "fork"),

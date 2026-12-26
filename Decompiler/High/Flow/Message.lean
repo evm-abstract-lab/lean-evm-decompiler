@@ -263,12 +263,12 @@ private theorem afterResult (m : Machine) (name : String) (s : State) (values : 
     afterNative m name (some (s,values,es)) =
       some ({m with evm := s,control := if s.callStack.isEmpty then .values values else .child name},es) := rfl
 
-private def replyKont (id : Option Nat) (body : Expr) : Kont :=
+def replyKont (id : Option Nat) (body : Expr) : Kont :=
   match id with
   | some n => .bind [some n,none] body
   | none => .next body
 
-private def replyExpr (id : Option Nat) (call body : Expr) : Expr :=
+def replyExpr (id : Option Nat) (call body : Expr) : Expr :=
   match id with
   | some n => .bind false [some n,none] call body
   | none => .seq call body
@@ -307,6 +307,111 @@ def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
       (enterValues r sc site (Nat.succ_le_succ size) (fun _ _ => rfl) (pc+1) ws
         (fun _ _ => rfl) (tail.closes d _ env ks ws (r.deduct 2) read sc inside))
 
+/-- The call starts with explicit values. The preparation may be an
+    ordinary operand list or the continuation of an immediately preceding
+    word-producing instruction. Child execution and both kinds of reply
+    share this one proof. -/
+theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {xs remaining : List UInt256}
+    (k : Message) (site : Dispatcher.Valid src pc k.op none)
+    (reply : Reply src (pc+1) rest port)
+    (r : Ready src s) (restOK : arguments env rest = some remaining)
+    (sc : Scope src port d) (inside : sc.valid env ks)
+    (len : xs.length = k.op.popArity)
+    (cap : (xs++remaining).length+k.op.pushArity ≤ 1024+k.op.popArity)
+    {start : Machine} (prepare : Silent d start
+      (machine s env (replyKont reply.id reply.body::ks)
+        (.args (.prim k.name []) ((inputShape k.op).values xs).reverse []))) :
+    Open d sc.cut (raw s pc (xs++remaining)) start := by
+  let convert := reply.body
+  let save := replyKont reply.id convert
+  let hiArgs := machine s env (save::ks) (.args (.prim k.name []) ((inputShape k.op).values xs).reverse [])
+  let lo := raw s pc (xs++remaining)
+  let hi := raw s s.pc xs
+  have srcStep := (instruction r site cap).trans (k.result s pc xs remaining len)
+  have model := k.result s s.pc xs [] len
+  rw [List.append_nil] at model
+  have actual := k.stage r xs len
+  dsimp only at actual
+  rw [model] at actual
+  let res := kernel k s xs
+  let x := resultState s pc xs remaining res
+  let y := resultState s s.pc xs [] res
+  have low : reference.step lo = some (x,operationEvents k.op lo x ++ observeExit x) := by
+    have next := lowStep r srcStep
+    rw [instructionEvents r site] at next; exact next
+  let ev := operationEvents k.op hi y ++ observeExit y
+  have high : d.step hiArgs = afterNative hiArgs k.name (collect k.op y ev) := by
+    apply liveStep r
+    rw [k.enters,List.reverse_reverse,actual]
+  have same (world : x.toSharedState = y.toSharedState) (halt : x.halt = y.halt)
+      (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
+    rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
+  have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
+    reply.resume d st env ks remaining valid restOK v flag sc inside
+  cases out : kernel k s xs with
+  | error e =>
+    have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]
+    have hy : y = {hi with halt := .Exception e} := by simp [y,res,out,resultState,hi]
+    have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]) (by rw [lx,hy]; rfl)
+    have ytop : y.callStack = [] := hy ▸ r.top
+    have off : y.isRunning = false := by rw [hy]; rfl
+    have get : collect k.op y ev = some (y,[],ev) := by simp [collect,off]
+    rw [get] at high
+    have step : d.step hiArgs = some (machine y env (save::ks) (.values []),ev) := by
+      simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+    have doneX : x.isDone = true := by rw [lx]; simp [lo,raw,State.isDone,State.isHalted,State.isRunning,r.top]
+    have doneY : y.isDone = true := by simp [State.isDone,State.isHalted,off,ytop]
+    exact Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Open.done doneX doneY)
+  | ok result =>
+    have allowed := k.allowed len out
+    cases result with
+    | halt => contradiction
+    | bind w v =>
+      obtain ⟨envOK,rfl⟩ := allowed
+      have lx : x = callerState s w (pc+1) (0::remaining) := by simp [x,res,out,resultState]
+      have hy : y = callerState s w (s.pc+1) [0] := by simp [y,res,out,resultState]
+      have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
+      let st := {y with stack := []}
+      have ready : Ready src st := by
+        rw [show st = callerState s w (s.pc+1) [] from by simp [st,hy,callerState]]
+        refine ⟨r.running,r.top,(congrArg ExecutionEnv.code envOK).trans r.code,?_,?_⟩
+        · change w.executionEnv.fork = .Osaka; rw [envOK,r.osaka]
+        · change Precompile.isPrecompileWithConfig w.executionEnv.precompileConfig w.executionEnv.fork w.executionEnv.codeAddr = false
+          rw [envOK]; exact r.inactive
+      have ytop : y.callStack = [] := ready.top
+      have get := collectFlag k y 0 ev (by rw [hy]; rfl) ytop ready.running
+      rw [get] at high
+      have step : d.step hiArgs = some (machine st env (save::ks) (.values (resultValues st 0)),ev) := by
+        change d.step hiArgs = some (machine {y with stack := []} env (save::ks) (.values (resultValues y 0)),ev)
+        simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+      apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+      have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
+      rw [eq]; exact resume st ready 0 (.inl rfl)
+    | invoke w req =>
+      obtain ⟨envOK,call⟩ := allowed
+      obtain ⟨envF,kind,l,h⟩ := launchPair s w pc xs remaining r.top req call
+      let entered := req.launch (callerState s w s.pc xs) []
+      let f := entered.callStack.head!
+      let c : State := {entered with callStack := []}
+      have lx : x = appendFrames c [parent f (pc+1) remaining] := by
+        change resultState s pc xs remaining (kernel k s xs) = _; rw [out]; exact l
+      have hy : y = appendFrames c [parent f (s.pc+1) []] := by
+        change resultState s s.pc xs [] (kernel k s xs) = _; rw [out]; simp only [resultState,List.append_nil]; exact h
+      have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
+        (by rw [lx,hy]; simp [appendFrames])
+      have openY : y.callStack.isEmpty = false := by simp [hy,appendFrames]
+      have pending : collect k.op y ev = some (y,[],ev) := by simp [collect,openY]
+      rw [pending] at high
+      have step : d.step hiArgs = some (machine y env (save::ks) (.child k.name),ev) := by
+        simpa only [afterResult,openY,Bool.false_eq_true,if_false] using high
+      apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
+      rw [lx,hy]
+      apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c
+      intro st caller running top v flag
+      have restored : st.executionEnv = s.executionEnv := caller.trans (envF.trans envOK)
+      exact resume st ⟨running,top,(congrArg ExecutionEnv.code restored).trans r.code,by rw [restored,r.osaka],
+        by change Precompile.isPrecompileWithConfig st.executionEnv.precompileConfig st.executionEnv.fork st.executionEnv.codeAddr = false; rw [restored]; exact r.inactive⟩ v flag
+
 def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
@@ -323,9 +428,6 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
     subst vs
     let convert := reply.body
     let save := replyKont reply.id convert
-    let hiArgs := machine s env (save::ks) (.args (.prim k.name []) ((inputShape k.op).values xs).reverse [])
-    let lo := raw s pc (xs++remaining)
-    let hi := raw s s.pc xs
     have len := (argLength inputsOK).trans arity
     have head : d.step (machine s env ks (.eval (replyExpr reply.id (.apply k.name [] ((inputShape k.op).exprs args)) convert))) =
         some (machine s env (save::ks) (.eval (.apply k.name [] ((inputShape k.op).exprs args))),[]) := by
@@ -333,89 +435,6 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
       unfold save
       cases reply.id <;> rfl
     have prepare := (Silent.one head).then ((inputShape k.op).prepare (d := d) (ks := save::ks) r k.name inputsOK)
-    have srcStep := (instruction r site (argLength original ▸ cap)).trans (k.result s pc xs remaining len)
-    have model := k.result s s.pc xs [] len
-    rw [List.append_nil] at model
-    have actual := k.stage r xs len
-    dsimp only at actual
-    rw [model] at actual
-    let res := kernel k s xs
-    let x := resultState s pc xs remaining res
-    let y := resultState s s.pc xs [] res
-    have low : reference.step lo = some (x,operationEvents k.op lo x ++ observeExit x) := by
-      have next := lowStep r srcStep
-      rw [instructionEvents r site] at next; exact next
-    let ev := operationEvents k.op hi y ++ observeExit y
-    have high : d.step hiArgs = afterNative hiArgs k.name (collect k.op y ev) := by
-      apply liveStep r
-      rw [k.enters,List.reverse_reverse,actual]
-    have same (world : x.toSharedState = y.toSharedState) (halt : x.halt = y.halt)
-        (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
-      rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
-    have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
-      reply.resume d st env ks remaining valid restOK v flag sc inside
-    cases out : kernel k s xs with
-    | error e =>
-      have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]
-      have hy : y = {hi with halt := .Exception e} := by simp [y,res,out,resultState,hi]
-      have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]) (by rw [lx,hy]; rfl)
-      have ytop : y.callStack = [] := hy ▸ r.top
-      have off : y.isRunning = false := by rw [hy]; rfl
-      have get : collect k.op y ev = some (y,[],ev) := by simp [collect,off]
-      rw [get] at high
-      have step : d.step hiArgs = some (machine y env (save::ks) (.values []),ev) := by
-        simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
-      have doneX : x.isDone = true := by rw [lx]; simp [lo,raw,State.isDone,State.isHalted,State.isRunning,r.top]
-      have doneY : y.isDone = true := by simp [State.isDone,State.isHalted,off,ytop]
-      exact Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Open.done doneX doneY)
-    | ok result =>
-      have allowed := k.allowed len out
-      cases result with
-      | halt => contradiction
-      | bind w v =>
-        obtain ⟨envOK,rfl⟩ := allowed
-        have lx : x = callerState s w (pc+1) (0::remaining) := by simp [x,res,out,resultState]
-        have hy : y = callerState s w (s.pc+1) [0] := by simp [y,res,out,resultState]
-        have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
-        let st := {y with stack := []}
-        have ready : Ready src st := by
-          rw [show st = callerState s w (s.pc+1) [] from by simp [st,hy,callerState]]
-          refine ⟨r.running,r.top,(congrArg ExecutionEnv.code envOK).trans r.code,?_,?_⟩
-          · change w.executionEnv.fork = .Osaka; rw [envOK,r.osaka]
-          · change Precompile.isPrecompileWithConfig w.executionEnv.precompileConfig w.executionEnv.fork w.executionEnv.codeAddr = false
-            rw [envOK]; exact r.inactive
-        have ytop : y.callStack = [] := ready.top
-        have get := collectFlag k y 0 ev (by rw [hy]; rfl) ytop ready.running
-        rw [get] at high
-        have step : d.step hiArgs = some (machine st env (save::ks) (.values (resultValues st 0)),ev) := by
-          change d.step hiArgs = some (machine {y with stack := []} env (save::ks) (.values (resultValues y 0)),ev)
-          simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
-        apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
-        have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
-        rw [eq]; exact resume st ready 0 (.inl rfl)
-      | invoke w req =>
-        obtain ⟨envOK,call⟩ := allowed
-        obtain ⟨envF,kind,l,h⟩ := launchPair s w pc xs remaining r.top req call
-        let entered := req.launch (callerState s w s.pc xs) []
-        let f := entered.callStack.head!
-        let c : State := {entered with callStack := []}
-        have lx : x = appendFrames c [parent f (pc+1) remaining] := by
-          change resultState s pc xs remaining (kernel k s xs) = _; rw [out]; exact l
-        have hy : y = appendFrames c [parent f (s.pc+1) []] := by
-          change resultState s s.pc xs [] (kernel k s xs) = _; rw [out]; simp only [resultState,List.append_nil]; exact h
-        have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
-          (by rw [lx,hy]; simp [appendFrames])
-        have openY : y.callStack.isEmpty = false := by simp [hy,appendFrames]
-        have pending : collect k.op y ev = some (y,[],ev) := by simp [collect,openY]
-        rw [pending] at high
-        have step : d.step hiArgs = some (machine y env (save::ks) (.child k.name),ev) := by
-          simpa only [afterResult,openY,Bool.false_eq_true,if_false] using high
-        apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
-        rw [lx,hy]
-        apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c
-        intro st caller running top v flag
-        have restored : st.executionEnv = s.executionEnv := caller.trans (envF.trans envOK)
-        exact resume st ⟨running,top,(congrArg ExecutionEnv.code restored).trans r.code,by rw [restored,r.osaka],
-          by change Precompile.isPrecompileWithConfig st.executionEnv.precompileConfig st.executionEnv.fork st.executionEnv.codeAddr = false; rw [restored]; exact r.inactive⟩ v flag
+    exact preparedMessage k site reply r restOK sc inside len (argLength original ▸ cap) prepare
 
 end Decompiler.High.Flow

@@ -1,5 +1,6 @@
 import Decompiler.High.Flow.Engine
 import Decompiler.High.Flow.Demand
+import Decompiler.High.Layouts
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -67,6 +68,32 @@ private def withFrames {src} (base : SourceInfo src) (parents : Std.HashMap Nat 
 def Block.evidence {src} (a : Block src 0 []) : Evidence :=
   ⟨src,⟨[],a.region.body,src.data.toList,.evm64⟩,startRegion a.region⟩
 
+/-- The exact reverse path to each arm of the emitted dispatcher.
+    Only synthetic label tests are traversed. -/
+def SiteTree.routes : SiteTree → List Layouts.RegionPath
+  | .multiEntry _ branches => collect [] branches []
+  | _ => []
+where
+  collect (p : List Nat) : SiteTree → List Layouts.RegionPath → List Layouts.RegionPath
+    | .choice left right, tail => collect (1::p) left (collect (2::p) right tail)
+    | .routed _ tag sends _,tail => ⟨tag,sends,p⟩::tail
+    | _,tail => tail
+
+def Block.observations {src} (block : Block src 0 []) :=
+  Layouts.observations block.region.body block.sites.tree.routes
+
+/-- A shared menu can move a read out of an entry branch. Prefer the
+    original structured program if the analysis can no longer follow it. -/
+def Block.preferShared {src} (first shared : Block src 0 []) : Block src 0 [] :=
+  if Layouts.covers shared.observations first.observations then shared else first
+
+theorem Block.preferShared_keeps {src} (first shared : Block src 0 []) :
+    ∀ fact ∈ first.observations, fact ∈ (first.preferShared shared).observations := by
+  unfold preferShared
+  split
+  · exact (Layouts.covers_iff ..).mp (by assumption)
+  · exact fun _ h => h
+
 /-- A second checked plan is useful here only if both emitted texts are
     shorter. The occurrence count alone does not account for live values
     passed through a join. The normal publication check still follows. -/
@@ -124,14 +151,23 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
     -- Inspect the cheap tree metrics first. A small kernel replay can
     -- then reduce without forcing the platform-dependent hash table
     -- used only to suggest alternative layouts for large programs.
-    if (block.sites.count > 131072 ||
-        (block.sites.weight > 32768 && block.sites.count > 4*src.size) ||
-        (block.sites.weight > 24576 && block.sites.count > 6*src.size)) && !continuations.isEmpty then
+    -- A second plan has a 65536-unit ceiling. If even an average
+    -- sixteen units per context would overflow it, prefer the program
+    -- already checked. This scheduling rule is never used on a miss.
+    if block.sites.weight > 24576 && points.states.size * 16 ≤ min budget 65536 &&
+        ((block.sites.weight > 32768 && block.sites.count > 4*src.size) ||
+         block.sites.count > 6*src.size) && !continuations.isEmpty then
       -- The first plan is already complete. Limit the optional search in
       -- proportion to its size, even if the full work counter is large.
       if let some shorter := compact (3 * block.sites.weight) then
-        if shorter.sites.count > 0 && 4*shorter.sites.weight < 3*block.sites.weight then
+        if shorter.sites.count > 0 && 5*shorter.sites.weight < 4*block.sites.weight then
           return block.selectShorter shorter
+    -- Keep the ordinary tree whenever it fits without substantial
+    -- path duplication. Try a local return before a whole dispatch loop.
+    if block.sites.weight > 384 && 2*block.sites.count > 5*src.size then
+      if let some regions := Routes.demand graph points (some block.sites.weight) then
+        if 3 * regions.sites.weight < 2 * block.sites.weight then
+          return block.preferShared regions
     return block
   let staged := budget > 65536 && preferCalls continuations contexts exits
   if staged then

@@ -4,7 +4,7 @@ import Decompiler.High.Flow.Join
 import Decompiler.High.Flow.Candidates
 import Decompiler.High.Flow.Power
 import Decompiler.High.Flow.Effects
-import Decompiler.High.Flow.Message
+import Decompiler.High.Flow.Feed
 import Decompiler.High.Flow.Environment
 import Decompiler.High.Flow.Branch
 import Decompiler.High.Flow.Predicate
@@ -42,12 +42,12 @@ inductive SiteTree where
   | implicitStop
   | badIf (row : Row) (no : SiteTree)
   | returnedWords
-  | forwarded (pc : Nat) (slots : List Arg)
+  | forwarded (pc tag : Nat) (slots : List Arg)
   | leftLoop
   | outerExit (inner : SiteTree)
   | shared (first tail : SiteTree)
   | multiEntry (first routes : SiteTree)
-  | routed (row : Row) (body : SiteTree)
+  | routed (row : Row) (tag : Nat) (dispatches : Bool) (body : SiteTree)
   | loop (noOperands : Bool) (row : Row) (tail : SiteTree)
   | wordResult (store length address exit : Row)
   | immutable (sites : List Immutable.Site)
@@ -58,6 +58,7 @@ inductive SiteTree where
   | buffer (row : Row) (tail : SiteTree)
   | calculate (row : Row) (tail : SiteTree)
   | decoded (leading : List Row) (row : Row) (tail : SiteTree)
+  | firstInput (row : Row) (tail : SiteTree)
   | message (numeric : Bool) (row : Row) (tail : SiteTree)
   | branch (leading : List Row) (row : Row) (yes no : SiteTree)
   | choice (yes no : SiteTree)
@@ -99,6 +100,7 @@ def buffer (r : Row) := before (.buffer r)
 def calculate (r : Row) := before (.calculate r)
 def decoded (leading : List Row) (r : Row) (t : Sites) : Sites :=
   {t with tree := .decoded leading r t.tree, count := t.count+leading.length+1, grouped := t.grouped+leading.length}
+def firstInput (r : Row) := before (.firstInput r)
 def message (numeric : Bool) (r : Row) := before (.message numeric r)
 
 def outerExit (t : Sites) : Sites := ⟨.outerExit t.tree,t.count,false,t.returns,t.grouped⟩
@@ -339,7 +341,7 @@ private def atPort (src : ByteArray) (pc : UInt256) (slots : List Arg) (h : Port
     if let some ⟨route,seen⟩ := (h.index.getD pc.toNat []).find? (fun r =>
         Loops.fitsLayout r.val.fixed slots) then
       if valid : route.pc = pc ∧ Loops.fitsLayout route.fixed slots = true then
-        let back := {Sites.returnedWords with tree := .forwarded pc.toNat slots}
+        let back := {Sites.returnedWords with tree := .forwarded pc.toNat route.tag.toNat slots}
         return some ⟨valid.1 ▸ Loops.forward h route seen slots valid.2,back⟩
   match ex : h.exit with
   | some q =>
@@ -356,24 +358,21 @@ private abbrev Successor (src : ByteArray) :=
   (port : Option Port) → List Port → (pc : UInt256) → (args : List Arg) →
     Nat → Nat → Attempt (Block src pc args port)
 
-private def message? {src pc slots} (graph : SourceInfo src) (port : Option Port)
+private def resumeMessage {src pc start slots} (graph : SourceInfo src) (port : Option Port)
     (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
-    (k : Message) (site : Valid src pc k.op none)
-    (cap : slots.length+k.op.pushArity ≤ 1024+k.op.popArity) : Attempt (Block src pc slots port) := do
-  let args := slots.take k.op.popArity
-  let rest := slots.drop k.op.popArity
+    (k : Message) (rest : List Arg)
+    (emit : Reply src (pc+1) rest port → Region src start slots port) :
+    Attempt (Block src start slots port) := do
   let row := sourceRow src pc k.op
-  have partition : args++rest = slots := List.take_append_drop ..
-  have fits : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity := partition ▸ cap
-  if yes : args.length = k.op.popArity ∧ Fresh fresh rest ∧ Fresh (fresh+1) rest then
+  if yes : Fresh fresh rest ∧ Fresh (fresh+1) rest then
     if src[pc.toNat+1]? == some 0x50 then
       if ok : Valid src (pc+1) .POP none ∧ rest.length ≤ 1024 then
         spend pc (visitCost src (pc.toNat+1) (rest.length+1))
         let t ← recur port barriers (pc+1+1) rest fresh (fuel-1)
         let pop := sourceRow src (pc+1) .POP
-        return ⟨partition ▸ message k site args rest yes.1 fits (Reply.discard ok.1 ok.2 t.region),
+        return ⟨emit (Reply.discard ok.1 ok.2 t.region),
           .message false row (.wire (meterInOperand t.region.body) pop t.sites)⟩
-    if let some guard := Predicate.callGuard? graph pc rest fresh yes.2.1 then
+    if let some guard := Predicate.callGuard? graph pc rest fresh yes.1 then
       let inputs := Arg.literal guard.addr :: Arg.local fresh :: guard.yesArgs
       let key := Context.slotKey graph.targets guard.jumpPC.toNat inputs
       if let some pass := graph.guards.lookup key then
@@ -385,19 +384,57 @@ private def message? {src pc slots} (graph : SourceInfo src) (port : Option Port
               guard.noArgs (fresh+1) budget) then
             let success ← recur port barriers guard.addr guard.yesArgs (fresh+1) (budget-failure.sites.weight)
             let reply := guard.lift safe true success.region failure.region
-            return ⟨partition ▸ message k site args rest yes.1 fits reply,
+            return ⟨emit reply,
               .message false row (.shared (.branch jump .returnedWords failure.sites guard.leading) success.sites)⟩
         else
           if let .ok failure ← tried (recur none (port.toList++barriers) guard.addr
               guard.yesArgs (fresh+1) budget) then
             let success ← recur port barriers (guard.jumpPC+1) guard.noArgs (fresh+1) (budget-failure.sites.weight)
             let reply := guard.lift safe false failure.region success.region
-            return ⟨partition ▸ message k site args rest yes.1 fits reply,
+            return ⟨emit reply,
               .message false row (.shared (.branch jump failure.sites .returnedWords guard.leading) success.sites)⟩
     let t ← recur port barriers (pc+1) (.local fresh::rest) (fresh+2) fuel
-    let reply := Reply.numeric yes.2.1 yes.2.2 safe t.region
-    return ⟨partition ▸ message k site args rest yes.1 fits reply,.message true row t.sites⟩
-  else reject pc (if args.length < k.op.popArity then "operand stack underflow" else "conflicting live binding")
+    let reply := Reply.numeric yes.1 yes.2 safe t.region
+    return ⟨emit reply,.message true row t.sites⟩
+  else reject pc "conflicting live binding"
+
+private def message? {src pc slots} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (k : Message) (site : Valid src pc k.op none)
+    (cap : slots.length+k.op.pushArity ≤ 1024+k.op.popArity) : Attempt (Block src pc slots port) := do
+  let args := slots.take k.op.popArity
+  let rest := slots.drop k.op.popArity
+  have partition : args++rest = slots := List.take_append_drop ..
+  have fits : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity := partition ▸ cap
+  if ok : args.length = k.op.popArity then
+    resumeMessage (pc := pc) graph port barriers fresh fuel safe recur k rest
+      (fun reply => partition ▸ message k site args rest ok fits reply)
+  else reject pc "operand stack underflow"
+
+/-- Consume an adjacent GAS directly in the first operand. At an actual
+    join or enclosing exit the ordinary walk must still see the boundary.
+    The message uses one more EVM stack word even without a gas local. -/
+private def gasMessage? {src pc slots} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (head : Valid src pc .GAS none) (room : slots.length+1 ≤ 1024) :
+    Option (Attempt (Block src pc slots port)) := do
+  guard (fuel > 0)
+  let some (op,none) := Fetch.decode src (pc+1).toNat | none
+  let k ← Message.ofOp op
+  guard (!(port.toList++barriers).any (fun h => covers h (pc+1) (.local fresh::slots)))
+  let n := k.op.popArity-1
+  let args := slots.take n
+  let rest := slots.drop n
+  have part : args++rest = slots := List.take_append_drop ..
+  if ok : Valid src (pc+1) k.op none ∧ args.length+1 = k.op.popArity ∧
+      (args++rest).length+1+k.op.pushArity ≤ 1024+k.op.popArity then
+    let emit : Reply src (pc+1+1) rest port → Region src pc slots port := fun reply => part ▸ (fedMessage Effect.gas.rule head rfl k ok.1 args rest ok.2.1
+      (show (args++rest).length+1 ≤ 1024 from part ▸ room) ok.2.2 (port := port) reply)
+    return do
+      spend (pc+1) (visitCost src (pc+1).toNat (slots.length+1))
+      let call ← resumeMessage (pc := pc+1) graph port barriers fresh (fuel-1) safe recur k rest emit
+      return ⟨call.region,.firstInput (sourceRow src pc .GAS) call.sites⟩
+  else none
 
 /-- Both a plain word and a consumed comparison use the same region
     search. A retained result may specialize the two live stacks differently. -/
@@ -1057,6 +1094,11 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             if exactOp : k.op = operation then
               return ← creation? k (exactOp ▸ checked) fresh safe (exactOp ▸ cap) next
             else reject pc "inconsistent instruction metadata"
+          if isGas : operation = .GAS then
+            if let some run := gasMessage? (slots := slots) graph port barriers fresh fuel safe
+                (fun p bs point args id amount => compileAt graph path p bs point args id (min amount fuel))
+                (isGas ▸ checked) (show slots.length + 1 ≤ 1024 by subst operation; exact cap) then
+              return ← run
           if let some k := Message.ofOp operation then
             if exactOp : k.op = operation then
               return ← message? (slots := slots) graph port barriers fresh fuel safe
