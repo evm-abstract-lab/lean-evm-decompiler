@@ -11,7 +11,19 @@ lake build decompile
 return evm.keccak256(bytes.zeros(32))
 ```
 
-[正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
+[覆盖率、耗时与可读性](StructuredResults.md) · [正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
+
+| 目的 | 命令 |
+|---|---|
+| 阅读高级程序 | `decompile --file runtime.hex` |
+| 导出带中文旁注的离线页面 | 见[独立阅读器](#独立阅读器) |
+| 保存含计费的可执行文件 | `decompile --formal --file runtime.hex > program.evm` |
+| 核对原始字节码与正式文件 | `decompile verify-text program.evm --source "$(cat runtime.hex)"` |
+| 追踪选择器、参数读取和指令位置 | `decompile --artifact --file runtime.hex` |
+| 逐字节核对规范 JSON 文件 | `decompile verify-exact program.json --source "$(cat runtime.hex)"` |
+| 按输入顺序并发导出两份文本 | `decompile batch-lang --jobs 4 < runtimes.hex` |
+
+表中 `decompile` 是构建得到的 `.lake/build/bin/decompile`。默认正文和 `--formal` 来自同一份高级程序。显式的 `--reading` 是另一套基于 HIR 的启发式分析视图，它的伪代码没有高级语言的文本等价定理。
 
 ## 独立的 soundness 基础层
 
@@ -170,9 +182,54 @@ evm-lang osaka message evm64
 @gas(3, 3, 3, 2, 6, 3, 2, 0) return pack_bytes<uint8>((3 + 2))
 ```
 
-`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按文件首行声明的入口策略和外部字节码重新生成规范全文，逐字节比较。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
+`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。`verify-text` 使用文件首行声明的入口策略和外部字节码。小文件直接与重新生成的规范全文比较。达到 128 KiB 时，验证器并行解析外部文件和恢复源程序，核对整棵语法树及来源。[`verifyText_iff`](Decompiler/High.lean) 证明两条路径的接受条件都等价于正式导出逐字节匹配。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
 
 `replay_formal.py` 为外部字节码和文件的实际内容构造 Lean 定理，由内核核对 `FinalTextCorrect`。若模型中的不透明哈希阻止直接归约，重放器会尝试在相同的符号输入上证明等式。该证明依赖固定模型中的 Keccak 语义。它不验证本机密码库。内核资源不足或表达式无法归约时，脚本会报错。原生验证成功不会替代内核证明。
+
+### 核验完整制品
+
+保存指令位置、分支和布局证据时，请保留完整的 `--artifact` 输出。下面的两个命令都用外部运行时代码重建制品。
+
+```sh
+cli=.lake/build/bin/decompile
+src=Tests/Fixtures/weth9.hex
+work="$(mktemp -d)"
+"$cli" --artifact --file "$src" > "$work/program.json"
+"$cli" verify-exact "$work/program.json" --source "$(cat "$src")"
+"$cli" verify "$work/program.json" --source "$(cat "$src")"
+```
+
+- `verify-exact` 要求文件与当前版本的输出逐字节相同，包括最后一个 LF。它只需要在 Lean 内存里构造一份 JSON 树。默认入口为 `evm64`，核对无限制入口制品时，在命令末尾加 `--reading-context unrestricted`。
+- `verify` 解析外部文件，从制品读取入口配置，并给出各部分的核对结果。用 JSON 工具重新排过版的文件可以用它核对。
+
+两种命令都能确认一份仅含 HIR 和诊断的制品。提取高级程序前请检查结果为 `certified`。[`verifyArtifactBytes_spec` 和 `verifyArtifactBytes_sound`](Decompiler/High/Artifact.lean) 约束严格核验的实际字节、状态和两个文本字段。认证成功的正式文件满足 `FinalTextCorrect`。逐字节相等的保证对应本版本的序列化结果。第三方 JSON 解析器如何理解这些字节仍由该解析器决定。
+
+### 一次取得两份输出
+
+`batch-lang` 按行读取十六进制运行时代码，每次写出一行 JSON 并立即刷新。输入行号 `index` 从 0 开始。空行表示空字节码，最后一行可以没有换行。每条输入独立初始化，不复用上一份程序的分析事实。
+
+```sh
+cli=.lake/build/bin/decompile
+printf '%s\n' 335f52600360205260405f20545f5260205ff3 5f3556 54 | "$cli" batch-lang
+```
+
+| `status` | 返回内容 |
+|---|---|
+| `certified` | `text` 是完整正式文件，`reading` 是配套阅读正文。写出文件时保留原字符串，不额外添加换行。 |
+| `hir-only` | `pc` 和 `reason` 给出结构化恢复失败的位置和原因。可用 `--artifact` 获取实际 HIR。 |
+| `invalid-input` | `reason` 给出输入格式错误。 |
+
+失败记录没有 `text` 或 `reading`，后续行继续处理。需要任意入口 gas 时使用 `batch-lang --reading-context unrestricted`。批量调用和逐份调用共用生产路径，[commandPair_sound](Decompiler/High.lean) 证明两份字符串分别与逐份命令相等，完整文件满足 `FinalTextCorrect`。
+
+[RuntimeInput.parse_eq](Decompiler/High/RuntimeInput.lean) 证明对任意输入字符串，连续十六进制的快速路径与原解析规则完全一致，包括前缀、大小写、空白、奇数个字符和错误消息。并发时，工作线程各自解析所属的输入行。[streamLine_eq 和 streamRecord_correct](Decompiler/High/Artifact.lean) 把原始行和行号联系到送给 JSON 编码器的实际对象，覆盖成功、仅有 HIR 和输入错误三种情况。换行、标准输入输出和操作系统的资源上限由原生测试检查。
+
+默认逐条处理。使用正整数 `--jobs N` 时，最多有 N 行在计算或等待写出。计算可以并发，写出保持输入顺序。排在前面的大程序可能延迟后续结果。每行写完即刷新，交互式客户端只发一行也能读到结果。增大 N 会增加峰值内存。若上游连续发送大批量输入，客户端应同时读取标准输出，或将输出直接重定向到文件。
+
+```sh
+LEAN_NUM_THREADS=4 "$cli" batch-lang --jobs 8 < runtimes.hex > programs.jsonl
+```
+
+[streamJob_eq](Decompiler/High/Artifact.lean) 证明取出并发任务的结果与同一条请求的串行 JSON 字符串相等。线程调度、先后顺序和刷新行为由真实进程的管道测试检查。
 
 ### 入口 gas 与结构化字节
 
@@ -199,7 +256,46 @@ evm-lang osaka message evm64
 
 分支合并和循环中，`x3..x6` 包含两端的四个局部变量。`set x0..x2 = x3..x5` 依次完成三次赋值。完整错误帧可以写成 `revert abi.error_copy(buffer, ascii"BAD")`。正式文件通过 `@inline`、`@use` 和 `@frame` 还原原先的求值与收费顺序。旧版本的文件需由原版本复核。
 
-[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [前后实测](LangCoverage.md#timing-the-two-revisions)
+例如 WETH9 存款路径中，存储键现在直接写成
+
+```text
+let x2 = evm.caller();
+let x3 = slot.mapping(3, x2);
+buffer = abi.packed_store<uint256, uint256>(buffer, 0, x2, 32, 3);
+let x4 = evm.sload(x3);
+evm.sstore(x3, (x4 + x1));
+```
+
+这里 `slot.mapping(3, x2)` 表示两个 32 字节字组成的确切哈希输入。后续读写仍使用同一个数值槽号，原来写入缓冲区的两个字也保留下来。数组基址可写成 `slot.array(root, 0)`。这些表达式不为合约猜测源变量名，也不假设不同输入得到不同槽号。[字节证明](Decompiler/High/Flow/Packed.lean)
+
+分支合并和循环可以省去已证明保持不变的操作数，直接引用仍在作用域内的值。每个实际到达点都要通过检查，否则保留传参或重试其他结构。旧式函数选择器除法可化简为 `evm.calldataload(0) >> 224`。直接消费调用结果的分支可写成 `unless x19 { revert hex"" }`，即使原字节码先交换、复制或弹出了栈上的值。依次支付的 `@gas(3, 3, 10)` 仍有三个检查点，每个检查点都有自己的来源位置。
+
+以 `346101008110600c575f5ffd5b60ff165f5260205ff3` 为例，合约先检查调用金额的范围，再取它的低 8 位。执行 `"$cli" 346101008110600c575f5ffd5b60ff165f5260205ff3` 得到
+
+```text
+let x0 = evm.callvalue();
+unless (x0 < 256) { revert hex"" };
+return pack_bytes<uint256>(x0)
+```
+
+到达返回语句时，`x0` 一定小于 256，取低 8 位不会改变数值。[分支证明](Decompiler/High/Flow/Predicate.lean) 将这个条件带到保留的同一个操作数上。把开头的 `34610100` 改成 `34610101`，金额 256 也能通过检查，输出就会保留 `255 & x0`。两份正式文件都保留 `AND` 的 3 gas。
+
+[字级表达式](Decompiler/High/Flow/SmallConstants.lean) 可以把加上 `2²⁵⁶ − 32` 写成减去 32，把清除低 5 位的掩码写成 `evm.not(31)`。连续低位掩码可以写成 `cast<uint112>(x)`。这些运算在生成的高级程序内执行，普通加减仍然按 256 位回绕。位宽只说明这一处截断，无法据此断言原始函数的参数声明。
+
+例如发起调用前，写入的字可能以 `0x23b872dd` 开头，其余 28 个字节全为零。生成器把它写成 `(0x23b872dd << 224)`，四字节值和对齐位置都可以直接读出。表达式必须重建整个原始字。即使下一条指令会覆盖末尾的字节，这里也不会提前省略非零位。
+
+例如 Router02 的一条调用失败路径可以直接读成
+
+```text
+unless x54 {
+  let x55 = evm.returndatasize();
+  revert slice(evm.returndata(), 0, x55)
+};
+```
+
+这里的长度仍是 EVM 的 256 位值。[返回数据证明](Decompiler/High/Flow/Reply.lean) 检查了严格的复制范围、两次读取长度的费用和退出时的内存扩展。如果复制起点、目标位置或实际退出长度不同，就保留原始字节操作。对于反复参与算术的长立即数，[局部绑定](Decompiler/High/Flow/WordNames.lean) 让多个使用点可以引用同一条 `PUSH` 的值。
+
+[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [当前覆盖率和耗时](StructuredResults.md) · [旧版本对比](LangCoverage.md#timing-the-two-revisions)
 
 ### 控制流与范围
 
@@ -228,6 +324,20 @@ if (evm.calldatasize() < 4) {
 
 `abi.head(2)` 读取调用数据中从第 68 字节开始的 32 字节。头部按字编号，静态元组可能占多个字。`abi.element(data, i)` 与 `abi.field(base, i)` 按字索引数组元素区和记录字段。完整 JSON 中的 `layouts` 列出选择器、候选类型、推断证据和两种视图的字节位置。类型推断与执行证明分开，复核时会重新计算布局并拒绝被修改的结果。
 
+从 `layouts` 阅读一个入口时，可以先看选择器比较，再看 `branch` 对应的语法树分支。共用的前置检查和返回路径可能在分支范围外。参数的 `conditional` 证据表示只在分支内发现了直接读取。数组的 `lengthRead` 指向长度读取。对步长超过一个字的数组，`fields` 记录相对于长度字的固定偏移，`elementFields` 记录相对于动态元素起点的偏移。比如步长为 160 字节，元素 i 的字段偏移 64 对应 `base + 32 + i × 160 + 64`。位置链接指向实际出现的表达式。未读取的字段不会自动填全。
+
+`branch.shared` 表示其他路径也可能进入这段正文。多个入口可以保留各自的选择器比较位置，共用同一组读取。字节串里的 `fields` 表示从内容区进行的整字读取，偏移仍从长度字起算。它们不一定是结构体成员。
+
+| JSON 中的证据 | 如何理解 |
+|---|---|
+| `mask` | 保留连续低位。例如 160 位可表示 `address` 或 `uint160`。 |
+| `signextend` | 使用某个符号位扩展数值。例如 `evm.signextend(2, x)` 使用 24 位有符号数。 |
+| `leftAligned` | 与保留高位的掩码结果做了同源比较。例如 `bytes4` 的末 28 字节应为零。 |
+| `validated` | 找到原值和规范编码相等时才继续的检查。它仍不足以证明原始源码的类型声明。 |
+| `nonzero`、`arithmetic` | 非零检测取用布尔结果，算术仍取原值。缺少布尔编码检查时保持 `unknown`。 |
+
+可以用 [Typed.sol](Tests/Fixtures/Layouts/Typed.sol) 的 `uncheckedNarrow` 对照。源码参数声明为 `uint256`，返回时才取低 24 位并做符号扩展。常规与 via-IR 编译可以留下不同的转换证据。两份样本都没有验证传入的整字是否符合 24 位编码。
+
 Router02 已能生成完整的高级语言程序。可以把导出的文件交给独立的语言解释器，或用以下命令核对它和原始字节码的对应关系。
 
 ```sh
@@ -248,6 +358,8 @@ revert slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 30, 2)
 
 ### 来源和复核
 
+给 `verify` 提供外部 `--source` 后，[verifyArtifact_sound](Decompiler/High/Artifact.lean) 将验证通过且声明为 `certified` 的 JSON 对象绑定到这份字节码。它同时保证正式文本满足 `FinalTextCorrect`，两份字符串来自同一个生成结果。验证器仍比较完整 JSON。对逐字节相同的正式字符串，验证器复用生成阶段的解析结果，[replayParse_eq](Decompiler/High/Artifact.lean) 证明布尔判断与独立整文解析相同。语法正确的另一份文件仍可能被拒绝，单看 `wholeTextParsed` 不足以判断来源。
+
 `formal.text` 和 `formal.reading` 使用各自的 UTF-8 左闭右开区间。位置由同一语法树的路径决定。直线程序的值来源按最后一次写入回溯，重叠 MCOPY 读取旧快照。分支程序的证书行按入口、短输入分支和长输入分支排列，执行时只取实际路径。导航的保守关联可能包含额外指令。`verify` 从字节码重放并分别比对 HIR、行为和映射，任何一项被修改都会导致失败。详见 [正式契约](SoundnessBase.md#正式输出的额外契约)。
 
 ```sh
@@ -257,11 +369,22 @@ python3 Tests/formal_artifact.py
 
 ## 独立阅读器
 
-[lean-evm-decompiler-web](https://github.com/evm-abstract-lab/lean-evm-decompiler-web) 负责网页、HTTP 服务、部署与浏览器测试。它作为下游依赖本仓库；只构建反编译器无需安装浏览器或前端依赖。
+[lean-evm-decompiler-web](https://github.com/evm-abstract-lab/lean-evm-decompiler-web) 负责网页、HTTP 服务、部署与浏览器测试。它作为下游依赖本仓库。构建反编译器无需安装前端依赖。
 
-## 为什么分支正文可以移到选择器下面
+配套阅读器中的 `offline/export_page.py` 可以从十六进制文件生成单个 HTML。将 `web` 设为带有这个脚本的阅读器目录，从当前项目根目录运行下面的命令。
 
-同一段字节码可以按两种顺序阅读。在源顺序视图中，WETH 的 `0x095ea7b3` 选择器指向 L327，处理代码随后又从另一处进入共享段。默认视图沿这些源边放置真正的代码，在该选择器下直接展示非支付条件、授权槽写入、Approval 日志和返回。公共后续可以放在分支汇合之后。源 PC、代码读取、gas 和字节码布局由底层 DSL 保留。
+```sh
+web=/path/to/lean-evm-decompiler-web
+work="$(mktemp -d)"
+python3 "$web/offline/export_page.py" --file Tests/Fixtures/weth9.hex --out "$work/weth9.html"
+printf '%s\n' "$work/weth9.html"
+```
+
+脚本会用原始字节码重放完整 JSON 制品。打开页面后，先看第 4 至 9 行。点 `slot.mapping` 查看映射槽的计算规则，点存储写入行的行号查看关联的指令。点 `x2` 可以追到当前作用域的声明。按选择器进入分支后，还可以按参数、字段、PC 或行号定位。中文旁注可关闭，下载的 `.evm` 始终保留全部检查点。旁注、名称和高亮是阅读辅助。页面包含原始字节码，可以独立保存。
+
+## HIR 阅读视图如何排列分支
+
+同一段字节码可以按两种顺序阅读。在 `--source-order` 视图中，WETH 的 `0x095ea7b3` 选择器指向 L327，处理代码随后又从另一处进入共享段。`--reading` 视图沿这些源边放置代码，在该选择器下直接展示非支付条件、授权槽写入、Approval 日志和返回。公共后续可以放在分支汇合之后。源 PC、代码读取、gas 和字节码布局由底层 DSL 保留。
 
 每次放置都核对原始指令区间。检查器核对分支方向、选择器次序、默认路径和内外层续点，循环回边只能重入对应的循环。超过复制预算或需要共享入口时可以输出有定义的具名标签。动态目标的命中分支可以内联具体代码，其余操作数通过同一份完整目标表选择后继，非法目标触发异常。主入口之外的可跳入代码和剩余源指令也包含在结果中。[源片段与字节对应](Decompiler/Reading/Source.lean) · [排列校验与目标定理](Decompiler/Reading/Layout.lean) · [路径规划](Decompiler/Reading/Plan.lean)
 

@@ -1,0 +1,5603 @@
+{
+  "candidateRevision": "31519503da233987183a80c93a63ec4155f5543b",
+  "baselineRevision": "aff73702d9fbdb4e14cfe2034ca5989432eb0c5c",
+  "baselineBinarySha256": "cbd9ae933ceb60e3fa03dabc1a9b2a7ecce0006a83f58ce6fde6f60093bbb1d8",
+  "candidateBinarySha256": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+  "baseRevision": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "languageRevision": "a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c",
+  "table": "gigahorse_stake_to_bytecode_worklist",
+  "snapshotBlock": 25048431,
+  "sourceRows": 2314674,
+  "denominator": "unique runtime bytecode hashes",
+  "protocol": {
+    "timeoutSecondsPerProcess": 10,
+    "workers": 3,
+    "leanThreads": 2,
+    "cpuPairs": [
+      [
+        18,
+        19
+      ],
+      [
+        20,
+        21
+      ],
+      [
+        22,
+        23
+      ]
+    ],
+    "commands": [
+      "--formal --stdin",
+      "verify-text DOCUMENT --source RUNTIME",
+      "--stdin"
+    ],
+    "selection": "Ordered sample hashes checked against the manifests. One comparison pair per source, alternating order by index.",
+    "timing": "Fresh process wall time rounded to milliseconds. Nearest-rank percentiles. Paired metrics include only sources certified by both versions, with successful replay and reading.",
+    "units": "ms, readingMs, replayMs and UTF-8 bytes. Reading excludes the CLI delimiter. Long lines exceed 160 UTF-8 bytes. Bindings and conversions count literal let and bool.word spellings."
+  },
+  "coverageCsvSha256": "76dc30685200ab0151ceabfb31c812d3be9dfde8a3d5edc536dedbe7a842d06f",
+  "samples": [
+    {
+      "key": "dev",
+      "seed": "lang-coverage-v1",
+      "inputs": 256,
+      "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+      "counts": {
+        "certified": 253,
+        "hir-only": 3
+      },
+      "baselineCounts": {
+        "certified": 250,
+        "hir-only": 6
+      },
+      "gained": [
+        "dev106",
+        "dev154",
+        "dev222"
+      ],
+      "lost": []
+    },
+    {
+      "key": "hold",
+      "seed": "lang-coverage-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
+      "counts": {
+        "certified": 508,
+        "hir-only": 4
+      },
+      "baselineCounts": {
+        "certified": 504,
+        "hir-only": 8
+      },
+      "gained": [
+        "hold24",
+        "hold62",
+        "hold116",
+        "hold314"
+      ],
+      "lost": []
+    },
+    {
+      "key": "val",
+      "seed": "lang-coverage-validation-v2",
+      "inputs": 512,
+      "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
+      "counts": {
+        "certified": 510,
+        "hir-only": 2
+      },
+      "baselineCounts": {
+        "certified": 506,
+        "hir-only": 6
+      },
+      "gained": [
+        "val89",
+        "val171",
+        "val291",
+        "val502"
+      ],
+      "lost": []
+    },
+    {
+      "key": "fresh",
+      "seed": "lang-structured-next-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "c0d77e274cf19041e285873602a015f5a032029bb2f1c16208612d85d832a3cb",
+      "counts": {
+        "certified": 508,
+        "hir-only": 4
+      },
+      "baselineCounts": {
+        "certified": 506,
+        "hir-only": 6
+      },
+      "gained": [
+        "fresh322",
+        "fresh474"
+      ],
+      "lost": []
+    },
+    {
+      "key": "extra",
+      "seed": "lang-projection-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "c1f4e6caef4cc6a24ede083d1715f4cb0e3aad77d2bf2fd97c1750b8814016c6",
+      "counts": {
+        "certified": 1015,
+        "hir-only": 9
+      },
+      "baselineCounts": {
+        "certified": 1010,
+        "hir-only": 14
+      },
+      "gained": [
+        "extra128",
+        "extra409",
+        "extra461",
+        "extra804",
+        "extra929"
+      ],
+      "lost": []
+    },
+    {
+      "key": "final",
+      "seed": "lang-final-structured-20261226-v1",
+      "inputs": 2048,
+      "sampleHashesSha256": "adaca5ad422a8b752bf2760f98813d24953b4714b76efa9b3e5e419de18b1ac3",
+      "counts": {
+        "certified": 2029,
+        "hir-only": 19
+      },
+      "baselineCounts": {
+        "certified": 2015,
+        "hir-only": 33
+      },
+      "gained": [
+        "final9",
+        "final55",
+        "final140",
+        "final295",
+        "final475",
+        "final670",
+        "final1001",
+        "final1032",
+        "final1218",
+        "final1295",
+        "final1326",
+        "final1570",
+        "final1845",
+        "final2024"
+      ],
+      "lost": []
+    },
+    {
+      "key": "blind",
+      "seed": "lang-frozen-structured-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "f21ca6e58139f6d9c199b3c4487a2e2b55a9cdd726d3a5aa4df1dc443928e7af",
+      "counts": {
+        "certified": 1014,
+        "hir-only": 10
+      },
+      "baselineCounts": {
+        "certified": 1011,
+        "hir-only": 13
+      },
+      "gained": [
+        "blind509",
+        "blind529",
+        "blind766"
+      ],
+      "lost": []
+    },
+    {
+      "key": "reserve",
+      "seed": "lang-frozen-word-recovery-20261226-v2",
+      "inputs": 1024,
+      "sampleHashesSha256": "ceb5b3b235fd6846d2049950ca8d5856092f34223e98adbe117cb5da367eb6ee",
+      "counts": {
+        "certified": 1020,
+        "hir-only": 4
+      },
+      "baselineCounts": {
+        "certified": 1014,
+        "hir-only": 10
+      },
+      "gained": [
+        "reserve610",
+        "reserve693",
+        "reserve762",
+        "reserve776",
+        "reserve794",
+        "reserve808"
+      ],
+      "lost": []
+    },
+    {
+      "key": "sealed",
+      "seed": "lang-frozen-layouts-20261226-v3",
+      "inputs": 1024,
+      "sampleHashesSha256": "d6d3731554bd87643c26f2985dbe9d4583680f3af5cae96e0699a7acb3553c3e",
+      "counts": {
+        "certified": 1018,
+        "hir-only": 6
+      },
+      "baselineCounts": {
+        "certified": 1016,
+        "hir-only": 8
+      },
+      "gained": [
+        "sealed198",
+        "sealed672"
+      ],
+      "lost": []
+    }
+  ],
+  "splits": {
+    "original1024": {
+      "inputs": 1024,
+      "sampleHashesSha256": "bb01f0e43aa549bcf8c156ad6f57d93c25c1e0740e211a4056f808a277002e5c",
+      "baselineCounts": {
+        "certified": 1010,
+        "hir-only": 14
+      },
+      "counts": {
+        "certified": 1018,
+        "hir-only": 6
+      },
+      "gained": [
+        "hold24",
+        "hold62",
+        "hold116",
+        "hold314",
+        "val89",
+        "val171",
+        "val291",
+        "val502"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1010,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 180822,
+              "p50": 61,
+              "p95": 892,
+              "max": 3582
+            },
+            "candidate": {
+              "sum": 121153,
+              "p50": 56,
+              "p95": 522,
+              "max": 2552
+            },
+            "lower": 765,
+            "higher": 168
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 192822,
+              "p50": 61,
+              "p95": 981,
+              "max": 3999
+            },
+            "candidate": {
+              "sum": 124809,
+              "p50": 56,
+              "p95": 545,
+              "max": 2762
+            },
+            "lower": 763,
+            "higher": 160
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 181320,
+              "p50": 60,
+              "p95": 895,
+              "max": 3534
+            },
+            "candidate": {
+              "sum": 115275,
+              "p50": 56,
+              "p95": 446,
+              "max": 2389
+            },
+            "lower": 768,
+            "higher": 173
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 235313883,
+              "p50": 65542,
+              "p95": 1205399,
+              "max": 5135194
+            },
+            "candidate": {
+              "sum": 145808515,
+              "p50": 44818,
+              "p95": 722727,
+              "max": 3562419
+            },
+            "lower": 971,
+            "higher": 1
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 115269991,
+              "p50": 25075,
+              "p95": 655595,
+              "max": 2702402
+            },
+            "candidate": {
+              "sum": 69407270,
+              "p50": 19080,
+              "p95": 357542,
+              "max": 1896861
+            },
+            "lower": 762,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 1846875,
+              "p50": 521,
+              "p95": 9244,
+              "max": 37475
+            },
+            "candidate": {
+              "sum": 1582452,
+              "p50": 484,
+              "p95": 7910,
+              "max": 33289
+            },
+            "lower": 741,
+            "higher": 0
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 89153,
+              "p50": 0,
+              "p95": 517,
+              "max": 4108
+            },
+            "candidate": {
+              "sum": 4281,
+              "p50": 0,
+              "p95": 26,
+              "max": 219
+            },
+            "lower": 465,
+            "higher": 1
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 824403,
+              "p50": 236,
+              "p95": 4177,
+              "max": 15991
+            },
+            "candidate": {
+              "sum": 706935,
+              "p50": 225,
+              "p95": 3667,
+              "max": 12733
+            },
+            "lower": 594,
+            "higher": 142
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 90558,
+              "p50": 12,
+              "p95": 418,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 54058,
+              "p50": 6,
+              "p95": 215,
+              "max": 4833
+            },
+            "lower": 625,
+            "higher": 0
+          }
+        }
+      }
+    },
+    "fixed1792": {
+      "inputs": 1792,
+      "sampleHashesSha256": "5c533d65c1dc73b423781531e264d589560a62bf77758855014afc43b441111d",
+      "baselineCounts": {
+        "certified": 1766,
+        "hir-only": 26
+      },
+      "counts": {
+        "certified": 1779,
+        "hir-only": 13
+      },
+      "gained": [
+        "dev106",
+        "dev154",
+        "dev222",
+        "hold24",
+        "hold62",
+        "hold116",
+        "hold314",
+        "val89",
+        "val171",
+        "val291",
+        "val502",
+        "fresh322",
+        "fresh474"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1766,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 314350,
+              "p50": 62,
+              "p95": 914,
+              "max": 4335
+            },
+            "candidate": {
+              "sum": 207931,
+              "p50": 57,
+              "p95": 511,
+              "max": 2552
+            },
+            "lower": 1348,
+            "higher": 291
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 335509,
+              "p50": 61,
+              "p95": 981,
+              "max": 5304
+            },
+            "candidate": {
+              "sum": 213795,
+              "p50": 56,
+              "p95": 536,
+              "max": 2762
+            },
+            "lower": 1330,
+            "higher": 306
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 315272,
+              "p50": 61,
+              "p95": 895,
+              "max": 4439
+            },
+            "candidate": {
+              "sum": 197029,
+              "p50": 56,
+              "p95": 425,
+              "max": 2389
+            },
+            "lower": 1352,
+            "higher": 302
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 414696056,
+              "p50": 66831,
+              "p95": 1210703,
+              "max": 5302625
+            },
+            "candidate": {
+              "sum": 256557552,
+              "p50": 45883,
+              "p95": 722727,
+              "max": 3562419
+            },
+            "lower": 1701,
+            "higher": 1
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 202507375,
+              "p50": 25829,
+              "p95": 631983,
+              "max": 2854324
+            },
+            "candidate": {
+              "sum": 122226147,
+              "p50": 19323,
+              "p95": 366379,
+              "max": 1896861
+            },
+            "lower": 1346,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 3255615,
+              "p50": 526,
+              "p95": 9298,
+              "max": 41025
+            },
+            "candidate": {
+              "sum": 2783590,
+              "p50": 490,
+              "p95": 8055,
+              "max": 33289
+            },
+            "lower": 1300,
+            "higher": 1
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 156584,
+              "p50": 0,
+              "p95": 538,
+              "max": 4273
+            },
+            "candidate": {
+              "sum": 6998,
+              "p50": 0,
+              "p95": 25,
+              "max": 244
+            },
+            "lower": 810,
+            "higher": 2
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 1466541,
+              "p50": 240,
+              "p95": 4135,
+              "max": 16941
+            },
+            "candidate": {
+              "sum": 1255070,
+              "p50": 238,
+              "p95": 3535,
+              "max": 13037
+            },
+            "lower": 1044,
+            "higher": 250
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 152872,
+              "p50": 12,
+              "p95": 418,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 83310,
+              "p50": 6,
+              "p95": 229,
+              "max": 4833
+            },
+            "lower": 1095,
+            "higher": 0
+          }
+        }
+      }
+    },
+    "reserve1024": {
+      "inputs": 1024,
+      "sampleHashesSha256": "ceb5b3b235fd6846d2049950ca8d5856092f34223e98adbe117cb5da367eb6ee",
+      "baselineCounts": {
+        "certified": 1014,
+        "hir-only": 10
+      },
+      "counts": {
+        "certified": 1020,
+        "hir-only": 4
+      },
+      "gained": [
+        "reserve610",
+        "reserve693",
+        "reserve762",
+        "reserve776",
+        "reserve794",
+        "reserve808"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1014,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 174399,
+              "p50": 59,
+              "p95": 926,
+              "max": 5007
+            },
+            "candidate": {
+              "sum": 115657,
+              "p50": 55,
+              "p95": 489,
+              "max": 2210
+            },
+            "lower": 757,
+            "higher": 179
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 184475,
+              "p50": 60,
+              "p95": 1036,
+              "max": 4240
+            },
+            "candidate": {
+              "sum": 118581,
+              "p50": 55,
+              "p95": 496,
+              "max": 2497
+            },
+            "lower": 752,
+            "higher": 182
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 173790,
+              "p50": 59,
+              "p95": 936,
+              "max": 4714
+            },
+            "candidate": {
+              "sum": 109406,
+              "p50": 55,
+              "p95": 431,
+              "max": 1991
+            },
+            "lower": 766,
+            "higher": 178
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 233090673,
+              "p50": 65443,
+              "p95": 1205399,
+              "max": 4738436
+            },
+            "candidate": {
+              "sum": 145070261,
+              "p50": 44273,
+              "p95": 738846,
+              "max": 2976363
+            },
+            "lower": 975,
+            "higher": 2
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 113363722,
+              "p50": 23769,
+              "p95": 623538,
+              "max": 2792343
+            },
+            "candidate": {
+              "sum": 68912483,
+              "p50": 18488,
+              "p95": 369230,
+              "max": 1637093
+            },
+            "lower": 773,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 1826146,
+              "p50": 506,
+              "p95": 9945,
+              "max": 34292
+            },
+            "candidate": {
+              "sum": 1564329,
+              "p50": 478,
+              "p95": 7923,
+              "max": 31976
+            },
+            "lower": 739,
+            "higher": 4
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 87747,
+              "p50": 0,
+              "p95": 532,
+              "max": 4271
+            },
+            "candidate": {
+              "sum": 4484,
+              "p50": 0,
+              "p95": 32,
+              "max": 523
+            },
+            "lower": 473,
+            "higher": 6
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 819892,
+              "p50": 240,
+              "p95": 3982,
+              "max": 13336
+            },
+            "candidate": {
+              "sum": 702324,
+              "p50": 233,
+              "p95": 3255,
+              "max": 11787
+            },
+            "lower": 595,
+            "higher": 144
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 77136,
+              "p50": 13,
+              "p95": 399,
+              "max": 2559
+            },
+            "candidate": {
+              "sum": 41925,
+              "p50": 6,
+              "p95": 196,
+              "max": 2056
+            },
+            "lower": 608,
+            "higher": 0
+          }
+        }
+      }
+    },
+    "all6912": {
+      "inputs": 6912,
+      "sampleHashesSha256": "72ce3a59949af7a4e70d4a3717d05078e160508c7e8e492af2f5ef7a19a1d73f",
+      "baselineCounts": {
+        "certified": 6816,
+        "hir-only": 96
+      },
+      "counts": {
+        "certified": 6857,
+        "hir-only": 55
+      },
+      "gained": [
+        "dev106",
+        "dev154",
+        "dev222",
+        "hold24",
+        "hold62",
+        "hold116",
+        "hold314",
+        "val89",
+        "val171",
+        "val291",
+        "val502",
+        "fresh322",
+        "fresh474",
+        "extra128",
+        "extra409",
+        "extra461",
+        "extra804",
+        "extra929",
+        "final9",
+        "final55",
+        "final140",
+        "final295",
+        "final475",
+        "final670",
+        "final1001",
+        "final1032",
+        "final1218",
+        "final1295",
+        "final1326",
+        "final1570",
+        "final1845",
+        "final2024",
+        "blind509",
+        "blind529",
+        "blind766",
+        "reserve610",
+        "reserve693",
+        "reserve762",
+        "reserve776",
+        "reserve794",
+        "reserve808"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 6816,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 1175094,
+              "p50": 60,
+              "p95": 853,
+              "max": 5007
+            },
+            "candidate": {
+              "sum": 783063,
+              "p50": 55,
+              "p95": 476,
+              "max": 2591
+            },
+            "lower": 5079,
+            "higher": 1247
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 1249076,
+              "p50": 61,
+              "p95": 959,
+              "max": 5304
+            },
+            "candidate": {
+              "sum": 801817,
+              "p50": 55,
+              "p95": 483,
+              "max": 2762
+            },
+            "lower": 5084,
+            "higher": 1255
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 1173584,
+              "p50": 60,
+              "p95": 845,
+              "max": 4714
+            },
+            "candidate": {
+              "sum": 739729,
+              "p50": 55,
+              "p95": 414,
+              "max": 2389
+            },
+            "lower": 5120,
+            "higher": 1215
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 1568135340,
+              "p50": 66716,
+              "p95": 1164616,
+              "max": 5302625
+            },
+            "candidate": {
+              "sum": 975738581,
+              "p50": 45807,
+              "p95": 714918,
+              "max": 3562419
+            },
+            "lower": 6556,
+            "higher": 13
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 761804365,
+              "p50": 24727,
+              "p95": 582458,
+              "max": 2963940
+            },
+            "candidate": {
+              "sum": 464230039,
+              "p50": 19008,
+              "p95": 351848,
+              "max": 1896861
+            },
+            "lower": 5162,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 12268825,
+              "p50": 524,
+              "p95": 9201,
+              "max": 41025
+            },
+            "candidate": {
+              "sum": 10510541,
+              "p50": 488,
+              "p95": 7895,
+              "max": 33289
+            },
+            "lower": 4960,
+            "higher": 16
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 585518,
+              "p50": 0,
+              "p95": 524,
+              "max": 4273
+            },
+            "candidate": {
+              "sum": 30356,
+              "p50": 0,
+              "p95": 26,
+              "max": 946
+            },
+            "lower": 3165,
+            "higher": 16
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 5520194,
+              "p50": 238,
+              "p95": 4012,
+              "max": 16941
+            },
+            "candidate": {
+              "sum": 4738057,
+              "p50": 233,
+              "p95": 3507,
+              "max": 13037
+            },
+            "lower": 4039,
+            "higher": 901
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 547401,
+              "p50": 13,
+              "p95": 410,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 296300,
+              "p50": 6,
+              "p95": 210,
+              "max": 4833
+            },
+            "lower": 4203,
+            "higher": 1
+          }
+        }
+      }
+    },
+    "sealed1024": {
+      "inputs": 1024,
+      "sampleHashesSha256": "d6d3731554bd87643c26f2985dbe9d4583680f3af5cae96e0699a7acb3553c3e",
+      "baselineCounts": {
+        "certified": 1016,
+        "hir-only": 8
+      },
+      "counts": {
+        "certified": 1018,
+        "hir-only": 6
+      },
+      "gained": [
+        "sealed198",
+        "sealed672"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1016,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 161359,
+              "p50": 58,
+              "p95": 630,
+              "max": 4762
+            },
+            "candidate": {
+              "sum": 110422,
+              "p50": 53,
+              "p95": 332,
+              "max": 2668
+            },
+            "lower": 744,
+            "higher": 191
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 171226,
+              "p50": 58,
+              "p95": 701,
+              "max": 4558
+            },
+            "candidate": {
+              "sum": 112982,
+              "p50": 54,
+              "p95": 333,
+              "max": 2805
+            },
+            "lower": 741,
+            "higher": 182
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 161177,
+              "p50": 57,
+              "p95": 654,
+              "max": 4670
+            },
+            "candidate": {
+              "sum": 104862,
+              "p50": 53,
+              "p95": 298,
+              "max": 2426
+            },
+            "lower": 740,
+            "higher": 198
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 215944177,
+              "p50": 56137,
+              "p95": 894975,
+              "max": 6142479
+            },
+            "candidate": {
+              "sum": 135422604,
+              "p50": 41301,
+              "p95": 561061,
+              "max": 4000843
+            },
+            "lower": 970,
+            "higher": 1
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 104077607,
+              "p50": 22459,
+              "p95": 456069,
+              "max": 3151203
+            },
+            "candidate": {
+              "sum": 64327093,
+              "p50": 17157,
+              "p95": 278596,
+              "max": 2097067
+            },
+            "lower": 755,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 1696404,
+              "p50": 463,
+              "p95": 7018,
+              "max": 45597
+            },
+            "candidate": {
+              "sum": 1460894,
+              "p50": 441,
+              "p95": 6524,
+              "max": 40253
+            },
+            "lower": 725,
+            "higher": 2
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 76452,
+              "p50": 0,
+              "p95": 361,
+              "max": 3396
+            },
+            "candidate": {
+              "sum": 3590,
+              "p50": 0,
+              "p95": 17,
+              "max": 258
+            },
+            "lower": 461,
+            "higher": 2
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 761773,
+              "p50": 223,
+              "p95": 3188,
+              "max": 22139
+            },
+            "candidate": {
+              "sum": 660081,
+              "p50": 218,
+              "p95": 2858,
+              "max": 18933
+            },
+            "lower": 597,
+            "higher": 125
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 80547,
+              "p50": 12,
+              "p95": 356,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 45071,
+              "p50": 5,
+              "p95": 181,
+              "max": 4833
+            },
+            "lower": 613,
+            "higher": 1
+          }
+        }
+      }
+    },
+    "all7936": {
+      "inputs": 7936,
+      "sampleHashesSha256": "20a55cbe6a4f2477ea23460858709a6a5f5267032588c46600286e7aacc70564",
+      "baselineCounts": {
+        "certified": 7832,
+        "hir-only": 104
+      },
+      "counts": {
+        "certified": 7875,
+        "hir-only": 61
+      },
+      "gained": [
+        "dev106",
+        "dev154",
+        "dev222",
+        "hold24",
+        "hold62",
+        "hold116",
+        "hold314",
+        "val89",
+        "val171",
+        "val291",
+        "val502",
+        "fresh322",
+        "fresh474",
+        "extra128",
+        "extra409",
+        "extra461",
+        "extra804",
+        "extra929",
+        "final9",
+        "final55",
+        "final140",
+        "final295",
+        "final475",
+        "final670",
+        "final1001",
+        "final1032",
+        "final1218",
+        "final1295",
+        "final1326",
+        "final1570",
+        "final1845",
+        "final2024",
+        "blind509",
+        "blind529",
+        "blind766",
+        "reserve610",
+        "reserve693",
+        "reserve762",
+        "reserve776",
+        "reserve794",
+        "reserve808",
+        "sealed198",
+        "sealed672"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 7832,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 1336453,
+              "p50": 60,
+              "p95": 817,
+              "max": 5007
+            },
+            "candidate": {
+              "sum": 893485,
+              "p50": 55,
+              "p95": 466,
+              "max": 2668
+            },
+            "lower": 5823,
+            "higher": 1438
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 1420302,
+              "p50": 60,
+              "p95": 938,
+              "max": 5304
+            },
+            "candidate": {
+              "sum": 914799,
+              "p50": 55,
+              "p95": 466,
+              "max": 2805
+            },
+            "lower": 5825,
+            "higher": 1437
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 1334761,
+              "p50": 60,
+              "p95": 824,
+              "max": 4714
+            },
+            "candidate": {
+              "sum": 844591,
+              "p50": 55,
+              "p95": 405,
+              "max": 2426
+            },
+            "lower": 5860,
+            "higher": 1413
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 1784079517,
+              "p50": 65864,
+              "p95": 1129219,
+              "max": 6142479
+            },
+            "candidate": {
+              "sum": 1111161185,
+              "p50": 45201,
+              "p95": 700701,
+              "max": 4000843
+            },
+            "lower": 7526,
+            "higher": 14
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 865881972,
+              "p50": 24527,
+              "p95": 569365,
+              "max": 3151203
+            },
+            "candidate": {
+              "sum": 528557132,
+              "p50": 18847,
+              "p95": 346357,
+              "max": 2097067
+            },
+            "lower": 5917,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 13965229,
+              "p50": 518,
+              "p95": 8801,
+              "max": 45597
+            },
+            "candidate": {
+              "sum": 11971435,
+              "p50": 486,
+              "p95": 7537,
+              "max": 40253
+            },
+            "lower": 5685,
+            "higher": 18
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 661970,
+              "p50": 0,
+              "p95": 500,
+              "max": 4273
+            },
+            "candidate": {
+              "sum": 33946,
+              "p50": 0,
+              "p95": 24,
+              "max": 946
+            },
+            "lower": 3626,
+            "higher": 18
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 6281967,
+              "p50": 237,
+              "p95": 3918,
+              "max": 22139
+            },
+            "candidate": {
+              "sum": 5398138,
+              "p50": 232,
+              "p95": 3423,
+              "max": 18933
+            },
+            "lower": 4636,
+            "higher": 1026
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 627948,
+              "p50": 13,
+              "p95": 398,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 341371,
+              "p50": 6,
+              "p95": 203,
+              "max": 4833
+            },
+            "lower": 4816,
+            "higher": 2
+          }
+        }
+      }
+    }
+  },
+  "diagnostics": {
+    "structured instruction budget exhausted": 14,
+    "structured search work limit": 30,
+    "unresolved jump destination": 7,
+    "candidate crosses an enclosing continuation": 2,
+    "EVM stack capacity exceeded": 7,
+    "operand stack underflow in effectful instruction": 1
+  },
+  "byRuntimeSize": [
+    {
+      "inputs": 2342,
+      "sampleHashesSha256": "793a3b13dfd53e79b128fec13461a276f79b700453add8f34333a6b6e510a1e2",
+      "baselineCounts": {
+        "certified": 2338,
+        "hir-only": 4
+      },
+      "counts": {
+        "certified": 2341,
+        "hir-only": 1
+      },
+      "gained": [
+        "final140",
+        "final670",
+        "blind766"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 2338,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 89680,
+              "p50": 38,
+              "p95": 43,
+              "max": 53
+            },
+            "candidate": {
+              "sum": 90305,
+              "p50": 38,
+              "p95": 43,
+              "max": 53
+            },
+            "lower": 885,
+            "higher": 1071
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 88623,
+              "p50": 37,
+              "p95": 42,
+              "max": 49
+            },
+            "candidate": {
+              "sum": 89347,
+              "p50": 38,
+              "p95": 42,
+              "max": 72
+            },
+            "lower": 852,
+            "higher": 1091
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 88805,
+              "p50": 38,
+              "p95": 42,
+              "max": 76
+            },
+            "candidate": {
+              "sum": 89407,
+              "p50": 38,
+              "p95": 42,
+              "max": 58
+            },
+            "lower": 840,
+            "higher": 1093
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 6779914,
+              "p50": 2137,
+              "p95": 10077,
+              "max": 36636
+            },
+            "candidate": {
+              "sum": 5843846,
+              "p50": 2097,
+              "p95": 7943,
+              "max": 29464
+            },
+            "lower": 2166,
+            "higher": 14
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 3130851,
+              "p50": 1218,
+              "p95": 4000,
+              "max": 13945
+            },
+            "candidate": {
+              "sum": 2894780,
+              "p50": 1218,
+              "p95": 3282,
+              "max": 12767
+            },
+            "lower": 562,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 75663,
+              "p50": 29,
+              "p95": 90,
+              "max": 266
+            },
+            "candidate": {
+              "sum": 73584,
+              "p50": 29,
+              "p95": 84,
+              "max": 256
+            },
+            "lower": 527,
+            "higher": 3
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 89,
+              "p50": 0,
+              "p95": 0,
+              "max": 4
+            },
+            "candidate": {
+              "sum": 11,
+              "p50": 0,
+              "p95": 0,
+              "max": 2
+            },
+            "lower": 60,
+            "higher": 1
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 38700,
+              "p50": 15,
+              "p95": 44,
+              "max": 130
+            },
+            "candidate": {
+              "sum": 37036,
+              "p50": 15,
+              "p95": 38,
+              "max": 120
+            },
+            "lower": 480,
+            "higher": 35
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 3336,
+              "p50": 1,
+              "p95": 5,
+              "max": 24
+            },
+            "candidate": {
+              "sum": 2505,
+              "p50": 1,
+              "p95": 2,
+              "max": 18
+            },
+            "lower": 230,
+            "higher": 0
+          }
+        }
+      },
+      "minRuntimeBytes": 0,
+      "maxRuntimeBytesExclusive": 1024,
+      "formalNoSlowerAndReadingNoLarger": 1267,
+      "allThreeNoSlowerAndReadingNoLarger": 698
+    },
+    {
+      "inputs": 1856,
+      "sampleHashesSha256": "461fc1650997fdfd3dd2068dc7c63ef8afc2ed093bd41f5c593bc8a3076c534c",
+      "baselineCounts": {
+        "certified": 1852,
+        "hir-only": 4
+      },
+      "counts": {
+        "certified": 1853,
+        "hir-only": 3
+      },
+      "gained": [
+        "reserve762"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1852,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 115429,
+              "p50": 52,
+              "p95": 78,
+              "max": 1592
+            },
+            "candidate": {
+              "sum": 101354,
+              "p50": 49,
+              "p95": 67,
+              "max": 911
+            },
+            "lower": 1397,
+            "higher": 297
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 114841,
+              "p50": 52,
+              "p95": 78,
+              "max": 1614
+            },
+            "candidate": {
+              "sum": 99351,
+              "p50": 49,
+              "p95": 67,
+              "max": 706
+            },
+            "lower": 1447,
+            "higher": 269
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 117502,
+              "p50": 52,
+              "p95": 79,
+              "max": 1817
+            },
+            "candidate": {
+              "sum": 100821,
+              "p50": 49,
+              "p95": 68,
+              "max": 899
+            },
+            "lower": 1427,
+            "higher": 282
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 112030130,
+              "p50": 42208,
+              "p95": 117976,
+              "max": 2108721
+            },
+            "candidate": {
+              "sum": 76433641,
+              "p50": 29934,
+              "p95": 77598,
+              "max": 1345362
+            },
+            "lower": 1798,
+            "higher": 0
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 51132148,
+              "p50": 17191,
+              "p95": 54254,
+              "max": 1271270
+            },
+            "candidate": {
+              "sum": 35267498,
+              "p50": 12832,
+              "p95": 35419,
+              "max": 750431
+            },
+            "lower": 1795,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 951483,
+              "p50": 358,
+              "p95": 991,
+              "max": 17562
+            },
+            "candidate": {
+              "sum": 855542,
+              "p50": 331,
+              "p95": 868,
+              "max": 16325
+            },
+            "lower": 1603,
+            "higher": 11
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 26743,
+              "p50": 0,
+              "p95": 31,
+              "max": 1987
+            },
+            "candidate": {
+              "sum": 609,
+              "p50": 0,
+              "p95": 2,
+              "max": 25
+            },
+            "lower": 595,
+            "higher": 5
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 409474,
+              "p50": 165,
+              "p95": 440,
+              "max": 6524
+            },
+            "candidate": {
+              "sum": 366533,
+              "p50": 155,
+              "p95": 387,
+              "max": 5203
+            },
+            "lower": 1283,
+            "higher": 316
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 34585,
+              "p50": 8,
+              "p95": 54,
+              "max": 701
+            },
+            "candidate": {
+              "sum": 13500,
+              "p50": 4,
+              "p95": 23,
+              "max": 197
+            },
+            "lower": 1175,
+            "higher": 2
+          }
+        }
+      },
+      "minRuntimeBytes": 1024,
+      "maxRuntimeBytesExclusive": 4096,
+      "formalNoSlowerAndReadingNoLarger": 1555,
+      "allThreeNoSlowerAndReadingNoLarger": 1344
+    },
+    {
+      "inputs": 1692,
+      "sampleHashesSha256": "dbf9da352c91f1b484ce502cd8ceefc6dfb9d0e423b8e5ada66e9dc8b9055a08",
+      "baselineCounts": {
+        "certified": 1668,
+        "hir-only": 24
+      },
+      "counts": {
+        "certified": 1676,
+        "hir-only": 16
+      },
+      "gained": [
+        "val89",
+        "fresh322",
+        "extra409",
+        "extra929",
+        "final1218",
+        "final1326",
+        "final1845",
+        "sealed198"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1668,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 196324,
+              "p50": 92,
+              "p95": 276,
+              "max": 949
+            },
+            "candidate": {
+              "sum": 145370,
+              "p50": 78,
+              "p95": 149,
+              "max": 689
+            },
+            "lower": 1611,
+            "higher": 40
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 196500,
+              "p50": 92,
+              "p95": 281,
+              "max": 948
+            },
+            "candidate": {
+              "sum": 145792,
+              "p50": 77,
+              "p95": 148,
+              "max": 648
+            },
+            "lower": 1622,
+            "higher": 32
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 202220,
+              "p50": 93,
+              "p95": 290,
+              "max": 1027
+            },
+            "candidate": {
+              "sum": 146225,
+              "p50": 78,
+              "p95": 150,
+              "max": 682
+            },
+            "lower": 1622,
+            "higher": 33
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 324142435,
+              "p50": 149237,
+              "p95": 458126,
+              "max": 1385312
+            },
+            "candidate": {
+              "sum": 206403782,
+              "p50": 100859,
+              "p95": 276941,
+              "max": 849281
+            },
+            "lower": 1636,
+            "higher": 0
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 148303629,
+              "p50": 65041,
+              "p95": 228515,
+              "max": 740867
+            },
+            "candidate": {
+              "sum": 95451837,
+              "p50": 45051,
+              "p95": 135887,
+              "max": 449320
+            },
+            "lower": 1634,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 2611304,
+              "p50": 1205,
+              "p95": 3486,
+              "max": 14386
+            },
+            "candidate": {
+              "sum": 2247290,
+              "p50": 1063,
+              "p95": 3074,
+              "max": 10258
+            },
+            "lower": 1630,
+            "higher": 4
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 60593,
+              "p50": 15,
+              "p95": 172,
+              "max": 718
+            },
+            "candidate": {
+              "sum": 3141,
+              "p50": 0,
+              "p95": 6,
+              "max": 120
+            },
+            "lower": 1130,
+            "higher": 7
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 1107925,
+              "p50": 541,
+              "p95": 1302,
+              "max": 5112
+            },
+            "candidate": {
+              "sum": 1024173,
+              "p50": 487,
+              "p95": 1338,
+              "max": 3760
+            },
+            "lower": 1201,
+            "higher": 426
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 100323,
+              "p50": 50,
+              "p95": 138,
+              "max": 493
+            },
+            "candidate": {
+              "sum": 45915,
+              "p50": 22,
+              "p95": 75,
+              "max": 284
+            },
+            "lower": 1498,
+            "higher": 0
+          }
+        }
+      },
+      "minRuntimeBytes": 4096,
+      "maxRuntimeBytesExclusive": 8192,
+      "formalNoSlowerAndReadingNoLarger": 1628,
+      "allThreeNoSlowerAndReadingNoLarger": 1595
+    },
+    {
+      "inputs": 1296,
+      "sampleHashesSha256": "2d93aac14b195fdd4dd26954d49d29607daad98146322bf37b7585db8a76a278",
+      "baselineCounts": {
+        "certified": 1270,
+        "hir-only": 26
+      },
+      "counts": {
+        "certified": 1276,
+        "hir-only": 20
+      },
+      "gained": [
+        "hold24",
+        "val171",
+        "extra804",
+        "final55",
+        "final1001",
+        "final1032"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 1270,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 381269,
+              "p50": 206,
+              "p95": 837,
+              "max": 5007
+            },
+            "candidate": {
+              "sum": 234427,
+              "p50": 134,
+              "p95": 450,
+              "max": 2500
+            },
+            "lower": 1256,
+            "higher": 10
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 379387,
+              "p50": 207,
+              "p95": 824,
+              "max": 4714
+            },
+            "candidate": {
+              "sum": 224736,
+              "p50": 136,
+              "p95": 417,
+              "max": 2389
+            },
+            "lower": 1260,
+            "higher": 7
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 404763,
+              "p50": 210,
+              "p95": 954,
+              "max": 4240
+            },
+            "candidate": {
+              "sum": 238886,
+              "p50": 136,
+              "p95": 460,
+              "max": 2678
+            },
+            "lower": 1260,
+            "higher": 8
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 603556112,
+              "p50": 379593,
+              "p95": 1129219,
+              "max": 5135194
+            },
+            "candidate": {
+              "sum": 377148296,
+              "p50": 234423,
+              "p95": 701556,
+              "max": 3562419
+            },
+            "lower": 1259,
+            "higher": 0
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 283965278,
+              "p50": 165690,
+              "p95": 578255,
+              "max": 2792343
+            },
+            "candidate": {
+              "sum": 178906429,
+              "p50": 106057,
+              "p95": 364970,
+              "max": 1896861
+            },
+            "lower": 1259,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 4648457,
+              "p50": 2897,
+              "p95": 8801,
+              "max": 37475
+            },
+            "candidate": {
+              "sum": 4022617,
+              "p50": 2517,
+              "p95": 7923,
+              "max": 33289
+            },
+            "lower": 1258,
+            "higher": 0
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 184148,
+              "p50": 54,
+              "p95": 538,
+              "max": 3881
+            },
+            "candidate": {
+              "sum": 9453,
+              "p50": 0,
+              "p95": 34,
+              "max": 394
+            },
+            "lower": 1191,
+            "higher": 5
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 1986913,
+              "p50": 1273,
+              "p95": 3984,
+              "max": 15991
+            },
+            "candidate": {
+              "sum": 1792646,
+              "p50": 1158,
+              "p95": 3547,
+              "max": 12733
+            },
+            "lower": 1020,
+            "higher": 236
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 203618,
+              "p50": 119,
+              "p95": 410,
+              "max": 3132
+            },
+            "candidate": {
+              "sum": 106964,
+              "p50": 51,
+              "p95": 237,
+              "max": 2206
+            },
+            "lower": 1253,
+            "higher": 0
+          }
+        }
+      },
+      "minRuntimeBytes": 8192,
+      "maxRuntimeBytesExclusive": 16384,
+      "formalNoSlowerAndReadingNoLarger": 1260,
+      "allThreeNoSlowerAndReadingNoLarger": 1252
+    },
+    {
+      "inputs": 750,
+      "sampleHashesSha256": "e0b3dbb7a4909e5efe2adb891c7f8ea38dc8fe00a4ed6af284934109eecfcde3",
+      "baselineCounts": {
+        "certified": 704,
+        "hir-only": 46
+      },
+      "counts": {
+        "certified": 729,
+        "hir-only": 21
+      },
+      "gained": [
+        "dev106",
+        "dev154",
+        "dev222",
+        "hold62",
+        "hold116",
+        "hold314",
+        "val291",
+        "val502",
+        "fresh474",
+        "extra128",
+        "extra461",
+        "final9",
+        "final295",
+        "final475",
+        "final1295",
+        "final1570",
+        "final2024",
+        "blind509",
+        "blind529",
+        "reserve610",
+        "reserve693",
+        "reserve776",
+        "reserve794",
+        "reserve808",
+        "sealed672"
+      ],
+      "lost": [],
+      "comparison": {
+        "common": 704,
+        "metrics": {
+          "ms": {
+            "baseline": {
+              "sum": 553751,
+              "p50": 654,
+              "p95": 1928,
+              "max": 4762
+            },
+            "candidate": {
+              "sum": 322029,
+              "p50": 357,
+              "p95": 1398,
+              "max": 2668
+            },
+            "lower": 674,
+            "higher": 20
+          },
+          "replayMs": {
+            "baseline": {
+              "sum": 555410,
+              "p50": 657,
+              "p95": 1914,
+              "max": 4670
+            },
+            "candidate": {
+              "sum": 285365,
+              "p50": 317,
+              "p95": 1298,
+              "max": 2426
+            },
+            "lower": 679,
+            "higher": 14
+          },
+          "readingMs": {
+            "baseline": {
+              "sum": 607012,
+              "p50": 721,
+              "p95": 2173,
+              "max": 5304
+            },
+            "candidate": {
+              "sum": 339460,
+              "p50": 360,
+              "p95": 1515,
+              "max": 2805
+            },
+            "lower": 676,
+            "higher": 21
+          },
+          "documentBytes": {
+            "baseline": {
+              "sum": 737570926,
+              "p50": 913916,
+              "p95": 2617431,
+              "max": 6142479
+            },
+            "candidate": {
+              "sum": 445331620,
+              "p50": 587928,
+              "p95": 1709636,
+              "max": 4000843
+            },
+            "lower": 667,
+            "higher": 0
+          },
+          "readingBytes": {
+            "baseline": {
+              "sum": 379350066,
+              "p50": 434135,
+              "p95": 1353341,
+              "max": 3151203
+            },
+            "candidate": {
+              "sum": 216036588,
+              "p50": 287116,
+              "p95": 880455,
+              "max": 2097067
+            },
+            "lower": 667,
+            "higher": 0
+          },
+          "readingLines": {
+            "baseline": {
+              "sum": 5678322,
+              "p50": 7342,
+              "p95": 21154,
+              "max": 45597
+            },
+            "candidate": {
+              "sum": 4772402,
+              "p50": 6412,
+              "p95": 18287,
+              "max": 40253
+            },
+            "lower": 667,
+            "higher": 0
+          },
+          "longLines": {
+            "baseline": {
+              "sum": 390397,
+              "p50": 258,
+              "p95": 1182,
+              "max": 4273
+            },
+            "candidate": {
+              "sum": 20732,
+              "p50": 7,
+              "p95": 118,
+              "max": 946
+            },
+            "lower": 650,
+            "higher": 0
+          },
+          "bindings": {
+            "baseline": {
+              "sum": 2738955,
+              "p50": 3329,
+              "p95": 9030,
+              "max": 22139
+            },
+            "candidate": {
+              "sum": 2177750,
+              "p50": 2869,
+              "p95": 7720,
+              "max": 18933
+            },
+            "lower": 652,
+            "higher": 13
+          },
+          "conversions": {
+            "baseline": {
+              "sum": 286086,
+              "p50": 308,
+              "p95": 1084,
+              "max": 4988
+            },
+            "candidate": {
+              "sum": 172487,
+              "p50": 140,
+              "p95": 734,
+              "max": 4833
+            },
+            "lower": 660,
+            "higher": 0
+          }
+        }
+      },
+      "minRuntimeBytes": 16384,
+      "maxRuntimeBytesExclusive": null,
+      "formalNoSlowerAndReadingNoLarger": 684,
+      "allThreeNoSlowerAndReadingNoLarger": 673
+    }
+  ],
+  "named": {
+    "metrics": {
+      "weth9": {
+        "baseline": {
+          "inputBytes": 3124,
+          "sourceKeccak256": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23",
+          "formalBytes": 47913,
+          "formalSha256": "f313ec8fb169c9a61932d3953ec73f36526ac0e1abd952a3c676a4f7f339bd86",
+          "readingSha256": "f8c1df0822aaa90822d54697fb1d2a4f56b52ba01b1520c9d63bd2535d37fa64",
+          "readingBytes": 20124,
+          "lines": 428,
+          "maxLineBytes": 126,
+          "linesOver160": 0,
+          "bindings": 202,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 27,
+            "evm.call_into(": 1,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 10,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 11,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 30,
+            "abi.cursor(": 29
+          },
+          "loops": 4,
+          "loopCarriedNames": 40,
+          "maxLoopCarriedNames": 12,
+          "directCallGuards": 0,
+          "rows": 1953,
+          "uniquePCs": 1554,
+          "mappings": 1953,
+          "mappedSteps": 1953,
+          "priceAttributes": 1834,
+          "maxPricesPerList": 1,
+          "payments": 1834,
+          "selectors": 11,
+          "uniqueSelectors": 11,
+          "layoutsHeadPositions": 11
+        },
+        "candidate": {
+          "inputBytes": 3124,
+          "sourceKeccak256": "0xd0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23",
+          "formalBytes": 35064,
+          "formalSha256": "de5a35550b97aba2e8282c2bc1f0ea7728008fd2b3d3488cc9f16d71d75f1282",
+          "readingSha256": "9cd72e5247773b021d3b8b3bdf8f63f51ece1b81c0c2eab4099949b846d34c74",
+          "readingBytes": 15536,
+          "lines": 404,
+          "maxLineBytes": 122,
+          "linesOver160": 0,
+          "bindings": 206,
+          "counts": {
+            "slot.mapping(": 28,
+            "slot.array(": 2,
+            "cast<address>": 7,
+            "evm.call_into(": 1,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 3,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 11,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 30,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 29
+          },
+          "loops": 4,
+          "loopCarriedNames": 6,
+          "maxLoopCarriedNames": 2,
+          "directCallGuards": 1,
+          "rows": 1953,
+          "uniquePCs": 1554,
+          "mappings": 2018,
+          "mappedSteps": 1953,
+          "priceAttributes": 396,
+          "maxPricesPerList": 31,
+          "payments": 1834,
+          "selectors": 11,
+          "uniqueSelectors": 11,
+          "layoutsHeadPositions": 11
+        },
+        "removedOccurrences": {},
+        "addedOccurrences": {}
+      },
+      "router02": {
+        "baseline": {
+          "inputBytes": 21943,
+          "sourceKeccak256": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+          "formalBytes": 1061756,
+          "formalSha256": "510a176bd32bdd78a93e1fb0e3bb4c2cc7d3ca176eae2b6d67974afc0d24f628",
+          "readingSha256": "fbd7d3617b13836b073251c52e3c62cbf289c14ef032c8032d51df9cc9beb51e",
+          "readingBytes": 467665,
+          "lines": 7487,
+          "maxLineBytes": 451,
+          "linesOver160": 385,
+          "bindings": 3577,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 593,
+            "evm.call_into(": 65,
+            "evm.staticcall_into(": 25,
+            "bool.word(": 325,
+            "abi.error_copy(": 152,
+            "abi.error_words(": 179,
+            "abi.head(": 119,
+            "abi.packed_window<": 96,
+            "abi.packed_store<": 248,
+            "unpack_bytes<uint256>(evm.keccak256(": 96,
+            "abi.cursor(": 486
+          },
+          "loops": 56,
+          "loopCarriedNames": 1291,
+          "maxLoopCarriedNames": 41,
+          "directCallGuards": 0,
+          "rows": 45000,
+          "uniquePCs": 10743,
+          "mappings": 45610,
+          "mappedSteps": 45000,
+          "priceAttributes": 43806,
+          "maxPricesPerList": 1,
+          "payments": 43806,
+          "selectors": 24,
+          "uniqueSelectors": 24,
+          "layoutsHeadPositions": 119
+        },
+        "candidate": {
+          "inputBytes": 21943,
+          "sourceKeccak256": "0xa324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+          "formalBytes": 758604,
+          "formalSha256": "f47586d098c7d5b0fc85f0ab7cda46f65c4fda4e8e587d95d17c2aaabe27c26e",
+          "readingSha256": "04b2508ff1f5599fc1cc46015dd33d59fce7f88859ccf3b564274bf0b433cba9",
+          "readingBytes": 346583,
+          "lines": 7048,
+          "maxLineBytes": 257,
+          "linesOver160": 51,
+          "bindings": 3289,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 391,
+            "evm.call_into(": 65,
+            "evm.staticcall_into(": 25,
+            "bool.word(": 76,
+            "abi.error_copy(": 152,
+            "abi.error_words(": 179,
+            "abi.head(": 119,
+            "abi.packed_window<": 96,
+            "abi.packed_store<": 248,
+            "unpack_bytes<uint256>(evm.keccak256(": 96,
+            "abi.cursor(": 486
+          },
+          "loops": 56,
+          "loopCarriedNames": 328,
+          "maxLoopCarriedNames": 16,
+          "directCallGuards": 68,
+          "rows": 44969,
+          "uniquePCs": 10738,
+          "mappings": 46924,
+          "mappedSteps": 44969,
+          "priceAttributes": 9630,
+          "maxPricesPerList": 48,
+          "payments": 43874,
+          "selectors": 24,
+          "uniqueSelectors": 24,
+          "layoutsHeadPositions": 119
+        },
+        "removedOccurrences": {
+          "21002": 23,
+          "4592": 4,
+          "6860": 2,
+          "7962": 1,
+          "10951": 1
+        },
+        "addedOccurrences": {}
+      },
+      "extra804": {
+        "candidate": {
+          "inputBytes": 10725,
+          "sourceKeccak256": "0xc6dd5155158292dc4ec5c06870ad1b90b0e7270ba88b03aa7e3a815c4dd120f2",
+          "formalBytes": 746068,
+          "formalSha256": "f1039fd7a43c77ac72cd8a870b45f091ce46e3b77d9b5728b67eae0281544b5e",
+          "readingSha256": "a56ea1149e7c0a075bda8289adee4d54f8c5b9c0f6e7cdc6e8165487162dd41a",
+          "readingBytes": 436712,
+          "lines": 8058,
+          "maxLineBytes": 148,
+          "linesOver160": 0,
+          "bindings": 3321,
+          "counts": {
+            "slot.mapping(": 391,
+            "slot.array(": 0,
+            "cast<address>": 0,
+            "evm.call_into(": 41,
+            "evm.staticcall_into(": 55,
+            "bool.word(": 366,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 86,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 391,
+            "unpack_bytes<uint256>(evm.keccak256(": 4,
+            "abi.cursor(": 259
+          },
+          "loops": 26,
+          "loopCarriedNames": 26,
+          "maxLoopCarriedNames": 1,
+          "directCallGuards": 95,
+          "rows": 29663,
+          "uniquePCs": 6157,
+          "mappings": 30446,
+          "mappedSteps": 29663,
+          "priceAttributes": 8691,
+          "maxPricesPerList": 18,
+          "payments": 27262,
+          "selectors": 56,
+          "uniqueSelectors": 56,
+          "layoutsHeadPositions": 60
+        }
+      },
+      "val502": {
+        "candidate": {
+          "inputBytes": 23635,
+          "sourceKeccak256": "0xfbb460d3be195d72dae2ccefcd7edb8db3e35550da59e92e151f48ac5a815388",
+          "formalBytes": 2320252,
+          "formalSha256": "1a164ef2e2e882f3129cc4d6e32e6247a1073bd76f8171d4c68e975e402e1b73",
+          "readingSha256": "e4fd3797a26d25f9eee5a9f3f509f093cdac590ff3b9c8c6566e900d6869fd21",
+          "readingBytes": 1328811,
+          "lines": 22583,
+          "maxLineBytes": 160,
+          "linesOver160": 0,
+          "bindings": 9242,
+          "counts": {
+            "slot.mapping(": 27,
+            "slot.array(": 0,
+            "cast<address>": 14,
+            "evm.call_into(": 36,
+            "evm.staticcall_into(": 410,
+            "bool.word(": 948,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 111,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 27,
+            "unpack_bytes<uint256>(evm.keccak256(": 4,
+            "abi.cursor(": 657
+          },
+          "loops": 243,
+          "loopCarriedNames": 342,
+          "maxLoopCarriedNames": 5,
+          "directCallGuards": 126,
+          "rows": 91236,
+          "uniquePCs": 12901,
+          "mappings": 91366,
+          "mappedSteps": 91236,
+          "priceAttributes": 28518,
+          "maxPricesPerList": 25,
+          "payments": 85755,
+          "selectors": 61,
+          "uniqueSelectors": 61,
+          "layoutsHeadPositions": 79
+        }
+      },
+      "extra409": {
+        "candidate": {
+          "inputBytes": 5904,
+          "sourceKeccak256": "0x69dfae7ad50c43e257bd01e389dc39c4fb4b680972d7bb27c3d178f76f4a914b",
+          "formalBytes": 193481,
+          "formalSha256": "47f3a206ee23c310e939049f79361cb54a718b65dde693153424fd8941b809c9",
+          "readingSha256": "f00e27659348cda5e4980019f81c5336562f7c5921dc0e763c618ca569a4ca3e",
+          "readingBytes": 97158,
+          "lines": 2016,
+          "maxLineBytes": 134,
+          "linesOver160": 0,
+          "bindings": 892,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 32,
+            "evm.call_into(": 8,
+            "evm.staticcall_into(": 9,
+            "bool.word(": 36,
+            "abi.error_copy(": 2,
+            "abi.error_words(": 6,
+            "abi.head(": 13,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 1,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 134
+          },
+          "loops": 37,
+          "loopCarriedNames": 45,
+          "maxLoopCarriedNames": 3,
+          "directCallGuards": 5,
+          "rows": 9995,
+          "uniquePCs": 3879,
+          "mappings": 10050,
+          "mappedSteps": 9995,
+          "priceAttributes": 2347,
+          "maxPricesPerList": 33,
+          "payments": 9587,
+          "selectors": 8,
+          "uniqueSelectors": 8,
+          "layoutsHeadPositions": 13
+        }
+      },
+      "extra128": {
+        "candidate": {
+          "inputBytes": 23070,
+          "sourceKeccak256": "0x205cbd9d246e7725287b6c92052cd71efb678f6c52bb904e1851283de533d3fe",
+          "formalBytes": 886144,
+          "formalSha256": "6c0799f8f5cce0124f691de8358e15de03890149d977bd6db52848d9a4e66672",
+          "readingSha256": "6e536528d6b41579adac30671f3bbec3f0e7bc83303a42e98c271e001a294d08",
+          "readingBytes": 457974,
+          "lines": 9526,
+          "maxLineBytes": 411,
+          "linesOver160": 148,
+          "bindings": 3984,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 353,
+            "evm.call_into(": 68,
+            "evm.staticcall_into(": 55,
+            "bool.word(": 663,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 405,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 437
+          },
+          "loops": 43,
+          "loopCarriedNames": 70,
+          "maxLoopCarriedNames": 8,
+          "directCallGuards": 0,
+          "rows": 46466,
+          "uniquePCs": 14323,
+          "mappings": 47783,
+          "mappedSteps": 46466,
+          "priceAttributes": 10655,
+          "maxPricesPerList": 30,
+          "payments": 44355,
+          "selectors": 13,
+          "uniqueSelectors": 13,
+          "layoutsHeadPositions": 89
+        }
+      },
+      "final9": {
+        "candidate": {
+          "inputBytes": 18355,
+          "sourceKeccak256": "0x01747375d5212111e89900012eff20e8a641bb5bd3bceb65a30f5adda71e9e9a",
+          "formalBytes": 1044754,
+          "formalSha256": "8dcf4c437e1ab94d3dda6bd711ebc921c50b6b19c38946632eefbb0fe6bb2550",
+          "readingSha256": "5a80bf4ef6d62416648d04a4dcf448a164c642ba2f5739c84692398f8dcd2cc4",
+          "readingBytes": 573492,
+          "lines": 10124,
+          "maxLineBytes": 150,
+          "linesOver160": 0,
+          "bindings": 4181,
+          "counts": {
+            "slot.mapping(": 26,
+            "slot.array(": 0,
+            "cast<address>": 0,
+            "evm.call_into(": 16,
+            "evm.staticcall_into(": 78,
+            "bool.word(": 588,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 82,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 26,
+            "unpack_bytes<uint256>(evm.keccak256(": 4,
+            "abi.cursor(": 280
+          },
+          "loops": 18,
+          "loopCarriedNames": 22,
+          "maxLoopCarriedNames": 3,
+          "directCallGuards": 93,
+          "rows": 43751,
+          "uniquePCs": 10355,
+          "mappings": 43821,
+          "mappedSteps": 43751,
+          "priceAttributes": 13691,
+          "maxPricesPerList": 18,
+          "payments": 40900,
+          "selectors": 66,
+          "uniqueSelectors": 66,
+          "layoutsHeadPositions": 57
+        }
+      },
+      "final1845": {
+        "candidate": {
+          "inputBytes": 4722,
+          "sourceKeccak256": "0xe50ef66ea2b247847432ccfe4da13b6c3a518481e7b9a26b611cc8200a7e1a39",
+          "formalBytes": 130439,
+          "formalSha256": "0765aca7f6ef8196c6b5a790a2a570b65b52726563fd6c530bdf72af5496ab41",
+          "readingSha256": "4bfdf6ca9e4986053e5a5466cb76595336929a657ae475ac960bf1046e0a31c1",
+          "readingBytes": 70904,
+          "lines": 1326,
+          "maxLineBytes": 148,
+          "linesOver160": 0,
+          "bindings": 474,
+          "counts": {
+            "slot.mapping(": 11,
+            "slot.array(": 0,
+            "cast<address>": 0,
+            "evm.call_into(": 13,
+            "evm.staticcall_into(": 35,
+            "bool.word(": 17,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 60,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 11,
+            "unpack_bytes<uint256>(evm.keccak256(": 5,
+            "abi.cursor(": 30
+          },
+          "loops": 0,
+          "loopCarriedNames": 0,
+          "maxLoopCarriedNames": 0,
+          "directCallGuards": 16,
+          "rows": 5421,
+          "uniquePCs": 2477,
+          "mappings": 5443,
+          "mappedSteps": 5421,
+          "priceAttributes": 1554,
+          "maxPricesPerList": 13,
+          "payments": 4906,
+          "selectors": 26,
+          "uniqueSelectors": 26,
+          "layoutsHeadPositions": 38
+        }
+      },
+      "final1295": {
+        "candidate": {
+          "inputBytes": 17326,
+          "sourceKeccak256": "0xa336e2070539f882d21c35323f23e7eb4cf0b2567d18b8afe0e31751de80994d",
+          "formalBytes": 64036,
+          "formalSha256": "15337c23f25265f3dcc43b47931d546ccd9f8c272d95653192ec2a9dbb4af0eb",
+          "readingSha256": "6052094022f9c077d156e7db4df7e764e31ba4c92ee08c3c5ab8f2e38e7d4973",
+          "readingBytes": 12193,
+          "lines": 266,
+          "maxLineBytes": 129,
+          "linesOver160": 0,
+          "bindings": 129,
+          "counts": {
+            "slot.mapping(": 4,
+            "slot.array(": 0,
+            "cast<address>": 9,
+            "evm.call_into(": 0,
+            "evm.staticcall_into(": 1,
+            "bool.word(": 6,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 7,
+            "abi.head(": 6,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 4,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 34
+          },
+          "loops": 0,
+          "loopCarriedNames": 0,
+          "maxLoopCarriedNames": 0,
+          "directCallGuards": 0,
+          "rows": 3225,
+          "uniquePCs": 1510,
+          "mappings": 3271,
+          "mappedSteps": 3225,
+          "priceAttributes": 341,
+          "maxPricesPerList": 60,
+          "payments": 3180,
+          "selectors": 3,
+          "uniqueSelectors": 3,
+          "layoutsHeadPositions": 6
+        }
+      },
+      "extra929": {
+        "candidate": {
+          "inputBytes": 5676,
+          "sourceKeccak256": "0xe4dfd251af1880ef28fdd3835e3afef7eb57702539f86d69f04cd7e37060b5bd",
+          "formalBytes": 159748,
+          "formalSha256": "1c69fb5db661eb2d353df2e88b98ae0d1a014db6c65537641d9bd4e026352c14",
+          "readingSha256": "b15d33171339a3076a53284c876978f6a2ce3d18e497c541d412ae1cd55608da",
+          "readingBytes": 81744,
+          "lines": 1935,
+          "maxLineBytes": 274,
+          "linesOver160": 6,
+          "bindings": 650,
+          "counts": {
+            "slot.mapping(": 90,
+            "slot.array(": 0,
+            "cast<address>": 97,
+            "evm.call_into(": 0,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 41,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 23,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 90,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 95
+          },
+          "loops": 8,
+          "loopCarriedNames": 17,
+          "maxLoopCarriedNames": 5,
+          "directCallGuards": 0,
+          "rows": 9889,
+          "uniquePCs": 3378,
+          "mappings": 10312,
+          "mappedSteps": 9889,
+          "priceAttributes": 1876,
+          "maxPricesPerList": 99,
+          "payments": 9262,
+          "selectors": 28,
+          "uniqueSelectors": 28,
+          "layoutsHeadPositions": 23
+        }
+      },
+      "val119": {
+        "candidate": {
+          "inputBytes": 4802,
+          "sourceKeccak256": "0x40780c7855a5bd9616570c34be0420ba69409a49295681c8459f8eea77d752c4",
+          "formalBytes": 39300,
+          "formalSha256": "90486f9faecafc6997bd4088149bc85360882f731f35874973ef301f0d18b55a",
+          "readingSha256": "ebc4c467e1e175ea111d6eecc42c6d5535ab7e67d3ef14c0e2200481b3938f7e",
+          "readingBytes": 20156,
+          "lines": 302,
+          "maxLineBytes": 112,
+          "linesOver160": 0,
+          "bindings": 150,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 0,
+            "evm.call_into(": 150,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 0,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 0,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 0
+          },
+          "loops": 0,
+          "loopCarriedNames": 0,
+          "maxLoopCarriedNames": 0,
+          "directCallGuards": 0,
+          "rows": 1651,
+          "uniquePCs": 1651,
+          "mappings": 1651,
+          "mappedSteps": 1651,
+          "priceAttributes": 301,
+          "maxPricesPerList": 8,
+          "payments": 1351,
+          "selectors": 0,
+          "uniqueSelectors": 0,
+          "layoutsHeadPositions": 0
+        }
+      },
+      "val166": {
+        "candidate": {
+          "inputBytes": 22454,
+          "sourceKeccak256": "0x54561a83a0e6eb1959742ac526aeaa02e1d074fbbb8e26294b2a46a508c3ccf3",
+          "formalBytes": 669698,
+          "formalSha256": "eaca3f89770d883a725783a0daca549113ba32e485187e0e1abfd4e4a14aaee9",
+          "readingSha256": "9b4c18ed19e2e7cdc15bc2d5db37e0f63f03d51bb01faf4f60fc7e5c6e42b9ec",
+          "readingBytes": 329650,
+          "lines": 8620,
+          "maxLineBytes": 144,
+          "linesOver160": 0,
+          "bindings": 3676,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 300,
+            "evm.call_into(": 76,
+            "evm.staticcall_into(": 82,
+            "bool.word(": 126,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 9,
+            "abi.head(": 1,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 40,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 517
+          },
+          "loops": 17,
+          "loopCarriedNames": 17,
+          "maxLoopCarriedNames": 1,
+          "directCallGuards": 146,
+          "rows": 45200,
+          "uniquePCs": 11274,
+          "mappings": 45522,
+          "mappedSteps": 45200,
+          "priceAttributes": 8635,
+          "maxPricesPerList": 42,
+          "payments": 44205,
+          "selectors": 5,
+          "uniqueSelectors": 5,
+          "layoutsHeadPositions": 1
+        }
+      },
+      "val269": {
+        "candidate": {
+          "inputBytes": 10559,
+          "sourceKeccak256": "0x8894058f9228a557a1062ff96de396fe96d07189b7e842afcfef81aed68ffb1c",
+          "formalBytes": 465270,
+          "formalSha256": "077d89a04f7f199a3da60f92d8ce9aba3d80e7a76f7a8a9a5425e5a2f0df65cd",
+          "readingSha256": "36feba1f8598cd69ad76227c99c0113e9d2d6628fd2dac3a86c976fa5a876b8b",
+          "readingBytes": 240323,
+          "lines": 6014,
+          "maxLineBytes": 145,
+          "linesOver160": 0,
+          "bindings": 2265,
+          "counts": {
+            "slot.mapping(": 17,
+            "slot.array(": 0,
+            "cast<address>": 168,
+            "evm.call_into(": 25,
+            "evm.staticcall_into(": 30,
+            "bool.word(": 86,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 8,
+            "abi.head(": 41,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 37,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 283
+          },
+          "loops": 60,
+          "loopCarriedNames": 122,
+          "maxLoopCarriedNames": 7,
+          "directCallGuards": 20,
+          "rows": 27691,
+          "uniquePCs": 7032,
+          "mappings": 28193,
+          "mappedSteps": 27691,
+          "priceAttributes": 5866,
+          "maxPricesPerList": 32,
+          "payments": 26866,
+          "selectors": 17,
+          "uniqueSelectors": 17,
+          "layoutsHeadPositions": 41
+        }
+      },
+      "dev207": {
+        "candidate": {
+          "inputBytes": 7987,
+          "sourceKeccak256": "0xd316a6cf8ff359738f292260d8fe4d5e9b3feafbaa7797300f7741d8f9f0e998",
+          "formalBytes": 116963,
+          "formalSha256": "c5c7e09e64c7b1391652030d062d62942704773df2074cca529ac332d6d52eb5",
+          "readingSha256": "6e6ae2be04871767d459aff009494c8f53e68fd489e05166a12558d5c2d5f9b4",
+          "readingBytes": 40724,
+          "lines": 1023,
+          "maxLineBytes": 132,
+          "linesOver160": 0,
+          "bindings": 516,
+          "counts": {
+            "slot.mapping(": 45,
+            "slot.array(": 2,
+            "cast<address>": 12,
+            "evm.call_into(": 0,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 10,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 15,
+            "abi.head(": 18,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 47,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 96
+          },
+          "loops": 4,
+          "loopCarriedNames": 6,
+          "maxLoopCarriedNames": 2,
+          "directCallGuards": 0,
+          "rows": 12355,
+          "uniquePCs": 3707,
+          "mappings": 12673,
+          "mappedSteps": 12355,
+          "priceAttributes": 1058,
+          "maxPricesPerList": 128,
+          "payments": 12170,
+          "selectors": 17,
+          "uniqueSelectors": 17,
+          "layoutsHeadPositions": 18
+        }
+      },
+      "extra304": {
+        "candidate": {
+          "inputBytes": 19593,
+          "sourceKeccak256": "0x4c544d76327872d2cd429be50745b631f53364367f95dabdf113e753b12157cc",
+          "formalBytes": 427288,
+          "formalSha256": "7b6a1af0efb14fd0e90dd7f9e3c75867ad08a8f55291b21de7d15f349ccf01e1",
+          "readingSha256": "1d36b383a8eadf92382ed0d1aa47ffe996f3c8b0ba48d52005e3ea7ade746e07",
+          "readingBytes": 153949,
+          "lines": 3460,
+          "maxLineBytes": 144,
+          "linesOver160": 0,
+          "bindings": 1203,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 72,
+            "evm.call_into(": 3,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 219,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 56,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 115,
+            "abi.cursor(": 103
+          },
+          "loops": 41,
+          "loopCarriedNames": 125,
+          "maxLoopCarriedNames": 14,
+          "directCallGuards": 0,
+          "rows": 55516,
+          "uniquePCs": 11606,
+          "mappings": 55630,
+          "mappedSteps": 55516,
+          "priceAttributes": 3623,
+          "maxPricesPerList": 128,
+          "payments": 54767,
+          "selectors": 43,
+          "uniqueSelectors": 43,
+          "layoutsHeadPositions": 56
+        }
+      },
+      "extra981": {
+        "candidate": {
+          "inputBytes": 1523,
+          "sourceKeccak256": "0xf2ff985688c658709b74aae802b90fe7b125dee719ad7fb3aa26d1b9fb8828fc",
+          "formalBytes": 16695,
+          "formalSha256": "8a881a71f35283570aea52e1e2cf56b9a70c1a3e84e778ed4e0a42df37f0fddb",
+          "readingSha256": "85301f7e69a9cccfaad62c076fc8abd40b175055e5c19c20044163ea8cccc61a",
+          "readingBytes": 7473,
+          "lines": 169,
+          "maxLineBytes": 378,
+          "linesOver160": 4,
+          "bindings": 69,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 7,
+            "evm.call_into(": 1,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 9,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 6,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 7
+          },
+          "loops": 1,
+          "loopCarriedNames": 4,
+          "maxLoopCarriedNames": 4,
+          "directCallGuards": 0,
+          "rows": 719,
+          "uniquePCs": 623,
+          "mappings": 746,
+          "mappedSteps": 719,
+          "priceAttributes": 202,
+          "maxPricesPerList": 13,
+          "payments": 672,
+          "selectors": 3,
+          "uniqueSelectors": 3,
+          "layoutsHeadPositions": 6
+        }
+      },
+      "extra17": {
+        "candidate": {
+          "inputBytes": 1080,
+          "sourceKeccak256": "0x0314f3c19bec5b3d942866fe20bd1d79e5e599d45e6734bd9a4521a45affad8e",
+          "formalBytes": 10434,
+          "formalSha256": "c6f81953aadfb604f031877928f827f31084bf333efe0f87fb63ac46e49015a7",
+          "readingSha256": "451f5a21b83cb3fe8d8f5488729fa1f09e2591f5cebb169e02e365a70c81feac",
+          "readingBytes": 4457,
+          "lines": 102,
+          "maxLineBytes": 186,
+          "linesOver160": 3,
+          "bindings": 36,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 1,
+            "evm.call_into(": 1,
+            "evm.staticcall_into(": 0,
+            "bool.word(": 9,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 2,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 0,
+            "abi.cursor(": 7
+          },
+          "loops": 0,
+          "loopCarriedNames": 0,
+          "maxLoopCarriedNames": 0,
+          "directCallGuards": 0,
+          "rows": 441,
+          "uniquePCs": 417,
+          "mappings": 456,
+          "mappedSteps": 441,
+          "priceAttributes": 122,
+          "maxPricesPerList": 10,
+          "payments": 410,
+          "selectors": 3,
+          "uniqueSelectors": 3,
+          "layoutsHeadPositions": 2
+        }
+      },
+      "final1996": {
+        "candidate": {
+          "inputBytes": 11406,
+          "sourceKeccak256": "0xf8255c7f0b71a332412a359555fe0a3f099f56425d3f6c1bd61dea9284410788",
+          "formalBytes": 203164,
+          "formalSha256": "d0356c1e33903f3bf001c9fe4573f60db249329d2a918b693b976df670855b8a",
+          "readingSha256": "a7dfd0bac362b9f7df0d3b6b8f7e79a5b7cfd63bf6f34881fe91f26f2cb28eff",
+          "readingBytes": 106166,
+          "lines": 1500,
+          "maxLineBytes": 157,
+          "linesOver160": 0,
+          "bindings": 965,
+          "counts": {
+            "slot.mapping(": 0,
+            "slot.array(": 0,
+            "cast<address>": 0,
+            "evm.call_into(": 0,
+            "evm.staticcall_into(": 80,
+            "bool.word(": 84,
+            "abi.error_copy(": 0,
+            "abi.error_words(": 0,
+            "abi.head(": 8,
+            "abi.packed_window<": 0,
+            "abi.packed_store<": 0,
+            "unpack_bytes<uint256>(evm.keccak256(": 38,
+            "abi.cursor(": 3
+          },
+          "loops": 3,
+          "loopCarriedNames": 16,
+          "maxLoopCarriedNames": 10,
+          "directCallGuards": 1,
+          "rows": 6353,
+          "uniquePCs": 6349,
+          "mappings": 6358,
+          "mappedSteps": 6353,
+          "priceAttributes": 2119,
+          "maxPricesPerList": 14,
+          "payments": 6061,
+          "selectors": 2,
+          "uniqueSelectors": 2,
+          "layoutsHeadPositions": 2
+        }
+      }
+    },
+    "wallMedians": {
+      "weth9": {
+        "formal": {
+          "baseline": {
+            "ms": 52.698,
+            "cpuMs": 52.633,
+            "rssKiB": 75240,
+            "stdoutBytes": 47913
+          },
+          "candidate": {
+            "ms": 47.004,
+            "cpuMs": 46.961,
+            "rssKiB": 73980,
+            "stdoutBytes": 35064
+          }
+        },
+        "reading": {
+          "baseline": {
+            "ms": 51.796,
+            "cpuMs": 51.761,
+            "rssKiB": 75256,
+            "stdoutBytes": 20125
+          },
+          "candidate": {
+            "ms": 48.274,
+            "cpuMs": 48.231,
+            "rssKiB": 75316,
+            "stdoutBytes": 15537
+          }
+        },
+        "verify-text": {
+          "baseline": {
+            "ms": 51.885,
+            "cpuMs": 51.835,
+            "rssKiB": 75756,
+            "stdoutBytes": 59
+          },
+          "candidate": {
+            "ms": 48.65,
+            "cpuMs": 48.607,
+            "rssKiB": 75764,
+            "stdoutBytes": 59
+          }
+        },
+        "artifact": {
+          "baseline": {
+            "ms": 96.156,
+            "cpuMs": 118.521,
+            "rssKiB": 92612,
+            "stdoutBytes": 1506157
+          },
+          "candidate": {
+            "ms": 95.294,
+            "cpuMs": 113.718,
+            "rssKiB": 93124,
+            "stdoutBytes": 1504382
+          }
+        },
+        "verify": {
+          "baseline": {
+            "ms": 130.194,
+            "cpuMs": 152.315,
+            "rssKiB": 100304,
+            "stdoutBytes": 143
+          },
+          "candidate": {
+            "ms": 114.063,
+            "cpuMs": 131.8,
+            "rssKiB": 98760,
+            "stdoutBytes": 143
+          }
+        }
+      },
+      "router02": {
+        "formal": {
+          "baseline": {
+            "ms": 562.772,
+            "cpuMs": 562.725,
+            "rssKiB": 144576,
+            "stdoutBytes": 1061756
+          },
+          "candidate": {
+            "ms": 334.332,
+            "cpuMs": 334.253,
+            "rssKiB": 124512,
+            "stdoutBytes": 758604
+          }
+        },
+        "reading": {
+          "baseline": {
+            "ms": 591.967,
+            "cpuMs": 591.899,
+            "rssKiB": 144232,
+            "stdoutBytes": 467666
+          },
+          "candidate": {
+            "ms": 338.953,
+            "cpuMs": 338.727,
+            "rssKiB": 126596,
+            "stdoutBytes": 346584
+          }
+        },
+        "verify-text": {
+          "baseline": {
+            "ms": 552.523,
+            "cpuMs": 552.35,
+            "rssKiB": 146692,
+            "stdoutBytes": 59
+          },
+          "candidate": {
+            "ms": 324.594,
+            "cpuMs": 324.5,
+            "rssKiB": 135364,
+            "stdoutBytes": 59
+          }
+        },
+        "artifact": {
+          "baseline": {
+            "ms": 1209.908,
+            "cpuMs": 1532.46,
+            "rssKiB": 247208,
+            "stdoutBytes": 20890134
+          },
+          "candidate": {
+            "ms": 851.856,
+            "cpuMs": 1166.139,
+            "rssKiB": 247912,
+            "stdoutBytes": 20792575
+          }
+        },
+        "verify": {
+          "baseline": {
+            "ms": 2420.443,
+            "cpuMs": 2738.002,
+            "rssKiB": 425192,
+            "stdoutBytes": 143
+          },
+          "candidate": {
+            "ms": 1385.404,
+            "cpuMs": 1692.842,
+            "rssKiB": 372488,
+            "stdoutBytes": 143
+          }
+        }
+      }
+    },
+    "removedInvalidOccurrences": {
+      "weth9": {},
+      "router02": {
+        "4592": 4,
+        "6860": 2,
+        "7962": 1,
+        "10951": 1,
+        "21002": 23
+      }
+    }
+  },
+  "stream": {
+    "devInputs": 256,
+    "oneBatchSeconds": 29.01183741199202,
+    "separateCommandsSeconds": 70.51992786698975,
+    "fullStream": {
+      "inputs": 7936,
+      "counts": {
+        "certified": 7875,
+        "hir-only": 61
+      },
+      "sampledPeakKiB": 1196812,
+      "elapsedSeconds": 593.6495670419827,
+      "processes": 1,
+      "cpus": [
+        0,
+        1
+      ],
+      "watchdogSeconds": 45,
+      "purpose": "Identity and sustained use. Independent of the paired timing samples."
+    },
+    "interrupted": {
+      "completeRows": 7832,
+      "shellStatus": 143,
+      "last": "sealed919",
+      "includedInTime": false
+    }
+  },
+  "native": {
+    "corpusDocuments": 7875,
+    "corpus": {
+      "selectors": 112132,
+      "checks": 367896,
+      "normal": 181155,
+      "reverted": 165776,
+      "exceptional": 20965,
+      "events": 757484,
+      "storageAccess": 321289,
+      "attempts": 12562,
+      "entered": 11778,
+      "logs": 12268,
+      "gasReads": 19908,
+      "largePayloads": 0,
+      "activeWordDifferences": 0
+    },
+    "targetedCases": 284,
+    "targetedPrograms": 275,
+    "sourceExpectations": {
+      "layoutAmounts": 40,
+      "layoutAmountsIR": 40,
+      "layoutRows": 40,
+      "layoutRowsIR": 40,
+      "layoutTyped": 40,
+      "layoutTypedIR": 40,
+      "layoutWindows": 40,
+      "layoutWindowsIR": 40
+    },
+    "targetedChecks": 2383442,
+    "targetedPaidSizeDifferences": 0,
+    "fixtures": {
+      "weth9": 240,
+      "router02": 180
+    }
+  },
+  "separateConfirmation": {
+    "inputs": 1024,
+    "sampleHashesSha256": "c01dded1e7f5197eba845e3965a03aeb61af77e0c2ec2685aae2bcad8521b3f2",
+    "baselineCounts": {
+      "certified": 1013,
+      "hir-only": 11
+    },
+    "counts": {
+      "certified": 1015,
+      "hir-only": 9
+    },
+    "gained": [
+      "followup8",
+      "followup756"
+    ],
+    "lost": [],
+    "didNotCertify": [
+      "followup93",
+      "followup210",
+      "followup410",
+      "followup565",
+      "followup610",
+      "followup825",
+      "followup885",
+      "followup899",
+      "followup1005"
+    ],
+    "comparison": {
+      "common": 1013,
+      "metrics": {
+        "ms": {
+          "baseline": {
+            "sum": 173600,
+            "p50": 59,
+            "p95": 878,
+            "max": 4014
+          },
+          "candidate": {
+            "sum": 115433,
+            "p50": 55,
+            "p95": 513,
+            "max": 2480
+          },
+          "lower": 776,
+          "higher": 165
+        },
+        "replayMs": {
+          "baseline": {
+            "sum": 173081,
+            "p50": 59,
+            "p95": 858,
+            "max": 4064
+          },
+          "candidate": {
+            "sum": 109047,
+            "p50": 55,
+            "p95": 430,
+            "max": 2232
+          },
+          "lower": 763,
+          "higher": 178
+        },
+        "readingMs": {
+          "baseline": {
+            "sum": 185121,
+            "p50": 60,
+            "p95": 969,
+            "max": 4356
+          },
+          "candidate": {
+            "sum": 118573,
+            "p50": 55,
+            "p95": 523,
+            "max": 2674
+          },
+          "lower": 768,
+          "higher": 173
+        },
+        "documentBytes": {
+          "baseline": {
+            "sum": 233212769,
+            "p50": 63697,
+            "p95": 1345398,
+            "max": 5039820
+          },
+          "candidate": {
+            "sum": 144412757,
+            "p50": 43317,
+            "p95": 754480,
+            "max": 3314382
+          },
+          "lower": 971,
+          "higher": 2
+        },
+        "readingBytes": {
+          "baseline": {
+            "sum": 114234406,
+            "p50": 22678,
+            "p95": 740867,
+            "max": 3100294
+          },
+          "candidate": {
+            "sum": 68718529,
+            "p50": 17453,
+            "p95": 369230,
+            "max": 1857054
+          },
+          "lower": 767,
+          "higher": 0
+        },
+        "readingLines": {
+          "baseline": {
+            "sum": 1825450,
+            "p50": 490,
+            "p95": 10547,
+            "max": 38923
+          },
+          "candidate": {
+            "sum": 1568591,
+            "p50": 454,
+            "p95": 8419,
+            "max": 36553
+          },
+          "lower": 743,
+          "higher": 1
+        },
+        "longLines": {
+          "baseline": {
+            "sum": 96087,
+            "p50": 0,
+            "p95": 520,
+            "max": 6492
+          },
+          "candidate": {
+            "sum": 5253,
+            "p50": 0,
+            "p95": 32,
+            "max": 946
+          },
+          "lower": 472,
+          "higher": 1
+        },
+        "bindings": {
+          "baseline": {
+            "sum": 819096,
+            "p50": 222,
+            "p95": 4366,
+            "max": 17325
+          },
+          "candidate": {
+            "sum": 698578,
+            "p50": 223,
+            "p95": 3415,
+            "max": 14915
+          },
+          "lower": 604,
+          "higher": 134
+        },
+        "conversions": {
+          "baseline": {
+            "sum": 78515,
+            "p50": 12,
+            "p95": 418,
+            "max": 4988
+          },
+          "candidate": {
+            "sum": 43801,
+            "p50": 6,
+            "p95": 240,
+            "max": 4833
+          },
+          "lower": 609,
+          "higher": 0
+        }
+      }
+    },
+    "seed": "lang-frozen-callers-20261226-v4",
+    "excludedHashesSha256": "1eede0790d784e703311d4a6e5ea17a0f60fc3534a7457ae89ea8248b12958ef"
+  },
+  "wireReplay": {
+    "counts": {
+      "certified": 7875,
+      "hir-only": 61
+    },
+    "maxBytes": 115199971,
+    "totalBytes": 37103924730,
+    "steps": 74583508,
+    "unlinkedSteps": 0,
+    "links": 76208102,
+    "emptySpans": 0
+  },
+  "exactArtifactTimes": {
+    "weth9": {
+      "bytes": 1504382,
+      "artifactSha256": "de48e359769dcbf0e97187d6d7f75afb97f83398fec11074ae433e1ff7995ee4",
+      "status": "certified",
+      "hash": "d0a06b12ac47863b5c7be4185c2deaad1c61557033f56c7d4ea74429cbb25e23",
+      "medians": {
+        "verify": {
+          "ms": 112.887,
+          "cpuMs": 131.155,
+          "rssKiB": 99328
+        },
+        "verify-exact": {
+          "ms": 94.281,
+          "cpuMs": 112.15,
+          "rssKiB": 95620
+        }
+      },
+      "repetitions": 5
+    },
+    "router02": {
+      "bytes": 20792575,
+      "artifactSha256": "f0b07c7960d073f7da36b16871045c2fde186384e39fd689feb25a1eebc48555",
+      "status": "certified",
+      "hash": "a324bc7db3d091b6f1a2d526e48a9c7039e03b3cc35f7d44b15ac7a1544c11d2",
+      "medians": {
+        "verify": {
+          "ms": 1454.655,
+          "cpuMs": 1771.734,
+          "rssKiB": 372864
+        },
+        "verify-exact": {
+          "ms": 928.803,
+          "cpuMs": 1245.286,
+          "rssKiB": 279152
+        }
+      },
+      "repetitions": 5
+    },
+    "dev66": {
+      "bytes": 2602367,
+      "artifactSha256": "3e2656fb794c8fe7cb1e84581771fb50734d74b3d52a6d9b07294b1e6d0d1312",
+      "status": "hir-only",
+      "hash": "425858e7715b240612a072545eb11efeee4c8c373f78c122a69b261b608a40f6",
+      "medians": {
+        "verify": {
+          "ms": 1834.759,
+          "cpuMs": 1958.852,
+          "rssKiB": 208972
+        },
+        "verify-exact": {
+          "ms": 1807.413,
+          "cpuMs": 1930.277,
+          "rssKiB": 195120
+        }
+      },
+      "repetitions": 5
+    },
+    "dev106": {
+      "bytes": 115199971,
+      "artifactSha256": "3e8617a1867acc4fa9f738e96ab00bb0e83c1f6ae9d51778310ebf11ac623c5e",
+      "status": "certified",
+      "hash": "6861f2f145c78bef27f1930f75ae5908914217023805f32ca4a43446a32643aa",
+      "medians": {
+        "verify": {
+          "ms": 11051.288,
+          "cpuMs": 11345.362,
+          "rssKiB": 2027192
+        },
+        "verify-exact": {
+          "ms": 7943.708,
+          "cpuMs": 8236.673,
+          "rssKiB": 1261332
+        }
+      },
+      "repetitions": 3
+    }
+  },
+  "profiles": {
+    "checked": 7936,
+    "binarySha256": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+    "counts": {
+      "certified": 7875,
+      "hir-only": 61
+    },
+    "cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "jobs": 16,
+    "producerThreads": 4,
+    "verificationWorkers": 4,
+    "outputSha256": "dd07f75b639938b519fde7725070015e7775ddd3ebffe7905409fa9ebf8673b3",
+    "replayed": 7875,
+    "identicalFormalBody": 7875,
+    "identicalReading": 7875,
+    "matchingDiagnostics": 61
+  },
+  "joinFollowup": {
+    "revisions": {
+      "earlier": "5bc1132d211bc81f4244407823688fa30191b759",
+      "current": "31519503da233987183a80c93a63ec4155f5543b"
+    },
+    "medians": {
+      "final1196": {
+        "earlier": {
+          "ms": 469.427,
+          "readingBytes": 163869,
+          "documentBytes": 414054
+        },
+        "current": {
+          "ms": 197.7045,
+          "readingBytes": 163869,
+          "documentBytes": 414054
+        }
+      },
+      "final1625": {
+        "earlier": {
+          "ms": 291.919,
+          "readingBytes": 541258,
+          "documentBytes": 871384
+        },
+        "current": {
+          "ms": 458.1125,
+          "readingBytes": 332368,
+          "documentBytes": 537824
+        }
+      },
+      "extra929": {
+        "earlier": {
+          "ms": 534.0550000000001,
+          "readingBytes": 467609,
+          "documentBytes": 775802
+        },
+        "current": {
+          "ms": 478.226,
+          "readingBytes": 81744,
+          "documentBytes": 159748
+        }
+      },
+      "hold422": {
+        "earlier": {
+          "ms": 758.9815000000001,
+          "readingBytes": 541303,
+          "documentBytes": 1004436
+        },
+        "current": {
+          "ms": 490.88649999999996,
+          "readingBytes": 541303,
+          "documentBytes": 1004436
+        }
+      },
+      "hold434": {
+        "earlier": {
+          "ms": 736.5305000000001,
+          "readingBytes": 510075,
+          "documentBytes": 941430
+        },
+        "current": {
+          "ms": 452.5395,
+          "readingBytes": 510075,
+          "documentBytes": 941430
+        }
+      },
+      "extra450": {
+        "earlier": {
+          "ms": 1351.8539999999998,
+          "readingBytes": 1230111,
+          "documentBytes": 2033926
+        },
+        "current": {
+          "ms": 1136.8745,
+          "readingBytes": 1230111,
+          "documentBytes": 2033926
+        }
+      },
+      "fresh498": {
+        "earlier": {
+          "ms": 966.0995,
+          "readingBytes": 750431,
+          "documentBytes": 1345362
+        },
+        "current": {
+          "ms": 717.8295,
+          "readingBytes": 750431,
+          "documentBytes": 1345362
+        }
+      }
+    }
+  },
+  "layouts": {
+    "artifacts": {
+      "files": {
+        "baseline.jsonl.gz": "cea0a55a1365440d20a3d5b8825eb73fecb3a37b931ac8a349397d614ee370b1",
+        "candidate.jsonl.gz": "3c6a3086d074a40e8f4f07fad1a44982ad0c6e507bd8c1b8548ea5a70648002a",
+        "changed.csv": "d422686c681ce50d707a20feaa0e2be9a5f6079f1d0fc0db7e1d5504dd8f9292"
+      },
+      "allArtifacts": {
+        "baseline": {
+          "selectors": 106322,
+          "words": 101314,
+          "fields": 2164,
+          "indexedFields": 0,
+          "conditionalWords": 0,
+          "lengths": 7262,
+          "arrays": 3712,
+          "singleCandidate": 58447,
+          "scalarCandidates": 52439,
+          "conflicting": 0,
+          "links": 73704401,
+          "steps": 73642912,
+          "missingSteps": 0,
+          "artifactBytes": 37388956267,
+          "layoutCount": 106328,
+          "inputs": 7936,
+          "certified": 7832,
+          "structured": 7537,
+          "branchLinks": 0,
+          "sharedBranchLinks": 0,
+          "headLinks": 101314,
+          "lengthLinks": 0,
+          "fieldLinks": 0,
+          "linear": 295,
+          "hir-only": 104
+        },
+        "candidate": {
+          "selectors": 112132,
+          "words": 109286,
+          "fields": 3611,
+          "indexedFields": 17,
+          "conditionalWords": 1198,
+          "lengths": 9143,
+          "arrays": 4462,
+          "singleCandidate": 67347,
+          "scalarCandidates": 59845,
+          "conflicting": 0,
+          "links": 76208102,
+          "steps": 74583508,
+          "missingSteps": 0,
+          "artifactBytes": 37103924730,
+          "layoutCount": 112217,
+          "inputs": 7936,
+          "certified": 7875,
+          "structured": 7594,
+          "branchLinks": 112217,
+          "sharedBranchLinks": 24,
+          "headLinks": 109470,
+          "lengthLinks": 9143,
+          "fieldLinks": 3628,
+          "linear": 281,
+          "hir-only": 61
+        }
+      },
+      "missingSteps": [],
+      "outcomes": [
+        {
+          "baseline": "certified",
+          "candidate": "certified",
+          "count": 7832
+        },
+        {
+          "baseline": "hir-only",
+          "candidate": "certified",
+          "count": 43
+        },
+        {
+          "baseline": "hir-only",
+          "candidate": "hir-only",
+          "count": 61
+        }
+      ],
+      "common": {
+        "baseline": {
+          "selectors": 106322,
+          "words": 101314,
+          "fields": 2164,
+          "indexedFields": 0,
+          "conditionalWords": 0,
+          "lengths": 7262,
+          "arrays": 3712,
+          "singleCandidate": 58447,
+          "scalarCandidates": 52439,
+          "conflicting": 0,
+          "links": 73704401,
+          "steps": 73642912,
+          "missingSteps": 0,
+          "artifactBytes": 36940549501,
+          "layoutCount": 106328,
+          "inputs": 7832,
+          "certified": 7832,
+          "structured": 7537,
+          "branchLinks": 0,
+          "sharedBranchLinks": 0,
+          "headLinks": 101314,
+          "lengthLinks": 0,
+          "fieldLinks": 0,
+          "linear": 295
+        },
+        "candidate": {
+          "selectors": 110877,
+          "words": 107614,
+          "fields": 3513,
+          "indexedFields": 17,
+          "conditionalWords": 904,
+          "lengths": 9012,
+          "arrays": 4387,
+          "singleCandidate": 66765,
+          "scalarCandidates": 59334,
+          "conflicting": 0,
+          "links": 72533139,
+          "steps": 70973201,
+          "missingSteps": 0,
+          "artifactBytes": 35519532565,
+          "layoutCount": 110962,
+          "inputs": 7832,
+          "certified": 7832,
+          "structured": 7551,
+          "branchLinks": 110962,
+          "sharedBranchLinks": 24,
+          "headLinks": 107798,
+          "lengthLinks": 9012,
+          "fieldLinks": 3530,
+          "linear": 281
+        }
+      },
+      "positions": {
+        "selectors": {
+          "gained": 4555,
+          "lost": 0
+        },
+        "words": {
+          "gained": 6300,
+          "lost": 0
+        },
+        "fields": {
+          "gained": 1529,
+          "lost": 180
+        },
+        "indexedFields": {
+          "gained": 17,
+          "lost": 0
+        },
+        "conditionalWords": {
+          "gained": 904,
+          "lost": 0
+        },
+        "lengths": {
+          "gained": 1750,
+          "lost": 0
+        },
+        "arrays": {
+          "gained": 675,
+          "lost": 0
+        },
+        "singleCandidate": {
+          "gained": 8617,
+          "lost": 299
+        },
+        "scalarCandidates": {
+          "gained": 7133,
+          "lost": 238
+        },
+        "conflicting": {
+          "gained": 0,
+          "lost": 0
+        }
+      },
+      "oldFieldsNoLongerListed": {
+        "length": 128,
+        "singleWordArray": 52
+      },
+      "changes": [
+        {
+          "before": "unknown",
+          "after": "address",
+          "count": 2028
+        },
+        {
+          "before": "unknown",
+          "after": "int24",
+          "count": 1871
+        },
+        {
+          "before": "unknown",
+          "after": "bytes",
+          "count": 656
+        },
+        {
+          "before": "unknown",
+          "after": "bytes4",
+          "count": 517
+        },
+        {
+          "before": "bool",
+          "after": "unknown",
+          "count": 238
+        },
+        {
+          "before": "unknown",
+          "after": "int16",
+          "count": 197
+        },
+        {
+          "before": "unknown[]",
+          "after": "address[]",
+          "count": 139
+        },
+        {
+          "before": "unknown",
+          "after": "tuple",
+          "count": 89
+        },
+        {
+          "before": "tuple",
+          "after": "bytes",
+          "count": 55
+        },
+        {
+          "before": "tuple",
+          "after": "unknown[]",
+          "count": 51
+        },
+        {
+          "before": "unknown",
+          "after": "uint128",
+          "count": 40
+        },
+        {
+          "before": "unknown",
+          "after": "int128",
+          "count": 28
+        },
+        {
+          "before": "unknown",
+          "after": "address[]",
+          "count": 27
+        },
+        {
+          "before": "unknown",
+          "after": "unknown[]",
+          "count": 24
+        },
+        {
+          "before": "unknown[]",
+          "after": "uint8[]",
+          "count": 17
+        },
+        {
+          "before": "tuple",
+          "after": "address[]",
+          "count": 17
+        },
+        {
+          "before": "unknown",
+          "after": "uint8",
+          "count": 15
+        },
+        {
+          "before": "bool[]",
+          "after": "unknown[]",
+          "count": 10
+        },
+        {
+          "before": "unknown",
+          "after": "uint48",
+          "count": 10
+        },
+        {
+          "before": "unknown",
+          "after": "int64",
+          "count": 9
+        },
+        {
+          "before": "unknown[]",
+          "after": "int24[]",
+          "count": 7
+        },
+        {
+          "before": "unknown[]",
+          "after": "uint16[]",
+          "count": 5
+        },
+        {
+          "before": "unknown",
+          "after": "uint32",
+          "count": 5
+        },
+        {
+          "before": "unknown",
+          "after": "uint208",
+          "count": 5
+        },
+        {
+          "before": "unknown",
+          "after": "bool",
+          "count": 4
+        },
+        {
+          "before": "unknown",
+          "after": "bytes10",
+          "count": 4
+        },
+        {
+          "before": "uint24",
+          "after": "int24",
+          "count": 3
+        },
+        {
+          "before": "unknown[]",
+          "after": "uint24[]",
+          "count": 3
+        },
+        {
+          "before": "tuple",
+          "after": "uint32[]",
+          "count": 3
+        },
+        {
+          "before": "unknown[]",
+          "after": "uint128[]",
+          "count": 2
+        },
+        {
+          "before": "unknown[]",
+          "after": "bytes4[]",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "bytes1",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "uint216",
+          "count": 2
+        },
+        {
+          "before": "unknown[]",
+          "after": "uint32[]",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "bytes16",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "uint120",
+          "count": 2
+        },
+        {
+          "before": "unknown[]",
+          "after": "bool[]",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "int8",
+          "count": 2
+        },
+        {
+          "before": "unknown",
+          "after": "bytes28",
+          "count": 1
+        },
+        {
+          "before": "unknown[]",
+          "after": "bytes16[]",
+          "count": 1
+        },
+        {
+          "before": "unknown[]",
+          "after": "bytes3[]",
+          "count": 1
+        },
+        {
+          "before": "unknown[]",
+          "after": "bytes8[]",
+          "count": 1
+        },
+        {
+          "before": "unknown[]",
+          "after": "bytes2[]",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "uint112",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "uint16",
+          "count": 1
+        },
+        {
+          "before": "tuple",
+          "after": "uint16[]",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "int32",
+          "count": 1
+        },
+        {
+          "before": "tuple",
+          "after": "int32[]",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "uint40",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "int96",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "bytes11",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "bytes14",
+          "count": 1
+        },
+        {
+          "before": "unknown",
+          "after": "uint64",
+          "count": 1
+        }
+      ],
+      "method": "Compare --artifact bytes with paired text digests. Positions are unique per source, selector and word. Fields also include their byte offset, with separate bases for indexed elements. Count common successes only for comparative layout metrics. Candidates are heuristic observations."
+    },
+    "dictionarySha256": "98cf655d3687ee72cf1f27192f3ed19c20fe2015de73389d99d45c2de8906143",
+    "examples": {
+      "consistent": 52,
+      "unknown": 78
+    },
+    "catalog": {
+      "catalogSha256": "98cf655d3687ee72cf1f27192f3ed19c20fe2015de73389d99d45c2de8906143",
+      "selectorValues": 30756,
+      "cohort": {
+        "runtimes": 7832,
+        "selectorPositions": 110877,
+        "eligible": 93168,
+        "expectedHeads": 84434,
+        "absent": 17654,
+        "nonSimple": 55
+      },
+      "counts": {
+        "baseline": {
+          "selectors": 89184,
+          "surplusWords": 54,
+          "unresolved": 32733,
+          "same": 45770,
+          "different": 1653,
+          "unobserved": 4278,
+          "classified": 47423,
+          "observed": 80156
+        },
+        "candidate": {
+          "selectors": 93168,
+          "surplusWords": 82,
+          "unresolved": 30220,
+          "same": 52385,
+          "different": 1692,
+          "unobserved": 137,
+          "classified": 54077,
+          "observed": 84297
+        }
+      },
+      "changes": [
+        {
+          "baseline": "same",
+          "candidate": "same",
+          "count": 45770
+        },
+        {
+          "baseline": "unresolved",
+          "candidate": "unresolved",
+          "count": 27950
+        },
+        {
+          "baseline": "unresolved",
+          "candidate": "same",
+          "count": 4614
+        },
+        {
+          "baseline": "unobserved",
+          "candidate": "unresolved",
+          "count": 2061
+        },
+        {
+          "baseline": "unobserved",
+          "candidate": "same",
+          "count": 1981
+        },
+        {
+          "baseline": "different",
+          "candidate": "different",
+          "count": 1424
+        },
+        {
+          "baseline": "different",
+          "candidate": "unresolved",
+          "count": 209
+        },
+        {
+          "baseline": "unresolved",
+          "candidate": "different",
+          "count": 169
+        },
+        {
+          "baseline": "unobserved",
+          "candidate": "unobserved",
+          "count": 137
+        },
+        {
+          "baseline": "unobserved",
+          "candidate": "different",
+          "count": 99
+        },
+        {
+          "baseline": "different",
+          "candidate": "same",
+          "count": 20
+        }
+      ],
+      "disagreement": {
+        "baseline": [
+          {
+            "catalog": "string",
+            "inferred": "bytes",
+            "count": 880
+          },
+          {
+            "catalog": "uint160",
+            "inferred": "address",
+            "count": 395
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "bool",
+            "count": 214
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint8",
+            "count": 37
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint128",
+            "count": 25
+          },
+          {
+            "catalog": "bytes",
+            "inferred": "tuple",
+            "count": 15
+          },
+          {
+            "catalog": "address[]",
+            "inferred": "tuple",
+            "count": 14
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint64",
+            "count": 14
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "bool[]",
+            "count": 8
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint16",
+            "count": 6
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint96",
+            "count": 6
+          },
+          {
+            "catalog": "bytes[]",
+            "inferred": "tuple",
+            "count": 5
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint40",
+            "count": 4
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint48",
+            "count": 4
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint32",
+            "count": 3
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "address",
+            "count": 3
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "tuple",
+            "count": 3
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint64[]",
+            "count": 3
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint104",
+            "count": 2
+          },
+          {
+            "catalog": "bytes32[]",
+            "inferred": "tuple",
+            "count": 2
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint56",
+            "count": 2
+          },
+          {
+            "catalog": "bytes32",
+            "inferred": "bool",
+            "count": 2
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint8[]",
+            "count": 2
+          },
+          {
+            "catalog": "uint8",
+            "inferred": "bool",
+            "count": 1
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint80",
+            "count": 1
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint120",
+            "count": 1
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint88[]",
+            "count": 1
+          }
+        ],
+        "candidate": [
+          {
+            "catalog": "string",
+            "inferred": "bytes",
+            "count": 1064
+          },
+          {
+            "catalog": "uint160",
+            "inferred": "address",
+            "count": 395
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint128",
+            "count": 53
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint8",
+            "count": 38
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "bool",
+            "count": 37
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint64",
+            "count": 15
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint48",
+            "count": 12
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint32",
+            "count": 10
+          },
+          {
+            "catalog": "address[]",
+            "inferred": "tuple",
+            "count": 10
+          },
+          {
+            "catalog": "bytes[]",
+            "inferred": "tuple",
+            "count": 7
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint16",
+            "count": 6
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint96",
+            "count": 6
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint40",
+            "count": 5
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint208",
+            "count": 5
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint8[]",
+            "count": 4
+          },
+          {
+            "catalog": "string",
+            "inferred": "tuple",
+            "count": 4
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "address",
+            "count": 3
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint64[]",
+            "count": 3
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint104",
+            "count": 2
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint56",
+            "count": 2
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint120",
+            "count": 2
+          },
+          {
+            "catalog": "bytes32",
+            "inferred": "bool",
+            "count": 2
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint128[]",
+            "count": 1
+          },
+          {
+            "catalog": "bytes32[]",
+            "inferred": "tuple",
+            "count": 1
+          },
+          {
+            "catalog": "uint256",
+            "inferred": "uint80",
+            "count": 1
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "tuple",
+            "count": 1
+          },
+          {
+            "catalog": "bytes",
+            "inferred": "tuple",
+            "count": 1
+          },
+          {
+            "catalog": "bytes32[]",
+            "inferred": "address[]",
+            "count": 1
+          },
+          {
+            "catalog": "uint256[]",
+            "inferred": "uint88[]",
+            "count": 1
+          }
+        ]
+      },
+      "limitations": "A verified four-byte hash prefix is not proof of a source signature. Analyze only unique catalog matches with simple single-head parameters. Ignore tuples, nested arrays and static arrays. A different spelling includes aliases such as uint160 vs address or bytes vs string. Unknown words stay in the denominator. No catalog entry affects the generated document."
+    },
+    "declaredWords": {
+      "same": 32,
+      "unknown": 31,
+      "castAtUse": 2,
+      "layout": 2
+    },
+    "layouts": {
+      "standard": {
+        "bytes": 408,
+        "sourceSha256": "7457c8617bcbcbe6633e3a1261afd4d97fc454637e591e23bc7d245046c8c5ba",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 1,
+        "before": 1,
+        "after": 1
+      },
+      "viair": {
+        "bytes": 299,
+        "sourceSha256": "eea2406ffc7b52faa0a319ceaca73b3865117d2c48c24da7079624c1c018601e",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 1,
+        "before": 1,
+        "after": 1
+      },
+      "array": {
+        "bytes": 586,
+        "sourceSha256": "3a51e2bcceafb452ab2d3d29a032d3213d36720ea1503744704df31f000b584e",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 3,
+        "before": 5,
+        "after": 5
+      },
+      "records": {
+        "bytes": 1015,
+        "sourceSha256": "393d1b20a65393ed6f382a1e241f44fc26477951755173cd9f895b1b145f7edb",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 4,
+        "before": 7,
+        "after": 7
+      },
+      "records-viair": {
+        "bytes": 596,
+        "sourceSha256": "e474ecf20784c5fce8c7607e487250242297dd1fa7104ded485328c051c0fbb5",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 4,
+        "before": 6,
+        "after": 7
+      },
+      "typed": {
+        "bytes": 1004,
+        "sourceSha256": "a5bd9b8170deec0439760472008c54f2356af8781d2e853138818f7cb106c850",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 5,
+        "before": 13,
+        "after": 13
+      },
+      "typed-viair": {
+        "bytes": 599,
+        "sourceSha256": "1404af81ed47aa79d90964e921727dbb7a4c1af66164eec9129ca2f875e35a63",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 5,
+        "before": 13,
+        "after": 13
+      },
+      "amounts": {
+        "bytes": 538,
+        "sourceSha256": "6fef513efcebe14ea548e639cc72d09f1d0192e95962f513f99dbd3f45455e8e",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 5,
+        "before": 7,
+        "after": 7
+      },
+      "amounts-viair": {
+        "bytes": 398,
+        "sourceSha256": "d19af2293087ef15268d4f2a186e69fabc0540be20d3384a8d9a6ce0f11c79a4",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 5,
+        "before": 7,
+        "after": 7
+      },
+      "windows": {
+        "bytes": 622,
+        "sourceSha256": "5eb24742b5f7a242cdeff934c067bc4fa321651d2f50c72a057989bdf42fc5c3",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 3,
+        "before": 3,
+        "after": 3
+      },
+      "windows-viair": {
+        "bytes": 503,
+        "sourceSha256": "8658515e2ca5617d9c17b7f5dd22b88d8c090aa92ba814baaf0049722c313ead",
+        "compiler": "0.8.33+commit.64118f21.Linux.g++",
+        "selectors": 3,
+        "before": 3,
+        "after": 3
+      }
+    }
+  },
+  "parallel": {
+    "ordered": {
+      "inputs": 256,
+      "cpus": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "leanThreads": 8,
+      "binarySha256": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+      "outputSha256": "e1bbe2791c38b60dea7e0fe1eae23f1c6dc290c66606bb3b3ce5976499291184",
+      "bytes": 73145860,
+      "counts": {
+        "certified": 253,
+        "hir-only": 3
+      },
+      "jobs": [
+        1,
+        4,
+        16,
+        4,
+        16,
+        1,
+        16,
+        1,
+        4
+      ],
+      "medians": {
+        "1": {
+          "seconds": 27.846904,
+          "cpuSeconds": 27.824618,
+          "peakKiB": 1198364
+        },
+        "4": {
+          "seconds": 21.571678,
+          "cpuSeconds": 29.148888,
+          "peakKiB": 1378048
+        },
+        "16": {
+          "seconds": 15.755361,
+          "cpuSeconds": 35.645541,
+          "peakKiB": 1566108
+        }
+      },
+      "watchdogSeconds": 1800,
+      "protocol": "One fresh CLI per trial, seekable input and output files. Include encoding, writes and process startup. Verify output after timing."
+    },
+    "ordered-full": {
+      "inputs": 7936,
+      "cpus": [
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31
+      ],
+      "leanThreads": 8,
+      "binarySha256": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+      "outputSha256": "315934597229f741d3acf50a648962e492eaac4acf920501156d967895106c6f",
+      "bytes": 1772183246,
+      "counts": {
+        "certified": 7875,
+        "hir-only": 61
+      },
+      "jobs": [
+        16
+      ],
+      "medians": {
+        "16": {
+          "seconds": 413.761009,
+          "cpuSeconds": 1159.185104,
+          "peakKiB": 1478744
+        }
+      },
+      "watchdogSeconds": 1800,
+      "protocol": "One fresh CLI per trial, seekable input and output files. Include encoding, writes and process startup. Verify output after timing."
+    }
+  },
+  "tails": {
+    "dev106": {
+      "reasons": [
+        "earlier-load",
+        "max-replayMs"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 3821,
+          "maximum": 3868,
+          "minimum": 3808
+        },
+        "readingMs": {
+          "median": 4126,
+          "maximum": 4141,
+          "minimum": 4098
+        },
+        "replayMs": {
+          "median": 3406,
+          "maximum": 3437,
+          "minimum": 3399
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1026,
+          "maximum": 1032,
+          "minimum": 1024
+        }
+      }
+    },
+    "dev154": {
+      "reasons": [
+        "earlier-load",
+        "max-ms",
+        "max-readingMs"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 3910,
+          "maximum": 4089,
+          "minimum": 3871
+        },
+        "readingMs": {
+          "median": 4152,
+          "maximum": 4255,
+          "minimum": 4089
+        },
+        "replayMs": {
+          "median": 3217,
+          "maximum": 3243,
+          "minimum": 3200
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1045,
+          "maximum": 1046,
+          "minimum": 1045
+        }
+      }
+    },
+    "final475": {
+      "reasons": [
+        "earlier-load"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 3089,
+          "maximum": 3129,
+          "minimum": 3088
+        },
+        "readingMs": {
+          "median": 3275,
+          "maximum": 3337,
+          "minimum": 3265
+        },
+        "replayMs": {
+          "median": 2799,
+          "maximum": 2815,
+          "minimum": 2766
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 3869,
+          "maximum": 3916,
+          "minimum": 3849
+        }
+      }
+    },
+    "extra746": {
+      "reasons": [
+        "earlier-load"
+      ],
+      "candidate": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1178,
+          "maximum": 1187,
+          "minimum": 1177
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1023,
+          "maximum": 1050,
+          "minimum": 1022
+        }
+      }
+    },
+    "blind749": {
+      "reasons": [
+        "earlier-contention-timeout"
+      ],
+      "candidate": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1178,
+          "maximum": 1194,
+          "minimum": 1174
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 1022,
+          "maximum": 1024,
+          "minimum": 1012
+        }
+      }
+    },
+    "blind764": {
+      "reasons": [
+        "earlier-contention-timeout"
+      ],
+      "candidate": {
+        "status": "hir-only",
+        "ms": {
+          "median": 803,
+          "maximum": 809,
+          "minimum": 800
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 394,
+          "maximum": 398,
+          "minimum": 392
+        }
+      }
+    },
+    "blind777": {
+      "reasons": [
+        "earlier-contention-timeout"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 1594,
+          "maximum": 1619,
+          "minimum": 1574
+        },
+        "readingMs": {
+          "median": 1661,
+          "maximum": 1670,
+          "minimum": 1659
+        },
+        "replayMs": {
+          "median": 1361,
+          "maximum": 1366,
+          "minimum": 1342
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 3068,
+          "maximum": 3075,
+          "minimum": 3053
+        },
+        "readingMs": {
+          "median": 3384,
+          "maximum": 3443,
+          "minimum": 3373
+        },
+        "replayMs": {
+          "median": 3067,
+          "maximum": 3099,
+          "minimum": 3053
+        }
+      }
+    },
+    "blind838": {
+      "reasons": [
+        "earlier-contention-timeout"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 1137,
+          "maximum": 1175,
+          "minimum": 1106
+        },
+        "readingMs": {
+          "median": 1149,
+          "maximum": 1152,
+          "minimum": 1147
+        },
+        "replayMs": {
+          "median": 1017,
+          "maximum": 1018,
+          "minimum": 1017
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 1622,
+          "maximum": 1622,
+          "minimum": 1598
+        },
+        "readingMs": {
+          "median": 1766,
+          "maximum": 1952,
+          "minimum": 1764
+        },
+        "replayMs": {
+          "median": 1613,
+          "maximum": 2226,
+          "minimum": 1600
+        }
+      }
+    },
+    "final1196": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 198,
+          "maximum": 202,
+          "minimum": 197
+        },
+        "readingMs": {
+          "median": 199,
+          "maximum": 204,
+          "minimum": 197
+        },
+        "replayMs": {
+          "median": 200,
+          "maximum": 207,
+          "minimum": 198
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 297,
+          "maximum": 313,
+          "minimum": 291
+        },
+        "readingMs": {
+          "median": 309,
+          "maximum": 315,
+          "minimum": 299
+        },
+        "replayMs": {
+          "median": 297,
+          "maximum": 307,
+          "minimum": 294
+        }
+      }
+    },
+    "hold422": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 488,
+          "maximum": 501,
+          "minimum": 487
+        },
+        "readingMs": {
+          "median": 499,
+          "maximum": 571,
+          "minimum": 497
+        },
+        "replayMs": {
+          "median": 478,
+          "maximum": 515,
+          "minimum": 478
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 642,
+          "maximum": 659,
+          "minimum": 631
+        },
+        "readingMs": {
+          "median": 685,
+          "maximum": 687,
+          "minimum": 678
+        },
+        "replayMs": {
+          "median": 642,
+          "maximum": 657,
+          "minimum": 629
+        }
+      }
+    },
+    "hold434": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 454,
+          "maximum": 458,
+          "minimum": 454
+        },
+        "readingMs": {
+          "median": 458,
+          "maximum": 459,
+          "minimum": 453
+        },
+        "replayMs": {
+          "median": 453,
+          "maximum": 455,
+          "minimum": 452
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 636,
+          "maximum": 636,
+          "minimum": 630
+        },
+        "readingMs": {
+          "median": 672,
+          "maximum": 676,
+          "minimum": 668
+        },
+        "replayMs": {
+          "median": 618,
+          "maximum": 632,
+          "minimum": 617
+        }
+      }
+    },
+    "fresh498": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 723,
+          "maximum": 724,
+          "minimum": 717
+        },
+        "readingMs": {
+          "median": 742,
+          "maximum": 745,
+          "minimum": 734
+        },
+        "replayMs": {
+          "median": 657,
+          "maximum": 657,
+          "minimum": 654
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 1262,
+          "maximum": 1302,
+          "minimum": 1261
+        },
+        "readingMs": {
+          "median": 1355,
+          "maximum": 1388,
+          "minimum": 1343
+        },
+        "replayMs": {
+          "median": 1256,
+          "maximum": 1298,
+          "minimum": 1245
+        }
+      }
+    },
+    "extra929": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 476,
+          "maximum": 480,
+          "minimum": 471
+        },
+        "readingMs": {
+          "median": 477,
+          "maximum": 478,
+          "minimum": 471
+        },
+        "replayMs": {
+          "median": 478,
+          "maximum": 479,
+          "minimum": 477
+        }
+      },
+      "baseline": {
+        "status": "hir-only",
+        "ms": {
+          "median": 436,
+          "maximum": 436,
+          "minimum": 433
+        }
+      }
+    },
+    "final1625": {
+      "reasons": [
+        "earlier-join-cost"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 457,
+          "maximum": 504,
+          "minimum": 455
+        },
+        "readingMs": {
+          "median": 461,
+          "maximum": 468,
+          "minimum": 457
+        },
+        "replayMs": {
+          "median": 458,
+          "maximum": 463,
+          "minimum": 457
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 489,
+          "maximum": 492,
+          "minimum": 488
+        },
+        "readingMs": {
+          "median": 520,
+          "maximum": 522,
+          "minimum": 499
+        },
+        "replayMs": {
+          "median": 489,
+          "maximum": 490,
+          "minimum": 483
+        }
+      }
+    },
+    "extra450": {
+      "reasons": [
+        "earlier-paired-regression"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 1159,
+          "maximum": 1202,
+          "minimum": 1144
+        },
+        "readingMs": {
+          "median": 1202,
+          "maximum": 1256,
+          "minimum": 1188
+        },
+        "replayMs": {
+          "median": 1093,
+          "maximum": 1097,
+          "minimum": 1078
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 1490,
+          "maximum": 1529,
+          "minimum": 1474
+        },
+        "readingMs": {
+          "median": 1668,
+          "maximum": 1698,
+          "minimum": 1646
+        },
+        "replayMs": {
+          "median": 1489,
+          "maximum": 1501,
+          "minimum": 1487
+        }
+      }
+    },
+    "sealed475": {
+      "reasons": [
+        "earlier-paired-regression"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 554,
+          "maximum": 554,
+          "minimum": 551
+        },
+        "readingMs": {
+          "median": 559,
+          "maximum": 561,
+          "minimum": 554
+        },
+        "replayMs": {
+          "median": 550,
+          "maximum": 552,
+          "minimum": 550
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 652,
+          "maximum": 698,
+          "minimum": 638
+        },
+        "readingMs": {
+          "median": 715,
+          "maximum": 718,
+          "minimum": 709
+        },
+        "replayMs": {
+          "median": 648,
+          "maximum": 654,
+          "minimum": 643
+        }
+      }
+    },
+    "extra922": {
+      "reasons": [
+        "largest-increase-ms",
+        "largest-formal-delta-from-8192"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 139,
+          "maximum": 139,
+          "minimum": 139
+        },
+        "readingMs": {
+          "median": 141,
+          "maximum": 141,
+          "minimum": 140
+        },
+        "replayMs": {
+          "median": 139,
+          "maximum": 140,
+          "minimum": 139
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 190,
+          "maximum": 193,
+          "minimum": 189
+        },
+        "readingMs": {
+          "median": 193,
+          "maximum": 196,
+          "minimum": 193
+        },
+        "replayMs": {
+          "median": 191,
+          "maximum": 192,
+          "minimum": 190
+        }
+      }
+    },
+    "hold456": {
+      "reasons": [
+        "largest-increase-readingMs"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 69,
+          "maximum": 70,
+          "minimum": 68
+        },
+        "readingMs": {
+          "median": 68,
+          "maximum": 68,
+          "minimum": 67
+        },
+        "replayMs": {
+          "median": 68,
+          "maximum": 68,
+          "minimum": 67
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 78,
+          "maximum": 78,
+          "minimum": 78
+        },
+        "readingMs": {
+          "median": 77,
+          "maximum": 78,
+          "minimum": 77
+        },
+        "replayMs": {
+          "median": 77,
+          "maximum": 77,
+          "minimum": 76
+        }
+      }
+    },
+    "val205": {
+      "reasons": [
+        "largest-increase-replayMs"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 35,
+          "maximum": 35,
+          "minimum": 34
+        },
+        "readingMs": {
+          "median": 33,
+          "maximum": 33,
+          "minimum": 33
+        },
+        "replayMs": {
+          "median": 33,
+          "maximum": 33,
+          "minimum": 33
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 34,
+          "maximum": 36,
+          "minimum": 34
+        },
+        "readingMs": {
+          "median": 33,
+          "maximum": 34,
+          "minimum": 33
+        },
+        "replayMs": {
+          "median": 33,
+          "maximum": 35,
+          "minimum": 33
+        }
+      }
+    },
+    "extra1": {
+      "reasons": [
+        "largest-formal-delta-from-0"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 34,
+          "maximum": 35,
+          "minimum": 33
+        },
+        "readingMs": {
+          "median": 33,
+          "maximum": 33,
+          "minimum": 33
+        },
+        "replayMs": {
+          "median": 33,
+          "maximum": 34,
+          "minimum": 33
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 36,
+          "maximum": 36,
+          "minimum": 34
+        },
+        "readingMs": {
+          "median": 33,
+          "maximum": 34,
+          "minimum": 33
+        },
+        "replayMs": {
+          "median": 33,
+          "maximum": 34,
+          "minimum": 33
+        }
+      }
+    },
+    "extra176": {
+      "reasons": [
+        "largest-formal-delta-from-1024"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 48,
+          "maximum": 50,
+          "minimum": 47
+        },
+        "readingMs": {
+          "median": 49,
+          "maximum": 49,
+          "minimum": 48
+        },
+        "replayMs": {
+          "median": 48,
+          "maximum": 48,
+          "minimum": 48
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 52,
+          "maximum": 55,
+          "minimum": 52
+        },
+        "readingMs": {
+          "median": 53,
+          "maximum": 53,
+          "minimum": 53
+        },
+        "replayMs": {
+          "median": 53,
+          "maximum": 53,
+          "minimum": 53
+        }
+      }
+    },
+    "dev92": {
+      "reasons": [
+        "largest-formal-delta-from-4096"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 64,
+          "maximum": 64,
+          "minimum": 63
+        },
+        "readingMs": {
+          "median": 65,
+          "maximum": 65,
+          "minimum": 64
+        },
+        "replayMs": {
+          "median": 64,
+          "maximum": 64,
+          "minimum": 63
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 74,
+          "maximum": 74,
+          "minimum": 71
+        },
+        "readingMs": {
+          "median": 73,
+          "maximum": 75,
+          "minimum": 73
+        },
+        "replayMs": {
+          "median": 72,
+          "maximum": 72,
+          "minimum": 72
+        }
+      }
+    },
+    "val23": {
+      "reasons": [
+        "largest-formal-delta-from-16384"
+      ],
+      "candidate": {
+        "status": "certified",
+        "ms": {
+          "median": 36,
+          "maximum": 36,
+          "minimum": 36
+        },
+        "readingMs": {
+          "median": 36,
+          "maximum": 38,
+          "minimum": 36
+        },
+        "replayMs": {
+          "median": 35,
+          "maximum": 35,
+          "minimum": 35
+        }
+      },
+      "baseline": {
+        "status": "certified",
+        "ms": {
+          "median": 37,
+          "maximum": 39,
+          "minimum": 37
+        },
+        "readingMs": {
+          "median": 36,
+          "maximum": 36,
+          "minimum": 36
+        },
+        "replayMs": {
+          "median": 36,
+          "maximum": 36,
+          "minimum": 36
+        }
+      }
+    }
+  },
+  "proof": {
+    "baseStatus": "accepted",
+    "toolchain": "leanprover/lean4:v4.33.0",
+    "theorems": [
+      "DecompilerBaseAcceptance.all_modes",
+      "DecompilerBaseAcceptance.default_entry",
+      "DecompilerBaseAcceptance.actual_execution",
+      "DecompilerBaseAcceptance.formal_text",
+      "DecompilerBaseAcceptance.formal_wire",
+      "DecompilerBaseAcceptance.high_command"
+    ],
+    "controls": {
+      "positive": 2,
+      "rejected": 13
+    },
+    "concrete": [
+      "alignedPush",
+      "alignedSelector",
+      "expaddr",
+      "forwardEmpty",
+      "guardOrderMaxCmpLt",
+      "guardSmallAdd32",
+      "guardSmallBit16",
+      "guardSmallLow112",
+      "sameSub",
+      "word3"
+    ]
+  }
+}

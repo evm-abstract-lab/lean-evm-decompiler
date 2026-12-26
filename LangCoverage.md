@@ -1,5 +1,7 @@
 # Complete language documents
 
+The [current paired evaluation](StructuredResults.md) compares the new producer with `aff73702`. The tables under Measuring coverage, Timing the two revisions and Router02 below retain the earlier measurements for that baseline.
+
 `Decompiler.High.producer` retains the closed-value and short dispatcher rules. The additional producer follows reachable bytecode with explicit stack operands. A PUSH introduces a literal. DUP and SWAP change operand names. Operations that read the message, memory or storage create a lexical binding. The rule for JUMPI follows one edge for a known condition and proves both continuations for an unknown condition. A taken jump must land at an actual JUMPDEST. A never-taken constant edge can have an invalid address. The compiler accounts for stack wiring and EXP at their execution positions.
 
 Memory, storage, log and call rules reuse the world and call kernels from the HIR correctness proofs. A CALL-family primitive can take typed input and output views of the shared byte builder. The child simulation relates states with the same active frame and corresponding suspended parents. It matches nested transitions and event batches up to resumption, including reentry and exceptional exits. The success bit and return data become values in the language program. The document carries the code image as data for code introspection. Top-frame control comes from the structured syntax. `Flow.startRegion` supplies the same independent public certificate as other producers.
@@ -8,7 +10,13 @@ A terminal instruction can precede an immutable payload or compiler metadata. Th
 
 ## Loops and shared continuations
 
-At a recurrent JUMPDEST, the producer computes a layout for the incoming operands. Known internal return destinations stay distinct. Other words are loop-carried values. Each iteration captures the next words in a tuple and performs the parallel assignment before continuing. The JUMPDEST is charged on every visit, including the last visit that runs out of gas. The simulation closes a backedge coinductively over all invocations.
+The [recurrence index](Decompiler/High/Flow/Recurrence.lean) groups active visits by PC and stack height. The first visit stores the live stack. A second visit to the same bucket computes the full shapes, preserving label values and the equality of aliases. `record_spec` proves the exact membership test and insertion law for the normalized keys. The [context planner](Decompiler/High/Flow/ControlContext.lean) also avoids constructing a stack key when the exit index has no bucket at that position and height. `slotKey_eq` and `Index.lookupSlots_eq` prove the direct construction and the early miss agree with the original queries.
+
+The [context graph](Decompiler/High/Flow/ControlContext.lean) can share a block summary among callers. After 512 graph states, each of the first 32,768 physical offsets can hold one inspected stack prefix and the transfer above the suspended caller. A DUP counts as an inspection, even though the old operand remains in place. Conditional hints can inspect up to five words. `Cached.hit_iff` ties a hit to equality of the full inspected prefix and the returned edges to the current caller's suffix. `Cached.restore_suffix` gives the reconstruction law for transfers with a preserved suffix. These are properties of the summary representation. The region producer checks all actual steps and transfers, independently of graph accuracy.
+
+A shared cursor reload and REVERT can belong to several error builders. A physical join proposed at this block may be consumed already by a complete error expression. The planner indexes the builder entry and the block of its actual terminal instruction. When either arm names that builder and its terminal block equals the proposed join, the ordinary two-arm proof runs immediately. Both arms must still close, including each source charge and memory window.
+
+At a recurrent JUMPDEST, the producer computes a layout for the incoming operands. Known internal return destinations stay distinct. The [layout proof](Decompiler/High/Flow/LoopValues.lean) allows a suffix of invariant words to stay in lexical scope. Every entry, backedge and exit checks the suffix, including the names visible after lexical cleanup. The changing prefix uses a scalar for one result, a tuple for several and unit for none. When a propagated constant removes every backedge, the producer rechecks the ordinary continuation. The JUMPDEST is charged on every visit, including the last visit that runs out of gas. The simulation closes a backedge coinductively over all invocations.
 
 The producer builds a context graph before it emits either arm of a conditional. A block key includes its physical offset, operand count and live return labels. A shared tuple turns ordinary operands into parameters. The graph consequently drops first-visit data constants at that boundary. Using one caller's data to discard an edge would leave the other caller without a join.
 
@@ -26,7 +34,12 @@ The parser restores the empty unit arm. A proof with no return port on the faili
 ## Recovered transfers and effects
 
 - An alias retained across an ISZERO branch is exactly zero on the taken edge. A later test of a call's status can discard the impossible decoding path. The graph and producer both use this distinction.
-- For small code tables indexed by a nonzero modulus of at most 16, the compiler covers every remainder. It can recover two-byte entries even when the preceding 30 bytes in the shared builder are unknown. Nonzero high bytes would put the target outside the image for a program of at most 65,536 bytes. The document keeps that exceptional alternative and the original charges.
+- An [indexed transfer](Decompiler/High/Flow/IndexCases.lean) binds an index computed by MOD or AND once. The producer handles at most 256 alternatives per split and checks coverage of its entire proved range. It can recover two-byte entries even when the preceding 30 bytes in the shared builder are unknown. Nonzero high bytes would put the target outside the image for a program of at most 65,536 bytes. The document keeps that exceptional alternative and the original charges.
+- A [multi-stage table](Decompiler/High/Flow/TableValue.lean) may supply only the low bits of a loaded word. The producer can shift and mask those bits when the entire field is known. A dispatch equality keeps a separate test for any unknown high bytes. The optional layout index points at the selector comparison.
+- A separate [computed jump](Decompiler/High/Flow/Indirect.lean) retry considers every legal destination consistent with the operand, up to 32 alternatives. It skips PUSH data and proves the exceptional alternative. A zero JUMPI condition bypasses the target check entirely.
+- A checked call may be a statement, a Boolean guard, or a numeric word. The call and child still execute if the result is popped. Cleanup steps between a call and a guard retain their individual charges.
+- The [reply suffix](Decompiler/High/Flow/Reply.lean) forwards a strict slice of the child's result to RETURN or REVERT. It proves equality with the bytes in the actual post-copy image. Both RETURNDATASIZE operations still charge, including the one expressed by a fixed price. Neither the copy nor the proof assumes a bound on the length of an arbitrary byte array.
+- The [wide constant pass](Decompiler/High/Flow/WordNames.lean) counts arithmetic uses of a single physical SSA producer. The local binding gets its value from the checked PUSH. Its literal and its price have distinct source links. Separate pushes with identical bytes retain their own identities.
 - A signed test before a call with a negated argument admits a range refinement. The least signed word is a separate case because two's-complement negation preserves that word. Other strictly negative words negate to a positive value. The next sign test can fold when the checked binding is still available.
 - Creation and deterministic creation suspend the caller and run the init-code child. Typed views preserve the original input and expansion cost. Self-destruction uses the same account access, static-context checks and exit events as the reference.
 - Falling off the image and a short final PUSH include no invented bytes. Invalid destinations, unknown instructions and ordinary missing operands have explicit exceptional outcomes. An operation that can record an attempt before failing still needs a dedicated proof.
@@ -59,6 +72,18 @@ The 1,024 original evaluation inputs remain at **1,010/1,024 (98.63%)**, up from
 
 ## Reducing the program
 
+The [branch rules](Decompiler/High/Flow/Predicate.lean) attach half-open ranges to surviving copies of a tested word. The rule records which bit reaches JUMPI through each inversion. For a call, the numeric status is known to be 0 or 1. This permits substituting a bit for a saved copy even after DUP and SWAP. A nonzero transfer on an arbitrary word only proves a lower bound of one. That word retains its original value.
+
+[BranchFacts](Decompiler/High/Flow/BranchFacts.lean) checks each arrival before it forgets a tighter range. The incoming and captured names must agree and every incoming value must fit the requested interval. A range proposed by combining two arms still needs this check. [Signed ordering](Decompiler/High/Flow/BoundsArithmetic.lean) translates the high half of the word domain below zero. If a bound crosses the sign bit, the signed ordering rule conservatively uses the full signed interval. An overlap at an endpoint can rule out a strict order without deciding equality.
+
+[SmallConstants](Decompiler/High/Flow/SmallConstants.lean) recovers offsets from 1 through 2³², mask complements, and casts for contiguous low masks from 48 through 255 bits. The existing address rule has priority at 160 bits. The chosen expression computes the source operator's word for every operand. Subtraction, field decoding and bitwise complements take place in the checked language AST. The original instructions pay the original fees. Widths describe operations on words and do not establish source types.
+
+An aligned literal can use `(0x23b872dd << 224)` in a packed write, a single word or an arithmetic operand. The producer checks equality with the complete original word. This also covers a high byte shifted by 248 and a left-aligned address shifted by 96. The operand proof runs the expression in the language machine. [onBufferAs](Decompiler/High/Flow/ByteValues.lean) composes these silent evaluations in the original order. The corresponding PUSH, arithmetic and memory sites retain their original charges.
+
+For an empty return or revert, the [closed path](Decompiler/High/Flow/ImmutableCompile.lean) can keep a dynamic memory charge while suppressing a discarded buffer. It starts with the empty operand stack and checks up to 48 instructions, including fall-through labels. No outer continuation can share a label in this entry-only walk. The general suffix recognizer still stops at such a label. If the closed walk does not produce the same empty action with a word memory charge, the existing certified schedule remains available.
+
+The [instruction reader](Decompiler/High/Flow/CheckedDecode.lean) carries the decoder equation into the site check. It still checks opcode presence and immediate width. `checkedSite_iff` proves the same acceptance condition as `Dispatcher.Valid` on a decoded instruction.
+
 [Value reuse](Decompiler/High/Flow/Algebra.lean) records equalities between actual operands in a short straight-line region. It can commute symmetric operators, reuse computed words, drop known redundant masks and replace `(x + k) - x` with `k` modulo 2^256. Every removed operation keeps a fee checkpoint and source row. The fast prefilter proposes at most 16 instructions for the scalar pass. Loads across calls or stores do not inherit these pure equalities.
 
 [Storage header recognition](Decompiler/High/Flow/StorageLength.lean) consumes the legacy mask, tag and divide sequence. At WETH9 PCs 2868 and 2920 the storage key is 1. The decoded length and allocation now read as
@@ -73,11 +98,17 @@ The length calculation checks the low bit even for malformed words. The padding 
 
 [The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
 
+## Input and artifact bytes
+
+The [CLI input parser](Decompiler/High/RuntimeInput.lean) checks contiguous hexadecimal input without building a filtered character list. The full grammar handles embedded whitespace. `parse_eq` proves equality of both the result and the diagnostic on every string. [streamLine_eq and streamJob_eq](Decompiler/High/Artifact.lean) relate the actual input line and its index to the JSON encoding of the sequential record.
+
+`verify-exact FILE --source HEX` compares a binary file with the exact public artifact for that source and entry profile. It includes the single final LF printed by `--artifact`. To select the other profile, append `--reading-context unrestricted`. `verifyArtifactBytes_spec` characterizes acceptance and status for every byte array. A `certified` result implies `FinalTextCorrect` for the actual formal field and agreement of the command pair. A `hir-only` result confirms a diagnostic. Ordinary `verify` remains available to parse a file whose JSON formatting has changed.
+
 ## Timing the two revisions
 
 The following fresh processes alternated on the same pair of CPUs, with two Lean threads available, one warm-up pair excluded and identical inputs. Times are medians in milliseconds. Each row measures a separate CLI command. Results vary with host load.
 
-| Runtime | Output | `126b3fe1` | Current |
+| Runtime | Output | `126b3fe1` | `aff73702` |
 |---|---|---:|---:|
 | weth9 | formal | 54.0 | 54.0 |
 | weth9 | reading | 58.5 | 55.5 |
@@ -101,7 +132,7 @@ fixture=Tests/Fixtures/router02.hex
 
 Three additional invocations of the 21,943-byte fixture gave median generation times of 576 ms for formal text and 1,238 ms for the full JSON artifact. Median text replay took 565 ms. Complete artifact replay took 2,346 ms.
 
-| Router02 | `126b3fe1` | Current |
+| Router02 | `126b3fe1` | `aff73702` |
 |---|---:|---:|
 | Reading lines | 14,134 | 7,487 |
 | Reading bytes | 1,038,226 | 467,665 |
@@ -120,7 +151,7 @@ The structured compiler uses HIR scans to propose [error frames](Decompiler/High
 - 56 outgoing frame occurrences group a four-byte selector and zero or more full word arguments. A precise description of all 750 builder assignments still needs the 248 grouped operations as well as the 502 individual edits. The 1,389 direct snapshot reads remain an important limit.
 - The default `evm64` profile admits a fresh entry below 2^64 gas. Both profiles retain unrestricted source equivalence. For constant intervals in structured fee nodes, [the bound](Decompiler/High/Entry.lean) rules out successful expansion of a nonempty interval ending at or above 2^42 on reachable states in the default profile. It gives no lower bound on the cursor.
 
-The entire sequence of certificate rows stayed identical on Router02 and WETH9. A source sequence such as EQ, PUSH2 and JUMPI now tests `if (0x2751cec == x2)` directly. Each step still has its own fee checkpoint. ISZERO can invert a comparison, and DUP1 can pass the exact 0 or 1 to the corresponding successor. A consumer that needs a numerical word uses `bool.word`.
+In the historical comparison above, the certificate rows stayed identical on Router02 and WETH9. See the current evaluation for the change in reachable Router02 rows. A source sequence such as EQ, PUSH2 and JUMPI now tests `if (0x2751cec == x2)` directly. Each step still has its own fee checkpoint. ISZERO can invert a comparison, and DUP1 can pass the exact 0 or 1 to the corresponding successor. A consumer that needs a numerical word uses `bool.word`.
 
 To measure the separate interpretation boundary, run these commands in the pinned language checkout with the exported file. The sample world is local and has no external accounts.
 
@@ -135,9 +166,17 @@ The two invocations returned the encoded WETH and factory addresses, respectivel
 
 The producer validates positional reads and keeps the original addressing and fee order. In `abi.head(2)` the argument indexes the 32-byte head word at byte 68. A verified scale, addition and load become `abi.element(data, index)`. The form `abi.field(base, i)` reads a fixed relative word. The byte offset wraps as a 256-bit value where the original arithmetic wraps. These instructions preserve right padding and admit malformed calls. A 160-bit mask becomes `cast<address>`, which truncates without checking the high bits.
 
-The optional `layouts` array is a separate, replayable inference over the checked syntax. [The analysis](Decompiler/High/Layouts.lean) follows the top four bytes of calldata through the dispatcher. It traces relative bases, length loads, bounds, strides, copies and element consumers. Multiple fixed offsets from one base suggest a record when they lack evidence of a variable-length sequence. Mask widths and conversions constrain the result. Ambiguity is preserved. The verifier compares these observations independently of the behavior certificate, and a modified suggestion invalidates the artifact.
+The optional `layouts` array is a separate, replayable inference over the checked syntax and the source operations at their retained meter sites. [The analysis](Decompiler/High/Layouts.lean) follows the top four bytes of calldata through the dispatcher. It traces relative bases, length loads, bounds, strides, copies and element consumers. Multiple fixed offsets from one base suggest a record when they lack evidence of a variable-length sequence. An eliminated AND can still supply mask evidence at its own checkpoint. A mere bound or a nonzero guard is insufficient to infer a width or a Boolean. A direct read seen only inside an arm retains its position with `conditional` evidence. It contributes no aliases or type constraints outside that arm. Verification replays these observations separately from the behavior certificate.
 
-Router02 produced 24 selectors, 119 head positions, 34 indexed reads and 593 explicit address casts. A comparison with the public [Router01](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router01.sol) and [Router02](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router02.sol) interfaces matched all 45 specific type candidates, including 11 address arrays. The remaining 74 correspond to 68 uint256 and six bytes32 inputs. This is a fixture check. Masking to 160 bits cannot by itself distinguish address from uint160. A static tuple can span multiple head words. Byte sequences can represent strings.
+Each `branch` range denotes the matched arm of the syntax tree. A common prefix or tail can lie outside it. For arrays, `lengthRead` identifies the read at the base. Fixed `fields` in a multiword array use byte offsets from that base, including the 32-byte length. An `elementFields` offset is relative to a dynamically indexed element and must be word-aligned and smaller than the stride. A bound or copy using this same length and stride must corroborate the indexed layout. Only observed fields receive entries. Where available, the two pairs of UTF-8 byte offsets lead to the exact load in the formal and reading projections.
+
+When both arms of a nested test end the frame, the selected case can be the statement following that guard. If several selectors fall through to the same implementation, `branch.shared` marks the common range. The analyzer scans that range once and keeps the separate comparison sites. It stops this propagation at a new dispatch. In a byte string, fixed reads inside the payload have offsets from the length word. Checking `(base + load(base)) + 32` against calldata size provides the same end evidence as `(base + 32) + load(base)`.
+
+A returned selector can also be a sequence of immutable single-name bindings. The initializer is traced in the enclosing environment, then the new name is available in the body. `route_binding` specifies which initializer or outer variable is observed when the returned name is shadowed. A recognized comparison is evidence of a syntactic occurrence. Reaching it can still depend on path conditions.
+
+The layout analysis distinguishes signed extension, a contiguous low mask and a high prefix of whole bytes. `prefixBits_sound` proves the mask equation for each high prefix accepted by the implementation. A candidate `bytesN` additionally requires a comparison of the raw input with its masked value and a closed failure arm. Two separate indexed reads have different identities even if the stride and field offset coincide. Multiplication overflow checks may consume a nonzero flag and use the same raw word for arithmetic. In the absence of a checked zero/one encoding that combination leaves the type unknown. Width evidence can also come from converting an output value, so no declaration follows from a hint alone.
+
+Router02 produces 24 selectors, 119 head positions and 34 indexed reads. Explicit address casts fell from 593 at `aff73702` to 391. A comparison with the public [Router01](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router01.sol) and [Router02](https://github.com/Uniswap/v2-periphery/blob/master/contracts/interfaces/IUniswapV2Router02.sol) interfaces matched all 45 specific type candidates, including 11 address arrays. The remaining 74 correspond to 68 uint256 and six bytes32 inputs. This is a fixture check. Masking to 160 bits cannot by itself distinguish address from uint160. A static tuple can span multiple head words. Byte sequences can represent strings.
 
 The [Solidity fixtures](Tests/Fixtures/Layouts) include two independent words, an indexed address array and a dynamic record with address, uint8 and bytes fields. Both the conventional and via-IR builds of the record yielded fields at offsets 0, 32 and 64. Reproduce the runtime hex using solc 0.8.33 from the fixture directory.
 
@@ -145,6 +184,10 @@ The [Solidity fixtures](Tests/Fixtures/Layouts) include two independent words, a
 solc --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes LayoutFixture.sol
 solc --via-ir --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes LayoutFixture.sol
 solc --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes ArrayFixture.sol
+for name in Amounts Records Typed Windows; do
+  solc --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes "$name.sol"
+  solc --via-ir --optimize --no-cbor-metadata --evm-version shanghai --bin-runtime --hashes "$name.sol"
+done
 ```
 
 ## Byte-value recovery
@@ -205,10 +248,24 @@ The input file and Gigahorse working copy had SHA-256 `873d992dbe66ae18fadd79e65
 
 ## Construction limits
 
-The planner keeps up to 32,768 block contexts. Beyond 160 stack words the hint graph sends new edges to its sink. Losing a hint cannot authorize a transfer. The primary builder can emit at most 262,144 instruction occurrences and spends at most 1,200,000 weighted units, including unsuccessful proposals. Each group of eight live operands adds a unit per step. Small inputs have tighter limits.
+The planner keeps up to 32,768 block contexts. Beyond 160 words it sends new edges to its sink. Losing a hint cannot authorize a transfer. The primary search starts with `min 262144 (max 4096 (32 * sourceBytes))` units of output budget. Both arms consume budget. An extra grouped fixed price is smaller than another attribute, so the estimate discounts half a unit per eligible adjacent charge, rounded down for each subtree. Actual instruction occurrences are counted separately. The fixed parser still enforces its own limits.
 
-A direct internal call often pushes its return label below the arguments. When the first tree grows beyond 131,072 occurrences or exhausts its output budget, a second plan uses that label and a matching incoming stack suffix as a potential shared continuation. It checks at most four result words in this heuristic. It gets at most 65,536 occurrences and 393,216 weighted units. An unsuccessful retry leaves the original outcome intact. On a previously failing case in the validation sample, this produced 45,200 mapped occurrences.
+A second counter starts at `min 1200000 (max 32768 (512 * sourceBytes))` and includes failed proposals. A normal step costs one unit plus one per 16 live words. A PUSH, DUP, SWAP or POP has the smaller depth surcharge of one per 64 words. Local recognizers also charge their checked steps. These counters guide construction. They place no bound on a source invocation or its number of transitions.
 
-A measured stress run with three concurrent three-worker groups and a larger preliminary search budget hit one ten-second timeout per group. A separate experiment that cut every recognized internal call expanded Router02 and lost another previously exportable contract. The final benchmark uses a single three-worker group and the bounded retry. Each input batch was cached from the read-only database and its ordered hash digest checked against the matching baseline before replay. Its timings are measurements on this machine. The compiler budgets impose no bound on the message's gas, input data, child depth or runtime transitions.
+A direct internal call can push its return label below the arguments. A matching return layout can keep the caller's unchanged operands in scope and pass up to four result words. Each arrival verifies the layout and every captured operand. When many return contexts compete with few joins or the live stack approaches the graph limit, the planner first gives the ordinary layout a smaller search, then tries explicit call returns. Each of these searches has at most 65,536 output units and 393,216 work units. Failure of both preserves the full search.
 
-Remaining challenges include large computed target sets, two-stage dispatch tables and repeated internal calls with different live return addresses. A sign proof stops repeated negation on the same path, but the surrounding function can still be too large to emit. The compiler preserves a HIR-only diagnostic when no complete proof fits.
+For a successful primary tree the planner can consider a shared return in any of these cases.
+
+| Trigger | Required expansion |
+|---|---|
+| More than 131,072 instruction occurrences | Any size |
+| More than 32,768 output units | Over four occurrences per source byte |
+| More than 24,576 output units | Over six occurrences per source byte |
+
+The optional search spends at most three times the first tree's estimated weight, subject to the 393,216-unit limit. A failed primary search that exhausts its output budget can also retry with explicit call returns. When the graph already tried both layouts at the smaller staged budget, it keeps the result of the full primary search without repeating the smaller one.
+
+A helper may branch before reaching its saved return. If a compact plan still uses more than 16,384 output units and more than four occurrences per source byte, the planner can inspect the first 17 live operands at a conditional. It requires an actual jump label immediately following a JUMP, a matching continuation key for the result and suffix, and a fresh layout that every arrival proves. This alternative uses at most 32,768 output units and 65,536 remaining work units. Optional replacement of an already completed tree requires less than three quarters of its estimated weight. [Block.selectShorter_spec](Decompiler/High/Flow/Compile.lean) additionally requires a strict decrease in the byte lengths of both texts on the region's document. Publication still validates the full, profiled result.
+
+A separate computed-jump retry has at most 65,536 output units and 196,608 work units. All successful paths through [analyze](Decompiler/High/Flow/Compile.lean) produce the same kind of region certificate. Each attempt has its own counters. Wall-clock limits apply separately in the benchmark.
+
+Unbounded target sets, recursive calls growing the live stack and expansion at shared helpers can still prevent a complete high-level document. The normal outcome then carries HIR and a structured recovery diagnostic. A host timeout is a separate measurement outcome and supplies no certificate.
