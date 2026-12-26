@@ -31,15 +31,46 @@ dir=$(mktemp -d)
    消失的绑定保留原来的付费顺序，连续的费用可以共用一对括号。
    若某个检查点耗尽 gas，仍在该检查点结束。
 3. [函数提取](Decompiler/High/Outline/Verified.lean)把重复的直线计算变成
-   可执行的声明和调用。每个调用显式传入初始缓冲区和所需局部值，
+   可执行的声明和调用。涉及缓冲区的片段显式传入初始缓冲区和所需局部值，
    接收仍然存活的结果和必要的新缓冲区。搜索以指纹筛选候选。
    每个候选都要重新构造函数体、核对实际声明、证明费用和结果的对应关系。
    `f0` 等编号由当前程序生成，无法据此还原 Solidity 私有函数的名字。
-4. [多入口循环](Decompiler/High/Flow/MultiEntry.lean)处理部分普通结构化搜索
-   无法闭合的程序。[有界工作队列](Decompiler/High/Flow/Demand.lean)收集入口
+4. [多入口循环](Decompiler/High/Flow/MultiEntry.lean)处理普通结构化搜索
+   无法闭合或会重复展开长路径的程序。[有界工作队列](Decompiler/High/Flow/Demand.lean)收集入口
    和可能的返回地址。最终构造重新检查每条传入边、每个候选目标和非法跳转。
    循环标签选择已构造的分支，每次进入都执行原始 `JUMPDEST` 对应的检查点。
+   [分支入口](Decompiler/High/Flow/Routes.lean)按标签分组，检查每个入口能选中自己的函数体。
+   [并行赋值](Decompiler/High/Flow/PrefixTransfer.lean)只写入后继需要的前缀。
    这个办法仍可能生成较宽的元组。深递归、未知内存和过大的目标集可能耗尽预算。
+
+## 为什么一次调用能少一个变量
+
+以下字节码先准备参数，再执行相邻的 `GAS` 和 `CALL`，最后丢弃调用结果。
+
+```sh
+.lake/build/bin/decompile 5f5f5f5f5f5f5af15000
+```
+
+阅读时能在 `evm.call_into(evm.gas(), …)` 中直接找到 gas 的取值。取值先于其他实参，
+它在字节码中的位置和调用本身各有一条来源记录。
+[fedMessage](Decompiler/High/Flow/Feed.lean)证明首个实参的执行、事件和异常情况，
+[preparedMessage](Decompiler/High/Flow/Message.lean)接着证明消息调用及其返回。
+在两条指令间加上 `PUSH0 POP` 会改变剩余 gas，此时保留独立绑定。
+
+## 一条回滚消息如何共用代码
+
+[共享字节前缀的例子](Tests/Fixtures/shared-words.hex)有两个不同的四字节前缀。
+同一个前缀可以配合不同的字。比如 `f(17)` 与 `f(50)` 可以使用同一份编码表达式。
+[Packing.share](Decompiler/High/Outline/Packing.lean)证明调用只计算实参字节，
+外层的 `return` 或 `revert` 仍然决定退出方式。任意四字节值都能匹配这一结构，
+仅凭前缀无法断定源代码中抛出了哪种错误。
+
+对存入内存的消息，[ErrorWindow](Decompiler/High/Flow/ErrorWindow.lean)逐次处理写入，
+检查选择器、偏移、长度、正文和填充。读取窗口使用真实的起点和长度。
+消息内容不同或尾部字节不同的片段需要分别检查。
+[Payload](Decompiler/High/Outline/Payload.lean)允许把多次出现的相同计算提取出来，
+并保留函数体中的可读字符串。调用处保留第一组收费，后续收费在函数体中。
+用 `--artifact` 输出的 `formal.certificate.functions` 可以找回每个声明及其所有调用点。
 
 ## 正确性边界
 
@@ -48,6 +79,8 @@ dir=$(mktemp -d)
 | 指令查表和直接读取立即数是否处理了截断与代码末尾 | [`Fetch.decode_eq`](Decompiler/High/Flow/Fetch.lean) 对任意字节数组与地址给出和固定解码器的等式 |
 | 使用不同数量的临时变量与内部调用后，如何保持执行轨迹 | [`Simplify.preserve`](Decompiler/High/Simplify/Sound.lean) 把原程序的执行证书传给新程序 |
 | 提取时做过类型检查，导出时还能否复用 | [`Publication.requestUsing_eq` 与 `outputUsing_eq`](Decompiler/High/Publication.lean) 保证两条路径的结果相同，仍核对实际源字节及完整文件回读 |
+| 共享跳转能否选中错误的分支 | [`Menu.pick`](Decompiler/High/Flow/Routes.lean) 要求标签与入口一一核对，并从传入的值恢复原始操作数 |
+| 指令缓存会不会把 PUSH 的立即数误作别处的常量 | [`InstructionImages.renderAll_eq`](Decompiler/High/InstructionImages.lean) 证明任意源字节、任意指令数组都与逐项生成的 JSON 相等 |
 | 终端、批量输出和下载文件对应哪份程序 | [高层接口](Decompiler/High.lean)和[制品接口](Decompiler/High/Artifact.lean)把实际返回对象接入固定契约 |
 
 高级语言的保证以成功导出为前提。预算不足时仍保留原有 HIR、诊断和独立的
@@ -65,6 +98,24 @@ dir=$(mktemp -d)
 `uint160`，动态字节串的布局兼容 `bytes` 和 `string`。选择器可碰撞。
 改变位置或候选类型会导致制品重放出现差异，执行语义和提示准确度需要分开评估。
 
+可以用下面的例子检查头部字的范围。
+
+```sh
+.lake/build/bin/decompile --artifact 5f3560e01c6312345678146011575f80fd5b60043560058110601f575f5ffd5b6020025f5260205ff3
+```
+
+这次检查通过时，第一个参数小于 5。乘以 32 可以计算索引，不能据此确定声明宽度。
+`upperBound.exclusive` 用十进制字符串保存排他的上界，`below` 给出落在区间内的比较结果。
+[`WordGuard.normalize_iff`](Decompiler/High/WordGuard.lean)用语言自身的比较语义证明
+边界换算，涵盖两种操作数顺序和四种比较。参数身份、哪条分支会失败、哪条路径可达
+仍属于分析结果。对动态类型的头部，这一检查可能约束偏移量。
+
+如果同一原值同时参与算术和无符号运算，且没有发现小范围检查、截断或冲突证据，
+候选可标记为 `uint256`。这时 `evidence` 包含 `byUse`，`bits` 为空，两个
+`uses` 都能跳转到原表达式。单独一次比较或乘法不足以触发这条规则。
+替换控制流前，[结构比较](Decompiler/High/Flow/Compile.lean)检查已有的选择器、
+头部、字段、步长和直接用途等证据。发布制品时再追踪分支内的额外用途并定位到两份文本。
+
 ## 方法来源
 
 - [Wegman 和 Zadeck 的条件常量传播](https://bears.ece.ucsb.edu/class/ece253/papers/wegman91.pdf)与
@@ -78,3 +129,7 @@ dir=$(mktemp -d)
   [LLVM 的 MachineOutliner](https://llvm.org/doxygen/MachineOutliner_8cpp_source.html)
   和 [Monniaux 与 Six 的形式化公共子表达式消除](https://arxiv.org/pdf/2105.01344)
   提供了候选搜索、收益估算和验证思路。这里的执行证明针对本项目的计费语义。
+- [Esuer](https://arxiv.org/pdf/2505.14437)讨论了同一基本块在不同跳转上下文中的复用。
+  [SigRec](https://arxiv.org/pdf/2305.07067)和
+  [EVMpress](https://softsec.kaist.ac.kr/~sangkilc/papers/kim-cbt25.pdf)
+  提供了沿定义和使用关系区分参数位置、位宽与有符号用途的参考。

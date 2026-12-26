@@ -1,4 +1,5 @@
 import Decompiler.High.CallPositions
+import Decompiler.High.InstructionImages
 import Decompiler.High
 import Decompiler.High.Provenance
 import Decompiler.High.Selector
@@ -34,17 +35,13 @@ private def version (p : Reading.Profile) := Json.mkObj [
 private def rowJson (r : Row) := Json.mkObj [
   ("pc",toJson r.pc),("width",toJson r.width),("opcode",toJson r.opcode),("gas",toJson r.cost)]
 
-private def instruction (i : IR.Instruction) := Json.mkObj [
-  ("action",toJson (reprStr i.action)),("baseGas",toJson i.fee),("required",toJson i.required),
-  ("produced",toJson i.produced),("span",toJson i.span)]
-
 /-- Store each field of the actual public HIR in a replay image.
     Executable templates are byte-indexed (even inside a PUSH); physical
     disassembly is a separate section. Proof fields erase at runtime. -/
 private def hirImage (h : HIR.Program) := Json.mkObj [
   ("source",toJson (rawHex h.source)),("fork",toJson (reprStr h.executable.fork)),
   ("destinations",toJson h.code.targets.pcs),("padding",toJson h.code.padding),
-  ("statements",toJson (h.executable.statements.map instruction)),
+  ("statements",toJson (InstructionImages.renderAll h.source h.executable.statements)),
   ("layout",toJson (reprStr h.layout)),("layoutRecovered",toJson h.layoutRecovered),
   ("sourceSSA",toJson (h.sourceSSA.map fun line => Json.mkObj [("pc",toJson line.pc),("value",toJson (reprStr line))]))]
 
