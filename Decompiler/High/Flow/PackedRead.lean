@@ -32,60 +32,61 @@ def addressRead : Read → Bool
   | .address | .caller | .origin | .coinbase => true
   | _ => false
 
-private def mask : UInt256 := 0xffffffffffffffffffffffffffffffffffffffff
+def readArg (a : Read) (n : Nat) : Arg :=
+  if addressRead a then .bounded n 0 (2^160) else .local n
 
-private theorem addressMasked (a : AccountAddress) :
-    UInt256.land a.toUInt256 mask = a.toUInt256 := by
-  apply congrArg UInt256.mk
-  apply Fin.ext
-  have fits : a.val < UInt256.size := Nat.lt_trans a.isLt (by decide)
-  change (a.val % UInt256.size &&& (2^160-1)) % UInt256.size = a.val % UInt256.size
-  rw [Nat.mod_eq_of_lt fits,Nat.and_two_pow_sub_one_of_lt_two_pow (show a.val < 2^160 from a.isLt),
-    Nat.mod_eq_of_lt fits]
+private theorem addressFits (a : AccountAddress) : a.toUInt256.toNat < 2^160 :=
+  Nat.lt_of_le_of_lt (Nat.mod_le _ UInt256.size) a.isLt
 
 private theorem readValue (a : Read) {s hi : State} {pc vs v} (running : hi.halt = .Running)
-    (ok : runOp a.op (raw s pc vs) none = raw hi (pc+1) (v::vs)) : a.value s = v := by
+    (ok : runOp a.op (raw s pc vs) none = raw hi (pc+1) (v::vs)) : a.value hi = v := by
   unfold runOp at ok
   dsimp only at ok
   split at ok
   · have stack := congrArg (fun t : State => t.stack) ok
     have eq : a.value s :: vs = v :: vs := by cases a <;> exact stack
-    exact (List.cons.inj eq).1
+    have observed := congrArg (fun t : State => a.value t) ok
+    have same : a.value s = a.value hi := by cases a <;> exact observed
+    exact same.symm.trans (List.cons.inj eq).1
   · have halt := congrArg (fun t : State => t.halt) ok
     change HaltKind.Exception .OutOfGas = hi.halt at halt
     rw [running] at halt
     contradiction
 
-def observed (a : Read) (i : Image) (n : Nat) : Image :=
-  if addressRead a then .arithmetic i .and (.local n) (.literal mask) (.local n) else i
-
-private theorem observed_holds {src base env i mem n v} (a : Read) (s : State)
-    (keeps : Fresh n i.live) (h : Holds src base env i mem) (eq : a.value s = v) :
-    Holds src base ((n,.uint v)::env) (observed a i n) mem := by
-  have prior := h.extend keeps (.uint v)
-  unfold observed
+private theorem readArgs (a : Read) {env args vs n s v} (free : Fresh n args)
+    (vals : arguments env args = some vs) (eq : a.value s = v) :
+    arguments ((n,.uint v)::env) (readArg a n::args) = some (v::vs) := by
+  unfold readArg
   split
-  · rename_i bound
-    have same : UInt256.land v mask = v := by
+  · rename_i isAddr
+    have fits : v.toNat < 2^160 := by
       rw [← eq]
       cases a <;> try contradiction
-      all_goals exact addressMasked _
-    have read : Arg.word ((n,.uint v)::env) (.local n) = some v := by simp [Arg.word,List.lookup]
-    exact .arithmetic prior read (show Arg.word ((n,.uint v)::env) (.literal mask) = some mask from rfl)
-      (by rw [IR.Binary.apply,same]; exact read)
-  · exact prior
+      all_goals exact addressFits _
+    have range : Arg.word ((n,.uint v)::env) (.bounded n 0 (2^160)) = some v :=
+      Arg.bounded_word.mpr ⟨by simp [List.lookup],Nat.zero_le _,fits⟩
+    rw [arguments_cons,range,arguments_extend free,vals]; rfl
+  · exact pushLocal free vals
 
-def sample {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List Arg)
+/-- Keep the exact sampled value available to the immediately following
+    proof. This includes the length of a child result before it is copied. -/
+def sampleWith {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List Arg)
     (cap : args.length + a.op.pushArity ≤ 1024 + a.op.popArity)
-    (n : Nat) (free : Fresh n args) (keeps : Fresh n i.live)
-    (tail : Suffix src (pc+1) (.local n::args) (observed a i n) b) : Suffix src pc args i b where
-  body := .bind false [some n] (.apply a.name [] []) tail.body
+    (n : Nat) (free : Fresh n args) (keeps : Fresh n i.live) (safe : b.floor ≤ n)
+    (body : EvmLang.High.Expr)
+    (resumeAt : ∀ {port} d s env ks vs mem, Ready src s →
+      arguments env (readArg a n::args) = some vs → Holds src s.memory env i mem →
+      (readArg a n).word env = some (a.value s) →
+      ∀ sc : Scope src port d, b.accepts sc env ks →
+        Open d sc.cut (raw {s with memory := mem} (pc+1) vs) (machine s env ks (.eval body))) :
+    Suffix src pc args i b where
+  body := .bind false [some n] (.apply a.name [] []) body
   closes := by
     intro port d s env ks vs mem r vals h sc inside
     let lowState := {s with memory := mem}
     have rd : Ready src lowState := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
-    let k := Kont.bind [some n] tail.body
-    have enter : d.step (machine s env ks (.eval (.bind false [some n] (.apply a.name [] []) tail.body))) =
+    let k := Kont.bind [some n] body
+    have enter : d.step (machine s env ks (.eval (.bind false [some n] (.apply a.name [] []) body))) =
         some (machine s env (k::ks) (.eval (.apply a.name [] [])),[]) := liveStep r rfl
     have call : d.step (machine s env (k::ks) (.eval (.apply a.name [] []))) =
         some (machine s env (k::ks) (.args (.prim a.name []) [] []),[]) := liveStep r rfl
@@ -111,11 +112,39 @@ def sample {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List 
       rw [arrived] at low preserved
       change hi.memory = s.memory at preserved
       have bind : d.step (machine hi env (k::ks) (.values [.uint value])) =
-          some (machine hi ((n,.uint value)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep r' rfl
+          some (machine hi ((n,.uint value)::env) (.pop 1::ks) (.eval body),[]) := liveStep r' rfl
       have h' : Holds src hi.memory env i mem := preserved.symm ▸ h
+      have valueEq := readValue a r'.running arrived
+      have all := readArgs a free vals valueEq
+      have sampled : (readArg a n).word ((n,.uint value)::env) = some (a.value hi) := by
+        rw [valueEq]
+        rw [arguments_cons] at all
+        cases getWord : (readArg a n).word ((n,.uint value)::env) <;> simp [getWord,arguments_extend free,vals] at all
+        exact congrArg some (List.cons.inj all).1
       exact Open.join ⟨0,Steps.one low⟩ high
         (Open.before (r'.raw (pc+1) (value::vs)).live bind
-          (tail.closes d hi _ _ _ mem r' (pushLocal free vals) (observed_holds a s keeps h' (readValue a r'.running arrived)) sc
-            (Immutable.Boundary.extend inside [(n,.uint value)])))
+          (resumeAt d hi _ _ _ mem r' all (h'.extend keeps _) sampled sc
+            (Immutable.Boundary.push inside (.uint value) safe)))
+
+def sample {src pc i b} (a : Read) (site : Valid src pc a.op none) (args : List Arg)
+    (cap : args.length + a.op.pushArity ≤ 1024 + a.op.popArity)
+    (n : Nat) (free : Fresh n args) (keeps : Fresh n i.live) (safe : b.floor ≤ n)
+    (tail : Suffix src (pc+1) (readArg a n::args) i b) : Suffix src pc args i b :=
+  sampleWith a site args cap n free keeps safe tail.body
+    (fun d s env ks vs mem r vals h _ => tail.closes d s env ks vs mem r vals h)
+
+/-- The same read proof also applies to an empty pending image. Its
+    unsigned bound remains available across unrelated later effects. -/
+def direct {src pc port} (a : Read) (site : Valid src pc a.op none) (args : List Arg)
+    (cap : args.length + a.op.pushArity ≤ 1024 + a.op.popArity)
+    (n : Nat) (free : Fresh n args) (safe : floor port ≤ n)
+    (tail : Region src (pc+1) (readArg a n::args) port) : Region src pc args port :=
+  resume (sample a site args cap n free (by simp [Fresh,Image.live]) safe {
+    body := tail.body
+    closes := by
+      intro p d s env ks vs mem r vals h sc inside
+      obtain ⟨rfl,ok⟩ := inside
+      cases h
+      exact tail.closes d s env ks vs r vals sc ok })
 
 end Decompiler.High.Flow.Packed

@@ -128,26 +128,44 @@ private def checkedFrame (blocks : Array Graph.Block) (rows : Array Line) (atPC 
     (lookup forms (← endRow.inputs[index+3]?)).literal
   return ⟨owner.pc,base,slot,selector,fields.reverse,reloadPC,endRow.pc,tuple,capacity⟩
 
-private def along (path : Array Graph.Block) (pc : Nat) (bounds : Std.HashMap Nat MemoryRange.Range) : Option WordFrame := do
+/-- Several calls in one block use the same physical predecessors.
+    Rebind one path once, but check each consumer at its own source PC. -/
+private structure CorridorIndex where
+  path : Array Graph.Block
+  rows : Array Line
+  byPC : Std.HashMap Nat Line
+  forms : Values
+
+private def prepare (path : Array Graph.Block) : CorridorIndex :=
   let rows := corridorRows path
-  let byPC := Std.HashMap.ofList (rows.toList.map fun row => (row.pc,row))
-  checkedFrame path rows byPC (symbols rows) bounds (← byPC[pc]?)
+  ⟨path,rows,Std.HashMap.ofList (rows.toList.map fun row => (row.pc,row)),symbols rows⟩
+
+private def along (path : CorridorIndex) (pc : Nat) (bounds : Std.HashMap Nat MemoryRange.Range) :
+    Option WordFrame := do
+  checkedFrame path.path path.rows path.byPC path.forms bounds (← path.byPC[pc]?)
 
 def framePlan (img : Graph.Image) (all_ : Std.HashMap Nat (List Nat))
     (pred : Std.HashMap Nat (Option Nat)) (bounds : Std.HashMap Nat MemoryRange.Range) : FramePlan := Id.run do
   let mut plan : FramePlan := {}
   for b in img.blocks do
-    for row in b.lines do
-      if row.instruction.opcode != 0xf3 && (Graph.callOutputIndex? row.instruction.opcode).isNone then continue
-      let primary := along (corridor img pred b) row.pc bounds
+    let uses := b.lines.filter (fun row =>
+      row.instruction.opcode == 0xf3 || (Graph.callOutputIndex? row.instruction.opcode).isSome)
+    if uses.isEmpty then continue
+    let single := prepare (corridor img pred b)
+    -- Multi-parent paths are only needed after a failed primary match.
+    -- All of them must pass for the particular consumer being considered.
+    let others : Thunk (Option (List CorridorIndex)) := ⟨fun _ => do
+      let ps := all_.getD b.pc []
+      guard (b.pc != 0 && 1 < ps.length && ps.length ≤ 8)
+      ps.mapM fun parent => do
+        let source ← img.blockIndex[parent]?.bind (img.blocks[·]?)
+        let path := corridor img pred source
+        guard (!(path.any (·.pc == b.pc)))
+        return prepare (path.push b)⟩
+    for row in uses do
+      let primary := along single row.pc bounds
       let candidates := (primary.map List.singleton) <|> do
-        let ps := all_.getD b.pc []
-        guard (b.pc != 0 && 1 < ps.length && ps.length ≤ 8)
-        ps.mapM fun parent => do
-          let source ← img.blockIndex[parent]?.bind (img.blocks[·]?)
-          let path := corridor img pred source
-          guard (!(path.any (·.pc == b.pc)))
-          along (path.push b) row.pc bounds
+        (← others.get).mapM (fun path => along path row.pc bounds)
       let some fs := candidates | continue
       if fs.any (fun f => plan.roles.contains f.reload || f.fields.any (fun w => plan.roles.contains w.site)) then continue
       for f in fs do

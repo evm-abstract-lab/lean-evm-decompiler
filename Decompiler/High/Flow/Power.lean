@@ -3,25 +3,10 @@ import Decompiler.High.Flow.Arithmetic
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 
-private def operand : Arg → Operand
-  | .literal v => .const v.toNat | .local id | .signed id _ => .var id
-
-private theorem resolveOperand (env : Locals) (a : Arg) (v : UInt256) (read : a.word env = some v) :
-    (operand a).resolve env = some v.toNat := by
-  cases a with
-  | literal n => have eq : n = v := Option.some.inj read; subst v; rfl
-  | signed id neg =>
-    have found := (Arg.signed_word.mp read).1
-    simp [operand,Operand.resolve,found,Scalar.numeric]
-  | «local» id =>
-    cases found : env.lookup id with
-    | none => simp [Arg.word,found] at read
-    | some val =>
-      cases val <;> simp [Arg.word,found] at read
-      subst v; simp [operand,Operand.resolve,found,Scalar.numeric]
+open Dispatcher (Valid)
 
 private def expFee : List Arg → Fee
-  | [_,p] => .exponent (Gas.baseCost .Osaka .EXP) (operand p)
+  | [_,p] => .exponent (Gas.baseCost .Osaka .EXP) (Bytes.operand p)
   | _ => .fixed 0
 
 private def expCost (xs : List UInt256) := Gas.baseCost .Osaka .EXP + Gas.expByteCost .Osaka (xs[1]?.getD 0)
@@ -46,7 +31,7 @@ def powerRule : Metered where
     rename_i x y
     subst xs
     have narrow : UInt256.ofNat y.toNat = y := by unfold UInt256.ofNat UInt256.toNat; simp
-    simp [expFee,Fee.quote,resolveOperand env b y bv,expCost,narrow,guard,show y.toNat < UInt256.size from y.val.isLt]
+    simp [expFee,Fee.quote,Bytes.resolve bv,expCost,narrow,guard,show y.toNat < UInt256.size from y.val.isLt]
   source := by
     intro src s pc xs rest r arity
     obtain ⟨x,y,rfl⟩ := pair xs arity
@@ -72,5 +57,47 @@ def powerRule : Metered where
     intro src d s env ks args xs r vals arity
     obtain ⟨x,y,rfl⟩ := pair xs arity
     exact (primArgs (d := d) (ks := ks) r "evm.exp" vals).then (Silent.one (liveStep r rfl))
+
+/-- Fold the result of a metered operation without replacing its price by
+    a base fee. In particular EXP still pays for the exponent bytes even
+    if the resulting word is later discarded. -/
+def constantMetered {src pc static port} (o : Metered) (site : Valid src pc o.op none)
+    (args rest : List Arg) (fixed : constants args = some static)
+    (arity : args.length = o.op.popArity)
+    (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
+    (tail : Region src (pc+1) (.literal (o.value static)::rest) port) :
+    Region src pc (args++rest) port where
+  body := meterFirst (o.fee args) tail.body
+  closes := by
+    intro d s env ks vs r vals sc inside
+    have original := vals
+    have inputs := constants_read fixed env
+    rw [arguments_append,inputs] at vals
+    cases kept : arguments env rest <;> simp [kept] at vals
+    rename_i ws
+    subst vs
+    let lo := raw s pc (static++ws)
+    let fee := o.cost static
+    let after := raw (deduct s fee) (pc+1) (o.value static::ws)
+    have len := (argLength inputs).trans arity
+    have srcStep : Osaka.next lo = (if fee ≤ s.gasAvailable then after else fault lo) :=
+      (instruction r site (argLength original ▸ cap)).trans (o.source s pc static ws r len)
+    have enter := enterFee (d := d) (env := env) (ks := ks) r (o.fee args) tail.body
+    have high := firstStep r (resolvedFee (d := d) (env := env) (ks := feeStack tail.body ks)
+      r (o.fee args) fee (feeOperand tail.body) (o.quote env args static _ inputs len))
+    by_cases paid : fee ≤ s.gasAvailable
+    · have live := r.deduct fee
+      rw [if_pos paid] at srcStep
+      have first := lowStep r srcStep
+      rw [instructionEvents r site,o.quiet,observeLive (live.raw _ _)] at first
+      rw [if_pos paid,observeLive live] at high
+      apply Open.join ⟨0,Steps.one first⟩ (enter.finish ⟨0,Steps.one high⟩)
+      apply resumeFee live sc (live.raw _ _).live
+      exact tail.closes d _ env ks _ live (by rw [arguments_cons,kept]; rfl) sc inside
+    · rw [if_neg paid] at srcStep high
+      have first := lowStep r srcStep
+      rw [instructionEvents r site,o.quiet] at first
+      exact Open.join ⟨0,Steps.one first⟩ (enter.finish ⟨0,Steps.one high⟩)
+        (Open.done (r.raw pc _).faultDone r.faultDone)
 
 end Decompiler.High.Flow

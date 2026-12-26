@@ -336,4 +336,48 @@ def analyze (img : Graph.Image) : Std.HashMap Nat Frame :=
     | some f => acc.insert block.pc f
     | none => acc) {}
 
+
+/-- Solidity often shares the cursor reload and REVERT between several
+    message builders. Carry the stack aliases over short constant transfers
+    to propose a frame. This is only a hint for the structured producer.
+    The original HIR scanner above remains local to one physical block. -/
+private def sharedSuffix (img : Graph.Image) (head : Graph.Block) : Option Frame := do
+  let last ← head.lines.back?
+  guard (last.instruction.opcode == 0x56 && head.lines.any (·.instruction.opcode == 0x51) &&
+    head.lines.any (·.instruction.opcode == 0x52))
+  let mut lines := head.lines.pop
+  let mut stack := head.exitStack
+  let mut jump := last
+  let mut seen := [head.pc]
+  -- Nested ABI string encoders can cross the length helper, the
+  -- writer and each saved return label before reaching the reload.
+  for _ in [:16] do
+    let .word producer ← jump.inputs[0]? | none
+    let literal ← img.ops[← img.index[producer]?]?
+    guard (0x60 ≤ literal.opcode && literal.opcode ≤ 0x7f)
+    let dest := literal.pushedValue
+    guard (img.labels.contains dest && !seen.contains dest)
+    seen := dest::seen
+    let tail ← img.blocks[← img.blockIndex[dest]?]?
+    guard (tail.lines.size ≤ 192 && lines.size + tail.lines.size ≤ head.lines.size + 192)
+    for row in tail.lines do
+      if row.instruction.opcode == 0x5b then continue
+      let (bound,after) := SSA.bind row.pc stack row.instruction
+      stack := after
+      if row.instruction.opcode == 0x56 then jump := bound
+      else lines := lines.push bound
+    let stop ← tail.lines.back?
+    if stop.instruction.opcode == 0xfd then
+      return ← terminalSuffix img.code {head with lines, exitStack := stack, nextPC := tail.nextPC}
+    guard (stop.instruction.opcode == 0x56)
+  none
+
+/-- Index a proposed error at its first load. Even for two builders
+    with the same exit PC each proposal has its own ordered writes. -/
+def structured (img : Graph.Image) : Std.HashMap Nat Frame :=
+  img.blocks.foldl (fun acc block =>
+    match terminalSuffix img.code block <|> sharedSuffix img block with
+    | some f => acc.insert f.firstPC f
+    | none => acc) {}
+
 end Decompiler.MemoryPresentation.ErrorFrame

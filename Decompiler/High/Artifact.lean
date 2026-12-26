@@ -2,6 +2,7 @@ import Decompiler.High
 import Decompiler.High.Provenance
 import Decompiler.High.Selector
 import Decompiler.High.Layouts
+import Decompiler.High.RuntimeInput
 import Decompiler.Opcode
 import Lean.Data.Json
 
@@ -138,22 +139,52 @@ private def branching (p : Reading.Profile) (src : ByteArray) (out : Output) (q 
 private inductive SpanIndex where
   | missing
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
+  | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
 
-/-- Enumerate node arities in exactly the same postorder as the two
-    projections. Traversing a shared reverse path for its length at every
-    occurrence would be quadratic on a long chain of bindings. The shape
-    comes from the checked syntax, independent of equal or empty spans. -/
-private def arities (tail : List Nat) : EvmLang.High.Expr → List Nat
-  | .literal _ | .var _ | .buffer | .nextIter => 0::tail
-  | .assign _ v | .setBuffer v | .loop _ v | .meter _ v | .exitLoop v => arities (1::tail) v
+private inductive Shape where
+  | node (arity : Nat)
+  | group (fees : List EvmLang.High.Fee)
+
+/-- Enumerate node arities in postorder as in the two projections.
+    Keep the prices of grouped meters so each source step can select
+    its own integer even if the neighboring prices are equal. -/
+private def shapes (tail : List Shape) : EvmLang.High.Expr → List Shape
+  | .literal _ | .var _ | .buffer | .nextIter => .node 0::tail
+  | .meter fs v =>
+      let kind := match fs with
+        | _::_::_ => Shape.group fs
+        | _ => Shape.node 1
+      shapes (kind::tail) v
+  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes (.node 1::tail) v
   | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
-  | .forIn _ a b | .builder _ a b => arities (arities (2::tail) b) a
-  | .branch c a b => arities (arities (arities (3::tail) b) a) c
-  | .tuple xs | .invoke _ xs | .apply _ _ xs => arguments (xs.length::tail) xs
+  | .forIn _ a b | .builder _ a b => shapes (shapes (.node 2::tail) b) a
+  | .branch c a b => shapes (shapes (shapes (.node 3::tail) b) a) c
+  | .tuple xs | .apply _ _ xs | .invoke _ xs => arguments (.node xs.length::tail) xs
 where
-  arguments (acc : List Nat) : List EvmLang.High.Expr → List Nat
+  arguments (acc : List Shape) : List EvmLang.High.Expr → List Shape
     | [] => acc
-    | e::es => arities (arguments acc es) e
+    | e::es => shapes (arguments acc es) e
+
+/-- The VM consumes one fee per step. Split the single syntax span into
+    matching locations without changing either public projection. -/
+private def priceEnd (text : ByteArray) (start stop : Nat) (fee : EvmLang.High.Fee) : Nat := Id.run do
+  if let .fixed n := fee then return start+n.repr.utf8ByteSize
+  -- The canonical codec prints a dynamic fee as one application with
+  -- flat operands. Its internal commas do not delimit checkpoints.
+  for i in [start:min text.size stop] do
+    if text[i]? == some 0x29 then return i+1
+  return start
+
+private def priceIndex (text : ByteArray) (formal reading : EvmLang.High.Span) (fees : List EvmLang.High.Fee)
+    (child : SpanIndex) : SpanIndex := Id.run do
+  let mut start := formal.first+5
+  let mut parts := []
+  for fee in fees do
+    let past := priceEnd text start formal.past fee
+    if past ≤ start || past > formal.past then return .missing
+    parts := (start,past)::parts
+    start := past+2
+  return parts.foldl (fun next (first,past) => .price formal reading first past next) child
 
 private def collectChildren (acc : List SpanIndex) :
     Nat → List SpanIndex → List SpanIndex × List SpanIndex
@@ -162,52 +193,84 @@ private def collectChildren (acc : List SpanIndex) :
 
 private def spanIndex (doc : EvmLang.High.Document) (out : Output) : SpanIndex := Id.run do
   let mut stack := []
-  let kinds := doc.functions.foldr (fun f acc => arities acc f.body) (arities [] doc.body)
-  for a in out.formalSpans, b in out.readingSpans, n in kinds do
-    let (children,rest) := collectChildren [] n stack
-    stack := SpanIndex.node a b children::rest
+  let text := out.text.toUTF8
+  let kinds := doc.functions.foldr (fun f acc => shapes acc f.body) (shapes [] doc.body)
+  for a in out.formalSpans, b in out.readingSpans, kind in kinds do
+    match kind with
+    | .node n =>
+      let (children,rest) := collectChildren [] n stack
+      stack := SpanIndex.node a b children::rest
+    | .group prices =>
+      let child::rest := stack | return .missing
+      stack := priceIndex text a b prices child::rest
   return stack.headD .missing
 
 private def SpanIndex.child : SpanIndex → Nat → SpanIndex
   | .node _ _ children, i => children[i]?.getD .missing
-  | .missing, _ => .missing
+  | .price _ _ _ _ next,0 => next
+  | _, _ => .missing
 
 private def SpanIndex.down (index : SpanIndex) (steps : List Nat) : SpanIndex :=
   steps.foldl SpanIndex.child index
 
 private def mappedNode (index : SpanIndex) (step : Nat) (role precision : String)
     (origins : List Origin) : Option Json := do
-  let .node a b _ := index | none
-  return location step role precision a.first a.past b.first b.past origins
+  match index with
+  | .node a b _ | .price a b .. => return location step role precision a.first a.past b.first b.past origins
+  | .missing => none
 
 private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
+  if let .price _ reading first past _ := index then
+    return location step "resource" "direct" first past reading.first reading.past
+      [siteOrigin r "gas-checkpoint"]
   let .node formal reading _ := index | none
   let first := formal.first+5
   return location step "resource" "direct" first (first+r.cost.repr.utf8ByteSize) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
 private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
+  if let .price .. := index then return ← fixedCharge index step r
   let .node formal reading _ := index | none
-  let .node inner _ _ := index.child 0 | none
+  let inner ← match index.child 0 with
+    | .node a .. | .price a .. => some a
+    | .missing => none
   return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
+
+private structure SiteMaps where
+  links : Array Json := #[]
+  masks : Layouts.Masks := {}
+
+private def SiteMaps.push (a : SiteMaps) (loc : Json) : SiteMaps :=
+  {a with links := a.links.push loc}
+
+private def SiteMaps.note (a : SiteMaps) (meter : SpanIndex) (mask : Option (Nat × Nat)) : SiteMaps :=
+  match mask, meter with
+  | some info, .node loc .. | some info, .price loc .. =>
+    let k := loc.reversePath
+    {a with masks := a.masks.insert k (info :: a.masks.getD k [])}
+  | _,_ => a
 
 /-- A deferred write keeps its checkpoint. Its visible value is the
     corresponding component of the next image or the merged exit bytes.
     Rows remain in source order, even when writes are overwritten. -/
-private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links : Array Json)
-    (pending : List (Nat × Row)) (sites : List Flow.Immutable.Site) : Array Row × Array Json :=
+private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links : SiteMaps)
+    (pending : List (Nat × Row)) (sites : List Flow.Immutable.Site) : Array Row × SiteMaps :=
   match sites with
   | [] => (rows,links)
   | .charge atOperand delayed r::tail =>
     let meter := if atOperand then operand else path
-    let link := if delayed then none else immutableCharge meter rows.size r
+    let link := immutableCharge meter rows.size r
     let writes := if delayed then (rows.size,r)::pending else pending
     let links := link.elim links links.push
     if atOperand then immutableSites path (operand.child 0) (rows.push r) links writes tail
     else
       let next := path.child 0
       immutableSites next (next.child 0) (rows.push r) links writes tail
+  | .derived::tail =>
+    -- The length derived from the paid cursor delta has no source row.
+    let next := path.child 1
+    immutableSites next (next.child 0) rows links pending tail
   | .image::tail =>
     let (_,links) := pending.foldl (fun (index,ls) (step,r) =>
       let part := mappedNode (index.child 2) step "value" "direct" [siteOrigin r "byte-writer"]
@@ -229,9 +292,9 @@ private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links 
 /-- Each staged store has its own source checkpoint and its own word
     argument in the single commit. The intervening scalars remain separate
     bindings. Meters always wrap an operand of a binding or the commit. -/
-private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : Array Json)
+private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : SiteMaps)
     (pending : List (Nat × Row)) (sites : List Flow.Packed.Site) :
-    SpanIndex × Array Row × Array Json :=
+    SpanIndex × Array Row × SiteMaps :=
   match sites with
   | [] =>
     let write := operand.child 0
@@ -239,7 +302,8 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : A
       let part := mappedNode (write.child (2*i+2)) step "value" "direct" [siteOrigin r "byte-writer"]
       (i+1,part.elim ls ls.push)) (0,links)
     (path.child 1,rows,links)
-  | .charge writer r::tail =>
+  | .charge writer r mask::tail =>
+    let links := links.note operand mask
     let fee := immutableCharge operand rows.size r
     let writes := if writer then (rows.size,r)::pending else pending
     packedSites path (operand.child 0) (rows.push r) (fee.elim links links.push) writes tail
@@ -254,8 +318,8 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : A
 
 /-- Wiring can put several nested meters around a statement's first operand.
     Advance through those meters once while retaining the statement node. -/
-private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json) (sites : Flow.SiteTree)
-    (operand : SpanIndex := path.child 0) : Array Row × Array Json :=
+private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (sites : Flow.SiteTree)
+    (operand : SpanIndex := path.child 0) : Array Row × SiteMaps :=
   match sites with
   | .returnedWords | .leftLoop | .implicitStop => (rows,links)
   | .badIf r tail =>
@@ -288,8 +352,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
   | .terminal r =>
     let direct := mappedNode path rows.size "statement" "direct" [siteOrigin r "operation"]
     (rows.push r,direct.elim links links.push)
-  | .wire atOperand r tail =>
+  | .wire atOperand r mask tail =>
     let meter := if atOperand then operand else path
+    let links := links.note meter mask
     let link := fixedCharge meter rows.size r
     let rows := rows.push r
     let links := link.elim links links.push
@@ -302,6 +367,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
     let assignment := mappedNode (operand.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
     flowSites (path.child 1) (rows.push r) (assignment.elim links links.push) tail
   | .calculate r tail =>
+    -- A named immediate has both a literal and its original PUSH fee.
+    let links := if 0x60 ≤ r.opcode && r.opcode ≤ 0x7f then
+        (fixedCharge operand rows.size r).elim links links.push else links
     let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
   | .decoded leading r tail =>
@@ -311,9 +379,10 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : Array Json)
     let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
     let value := mappedNode (node.child 0) rows.size "value" "direct" origins
     flowSites (path.child 1) (rows.push r) (value.elim links links.push) tail
-  | .message r tail =>
+  | .message numeric r tail =>
     let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites (path.down [1,1]) (rows.push r) (direct.elim links links.push) tail
+    let next := if numeric then path.down [1,1] else path.child 1
+    flowSites next (rows.push r) (direct.elim links links.push) tail
   | .choice yes no =>
     let (rows,links) := flowSites (path.child 1) rows links yes
     flowSites (path.child 2) rows links no
@@ -336,7 +405,9 @@ private def checkRange (p : Reading.Profile) (pos : SpanIndex) (i : Nat)
   let .const x := off | return out
   let .const n := len | return out
   if !Entry.excluded p x n then return out
-  let .node formal reading _ := pos | return out
+  let (formal,reading) ← match pos with
+    | .node a b _ | .price a b .. => pure (a,b)
+    | .missing => return out
   return out.push <| Json.mkObj [
     ("offset",toJson x.repr),("size",toJson n.repr),("charge",toJson i),
     ("start",toJson formal.first),("readingStart",toJson reading.first)]
@@ -348,9 +419,14 @@ private def checkFee (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) 
   | (.ranges _ a b n _,i) => checkRange p pos i b n (checkRange p pos i a n out)
   | _ => out
 
+private def SpanIndex.afterMeter (index : SpanIndex) (fees : List EvmLang.High.Fee) : SpanIndex :=
+  match index with
+  | .price .. => fees.foldl (fun pos _ => pos.child 0) index
+  | _ => index.child 0
+
 private def excludedAccesses (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) :
     EvmLang.High.Expr → Array Json
-  | .meter fees e => excludedAccesses p (pos.child 0) (fees.zipIdx.foldl (checkFee p pos) out) e
+  | .meter fees e => excludedAccesses p (pos.afterMeter fees) (fees.zipIdx.foldl (checkFee p pos) out) e
   | .setBuffer e | .assign _ e | .loop _ e | .exitLoop e => excludedAccesses p (pos.child 0) out e
   | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
   | .forIn _ a b | .builder _ a b =>
@@ -367,25 +443,28 @@ where
 
 private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
     (plan : Option Plan) : String × List Row × Array Json × Json × Array Json :=
-  match DecompilerBase.Formal.analyze src with
-  | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[])
-  | .error _ =>
-    match Dispatcher.recognize src, Dispatcher.rows? src with
-    | some q, some (yes,no) =>
-      let (kind,rows,links) := branching p src out q yes no
-      (kind,rows,links,Json.arr #[],#[])
-    | _, _ =>
-      match Dispatcher.entryRows? src with
-      | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[])
-      | none =>
-        match plan with
-        | some ⟨e, some sites⟩ =>
-          let index := spanIndex e.document out
-          let (rows,links) := flowSites index #[] #[] sites
-          let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans
-          let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
-          ("structured",rows.toList,links,layouts,issues)
-        | _ => ("unavailable",[],#[],Json.arr #[],#[])
+  -- A region can supply the proof even for a closed linear sequence.
+  -- Follow its actual source tree before considering the fixed schedule.
+  match plan with
+  | some ⟨e, some sites⟩ =>
+    let index := spanIndex e.document out
+    let (rows,maps) := flowSites index #[] {} sites
+    let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+    let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
+    ("structured",rows.toList,maps.links,layouts,issues)
+  | _ =>
+    match DecompilerBase.Formal.analyze src with
+    | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[])
+    | .error _ =>
+      match Dispatcher.recognize src, Dispatcher.rows? src with
+      | some q, some (yes,no) =>
+        let (kind,rows,links) := branching p src out q yes no
+        (kind,rows,links,Json.arr #[],#[])
+      | _, _ =>
+        match Dispatcher.entryRows? src with
+        | some rows => ("linear",rows,mapping p src rows out,Json.arr #[],#[])
+        | none =>
+          ("unavailable",[],#[],Json.arr #[],#[])
 
 private def formalJson (p : Reading.Profile) (src : ByteArray) (out : Output) (plan : Option Plan) :
     Json × Json × Json :=
@@ -434,37 +513,285 @@ theorem artifactWith_correct (p : Reading.Profile) :
 theorem artifact_correct : DecompilerBase.Structured.WireCorrect generate artifact :=
   artifactWith_correct .evm64
 
+/-- The high-language portion of a single request, with exactly the
+    fields in the fixed wire contract. The stream adds an input index. -/
+def RecordCorrect (p : Reading.Profile) (src : ByteArray) (record : Json) : Prop :=
+  match (generateWith p src).high with
+  | .ok out => record.getObjValD "status" = .str "certified" ∧
+      record.getObjValD "text" = .str out.text ∧
+      record.getObjValD "reading" = .str out.reading ∧ DecompilerBase.Structured.Correct src out
+  | .error err => record.getObjValD "status" = .str "hir-only" ∧
+      record.getObjValD "pc" = toJson err.pc ∧ record.getObjValD "reason" = .str err.reason ∧
+      record.getObjValD "text" = .null ∧ record.getObjValD "reading" = .null
+
+def streamRecord (p : Reading.Profile) (index : Nat) (request : Except String ByteArray) : Json :=
+  let fields : List (String × Json) := match request with
+    | .error reason => [("status",.str "invalid-input"),("reason",.str reason)]
+    | .ok src =>
+      match commandPair p src with
+      | .error err =>
+        [("status",.str "hir-only"),("pc",toJson err.pc),("reason",.str err.reason)]
+      | .ok (text,reading) =>
+        [("status",.str "certified"),("text",.str text),("reading",.str reading)]
+  Json.mkObj (("index",toJson index)::fields)
+
+/-- Relate the actual JSON value sent to the encoder to this request.
+    No rejected record carries a formal or a reading string. -/
+theorem streamRecord_correct (p : Reading.Profile) (index : Nat) (request : Except String ByteArray) :
+    let j := streamRecord p index request
+    j.getObjValD "index" = toJson index ∧
+      match request with
+      | .error why => j.getObjValD "status" = .str "invalid-input" ∧
+          j.getObjValD "reason" = .str why ∧ j.getObjValD "text" = .null ∧ j.getObjValD "reading" = .null
+      | .ok src => RecordCorrect p src j := by
+  cases request with
+  | error why => exact ⟨rfl,rfl,rfl,rfl,rfl⟩
+  | ok src =>
+    simp only [streamRecord,RecordCorrect,commandPair_correct]
+    cases h : (generateWith p src).high with
+    | error err => exact ⟨rfl,rfl,rfl,rfl,rfl,rfl⟩
+    | ok out => exact ⟨rfl,rfl,rfl,rfl,generatedWith h⟩
+
+/-- Interpret a physical input line in a worker. Each worker owns its
+    immutable string and assigned index, including the final partial line. -/
+def streamLine (p : Reading.Profile) (index : Nat) (line : String) : String :=
+  (streamRecord p index (RuntimeInput.parse line)).compress
+
+def streamJob (p : Reading.Profile) (index : Nat) (line : String) : Task String :=
+  Task.spawn fun _ => streamLine p index line
+
+theorem streamJob_eq (p : Reading.Profile) (index : Nat) (line : String) :
+    (streamJob p index line).get = streamLine p index line := rfl
+
+/-- Both command paths encode the same record as the complete CLI
+    grammar, including status, diagnostic and absence of failed texts. -/
+theorem streamLine_eq (p : Reading.Profile) (index : Nat) (line : String) :
+    streamLine p index line =
+      (streamRecord p index (RuntimeInput.reference line)).compress := by
+  rw [streamLine,RuntimeInput.parse_eq]
+
 private def field {α : Type} [FromJson α] (j : Json) (name : String) : Except String α := do
   fromJson? (← j.getObjVal? name)
 
-def verifyArtifact (input : Json) (expectedSource : Option ByteArray := none) : Except String (Bool × Json) := do
-  let raw ← source? (← field input "source")
+/-- Structural JSON equality remains mandatory for the full packet. Check
+    the language fields independently using decidable scalar equality so
+    their proof needs no assumption about a recursive JSON comparator. -/
+private def atom : Json → Json → Bool
+  | .null,.null => true
+  | .str a,.str b => decide (a = b)
+  | .num a,.num b => decide (a = b)
+  | _,_ => false
+
+private theorem atom_eq {a b} (same : atom a b = true) : a = b := by
+  cases a <;> cases b <;> simp [atom] at same ⊢ <;> assumption
+
+private def exactFields (input original : Json) : Bool :=
+  let a := input.getObjValD "formal"
+  let b := original.getObjValD "formal"
+  atom (input.getObjValD "source") (original.getObjValD "source") &&
+    ["status","text","reading","pc","reason"].all (fun k => atom (a.getObjValD k) (b.getObjValD k))
+
+private theorem fields_correct {p src input} (bound : exactFields input (artifactWith p src) = true) :
+    input.getObjValD "source" = .str (rawHex src) ∧ RecordCorrect p src (input.getObjValD "formal") := by
+  have spec := artifactWith_correct p src
+  simp only [exactFields,Bool.and_eq_true,List.all_eq_true] at bound
+  refine ⟨(atom_eq bound.1).trans spec.1,?_⟩
+  have result := spec.2
+  unfold RecordCorrect
+  cases generated : (generateWith p src).high with
+  | ok out =>
+    rw [generated] at result
+    exact ⟨(atom_eq (bound.2 "status" (by simp))).trans result.1,
+      (atom_eq (bound.2 "text" (by simp))).trans result.2.1,
+      (atom_eq (bound.2 "reading" (by simp))).trans result.2.2.1,result.2.2.2⟩
+  | error err =>
+    rw [generated] at result
+    exact ⟨(atom_eq (bound.2 "status" (by simp))).trans result.1,
+      (atom_eq (bound.2 "pc" (by simp))).trans result.2.1,
+      (atom_eq (bound.2 "reason" (by simp))).trans result.2.2.1,
+      (atom_eq (bound.2 "text" (by simp))).trans result.2.2.2.1,
+      (atom_eq (bound.2 "reading" (by simp))).trans result.2.2.2.2⟩
+
+/-- The producer has just decoded its complete canonical spelling. Share
+    that result only when the supplied string is byte-for-byte identical.
+    A different file still receives its own full parse for diagnostics. -/
+private def replayParse (high original : Json) : Bool :=
+  (high.getObjValAs? String "text").toOption.any fun text =>
+    if atom (.str text) ((original.getObjValD "formal").getObjValD "text") then true
+    else (EvmLang.High.parseWhole text).isSome
+
+theorem replayParse_eq (p : Reading.Profile) (src : ByteArray) (high : Json) :
+    replayParse high (artifactWith p src) =
+      (high.getObjValAs? String "text").toOption.any (fun text => (EvmLang.High.parseWhole text).isSome) := by
+  unfold replayParse
+  cases (high.getObjValAs? String "text").toOption with
+  | none => rfl
+  | some text =>
+    simp only [Option.any_some]
+    split
+    · rename_i same
+      have linked := atom_eq same
+      have result := (artifactWith_correct p src).2
+      cases h : (generateWith p src).high with
+      | error e =>
+        rw [h] at result
+        have absurdEq := linked.trans result.2.2.2.1
+        contradiction
+      | ok out =>
+        rw [h] at result
+        have eq := Json.str.inj (linked.trans result.2.1)
+        obtain ⟨doc,parsed,_⟩ := result.2.2.2.1
+        rw [eq,parsed]; rfl
+    · rfl
+
+private def sourceFrom (input : Json) : Except String ByteArray := do
+  source? (← field input "source")
+
+private def profileFrom (input : Json) : Reading.Profile :=
   let name := ((input.getObjValD "versions").getObjValAs? String "profile").toOption
-  let p := (name.bind Reading.Profile.parse).getD .evm64
-  let original := artifactWith p raw
+  (name.bind Reading.Profile.parse).getD .evm64
+
+private def comparePacket (input original : Json) (requested : Bool) : Bool × Json :=
   let same := fun key => input.getObjValD key == original.getObjValD key
-  let identity := same "versions" && same "source" && same "sourceKeccak256" && expectedSource.all (· == raw)
+  let identity := same "versions" && same "source" && same "sourceKeccak256" && requested
   let hir := identity && same "hir"
   let high := input.getObjValD "formal"
   let certified := (original.getObjValD "formal").getObjValD "status" == "certified"
-  -- Replay the original producer once. Equality also binds every row,
-  -- diagnostic, hidden checkpoint and byte of the folded reading.
-  let parsed := (high.getObjValAs? String "text").toOption.any
-    (fun text => (EvmLang.High.parseWhole text).isSome)
+  let parsed := replayParse high original
   let behavior := identity && (!certified || parsed) && same "formal"
   let origins := hir && behavior && same "disassembly" && same "mapping"
   -- Layouts are independently reproducible evidence. A type candidate
   -- cannot authorize the text, but editing it must invalidate the packet.
   let layouts := identity && behavior && same "layouts"
-  let ok := origins && layouts && input == original
-  let mismatches := (["versions","source","sourceKeccak256","hir","formal","disassembly","mapping","layouts"] : List String).filter (fun k => !same k)
-  let detail := if ok then mismatches else if !identity && mismatches.isEmpty then ["expected source"]
-                else if mismatches.isEmpty then ["envelope"] else mismatches
-  return (ok,Json.mkObj [("ok",toJson ok),("identity",toJson identity),("hir",toJson hir),
+  let ok := (requested && exactFields input original) && (origins && layouts && input == original)
+  let detail := if ok then [] else
+    let keys := ["versions","source","sourceKeccak256","hir","formal","disassembly","mapping","layouts"]
+    let mismatches := keys.filter (fun k => !same k)
+    if !identity && mismatches.isEmpty then ["expected source"]
+    else if mismatches.isEmpty then ["envelope"] else mismatches
+  (ok,Json.mkObj [("ok",toJson ok),("identity",toJson identity),("hir",toJson hir),
     ("wholeTextParsed",if certified then toJson parsed else Json.null),
     ("behavior",toJson (if !behavior then "rejected" else if certified then "certified" else "hir-only")),
     ("mapping",toJson (if !origins then "rejected" else if certified then "replayed" else "unavailable")),
     ("layouts",toJson (if !layouts then "rejected" else if certified then "replayed" else "unavailable")),
     ("mismatches",toJson detail)])
+
+def verifyArtifact (input : Json) (expectedSource : Option ByteArray := none) : Except String (Bool × Json) :=
+  (sourceFrom input).map fun raw =>
+    comparePacket input (artifactWith (profileFrom input) raw) (expectedSource.all (fun src => decide (src = raw)))
+
+/-- Successful verification binds the actual external packet to the given
+    bytecode. A HIR-only packet carries the original diagnostic, with neither
+    high-language field present. The remaining metadata is still compared. -/
+theorem verifyArtifact_correct {input expected report}
+    (ok : verifyArtifact input expected = .ok (true,report)) :
+    ∃ src p, (∀ external, expected = some external → external = src) ∧
+      input.getObjValD "source" = .str (rawHex src) ∧ RecordCorrect p src (input.getObjValD "formal") := by
+  unfold verifyArtifact at ok
+  cases h : sourceFrom input with
+  | error err => simp [h,Except.map] at ok
+  | ok src =>
+    rw [h] at ok
+    have accepted := congrArg Prod.fst (Except.ok.inj ok)
+    change ((expected.all (fun x => decide (x = src)) &&
+      exactFields input (artifactWith (profileFrom input) src)) && _) = true at accepted
+    rw [Bool.and_eq_true,Bool.and_eq_true] at accepted
+    refine ⟨src,profileFrom input,?_,fields_correct accepted.1.2⟩
+    rintro external rfl
+    simpa using accepted.1.1
+
+/-- Extract the actual command results from either the stream record or
+    the formal portion of a verified, externally supplied artifact. -/
+theorem RecordCorrect.pair {p src record text reading}
+    (correct : RecordCorrect p src record)
+    (certified : record.getObjValD "status" = .str "certified")
+    (full : record.getObjValD "text" = .str text)
+    (shown : record.getObjValD "reading" = .str reading) :
+    commandPair p src = .ok (text,reading) := by
+  rw [commandPair_correct]
+  unfold RecordCorrect at correct
+  cases h : (generateWith p src).high with
+  | error err =>
+    rw [h] at correct
+    have impossible := Json.str.inj (certified.symm.trans correct.1)
+    contradiction
+  | ok out =>
+    rw [h] at correct
+    rw [Json.str.inj (full.symm.trans correct.2.1),Json.str.inj (shown.symm.trans correct.2.2.1)]
+    rfl
+
+theorem verifyArtifact_sound {input src report text reading}
+    (ok : verifyArtifact input (some src) = .ok (true,report))
+    (certified : (input.getObjValD "formal").getObjValD "status" = .str "certified")
+    (full : (input.getObjValD "formal").getObjValD "text" = .str text)
+    (shown : (input.getObjValD "formal").getObjValD "reading" = .str reading) :
+    DecompilerBase.Structured.FinalTextCorrect src text ∧
+      ∃ p, commandPair p src = .ok (text,reading) := by
+  obtain ⟨raw,p,same,_,correct⟩ := verifyArtifact_correct ok
+  have eq := same src rfl
+  subst raw
+  have pair := correct.pair certified full shown
+  exact ⟨(commandPair_sound pair).1,p,pair⟩
+
+/-- The exact bytes written by the public artifact command include its
+    single terminating LF. The whole frame is deterministic for a profile. -/
+private def encoded (j : Json) : ByteArray := (j.compress.push '\n').toUTF8
+
+def artifactBytes (p : Reading.Profile) (src : ByteArray) : ByteArray :=
+  encoded (artifactWith p src)
+
+/-- Strict file identity for an external source. Do not decode a second
+    copy of the full JSON tree. A successful comparison returns the
+    status of the actual regenerated artifact, which may be HIR only. -/
+def verifyArtifactBytes (p : Reading.Profile) (src bytes : ByteArray) : Option String :=
+  let packet := artifactWith p src
+  if bytes = encoded packet then
+    match (packet.getObjValD "formal").getObjValD "status" with
+    | .str status => some status
+    | _ => none
+  else none
+
+/-- Exact acceptance and status on *all* byte strings, including invalid
+    UTF-8, a missing newline, a reordered object and a diagnostic. -/
+theorem verifyArtifactBytes_spec (p : Reading.Profile) (src bytes : ByteArray) :
+    verifyArtifactBytes p src bytes =
+      if bytes = artifactBytes p src then
+        some (match (generateWith p src).high with
+          | .ok _ => "certified"
+          | .error _ => "hir-only")
+      else none := by
+  have fields : RecordCorrect p src ((artifactWith p src).getObjValD "formal") :=
+    (artifactWith_correct p src).2
+  unfold RecordCorrect at fields
+  unfold verifyArtifactBytes artifactBytes
+  cases result : (generateWith p src).high <;> rw [result] at fields <;>
+    simp only [fields.1]
+
+/-- An accepted certified byte file is exactly the emitted JSON, and
+    the strings in that same JSON are the actual public command results. -/
+theorem verifyArtifactBytes_sound {p : Reading.Profile} {src bytes : ByteArray}
+    (ok : verifyArtifactBytes p src bytes = some "certified") :
+    bytes = artifactBytes p src ∧
+      ∃ text reading,
+        ((artifactWith p src).getObjValD "formal").getObjValD "text" = .str text ∧
+        ((artifactWith p src).getObjValD "formal").getObjValD "reading" = .str reading ∧
+        commandPair p src = .ok (text,reading) ∧
+        DecompilerBase.Structured.FinalTextCorrect src text := by
+  rw [verifyArtifactBytes_spec] at ok
+  split at ok
+  · rename_i equal
+    have fields : RecordCorrect p src ((artifactWith p src).getObjValD "formal") :=
+      (artifactWith_correct p src).2
+    unfold RecordCorrect at fields
+    cases result : (generateWith p src).high with
+    | error =>
+      rw [result] at ok
+      exact False.elim ((by decide : "hir-only" ≠ "certified") (Option.some.inj ok))
+    | ok out =>
+      rw [result] at fields
+      have pair : commandPair p src = .ok (out.text,out.reading) := by
+        rw [commandPair_correct,result]; rfl
+      exact ⟨equal,_,_,fields.2.1,fields.2.2.1,pair,(commandPair_sound pair).1⟩
+  · contradiction
 
 end Decompiler.High

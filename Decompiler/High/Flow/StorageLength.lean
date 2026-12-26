@@ -14,7 +14,7 @@ open DecompilerBase.Formal (Row)
 open Dispatcher (Valid)
 
 private def chargeEach (rows : List Row) (e : Expr) :=
-  rows.foldr (fun row body => Expr.meter [.fixed row.cost] body) e
+  rows.foldr (fun row body => prependFee (.fixed row.cost) body) e
 
 /-- A short sequence acting on one input above an untouched stack.
     The maximum live height of this decoder is four words plus that stack. -/
@@ -203,7 +203,7 @@ private theorem before {d cut x a b} (live : State.isDone x = false)
 private def lower {src pc port id} (name : String) (result : UInt256 → UInt256)
     (c : Chain src pc (fun v => [result v]))
     (exactValue : ∀ v, pureValues name [] [.uint v] = some [.uint (result v)])
-    (head : Arg) (rest : List Arg) (room : rest.length+4 ≤ 1024) (fresh : Fresh id rest)
+    (head : Arg) (rest : List Arg) (room : rest.length+4 ≤ 1024) (fresh : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src c.next (.local id::rest) port) : Region src pc (head::rest) port where
   body := .bind false [some id] (chargeEach c.rows (.apply name [] [head.expr])) tail.body
   closes := by
@@ -226,7 +226,7 @@ private def lower {src pc port id} (name : String) (result : UInt256 → UInt256
         some (machine t ((id,.uint (result v))::env) (.pop 1::ks) (.eval tail.body),[]) :=
       liveStep live rfl
     exact before (live.raw c.next _).live ((get _).then (Silent.one bind))
-      (tail.closes d t _ _ _ live (pushLocal fresh kept) sc (sc.extend [(id,.uint (result v))] env ks inside))
+      (tail.closes d t _ _ _ live (pushLocal fresh kept) sc (sc.push (.uint (result v)) inside safe))
 
 structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat) where
   next : UInt256
@@ -234,7 +234,7 @@ structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat) wh
   leading : List Row
   last : Row
   heights : List Nat
-  lift : ∀ {port}, Region src next (.local id::rest) port → Region src pc slots port
+  lift : ∀ {port}, floor port ≤ id → Region src next (.local id::rest) port → Region src pc slots port
 
 private def plan? {src pc id} (name : String) (result : UInt256 → UInt256)
     (c : Chain src pc (fun v => [result v]))

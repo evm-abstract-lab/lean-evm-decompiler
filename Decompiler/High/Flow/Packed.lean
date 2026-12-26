@@ -46,15 +46,118 @@ private theorem replay {src base env i mem args} (h : Holds src base env i mem)
         rfl
   | _ => contradiction
 
+private def stored (m : ByteArray) (v : UInt256) (pos : Nat) :=
+  MachineState.writeBytes m (IR.be32 v) pos
+
+private theorem sameWord (m : ByteArray) (v : UInt256) (p : Nat) :
+    MachineState.readPadded (stored m v p) p 32 = IR.be32 v := by
+  rw [stored,Proof.Memory.inside_slice _ _ _ _ _ (Nat.le_refl _) (by simp),
+    Nat.sub_self,Bytes.wholeWord]
+
+private theorem otherWord (m : ByteArray) (v : UInt256) (p q : Nat)
+    (disjoint : q+32 ≤ p ∨ p+32 ≤ q) :
+    MachineState.readPadded (stored m v p) q 32 = MachineState.readPadded m q 32 := by
+  rw [stored,Proof.Memory.outside_slice _ _ _ _ _ (by rw [Proof.Memory.be32_size]; omega)]
+
+private def pairWrites (reverse : Bool) (key root : Arg) : List Arg :=
+  if reverse then [.literal 32,root,.literal 0,key] else [.literal 0,key,.literal 32,root]
+
+private theorem pairBytes {src base env i mem rev key root} (h : Holds src base env i mem)
+    (writes : wordArgs i = some (pairWrites rev key root)) :
+    ∃ k r, key.word env = some k ∧ root.word env = some r ∧
+      MachineState.readPadded mem 0 64 = IR.be32 k ++ IR.be32 r := by
+  obtain ⟨ws,vals,equal⟩ := replay h writes
+  cases k : key.word env <;> cases r : root.word env <;>
+    cases rev <;> simp [pairWrites,arguments,k,r,show Arg.word env (.literal 0) = some 0 from rfl,
+      show Arg.word env (.literal 32) = some 32 from rfl] at vals
+  · rename_i x y
+    subst ws
+    have eq : stored (stored base x 0) y 32 = mem := Option.some.inj equal
+    subst mem
+    refine ⟨x,y,rfl,rfl,?_⟩
+    rw [show 64 = 32+32 by rfl,Proof.Memory.split_slice,Nat.zero_add,
+      otherWord _ _ _ 0 (by decide),sameWord,sameWord]
+  · rename_i x y
+    subst ws
+    have eq : stored (stored base y 32) x 0 = mem := Option.some.inj equal
+    subst mem
+    refine ⟨x,y,rfl,rfl,?_⟩
+    rw [show 64 = 32+32 by rfl,Proof.Memory.split_slice,Nat.zero_add,
+      sameWord,otherWord _ _ _ 32 (by decide),sameWord]
+
+/-- A word key at zero followed by its root at 32 is exactly the
+    language's slot calculation. Keep both stores in the original order
+    for the subsequent buffer commit. This gives the actual numeric slot
+    and makes no assumption about names, types, or disjoint storage. -/
+private def asMapping {src : ByteArray} {i rev key root}
+    (writes : wordArgs i = some (pairWrites rev key root)) : Immutable.Digest src i 0 64 where
+  expr := .apply "slot.mapping" [] [root.expr,key.expr]
+  eval := by
+    intro d s env mem r h
+    obtain ⟨k,b,kv,bv,bytes⟩ := pairBytes h writes
+    rw [show (0 : UInt256).toNat = 0 from rfl,show (64 : UInt256).toNat = 64 from rfl,bytes]
+    have args : arguments env [root,key] = some [b,k] := by rw [arguments_cons,arguments_cons,bv,kv]; rfl
+    intro ks
+    apply (primArgs (d := d) (ks := ks) r "slot.mapping" args).then
+    apply Bytes.compute r
+    change some [Scalar.uint (Slot.mapping b k)] = _
+    simp [Slot.mapping,Slot.mappingBytes,digest,EvmLang.High.be32,IR.be32]
+    apply congrArg keccak256
+    apply ByteArray.ext
+    apply Array.toList_inj.mp
+    simp [ByteArray.data_append]
+
+private def mapping? (src : ByteArray) (i : Image) : Option (Immutable.Digest src i 0 64) := do
+  let [_,a,_,b] ← wordArgs i | none
+  if ok : wordArgs i = some (pairWrites false a b) then
+    return asMapping ok
+  if ok : wordArgs i = some (pairWrites true b a) then
+    return asMapping ok
+  none
+
+/-- A single encoded root supplies the exact base of the storage array.
+    An index of zero gives the base itself, before any address arithmetic
+    performed by the caller. No storage access is performed here. -/
+private def asArray {src : ByteArray} {i p root}
+    (writes : wordArgs i = some [.literal p,root]) : Immutable.Digest src i p 32 where
+  expr := .apply "slot.array" [] [root.expr,.literal (.uint 0)]
+  eval := by
+    intro d s env mem r h
+    obtain ⟨ws,vals,equal⟩ := replay h writes
+    cases word : root.word env <;> simp [arguments,word,show Arg.word env (.literal p) = some p from rfl] at vals
+    rename_i x
+    subst ws
+    have eq : stored s.memory x p.toNat = mem := Option.some.inj equal
+    subst mem
+    rw [show (32 : UInt256).toNat = 32 from rfl,sameWord]
+    have args : arguments env [root,.literal 0] = some [x,0] := by rw [arguments_cons,word]; rfl
+    intro ks
+    apply (primArgs (d := d) (ks := ks) r "slot.array" args).then
+    apply Bytes.compute r
+    change some [Scalar.uint (UInt256.add (Slot.arrayBase x) 0)] = _
+    rw [MemoryPresentation.ErrorFrame.add_zero]
+    simp [Slot.arrayBase,digest,EvmLang.High.be32,IR.be32]
+
+def storageDigest? (src : ByteArray) (i : Image) (p n : UInt256) :
+    Option (Immutable.Digest src i p n) := do
+  if pair : p = 0 ∧ n = 64 then
+    let input ← mapping? src i
+    return by rw [pair.1,pair.2]; exact input
+  if size : n = 32 then
+    let [_,root] ← wordArgs i | none
+    if words : wordArgs i = some [.literal p,root] then
+      return by rw [size]; exact asArray words
+  none
+
 private def storeExpr (fs : List Field) (args : List Arg) : EvmLang.High.Expr :=
-  .apply "abi.packed_store" fs (.buffer :: args.map Arg.expr)
+  .apply "abi.packed_store" fs (.buffer :: args.map SmallConstants.compactArg)
 
 private theorem store_eval {src s d env i mem args fs} (r : Ready src s)
     (h : Holds src s.memory env i mem) (writes : wordArgs i = some args)
     (valid : PackedWindow.valid fs = true) (width : args.length = 2*fs.length) :
     Bytes.Eval d s env (storeExpr fs args) (Bytes.snapshot mem) := by
   obtain ⟨ws,ok,same⟩ := replay h writes
-  apply Bytes.onBuffer r ok
+  apply Bytes.onBufferAs r SmallConstants.compactArg (SmallConstants.compactArg_eval r) ok
   change valueEval "abi.packed_store" fs (.bytes s.memory.data.toList :: ws.map Scalar.uint) = _
   apply packed_store_value valid _ same
   rw [← width,← argLength ok,List.map_map]

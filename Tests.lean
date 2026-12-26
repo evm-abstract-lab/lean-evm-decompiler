@@ -54,6 +54,36 @@ open Decompiler EvmSemantics EvmSemantics.EVM
 #guard_msgs in
 #print axioms Decompiler.decompile_sound
 
+-- Audit the production stream and both replay paths in addition to the
+-- generator, wire, command and executor targets checked by the base.
+/-- info: 'Decompiler.High.streamRecord_correct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.High.streamRecord_correct
+
+/-- info: 'Decompiler.High.verifyText_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.High.verifyText_sound
+
+/-- info: 'Decompiler.High.replayParse_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.High.replayParse_eq
+
+/-- info: 'Decompiler.High.verifyArtifact_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Decompiler.High.verifyArtifact_sound
+
+-- The general soundness theorem leaves kernel reduction of a concrete
+-- file open. This small folded branch must replay without querying
+-- the host word size through the optional layout search.
+set_option maxRecDepth 16384 in
+set_option maxHeartbeats 8000000 in
+example : DecompilerBase.Structured.FinalTextCorrect
+    (ByteArray.mk #[52, 128, 3, 96, 8, 87, 95, 95, 253, 91, 0])
+    ("evm-lang osaka message evm64\n@code(hex\"3480036008575f5ffd5b00\")\n" ++
+     "let x0 = evm.callvalue();\n@gas(3, 3, 3, 10, 2, 2) revert hex\"\"") := by
+  apply Decompiler.High.verifyText_sound
+  decide +kernel
+
 /-- info: 'Decompiler.Proof.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.Memory.step_eq

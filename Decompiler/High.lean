@@ -38,19 +38,37 @@ structure Plan where
   evidence : Evidence
   sites : Option Flow.SiteTree := none
 
+/-- A closed empty result needs no stored bytes, but a store before
+    it can still expand memory. Keep the dynamic charge when the region
+    proof can hide the entire buffer and emit the same empty result.
+    This also retains the paid memory size across a later gas failure. -/
+private def emptyWindow? (src : ByteArray) (body : EvmLang.High.Expr) :
+    Option (Flow.Block src 0 []) := do
+  let .meter _ (.apply action [] [.literal (.bytes [])]) := body | none
+  guard (src.data.contains 0x52)
+  let endPath ← Flow.Immutable.closedPath? src
+  let .meter fees (.apply exit [] [.literal (.bytes [])]) := endPath.suffix.body | none
+  guard (exit == action && fees.any fun f => match f with | .memory 3 .. => true | _ => false)
+  return ⟨endPath.suffix.region,⟨.immutable endPath.sites,endPath.count,false,false,0⟩⟩
+
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile
+  let region (block : Flow.Block src 0 []) : Plan := ⟨attach block.evidence,some block.sites.tree⟩
+  let closed (e : Evidence) : Plan :=
+    match emptyWindow? src e.document.body with
+    | some block => region block
+    | none => {evidence := attach e}
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
     match Dispatcher.evidence? src <|> Dispatcher.entryEvidence? src with
-    | some evidence => .ok { evidence := attach evidence }
+    | some evidence => .ok (closed evidence)
     | none =>
       match Flow.analyze src with
-      | .ok block => .ok ⟨attach block.evidence,some block.sites.tree⟩
+      | .ok block => .ok (region block)
       | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
-    .ok { evidence := attach e }
+    .ok (closed e)
 
 def producerWith (p : Reading.Profile) : Producer := fun src => (prepare p src).map Plan.evidence
 
@@ -129,24 +147,51 @@ theorem commandWith_sound {p src text} (ok : commandWith p true src = .ok text) 
 theorem command_sound {src text} (ok : command true src = .ok text) :
     FinalTextCorrect src text := commandWith_sound (p := .evm64) ok
 
+/-- The native language stream uses this path to recover both outputs
+    in one invocation, without constructing the navigation tables. -/
+def commandPair (p : Reading.Profile) (src : ByteArray) : Except Diagnostic (String × String) :=
+  Publication.request false id (producerWith p) src
+
+theorem commandPair_correct (p : Reading.Profile) (src : ByteArray) :
+    commandPair p src = (generateWith p src).high.map (fun out => (out.text,out.reading)) :=
+  Publication.request_eq false id (producerWith p) src
+
+theorem commandPair_sound {p src text reading} (ok : commandPair p src = .ok (text,reading)) :
+    FinalTextCorrect src text ∧ commandWith p true src = .ok text ∧
+    commandWith p false src = .ok reading := by
+  rw [commandPair_correct] at ok
+  rw [commandWith_correct p true,commandWith_correct p false]
+  cases h : (generateWith p src).high with
+  | error _ => simp [h,Except.map] at ok
+  | ok out =>
+    simp [h,Except.map] at ok
+    obtain ⟨rfl,rfl⟩ := ok
+    exact ⟨(generatedWith h).1,rfl,rfl⟩
+
 private def replayProfile (text : String) : Reading.Profile :=
   if text.startsWith (EvmLang.High.headerFor .unrestricted ++ "\n") then .unrestricted else .evm64
 
 /-- Exact replay requires the complete supplied document, including hidden
     checkpoints. A matching folded expression alone cannot certify gas. -/
 def verifyText (source : ByteArray) (text : String) : Bool :=
-  match commandWith (replayProfile text) true source with
-  | .error _ => false
-  | .ok canonical => decide (canonical = text)
+  let p := replayProfile text
+  -- Sending a small AST across threads can cost more than the overlap.
+  if text.utf8ByteSize < 131072 then
+    match commandWith p true source with
+    | .error _ => false
+    | .ok canonical => decide (canonical = text)
+  else Publication.matchesSource (producerWith p) source text
+
+theorem verifyText_iff (source : ByteArray) (text : String) :
+    verifyText source text = true ↔ commandWith (replayProfile text) true source = .ok text := by
+  unfold verifyText
+  dsimp only
+  split
+  · cases commandWith (replayProfile text) true source <;> simp
+  · exact Publication.matchesSource_iff _ _ _
 
 theorem verifyText_sound {source : ByteArray} {text : String}
     (accepted : verifyText source text = true) : FinalTextCorrect source text := by
-  unfold verifyText at accepted
-  split at accepted
-  · contradiction
-  · rename_i canonical h
-    have same := of_decide_eq_true accepted
-    subst text
-    exact commandWith_sound h
+  exact commandWith_sound ((verifyText_iff source text).mp accepted)
 
 end Decompiler.High

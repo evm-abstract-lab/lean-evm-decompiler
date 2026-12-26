@@ -40,11 +40,11 @@ private theorem positive_negation {v : UInt256} (inside : Arg.inRange true v = t
 
 def negate {src pc port} (id : Nat) (rest : List Arg)
     (site : Valid src pc .SUB none) (cap : rest.length+1 ≤ 1024)
-    (fresh : Nat) (free : Fresh fresh rest)
+    (fresh : Nat) (free : Fresh fresh rest) (safe : floor port ≤ fresh)
     (tail : Region src (pc+1) (.signed fresh false::rest) port) :
     Region src pc (.literal 0::.signed id true::rest) port :=
   calculationAs (binaryRule .sub).metered site [.literal 0,.signed id true] rest rfl
-    (by change rest.length+1+1+1 ≤ 1024+2; omega) fresh free (.signed fresh false)
+    (by change rest.length+1+1+1 ≤ 1024+2; omega) fresh free safe (.signed fresh false)
     (by
       intro env xs read
       rw [arguments_cons,arguments_cons] at read
@@ -144,8 +144,8 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
     (low : Region src (b.test.jumpPC+1) (saved::.literal minimum::rest) port)
     (neg : Region src (b.test.jumpPC+1) (saved::.signed id true::rest) port) :
     Region src pc (.local id::.literal 0::saved::.local id::rest) port where
-  body := .meter [.fixed 3] (.meter [.fixed 3] (.meter [.fixed (Gas.baseCost .Osaka (.Push b.test.push))]
-    (.meter [.fixed 10] (branch id yes.body low.body neg.body))))
+  body := prependFee (.fixed 3) (prependFee (.fixed 3) (prependFee (.fixed (Gas.baseCost .Osaka (.Push b.test.push)))
+    (prependFee (.fixed 10) (branch id yes.body low.body neg.body))))
   closes := by
     intro doc s env ks vs r vals sc inside
     rw [arguments_cons,arguments_cons,arguments_cons,arguments_cons] at vals
@@ -200,5 +200,106 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
           have keep : arguments env (saved::.signed id true::rest) = some (u::v::ws) := by
             rw [arguments_cons,arguments_cons,sv,fact,rv]; rfl
           exact neg.closes doc _ env ks _ r₄ keep sc inside
+
+/-- Variant with no scratch word and no inversion after SLT. An operand
+    below the condition still aliases the tested value. The forward edge
+    leads to the negating call and the fallthrough is nonnegative. -/
+def direct {src pc port} (b : ZeroBranch.Site src pc) (id : Nat) (rest : List Arg)
+    (site : Valid src pc .SLT none) (room : rest.length + 3 ≤ 1024)
+    (yes : Region src (b.jumpPC+1) (.local id::rest) port)
+    (low : Region src b.addr (.literal minimum::rest) port)
+    (neg : Region src b.addr (.signed id true::rest) port) :
+    Region src pc (.local id::.literal 0::.local id::rest) port where
+  body := prependFee (.fixed 3) (prependFee (.fixed (Gas.baseCost .Osaka (.Push b.push)))
+    (prependFee (.fixed 10) (branch id yes.body low.body neg.body)))
+  closes := by
+    intro doc s env ks vs r vals sc inside
+    rw [arguments_cons,arguments_cons,arguments_cons] at vals
+    cases val : Arg.word env (.local id) <;>
+      simp [val,show Arg.word env (.literal 0) = some 0 from rfl] at vals
+    cases rv : arguments env rest <;> simp [rv] at vals
+    rename_i v ws
+    subst vs
+    have size : ws.length + 3 ≤ 1024 := argLength rv ▸ room
+    let cmp := v.slt 0
+    let r₁ := r.deduct 3
+    let r₂ := r₁.deduct (Gas.baseCost .Osaka (.Push b.push))
+    let r₃ := r₂.deduct 10
+    refine advance r site (by change ws.length+1+1+1+1 ≤ 1024+2; omega)
+      (fun _ _ => rfl) (pc+1) (cmp::v::ws) (fun _ => rfl) ⟨0,.nil _⟩ ?_
+    refine advance r₁ b.literal (by change ws.length+1+1+1 ≤ 1024; omega)
+      (fun _ _ => rfl) b.jumpPC (b.addr::cmp::v::ws)
+      (paidPush b.push _ b.addr (b.width+1) (by simp [b.positive]) _ _ _) ⟨0,.nil _⟩ ?_
+    refine advance r₂ b.branch (by change ws.length+1+1+1+0 ≤ 1024+2; omega)
+      (fun _ _ => rfl) (if cmp = 0 then b.jumpPC+1 else b.addr) (v::ws)
+      ?_ (choose r₃ val yes.body low.body neg.body) ?_
+    · intro paid
+      have dest : Decode.isValidJumpDest s.executionEnv.code b.addr.toNat = true := r.code ▸ b.target
+      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,dest,if_true]
+      by_cases zero : cmp = 0
+      · rw [zero]; rfl
+      · have ne : cmp.toNat ≠ 0 := fun h => zero (congrArg UInt256.mk (Fin.ext h))
+        rw [if_neg ne,if_neg zero]
+    · by_cases zero : v.slt 0 = 0
+      · rw [if_pos zero,if_pos zero]
+        exact yes.closes doc _ env ks _ r₃ (by rw [arguments_cons,val,rv]; rfl) sc inside
+      · rw [if_neg zero,if_neg zero]
+        split
+        · rename_i atMin
+          subst v
+          exact low.closes doc _ env ks _ r₃ (by rw [arguments_cons,rv]; rfl) sc inside
+        · rename_i other
+          have found : env.lookup id = some (.uint v) := by
+            cases q : env.lookup id with
+            | none => simp [Arg.word,q] at val
+            | some w => cases w <;> simp [Arg.word,q] at val; simp [val]
+          have fact : Arg.word env (.signed id true) = some v :=
+            Arg.signed_word.mpr ⟨found,ordinary zero other⟩
+          exact neg.closes doc _ env ks _ r₃ (by rw [arguments_cons,fact,rv]; rfl) sc inside
+
+/-- Both branch polarities expose the same three cases and can share a
+    caller's continuation. The comparison itself is checked by the lift. -/
+structure Split (src : ByteArray) (pc : UInt256) (slots : List Arg) where
+  positive : UInt256
+  negative : UInt256
+  yesArgs : List Arg
+  lowArgs : List Arg
+  negArgs : List Arg
+  rest : List Arg
+  leading : List DecompilerBase.Formal.Row
+  jump : UInt256
+  lift : ∀ {port}, Region src positive yesArgs port → Region src negative lowArgs port →
+    Region src negative negArgs port → Region src pc slots port
+
+def split? {src} (graph : SourceInfo src) (pc : UInt256) (slots : List Arg)
+    (site : Valid src pc .SLT none) : Option (Split src pc slots) := do
+  let row := sourceRow src pc .SLT
+  match eq : slots with
+  | .local id::.literal z::args =>
+    if zero : z = 0 then
+      match named : args with
+      | saved::.local again::rest =>
+        if good : again = id ∧ rest.length+4 ≤ 1024 then
+          if let some b := at? graph pc then
+            let leading := [row,sourceRow src (pc+1) .ISZERO,sourceRow src (pc+1+1) (.Push b.test.push)]
+            return ⟨b.test.addr,b.test.jumpPC+1,saved::.local id::rest,
+              saved::.literal minimum::rest,saved::.signed id true::rest,rest,leading,b.test.jumpPC,
+              fun yes low neg => by
+                rw [eq,zero,named,good.1]
+                exact lift b id saved rest site good.2 yes low neg⟩
+      | _ => pure ()
+      match named : args with
+      | .local again::rest =>
+        if good : again = id ∧ rest.length+3 ≤ 1024 then
+          let b ← ZeroBranch.site? graph pc
+          guard (Context.takenNegation? src b.jumpPC.toNat b.addr.toNat).isSome
+          return ⟨b.jumpPC+1,b.addr,.local id::rest,.literal minimum::rest,.signed id true::rest,
+            rest,[row,sourceRow src (pc+1) (.Push b.push)],b.jumpPC,
+            fun yes low neg => by
+              rw [eq,zero,named,good.1]
+              exact direct b id rest site good.2 yes low neg⟩
+      | _ => pure ()
+  | _ => pure ()
+  none
 
 end Decompiler.High.Flow.SignedBranch

@@ -4,9 +4,8 @@ namespace Decompiler.High.Flow.Loops
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Dispatcher (Valid)
 
-def slotNames : List Nat → List (Option UInt256) → List Arg
-  | _::ns,some v::fs => .literal v::slotNames ns fs
-  | n::ns,none::fs => .local n::slotNames ns fs
+def slotNames : List Nat → List Parameter → List Arg
+  | n::ns,f::fs => f.bind n::slotNames ns fs
   | _,_ => []
 
 structure Layout (header : Port) where
@@ -17,12 +16,15 @@ structure Layout (header : Port) where
   distinct : names.Nodup
   tempDistinct : temps.Nodup
   separate : ∀ n ∈ names, n ∉ temps
+  start : Nat
+  newer : ∀ n ∈ names, start ≤ n
 
-def layoutAt (targets : IR.Targets) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
-    (h : Port) × Layout h :=
-  let fixed := slots.map fun a => match a with
-    | .local _ | .signed .. => none
-    | .literal v => if targets.accepts v.toNat then some v else none
+def layoutAt (targets : IR.Targets) (pc : UInt256) (slots : List Arg) (fresh : Nat) (saved : Saved := .empty)
+    (refineBounds : Bool := false) : (h : Port) × Layout h :=
+  let fixed : List Parameter := slots.map fun a => match a with
+    | .bounded _ lo hi => if refineBounds then .bounded lo hi else .any
+    | .literal v => if targets.accepts v.toNat then .exactWord v else .any
+    | _ => .any
   let names := List.range' fresh slots.length
   let temps := List.range' (fresh+slots.length) slots.length
   -- Disjoint consecutive ranges are distinct by construction. Checking
@@ -30,8 +32,8 @@ def layoutAt (targets : IR.Targets) (pc : UInt256) (slots : List Arg) (fresh : N
   have apart : ∀ n ∈ names, n ∉ temps := by
     intro n left right
     exact (Nat.not_le.mpr (List.mem_range'_1.mp left).2) (List.mem_range'_1.mp right).1
-  ⟨⟨pc,fixed,none⟩,⟨names,temps,by simp [names,fixed],by simp [names,temps],
-    List.nodup_range' 1,List.nodup_range' 1,apart⟩⟩
+  ⟨⟨⟨pc,fixed,saved⟩,none⟩,⟨names,temps,by simp [names,fixed],by simp [names,temps],
+    List.nodup_range' 1,List.nodup_range' 1,apart,fresh,fun _ m => (List.mem_range'_1.mp m).1⟩⟩
 
 private theorem slotWords {ns fs vs env} (same : ns.length = fs.length) (known : Port.accepts fs vs)
     (lookup : ∀ n v, (n,Scalar.uint v) ∈ locals ns vs → env.lookup n = some (.uint v)) :
@@ -45,26 +47,28 @@ private theorem slotWords {ns fs vs env} (same : ns.length = fs.length) (known :
     | nil => simp at same
     | cons f fs =>
       cases vs with
-      | nil => cases f <;> contradiction
+      | nil => contradiction
       | cons v vs =>
         have found := lookup n v (List.mem_cons_self ..)
         have rest : ∀ k w, (k,Scalar.uint w) ∈ locals ns vs → env.lookup k = some (.uint w) :=
           fun k w mem => lookup k w (List.mem_cons_of_mem _ mem)
-        cases f with
-        | none =>
-          rw [slotNames,arguments_cons,ih (Nat.succ.inj same) known rest]
-          simp [Arg.word,found]
-        | some c =>
-          obtain ⟨rfl,valid⟩ := known
-          rw [slotNames,arguments_cons,ih (Nat.succ.inj same) valid rest]; rfl
+        rw [slotNames,arguments_cons,ih (Nat.succ.inj same) known.2 rest]
+        have name : Arg.word env (f.bind n) = some v := by
+          cases f with
+          | any => simp [Parameter.bind,Arg.word,found]
+          | exactWord word =>
+            have same : v = word := known.1
+            rw [same]; rfl
+          | bounded lo hi => exact Arg.bounded_word.mpr ⟨found,known.1⟩
+        rw [name]; rfl
 
 theorem Layout.read {h : Port} (p : Layout h) (vs : List UInt256) (outer : Locals) (ok : Port.accepts h.fixed vs) :
     arguments (locals p.names vs ++ outer) (slotNames p.names h.fixed) = some vs :=
   slotWords p.shape ok (fun _ _ mem => boundLookup (p.shape.trans (acceptedLength ok)) p.distinct outer mem)
 
 private def outerBody {h : Port} (p : Layout h) (body : Expr) : Expr :=
-  if p.names.isEmpty then .seq (.meter [.fixed 1] body) .nextIter
-  else .bind false (p.temps.map some) (.meter [.fixed 1] body) (updates p.names p.temps)
+  if p.names.isEmpty then .seq (prependFee (.fixed 1) body) .nextIter
+  else .bind false (p.temps.map some) (prependFee (.fixed 1) body) (updates p.names p.temps)
 
 private def outerStack {h : Port} (p : Layout h) (ks : List Kont) := if p.names.isEmpty then ks else Kont.pop p.names.length::ks
 
@@ -74,8 +78,8 @@ private def latchStack {h : Port} (p : Layout h) (body : Expr) (ks : List Kont) 
 
 private def StateAt (src : ByteArray) (h : Port) (p : Layout h) (body : Expr) (outer : Locals) (ks : List Kont)
     (x : State) (y : Machine) : Prop :=
-  ∃ s old next, Ready src s ∧ p.names.length = (old : List UInt256).length ∧ Port.accepts h.fixed next ∧
-    x = raw s h.pc next ∧ y = machine s (locals p.names old++outer) (latchStack p body ks) (.values (yielded next))
+  ∃ s old next kept, Ready src s ∧ p.names.length = (old : List UInt256).length ∧ Port.accepts h.fixed next ∧
+    arguments outer h.saved.args = some kept ∧ x = raw s h.pc (next++kept) ∧ y = machine s (locals p.names old++outer) (latchStack p body ks) (.values (yielded next))
 
 private theorem exitValues {d src s h} (p : Layout h) (body : Expr) (ready : Ready src s)
     (env : Locals) (ks : List Kont) (old : List UInt256) (size : p.names.length = old.length)
@@ -109,23 +113,27 @@ private def bodyScope {src h parent} (p : Layout h) (body : Expr) (d : Document)
     (sc : Scope src parent d) (active : sc.valid outside ks) : Scope src (some (h.inLoop parent)) d where
   cut a b := StateAt src h p body outside ks a b ∨ sc.cut a b
   values x y atEnd := by
-    rcases atEnd with ⟨_,_,_,_,_,_,_,rfl⟩|arrived
+    rcases atEnd with ⟨_,_,_,_,_,_,_,_,_,rfl⟩|arrived
     · exact ⟨_,rfl⟩
     · exact sc.values x y arrived
-  valid := Locally (locals p.names old++outside) (latchStack p body ks)
-  extend added _ _ inside := .extend added inside
-  arrive port eq s env k vs ready accepted inside := by
+  valid current stack := Locally (locals p.names old++outside) (latchStack p body ks) current stack ∧
+    Stable (floor (some (h.inLoop parent))) outside current
+  extend added _ _ inside safe := ⟨.extend added inside.1,inside.2.extend added safe⟩
+  arrive port eq s env k vs kept ready accepted saved inside := by
     cases eq
-    obtain ⟨n,steps⟩ := inside.dropValues ready (yielded vs)
-    exact Open.boundary ⟨n,_,steps,Or.inl ⟨s,old,vs,ready,count,accepted,rfl,rfl⟩⟩
-  leave pc fixed selected s env k vs ready accepted inside := by
+    obtain ⟨n,steps⟩ := inside.1.dropValues ready (yielded vs)
+    have same := inside.2 h.saved (Port.own (h.inLoop parent))
+    exact Open.boundary ⟨n,_,steps,Or.inl ⟨s,old,vs,kept,ready,count,accepted,same.symm.trans saved,rfl,rfl⟩⟩
+  leave dest selected s env k vs kept ready accepted saved inside := by
+    have same := inside.2 dest.saved (Port.outside (h := h.inLoop parent) selected)
     cases parent with
     | none => contradiction
     | some q =>
-      obtain ⟨rfl,rfl⟩ : q.pc = pc ∧ q.fixed = fixed := by simpa [Port.inLoop] using selected
-      have escaped := exitValues (d := d) p body ready outside ks old count inside (yielded vs)
+      obtain rfl : q.toOutlet = dest := Option.some.inj selected
+      have escaped := exitValues (d := d) p body ready outside ks old count inside.1 (yielded vs)
       apply Open.weaken (fun _ _ => Or.inr)
-      exact prepend (ready.raw q.pc vs).live escaped (sc.arrive q rfl s outside ks vs ready accepted active)
+      exact prepend (ready.raw q.pc (vs++kept)).live escaped
+        (sc.arrive q rfl s outside ks vs kept ready accepted (same.symm.trans saved) active)
 
 /-- Parallel loop assignments capture every outgoing operand first, then
     write mutable loop-carried variables only in the restored lexical scope. -/
@@ -173,47 +181,59 @@ private theorem restart {d src h s} (p : Layout h) (body : Expr) (r : Ready src 
   rw [latch]
   exact (Silent.one bind).then (moves.then ((Silent.one go).then ((Silent.one restore).then (Silent.one repeatLoop))))
 
-private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc+1) (slotNames p.names h.fixed) (some (h.inLoop parent)))
-    (site : Valid src h.pc .JUMPDEST none) (capacity : p.names.length ≤ 1024)
-    (d : Document) (s : State) (outer : Locals) (ks : List Kont) (vs : List UInt256)
-    (ready : Ready src s) (fixed : Port.accepts h.fixed vs) (sc : Scope src parent d) (active : sc.valid outer ks) :
+private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc+1) (slotNames p.names h.fixed ++ h.saved.args) (some (h.inLoop parent)))
+    (site : Valid src h.pc .JUMPDEST none) (capacity : p.names.length + h.saved.args.length ≤ 1024)
+    (safe : floor (some (h.inLoop parent)) ≤ p.start)
+    (d : Document) (s : State) (outer : Locals) (ks : List Kont) (vs kept : List UInt256)
+    (saved : arguments outer h.saved.args = some kept) (ready : Ready src s) (fixed : Port.accepts h.fixed vs) (sc : Scope src parent d) (active : sc.valid outer ks) :
     let prog := outerBody p body.body
     let frontier := StateAt src h p body.body outer ks
-    ∃ es x y, Segment reference (raw s h.pc vs) es x ∧
+    ∃ es x y, Segment reference (raw s h.pc (vs++kept)) es x ∧
       Segment (language d) (machine s (locals p.names vs++outer) (outerStack p ks) (.runLoop (.repeatBody prog))) es y ∧
       Open d (fun a b => frontier a b ∨ sc.cut a b) x y := by
   let prog := outerBody p body.body
   let env := locals p.names vs++outer
   let outside := outerStack p ks
   let latch := latchStack p body.body ks
-  let lo := raw s h.pc vs
+  let lo := raw s h.pc (vs++kept)
   have size := p.shape.trans (acceptedLength fixed)
-  have step := instruction ready site (show vs.length+Operation.JUMPDEST.pushArity ≤ 1024+Operation.JUMPDEST.popArity by
-    change vs.length+0 ≤ 1024+0; simpa [← size] using capacity)
+  have step := instruction ready site (show (vs++kept).length+Operation.JUMPDEST.pushArity ≤ 1024+Operation.JUMPDEST.popArity by
+    change (vs++kept).length+0 ≤ 1024+0; simpa [← size,argLength saved] using capacity)
   have enter : d.step (machine s env outside (.runLoop (.repeatBody prog))) =
       some (machine s env (.boundary (.repeatBody prog)::outside) (.eval prog),[]) := liveStep ready rfl
   have bind : d.step (machine s env (.boundary (.repeatBody prog)::outside) (.eval prog)) =
-      some (machine s env latch (.eval (.meter [.fixed 1] body.body)),[]) := by
+      some (machine s env latch (.eval (prependFee (.fixed 1) body.body)),[]) := by
     apply liveStep ready
     cases empty : p.names.isEmpty <;> simp only [prog,outerBody,latch,latchStack,empty,Bool.false_eq_true,if_false,if_true] <;> rfl
-  have high := feeStep (d := d) (env := env) (ks := latch) ready 1 body.body
-  dsimp only at high
+  have high := firstStep ready (feeStep (d := d) (env := env) (ks := latch) ready 1 body.body)
   by_cases enough : 1 ≤ s.gasAvailable
   · let next := deduct s 1
     have live : Ready src next := ready.deduct 1
-    have advance : Osaka.next lo = raw next (h.pc+1) vs := by
+    have advance : Osaka.next lo = raw next (h.pc+1) (vs++kept) := by
       apply step.trans
       change runOp .JUMPDEST lo none = _
       unfold runOp; dsimp only
       rw [dif_pos (show Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from enough)]; rfl
     have low := lowStep ready advance
     rw [instructionEvents ready site] at low
-    change reference.step lo = some (raw next (h.pc+1) vs,[] ++ observeExit (raw next (h.pc+1) vs)) at low
-    rw [observeLive (live.raw (h.pc+1) vs)] at low
+    change reference.step lo = some (raw next (h.pc+1) (vs++kept),[] ++ observeExit (raw next (h.pc+1) (vs++kept))) at low
+    rw [observeLive (live.raw (h.pc+1) (vs++kept))] at low
     rw [if_pos enough,observeLive (ready.deduct 1)] at high
     let inner := bodyScope (src := src) p body.body d outer ks vs size sc active
-    have nextBody := body.closes d next env latch vs live (p.read vs outer fixed) inner Locally.root
-    exact ⟨[],_,_,⟨0,Steps.one low⟩,scopes enter (scopes bind (scopes high ⟨0,Steps.one (afterFee live)⟩)),nextBody⟩
+    have good : Stable (floor (some (h.inLoop parent))) outer env := by
+      apply Stable.refl.extend
+      rw [keys size]
+      exact fun n m => Nat.le_trans safe (p.newer n m)
+    have stable := good h.saved (Port.own (h.inLoop parent))
+    have full : arguments env (slotNames p.names h.fixed ++ h.saved.args) = some (vs++kept) := by
+      rw [arguments_append,stable,saved]
+      change (do let a ← arguments (locals p.names vs++outer) (slotNames p.names h.fixed)
+                 let b ← some kept
+                 return a++b) = _
+      rw [p.read vs outer fixed]; rfl
+    have nextBody := body.closes d next env latch (vs++kept) live full inner ⟨.root,good⟩
+    obtain ⟨n,resume⟩ := resumeFirst (d := d) (env := env) (ks := latch) live body.body
+    exact ⟨[],_,_,⟨0,Steps.one low⟩,scopes enter (scopes bind ⟨n,Steps.cons (a := []) high resume⟩),nextBody⟩
   · have failed : Osaka.next lo = fault lo := by
       apply step.trans
       change runOp .JUMPDEST lo none = _
@@ -223,7 +243,7 @@ private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc
     rw [instructionEvents ready site] at low
     rw [if_neg enough] at high
     exact ⟨_,_,_,⟨0,Steps.one low⟩,scopes enter (scopes bind ⟨0,Steps.one high⟩),
-      Open.done (ready.raw h.pc vs).faultDone ready.faultDone⟩
+      Open.done (ready.raw h.pc (vs++kept)).faultDone ready.faultDone⟩
 
 private def loopTypes : Option Port → List Ty
   | none => []
@@ -232,13 +252,20 @@ private def loopTypes : Option Port → List Ty
 /-- The backedge yields words in parallel. At each iteration the loop reads
     these words, not the SSA names chosen in the previous iteration. -/
 def wrap {src h parentPort} (p : Layout h) (site : Valid src h.pc .JUMPDEST none)
-    (capacity : p.names.length ≤ 1024) (init : List Arg) (matchInit : fitsLayout h.fixed init = true)
-    (body : Region src (h.pc+1) (slotNames p.names h.fixed) (some (h.inLoop parentPort))) :
-    Region src h.pc init parentPort where
+    (capacity : p.names.length + h.saved.args.length ≤ 1024)
+    (safe : floor (some (h.inLoop parentPort)) ≤ p.start)
+    (init : List Arg) (matchInit : fitsLayout h.fixed init = true)
+    (body : Region src (h.pc+1) (slotNames p.names h.fixed ++ h.saved.args) (some (h.inLoop parentPort))) :
+    Region src h.pc (init++h.saved.args) parentPort where
   body := let loop := Expr.loop (loopTypes parentPort) (outerBody p body.body)
-          if p.names.isEmpty then loop else .bind true (p.names.map some) (.tuple (init.map Arg.expr)) loop
+          if p.names.isEmpty then loop else .bind true (p.names.map some) (yieldExpr init) loop
   closes := by
-    intro d s env ks vs ready read sc active
+    intro d s env ks stack ready all sc active
+    rw [arguments_append] at all
+    cases read : arguments env init <;> simp [read] at all
+    cases saved : arguments env h.saved.args <;> simp [saved] at all
+    rename_i vs kept
+    subst stack
     let prog := outerBody p body.body
     let loop := Expr.loop (loopTypes parentPort) prog
     let localEnv := locals p.names vs++env
@@ -248,13 +275,13 @@ def wrap {src h parentPort} (p : Layout h) (site : Valid src h.pc .JUMPDEST none
     have close : ∀ a b, cut a b →
         ∃ es u v, Segment reference a es u ∧ Segment (language d) b es v ∧
           Open d (fun a b => cut a b ∨ sc.cut a b) u v := by
-      rintro _ _ ⟨evm,old,new,live,oldCount,exactWords,rfl,rfl⟩
+      rintro _ _ ⟨evm,old,new,suffix,live,oldCount,exactWords,still,rfl,rfl⟩
       have move := restart (d := d) p body.body live env ks old new oldCount (p.shape.trans (acceptedLength exactWords))
-      obtain ⟨es,u,v,left,right,next⟩ := iteration p body site capacity d evm env ks new live exactWords sc active
+      obtain ⟨es,u,v,left,right,next⟩ := iteration p body site capacity safe d evm env ks new suffix still live exactWords sc active
       exact ⟨es,u,v,left,move.finish right,next⟩
-    obtain ⟨es,u,v,l,r,linked⟩ := iteration p body site capacity d s env ks vs ready fixed sc active
+    obtain ⟨es,u,v,l,r,linked⟩ := iteration p body site capacity safe d s env ks vs kept saved ready fixed sc active
     have before : Silent d (machine s env ks (.eval (if p.names.isEmpty then loop else
-        .bind true (p.names.map some) (.tuple (init.map Arg.expr)) loop)))
+        .bind true (p.names.map some) (yieldExpr init) loop)))
         (machine s localEnv (outerStack p ks) (.runLoop (.repeatBody prog))) := by
       cases empty : p.names.isEmpty with
       | true =>
@@ -263,12 +290,19 @@ def wrap {src h parentPort} (p : Layout h) (site : Valid src h.pc .JUMPDEST none
         exact Silent.one (liveStep ready rfl)
       | false =>
         simp only [Bool.false_eq_true,if_false]
-        have setup : d.step (machine s env ks (.eval (.bind true (p.names.map some) (.tuple (init.map Arg.expr)) loop))) =
-            some (machine s env (.bind (p.names.map some) loop::ks) (.eval (.tuple (init.map Arg.expr))),[]) := liveStep ready rfl
+        have setup : d.step (machine s env ks (.eval (.bind true (p.names.map some) (yieldExpr init) loop))) =
+            some (machine s env (.bind (p.names.map some) loop::ks) (.eval (yieldExpr init)),[]) := liveStep ready rfl
         have bind := bindWordsStep (d := d) (env := env) (ks := ks) ready p.names vs loop size
         have stackEq : outerStack p ks = .pop p.names.length::ks := by simp [outerStack,empty]
         rw [stackEq]
-        exact (Silent.one setup).then ((tuple_eval ready read).then ((Silent.one bind).then (Silent.one (liveStep ready rfl))))
+        have out : yielded vs = vs.map Scalar.uint := by
+          cases vs with
+          | nil => have names : p.names=[] := List.length_eq_zero_iff.mp size; simp [names] at empty
+          | cons => rfl
+        have values := yieldWords (d := d) (env := env)
+          (ks := .bind (p.names.map some) loop::ks) ready Locally.root init vs read
+        rw [out] at values
+        exact (Silent.one setup).then (values.then ((Silent.one bind).then (Silent.one (liveStep ready rfl))))
     exact Open.join l (before.finish r) (Open.closeBack linked close)
 
 end Decompiler.High.Flow.Loops

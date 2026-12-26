@@ -28,7 +28,7 @@ private theorem size_eval {d src s env} (r : Ready src s) :
 /-- MSIZE observes the high-water mark of paid expansion in bytes.
     The buffer may be shorter, including after a read of zero-padded bytes. -/
 def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MSIZE none)
-    (cap : rest.length+1 ≤ 1024) (id : Nat) (fresh : Fresh id rest)
+    (cap : rest.length+1 ≤ 1024) (id : Nat) (fresh : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src (pc+1) (.local id::rest) port) : Region src pc rest port where
   body := .bind false [some id] (.meter [.fixed 2] sizeExpr) tail.body
   closes := by
@@ -60,7 +60,7 @@ def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MS
       exact Open.join ⟨0,Steps.one step⟩
         (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
         (tail.closes d next _ (.pop 1::ks) _ live (pushLocal fresh vals (v := v)) sc
-          (sc.extend [(id,.uint v)] env ks inside))
+          (sc.push (.uint v) inside safe))
     · have low : Osaka.next lo = fault lo := by
         apply source.trans
         simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]

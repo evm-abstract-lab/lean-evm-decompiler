@@ -17,7 +17,7 @@ def Eval (d : Document) (s : State) (env : Locals) (e : Expr) (value : Scalar) :
 
 def operand : Arg → Operand
   | .literal v => .const v.toNat
-  | .local n | .signed n _ => .var n
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. => .var n
 
 theorem resolve {env a w} (read : Arg.word env a = some w) :
     (operand a).resolve env = some w.toNat := by
@@ -25,6 +25,12 @@ theorem resolve {env a w} (read : Arg.word env a = some w) :
   | literal x => cases read; rfl
   | signed id neg =>
     have found := (Arg.signed_word.mp read).1
+    simp [operand,Operand.resolve,found,Scalar.numeric]
+  | bounded id lo hi =>
+    have found := (Arg.bounded_word.mp read).1
+    simp [operand,Operand.resolve,found,Scalar.numeric]
+  | fragment id bits low =>
+    have found := (Arg.fragment_word.mp read).1
     simp [operand,Operand.resolve,found,Scalar.numeric]
   | «local» n =>
     cases h : env.lookup n with
@@ -97,21 +103,70 @@ theorem compute {d : Document} {src s env ks name fields rev values}
   rw [pureValues_typed op]
   simp [op]
 
+/-- Evaluate a sequence of proved word expressions from left to right.
+    A compact literal may take several silent steps. No source operation
+    or fee is repeated in evaluating these explicit operands. -/
+private theorem valuesAs {d src s env ks} (r : Ready src s) (t : Target) (emit : Arg → Expr)
+    (correct : ∀ {a v}, Arg.word env a = some v → Eval d s env (emit a) (.uint v)) :
+    ∀ (args : List Arg) (words : List UInt256) (rev : List Scalar), arguments env args = some words →
+    Silent d (machine s env ks (.args t rev (args.map emit)))
+      (machine s env ks (.args t ((words.map Scalar.uint).reverse ++ rev) [])) := by
+  intro args
+  induction args with
+  | nil =>
+    intro ws rev check
+    have eq : [] = ws := Option.some.inj check
+    subst ws
+    exact ⟨0,.nil _⟩
+  | cons a rest ih =>
+    intro ws rev check
+    rw [arguments_cons] at check
+    cases av : a.word env <;> simp [av] at check
+    cases tail : arguments env rest <;> simp [tail] at check
+    rename_i x xs
+    subst ws
+    apply (evalArg r r (correct av)).then
+    simpa only [List.map_cons,List.reverse_cons,List.append_assoc,List.singleton_append] using
+      ih xs (.uint x::rev) tail
+
+/-- Compute a primitive with the exact argument values in its own
+    order, including shift amounts and modular arithmetic operands. -/
+theorem onWordsAs {d src s env name args vs out} (r : Ready src s) (emit : Arg → Expr)
+    (correct : ∀ {a v}, Arg.word env a = some v → Eval d s env (emit a) (.uint v))
+    (bound : arguments env args = some vs)
+    (eval : pureValues name [] (vs.map Scalar.uint) = some [out]) :
+    Eval d s env (.apply name [] (args.map emit)) out := by
+  intro ks
+  let op := Target.prim name []
+  have enter : d.step (machine s env ks (.eval (.apply name [] (args.map emit)))) =
+      some (machine s env ks (.args op [] (args.map emit)),[]) := liveStep r rfl
+  apply (Silent.one enter).then
+  apply (valuesAs r op emit correct args vs [] bound).then
+  apply compute r
+  simpa only [List.append_nil,List.reverse_reverse] using eval
+
 /-- A layout operation samples one buffer version, then evaluates only
     explicit word arguments. No hidden stack reads or effects are added. -/
+theorem onBufferAs {d src s env name fields args vs out} (r : Ready src s) (emit : Arg → Expr)
+    (correct : ∀ {a v}, Arg.word env a = some v → Eval d s env (emit a) (.uint v))
+    (bound : arguments env args = some vs)
+    (eval : pureValues name fields (snapshot s.memory :: vs.map Scalar.uint) = some [out]) :
+    Eval d s env (.apply name fields (.buffer :: args.map emit)) out := by
+  intro ks
+  let op := Target.prim name fields
+  have enter : d.step (machine s env ks (.eval (.apply name fields (.buffer :: args.map emit)))) =
+      some (machine s env ks (.args op [] (.buffer :: args.map emit)),[]) := liveStep r rfl
+  apply (Silent.one enter).then
+  apply (evalArg r r (buffer r)).then
+  apply (valuesAs r op emit correct args vs [snapshot s.memory] bound).then
+  apply compute r
+  simpa only [List.reverse_append,List.reverse_reverse,List.reverse_singleton,List.singleton_append] using eval
+
 theorem onBuffer {d src s env name fields args vs out} (r : Ready src s)
     (bound : arguments env args = some vs)
     (eval : pureValues name fields (snapshot s.memory :: vs.map Scalar.uint) = some [out]) :
-    Eval d s env (.apply name fields (.buffer :: args.map Arg.expr)) out := by
-  intro ks
-  let op := Target.prim name fields
-  have enter : d.step (machine s env ks (.eval (.apply name fields (.buffer :: args.map Arg.expr)))) =
-      some (machine s env ks (.args op [] (.buffer :: args.map Arg.expr)),[]) := liveStep r rfl
-  apply (Silent.one enter).then
-  apply (evalArg r r (buffer r)).then
-  apply (args_eval r op args vs [snapshot s.memory] bound).then
-  apply compute r
-  simpa only [List.reverse_append,List.reverse_reverse,List.reverse_singleton,List.singleton_append] using eval
+    Eval d s env (.apply name fields (.buffer :: args.map Arg.expr)) out :=
+  onBufferAs r Arg.expr (word r) bound eval
 
 theorem unary {d src s env name fields arg v result} (r : Ready src s) (get : Eval d s env arg v)
     (op : pureValues name fields [v] = some [result]) :
@@ -120,6 +175,16 @@ theorem unary {d src s env name fields arg v result} (r : Ready src s) (get : Ev
   have enter : d.step (machine s env ks (.eval (.apply name fields [arg]))) =
       some (machine s env ks (.args (.prim name fields) [] [arg]),[]) := liveStep r rfl
   exact (Silent.one enter).then ((evalArg r r get).then (compute (rev := [v]) r op))
+
+theorem binary {d src s env name a b x y out} (r : Ready src s)
+    (left : Bytes.Eval d s env a x) (right : Bytes.Eval d s env b y)
+    (operation : pureValues name [] [x,y] = some [out]) :
+    Bytes.Eval d s env (.apply name [] [a,b]) out := by
+  intro ks
+  have enter : d.step (machine s env ks (.eval (.apply name [] [a,b]))) =
+      some (machine s env ks (.args (.prim name []) [] [a,b]),[]) := liveStep r rfl
+  exact (Silent.one enter).then ((evalArg r r left).then
+    ((evalArg r r right).then (Bytes.compute (rev := [y,x]) r operation)))
 
 theorem applyThree {d : Document} {src s t u env ks name e1 e2 e3 a b c out}
     (r : Ready src s) (r' : Ready src t) (r'' : Ready src u)

@@ -4,16 +4,24 @@ namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Dispatcher (Valid)
 
-def jump {src pc addr rest port} (site : Valid src pc .JUMP none)
-    (cap : (.literal addr::rest : List Arg).length ≤ 1024+1)
-    (target : Decode.isValidJumpDest src addr.toNat = true)
-    (tail : Region src addr rest port) : Region src pc (.literal addr::rest) port :=
-  wiring site cap (fun _ _ => rfl) (fun s env vs r vals _ => by
+theorem jumpStep {src pc addr rest} (target : Decode.isValidJumpDest src addr.toNat = true) :
+    ∀ s env vs, Ready src s → arguments env (.literal addr::rest) = some vs →
+      ∀ h : Gas.baseCost .Osaka .JUMP ≤ s.gasAvailable, ∃ ws,
+        arguments env rest = some ws ∧
+        callOperation .JUMP (raw s pc vs) ((raw s pc vs).consumeGas _ h) none =
+          .ok (raw (deduct s (Gas.baseCost .Osaka .JUMP)) addr ws) :=
+  fun s env vs r vals _ => by
     rw [arguments_cons] at vals
     cases h : arguments env rest <;> simp [h,Arg.word] at vals
     subst vs
     refine ⟨_,rfl,?_⟩
-    simp only [callOperation,stepF.stackMemFlow,raw,r.code,target,if_true]; rfl) tail
+    simp only [callOperation,stepF.stackMemFlow,raw,r.code,target,if_true]; rfl
+
+def jump {src pc addr rest port} (site : Valid src pc .JUMP none)
+    (cap : (.literal addr::rest : List Arg).length ≤ 1024+1)
+    (target : Decode.isValidJumpDest src addr.toNat = true)
+    (tail : Region src addr rest port) : Region src pc (.literal addr::rest) port :=
+  wiring site cap (fun _ _ => rfl) (jumpStep target) tail
 
 /-- A zero condition never validates its destination on the EVM. This
     matters when disassembly contains an otherwise invalid taken edge. -/
@@ -62,8 +70,9 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     {d s env ks vs cut} (r : Ready src s) (vals : arguments env (.literal addr::c::rest) = some vs)
     (yes no : Expr)
     (taken : ∀ t ws, Ready src t → arguments env rest = some ws →
+      ∀ v, c.word env = some v → v.toNat ≠ 0 →
       Open d cut (raw t addr ws) (machine t env ks (.eval yes)))
-    (notTaken : ∀ t ws, Ready src t → arguments env rest = some ws →
+    (notTaken : ∀ t ws, Ready src t → arguments env rest = some ws → c.word env = some 0 →
       Open d cut (raw t (pc+1) ws) (machine t env ks (.eval no))) :
     Open d cut (raw s pc vs) (machine s env ks (.eval (.meter [.fixed 10] (.branch (test c) yes no)))) := by
   have fits : vs.length + Operation.JUMPI.pushArity ≤ 1024+Operation.JUMPI.popArity := argLength vals ▸ cap
@@ -100,9 +109,10 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     have segment := (show Segment (language d) _ [] _ from ⟨k,Steps.cons (a := []) high steps⟩)
     by_cases z : cond.toNat = 0
     · rw [if_pos z] at first segment
-      exact Open.join ⟨0,Steps.one first⟩ segment (notTaken _ _ live rv)
+      exact Open.join ⟨0,Steps.one first⟩ segment
+        (notTaken _ _ live rv (by rw [val,show cond = 0 by cases cond; exact congrArg UInt256.mk (Fin.ext z)]))
     · rw [if_neg z] at first segment
-      exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rv)
+      exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rv cond val z)
   · have low : Osaka.next lo = fault lo := by
       apply srcStep.trans
       change runOp .JUMPI lo none = _
@@ -132,16 +142,28 @@ structure Decision (src : ByteArray) (pc : UInt256) (slots : List Arg) where
       Open d cut (raw t (jumpPC+1) ws) (machine t env ks (.eval no))) →
     Open d cut (raw s pc vs) (machine s env ks (.eval (header yes no)))
 
+/-- Refine copies of the tested word independently on the two edges. -/
+def Decision.ofWordWith {src pc addr c rest} (site : Valid src pc .JUMPI none)
+    (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
+    (target : Decode.isValidJumpDest src addr.toNat = true) (takenArgs fallArgs : List Arg)
+    (preserve : ∀ {env ws v}, arguments env rest = some ws → c.word env = some v → v.toNat ≠ 0 →
+      arguments env takenArgs = some ws)
+    (zero : ∀ {env ws}, arguments env rest = some ws → c.word env = some 0 →
+      arguments env fallArgs = some ws) : Decision src pc (.literal addr::c::rest) where
+  addr := addr
+  jumpPC := pc
+  yesArgs := takenArgs
+  noArgs := fallArgs
+  header yes no := .meter [.fixed 10] (.branch (test c) yes no)
+  opens := fun live vals yes no taken fall => jumpIfOpen site cap target live vals yes no
+    (fun t ws r keep _ val nz => taken t ws r (preserve keep val nz))
+    (fun t ws r keep val => fall t ws r (zero keep val))
+
 def Decision.ofWord {src pc addr c rest} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
     (target : Decode.isValidJumpDest src addr.toNat = true) :
-    Decision src pc (.literal addr::c::rest) where
-  addr := addr
-  jumpPC := pc
-  yesArgs := rest
-  noArgs := rest
-  header yes no := .meter [.fixed 10] (.branch (test c) yes no)
-  opens := fun live vals => jumpIfOpen site cap target live vals
+    Decision src pc (.literal addr::c::rest) :=
+  ofWordWith site cap target rest rest (fun keep _ _ => keep) (fun keep _ => keep)
 
 def Decision.split {src pc slots port} (b : Decision src pc slots)
     (yes : Region src b.addr b.yesArgs port) (no : Region src (b.jumpPC+1) b.noArgs port) :
@@ -156,13 +178,13 @@ def Decision.split {src pc slots port} (b : Decision src pc slots)
 /-- The closed arm is certified with no return port, even though it runs
     with the continuing arm below it on the machine's continuation stack.
     Its proof can only reach a common exit or keep making matched steps. -/
-private theorem closedArm {src pc rest d s env ks ws cut} (arm : Region src pc rest none)
+theorem closedArm {src pc rest d s env ks ws cut} (arm : Region src pc rest none)
     (live : Ready src s) (kept : arguments env rest = some ws) :
     Open d cut (raw s pc ws) (machine s env ks (.eval arm.body)) :=
   Open.weaken (fun _ _ h => False.elim h)
     (arm.closes d s env ks ws live kept (rootScope src d) True.intro)
 
-private theorem continueArm {src pc rest port d s env ks ws} (tail : Region src pc rest port)
+theorem continueArm {src pc rest port d s env ks ws} (tail : Region src pc rest port)
     (sc : Scope src port d) (inside : sc.valid env ks)
     (live : Ready src s) (kept : arguments env rest = some ws) :
     Open d sc.cut (raw s pc ws) (machine s env (.next tail.body::ks) (.eval (.literal .unit))) := by

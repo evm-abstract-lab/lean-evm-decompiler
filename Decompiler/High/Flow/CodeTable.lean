@@ -33,17 +33,44 @@ private theorem legal_in_code {src : ByteArray} {pc : Nat} (ok : Decode.isValidJ
       · contradiction
       · exact ih _ h
 
-private theorem low_bytes (prefixBytes suffix : ByteArray) (size : suffix.size = 2) :
-    Data.Bytes.bytesToBigEndianNat (prefixBytes ++ suffix) % 65536 =
-      Data.Bytes.bytesToBigEndianNat suffix % 65536 := by
-  have shape : ∃ a b, suffix.data.toList = [a,b] := by
-    have length : suffix.data.toList.length = 2 := by simpa using size
-    generalize suffix.data.toList = xs at length ⊢
-    rcases xs with _|⟨a,_|⟨b,_|⟨c,rest⟩⟩⟩ <;> simp_all
-  obtain ⟨a,b,bytes⟩ := shape
+private def accumulate (n : Nat) (b : UInt8) := n * 256 + b.toNat
+
+private theorem carry (xs : List UInt8) (a b : Nat) :
+    xs.foldl accumulate (a+b) = xs.foldl accumulate b + a * 256^xs.length := by
+  induction xs generalizing a b with
+  | nil => simp [Nat.add_comm]
+  | cons x xs ih =>
+    have step : accumulate (a+b) x = a*256 + accumulate b x := by
+      simp [accumulate,Nat.add_mul,Nat.add_assoc]
+    rw [List.foldl_cons,step,ih,List.foldl_cons,List.length_cons,Nat.pow_succ',
+      Nat.mul_assoc]
+
+private theorem low_bytes (front suffix : ByteArray) :
+    Data.Bytes.bytesToBigEndianNat (front ++ suffix) % 2^(8*suffix.size) =
+      Data.Bytes.bytesToBigEndianNat suffix % 2^(8*suffix.size) := by
   simp only [Data.Bytes.bytesToBigEndianNat,list_eq,ByteArray.data_append,Array.toList_append,
-    bytes,List.foldl_append,List.foldl_cons,List.foldl_nil]
-  omega
+    List.foldl_append,Nat.pow_mul]
+  have fold := carry suffix.data.toList (front.data.toList.foldl accumulate 0) 0
+  rw [Nat.add_zero,Array.length_toList] at fold
+  change suffix.data.toList.foldl accumulate (front.data.toList.foldl accumulate 0) % 256^suffix.size =
+    suffix.data.toList.foldl accumulate 0 % 256^suffix.size
+  rw [fold,show suffix.data.size = suffix.size from rfl,Nat.add_mul_mod_self_right]
+
+/-- A right-aligned write determines the low bits of the loaded word
+    for every previous buffer. Nothing requires the preceding bytes to be zero. -/
+theorem read_suffix (old bytes : ByteArray) (dst : Nat) (aligned : dst + bytes.size = 32) :
+    (MachineState.readWord (MachineState.writeBytes old bytes dst) 0).toNat % 2^(8*bytes.size) =
+      Data.Bytes.bytesToBigEndianNat bytes % 2^(8*bytes.size) := by
+  let m := MachineState.writeBytes old bytes dst
+  have written : MachineState.readPadded m dst bytes.size = bytes := by
+    rw [inside_slice _ _ _ _ _ (Nat.le_refl _) (Nat.le_refl _)]
+    apply bytes_ext (by simp)
+    intro i h
+    rw [read_size] at h
+    rw [read_byte _ _ _ _ h,Nat.sub_self,Nat.zero_add]
+  have divides : 2^(8*bytes.size) ∣ UInt256.size := Nat.pow_dvd_pow 2 (show 8*bytes.size ≤ 256 by omega)
+  change Data.Bytes.bytesToBigEndianNat (MachineState.readPadded m 0 32) % UInt256.size % _ = _
+  rw [Nat.mod_mod_of_dvd _ divides,← aligned,split_slice,Nat.zero_add,written,low_bytes]
 
 /-- Only the two bytes of the selected entry are known. Any other loaded
     value lies beyond the code image and must still take the bad jump. -/
@@ -52,14 +79,6 @@ private theorem only_target {src : ByteArray} (small : src.size ≤ 65536) (offs
     (load : addr = MachineState.readWord (MachineState.writeBytes old (entry src offset) 30) 0)
     (ok : Decode.isValidJumpDest src addr.toNat = true) : addr = target src offset := by
   have size : (entry src offset).size = 2 := read_size _ _ _
-  let m := MachineState.writeBytes old (entry src offset) 30
-  have low : MachineState.readPadded m 30 2 = entry src offset := by
-    unfold m
-    rw [inside_slice _ _ _ _ _ (by decide) (by omega)]
-    apply bytes_ext (by simp [size])
-    intro i h
-    rw [read_size] at h
-    rw [read_byte _ _ _ _ h, Nat.sub_self,Nat.zero_add]
   have bound := Nat.lt_of_lt_of_le (legal_in_code ok) small
   have same : addr.toNat = (target src offset).toNat := by
     rw [← Nat.mod_eq_of_lt bound]
@@ -67,9 +86,9 @@ private theorem only_target {src : ByteArray} (small : src.size ≤ 65536) (offs
     rw [Nat.mod_eq_of_lt (Nat.lt_trans (Nat.mod_lt _ (by decide : 0 < 65536))
       (by decide : 65536 < UInt256.size))]
     rw [load]
-    change Data.Bytes.bytesToBigEndianNat (MachineState.readPadded m 0 (30+2)) % UInt256.size % 65536 = _
-    rw [Nat.mod_mod_of_dvd _ (by decide : 65536 ∣ UInt256.size),split_slice,Nat.zero_add,low]
-    exact low_bytes _ _ size
+    have low := read_suffix old (entry src offset) 30 (by omega)
+    rw [size] at low
+    exact low
   exact congrArg UInt256.mk (Fin.ext same)
 
 private def bad : Expr := .apply "evm.bad_jump" [] []
@@ -136,90 +155,34 @@ private theorem readThenJump {src pc} {rest : List Arg} {port offset}
     rw [failed] at high
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw _ _).faultDone r.faultDone)
 
-/-- Limit splitting to a small table of two-byte offsets. This lookahead
-    only selects a plan. The producer proves every intervening instruction. -/
-def candidate (src : ByteArray) (pc : Nat) : Bool := Id.run do
-  unless src.size ≤ 65536 && src[pc+1]? == some 0x60 && src[pc+2]? == some 1 &&
-    src[pc+3]? == some 0x1b do return false
-  let some (.Push _,some (_,width)) := DecompilerBase.Formal.decode src (pc+4) | return false
-  let add := pc+5+width
-  return src[add]? == some 1 && src[add+1]? == some 0x60 && src[add+2]? == some 30 &&
-    src[add+3]? == some 0x39 && src[add+4]? == some 0x5f && src[add+5]? == some 0x51 &&
-    src[add+6]? == some 0x56
+/-- A zero address can be encoded by PUSH0 or any complete PUSH
+    immediate. Width, transfer PCs and price come from that instruction. -/
+structure Dispatch (src : ByteArray) (pc : UInt256) where
+  small : src.size ≤ 65536
+  zero : PushStep src (pc+1) 0
+  read : Valid src (pc+1+UInt256.ofNat zero.width) .MLOAD none
+  jump : Valid src (pc+1+UInt256.ofNat zero.width+1) .JUMP none
 
-def Matches (src : ByteArray) (pc : UInt256) :=
-  src.size ≤ 65536 ∧ Valid src (pc+1) (.Push ⟨0⟩) (some (0,0)) ∧
-    Valid src (pc+1+1) .MLOAD none ∧ Valid src (pc+1+1+1) .JUMP none
+def Dispatch.loadPC {src pc} (d : Dispatch src pc) := pc+1+UInt256.ofNat d.zero.width
 
-instance (src pc) : Decidable (Matches src pc) := by unfold Matches; infer_instance
-
-private def assign (offset : UInt256) : Expr :=
-  Bytes.put (.literal 30) (Bytes.slice (.apply "evm.code" [] []) (.literal offset) (.literal 2))
-
-private def fee : Fee := .memory 3 (.const 30) (.const 2) 3
-
-private theorem ready_write {src s} (r : Ready src s) (value : ByteArray) :
-    Ready src {s with memory := value} := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+def dispatch? (src : ByteArray) (pc : UInt256) : Option (Dispatch src pc) := do
+  let zero ← pushZero? src (pc+1)
+  let load := pc+1+UInt256.ofNat zero.width
+  if ok : src.size ≤ 65536 ∧ Valid src load .MLOAD none ∧ Valid src (load+1) .JUMP none then
+    return ⟨ok.1,zero,ok.2.1,ok.2.2⟩
+  else none
 
 def lift {src pc} {rest : List Arg} {port} (offset : UInt256)
-    (site : Valid src pc .CODECOPY none) (shape : Matches src pc)
+    (site : Valid src pc .CODECOPY none) (shape : Dispatch src pc)
     (room : rest.length + 1 ≤ 1024)
-    (yes : Region src (pc+1+1+1) (.literal (target src offset)::rest) port) :
-    Region src pc (.literal 30::.literal offset::.literal 2::rest) port where
-  body := .seq (.meter [fee] (assign offset)) (.meter [.fixed 2] (loadBody (target src offset) yes.body))
-  closes := by
-    intro doc s env ks vs r vals sc inside
-    rw [arguments_cons,arguments_cons,arguments_cons] at vals
-    cases kept : arguments env rest <;> simp [kept,Arg.word] at vals
-    rename_i ws
-    subst vs
-    have cap : ws.length+1 ≤ 1024 := argLength kept ▸ room
-    let cost := 3 + MachineState.memExpansionDelta s.activeWords.toNat 30 2 + Gas.copyWordCost 2
-    let words := MachineState.activeWordsAfter s.activeWords.toNat 30 2
-    let t := Bytes.paidRead s cost words
-    let mem := MachineState.writeBytes s.memory (entry src offset) 30
-    let out := {t with memory := mem}
-    let lo := raw s pc (30::offset::2::ws)
-    let after := Expr.meter [.fixed 2] (loadBody (target src offset) yes.body)
-    let k := Kont.next after
-    have fits := Bytes.bound s.activeWords.toNat 30 2 s.activeWords.val.isLt
-    change MachineState.activeWordsAfter s.activeWords.toNat 30 2 < UInt256.size at fits
-    have price : Fee.quote env s.activeWords.toNat fee = some (cost,words) := by
-      simp [fee,Fee.quote,Operand.resolve,cost,words,guard,fits]
-      rfl
-    have enter : doc.step (machine s env ks (.eval (.seq (.meter [fee] (assign offset)) after))) =
-        some (machine s env (k::ks) (.eval (.meter [fee] (assign offset))),[]) := liveStep r rfl
-    have high := Bytes.charged (d := doc) (ks := k::ks) (e := assign offset) r price
-    have reached : Osaka.next lo =
-        if cost ≤ s.gasAvailable then raw out (pc+1) ws else fault lo :=
-      (instruction r site (vs := 30::offset::2::ws) (by change ws.length+1+1+1+0 ≤ 1024+3; omega)).trans
-        (Transfers.codeStep r pc 30 offset 2 ws)
-    have step := lowStep r reached
-    have quiet : ∀ u v, operationEvents .CODECOPY u v = [] := fun _ _ => rfl
-    rw [instructionEvents r site,quiet,List.nil_append] at step
-    by_cases enough : cost ≤ s.gasAvailable
-    · have live : Ready src t := Bytes.paidReady r cost words
-      have done : Ready src out := ready_write live mem
-      have paid : pay s cost words = t := if_pos enough
-      rw [if_pos enough,observeLive (done.raw _ _)] at step
-      rw [paid,observeLive live] at high
-      have source := Bytes.code (d := doc) (env := env) live
-      rw [live.code] at source
-      have write := Bytes.put_eval (ks := k::ks) live
-        (show Arg.word env (.literal 30) = some 30 from rfl)
-        (Bytes.slice_eval live source (show Arg.word env (.literal offset) = some offset from rfl)
-          (show Arg.word env (.literal 2) = some 2 from rfl))
-      have resume : doc.step (machine out env (k::ks) (.values [.unit])) =
-          some (machine out env ks (.eval after),[]) := liveStep done rfl
-      refine Open.join ⟨0,Steps.one step⟩ (scopes enter (scopes high
-        (scopes (afterFee live) (write.finish ⟨0,Steps.one resume⟩)))) ?_
-      refine ZeroBranch.advance done shape.2.1 cap (fun _ _ => rfl) (pc+1+1) (0::ws)
-        (fun _ => rfl) ⟨0,.nil _⟩ ?_
-      exact readThenJump shape.1 shape.2.2.1 shape.2.2.2 room yes (done.deduct 2) kept s.memory rfl sc inside
-    · have failed : pay s cost words = fault s := if_neg enough
-      rw [if_neg enough] at step
-      rw [failed] at high
-      exact Open.join ⟨0,Steps.one step⟩ (scopes enter ⟨0,Steps.one high⟩)
-        (Open.done (r.raw _ _).faultDone r.faultDone)
+    (yes : Region src (shape.loadPC+1) (.literal (target src offset)::rest) port) :
+    Region src pc (.literal 30::.literal offset::.literal 2::rest) port :=
+  Transfers.codeThen 30 offset 2 rest site (by omega)
+    (prependFee (.fixed shape.zero.cost) (loadBody (target src offset) yes.body)) (by
+      intro doc s env ks ws done kept old written sc inside
+      have cap : ws.length+1 ≤ 1024 := argLength kept ▸ room
+      refine ZeroBranch.advance done shape.zero.site cap (fun _ _ => rfl) shape.loadPC (0::ws)
+        (paidPush _ _ _ _ shape.zero.encoding _ _ _) ⟨0,.nil _⟩ ?_
+      exact readThenJump shape.small shape.read shape.jump room yes (done.deduct _) kept old written sc inside)
 
 end Decompiler.High.Flow.CodeTable

@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Immutable
+import Decompiler.High.Flow.Bounds
 import Decompiler.Reading.WordLayout
 import Decompiler.IR.Mask
 
@@ -237,8 +238,17 @@ private def literals? (fact : Locals → Prop) (op : IR.Binary) (a b : Arg) :
   match (generalizing := true) a,b with
   | .literal x,.literal y =>
     some ⟨.literal (op.apply x y), by intro env _ _ _ hx hy; cases hx; cases hy; rfl⟩
-  | a,.literal n =>
-    if let some unit := unitRight op n then some ⟨a, by
+  | a,.literal n => Id.run do
+    if op == .and then
+      let width := n.toNat.log2 + 1
+      if ok : op = .and ∧ n.toNat = 2^width-1 ∧ (Bounds.interval a).2 ≤ n.toNat+1 then
+        return some ⟨a,by
+          intro env x y _ value mask
+          cases mask
+          have small := (Bounds.within value).2
+          rw [ok.1,IR.Binary.apply,Bounds.masked _ _ width ok.2.1 (by omega)]
+          exact value⟩
+    return if let some unit := unitRight op n then some ⟨a, by
       intro env x y _ ax hy
       cases hy
       rw [unit.down]

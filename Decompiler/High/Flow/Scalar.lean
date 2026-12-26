@@ -59,7 +59,7 @@ def Operator.metered (o : Operator) : Metered where
 def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (n : Nat) (fresh : Fresh n rest) (result : Arg)
+    (n : Nat) (fresh : Fresh n rest) (safe : floor port ≤ n) (result : Arg)
     (assign : ∀ env xs, arguments env args = some xs →
       result.word ((n,.uint (o.value xs))::env) = some (o.value xs))
     (tail : Region src (pc+1) (result::rest) port) : Region src pc (args++rest) port where
@@ -100,7 +100,7 @@ def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (a
         rfl
       exact Open.join ⟨0,Steps.one first⟩
         (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
-        (tail.closes d s' _ (.pop 1::ks) _ live bound sc (sc.extend [(n,.uint v)] env ks inside))
+        (tail.closes d s' _ (.pop 1::ks) _ live bound sc (sc.push (.uint v) inside safe))
     · have low : Osaka.next lo = fault lo := by
         simpa only [if_neg enough] using srcStep
       have first := lowStep r low
@@ -111,8 +111,8 @@ def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (a
 def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
     (arity : args.length = o.op.popArity)
     (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
-    (n : Nat) (fresh : Fresh n rest) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port :=
-  calculationAs o site args rest arity cap n fresh (.local n) (by
+    (n : Nat) (fresh : Fresh n rest) (safe : floor port ≤ n) (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port :=
+  calculationAs o site args rest arity cap n fresh safe (.local n) (by
     intro env xs _
     simp [Arg.word,List.lookup]) tail
 
@@ -126,14 +126,14 @@ theorem condition_evaluates {src d s env ks e b} (r : Ready src s)
 def constants : List Arg → Option (List UInt256)
   | [] => some []
   | .literal v::xs => (constants xs).map (v :: ·)
-  | .local _::_ | .signed ..::_ => none
+  | .local _::_ | .signed ..::_ | .bounded ..::_ | .fragment ..::_ => none
 
 theorem constants_read {xs vs} (static : constants xs = some vs) (env : Locals) : arguments env xs = some vs := by
   induction xs generalizing vs with
   | nil => exact static
   | cons x xs ih =>
     cases x with
-    | «local» | signed => contradiction
+    | «local» | signed | bounded | fragment => contradiction
     | literal n =>
       cases tail : constants xs with
       | none => simp [constants,tail] at static

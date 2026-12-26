@@ -190,7 +190,7 @@ private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
 
 private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n::rest) port) (d : Document)
     (s : State) (env : Locals) (ks : List Kont) (remaining : List UInt256) (r : Ready src s)
-    (h : arguments env rest = some remaining) (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest)
+    (h : arguments env rest = some remaining) (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest) (safe : floor port ≤ n)
     (v : UInt256) (flag : v = 0 ∨ v = 1) (sc : Scope src port d) (inside : sc.valid env ks) :
     let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
     let save := Kont.bind [some (n+1),none] convert
@@ -226,7 +226,7 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
   have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
-    (pushLocal fresh kept (v := v)) sc (sc.extend [(n,.uint v)] _ _ (sc.extend [(n+1,.boolean b)] env ks inside))
+    (pushLocal fresh kept (v := v)) sc (sc.push (.uint v) (sc.push (n := n+1) (.boolean b) inside (Nat.le.step safe)) safe)
   have live := (r.raw pc (v::remaining)).live
   exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live enter
     (Open.before live e (Open.before live f (Open.before live g (Open.before live bind linked)))))))
@@ -263,13 +263,56 @@ private theorem afterResult (m : Machine) (name : String) (s : State) (values : 
     afterNative m name (some (s,values,es)) =
       some ({m with evm := s,control := if s.callStack.isEmpty then .values values else .child name},es) := rfl
 
+private def replyKont (id : Option Nat) (body : Expr) : Kont :=
+  match id with
+  | some n => .bind [some n,none] body
+  | none => .next body
+
+private def replyExpr (id : Option Nat) (call body : Expr) : Expr :=
+  match id with
+  | some n => .bind false [some n,none] call body
+  | none => .seq call body
+
+/-- A discarded, Boolean or numeric reply starts at the same resumption
+    state, for a rejected request as well as a completed child. -/
+structure Reply (src : ByteArray) (pc : UInt256) (rest : List Arg) (port : Option Port) where
+  id : Option Nat
+  body : Expr
+  resume : ∀ d s env ks remaining, Ready src s → arguments env rest = some remaining →
+    ∀ v : UInt256, (v = 0 ∨ v = 1) → ∀ sc : Scope src port d, sc.valid env ks →
+      Open d sc.cut (raw s pc (v::remaining))
+        (machine s env (replyKont id body::ks) (.values (resultValues s v)))
+
+def Reply.numeric {src pc rest port n}
+    (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
+    (tail : Region src pc (.local n::rest) port) : Reply src pc rest port where
+  id := some (n+1)
+  body := .bind false [some n] (flagExpr (n+1)) tail.body
+  resume d s env ks remaining live read :=
+    resumeCode tail d s env ks remaining live read free flagFree safe
+
+/-- A POP of the success word needs no variable. The call still runs,
+    including the child, returndata and buffer effects. POP can still
+    fail if no gas remains when the parent resumes. -/
+def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
+    (room : List.length rest ≤ 1024) (tail : Region src (pc+1) rest port) : Reply src pc rest port where
+  id := none
+  body := meterFirst (.fixed 2) tail.body
+  resume := by
+    intro d s env ks ws r read v _ sc inside
+    have size : ws.length ≤ 1024 := argLength read ▸ room
+    have enter : d.step (machine s env (.next (meterFirst (.fixed 2) tail.body)::ks) (.values (resultValues s v))) =
+        some (machine s env ks (.eval (meterFirst (.fixed 2) tail.body)),[]) := liveStep r rfl
+    exact Open.before (r.raw pc _).live enter
+      (enterValues r sc site (Nat.succ_le_succ size) (fun _ _ => rfl) (pc+1) ws
+        (fun _ _ => rfl) (tail.closes d _ env ks ws (r.deduct 2) read sc inside))
+
 def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
-    (n : Nat) (free : Fresh n rest) (flagFree : Fresh (n+1) rest)
-    (tail : Region src (pc+1) (.local n::rest) port) : Region src pc (args++rest) port where
-  body := .bind false [some (n+1),none] (.apply k.name [] ((inputShape k.op).exprs args))
-    (.bind false [some n] (flagExpr (n+1)) tail.body)
+    (reply : Reply src (pc+1) rest port) : Region src pc (args++rest) port where
+  body := replyExpr reply.id (.apply k.name [] ((inputShape k.op).exprs args))
+    reply.body
   closes := by
     intro d s env ks vs r vals sc inside
     have original := vals
@@ -278,14 +321,17 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
     cases restOK : arguments env rest <;> simp [restOK] at vals
     rename_i xs remaining
     subst vs
-    let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
-    let save := Kont.bind [some (n+1),none] convert
+    let convert := reply.body
+    let save := replyKont reply.id convert
     let hiArgs := machine s env (save::ks) (.args (.prim k.name []) ((inputShape k.op).values xs).reverse [])
     let lo := raw s pc (xs++remaining)
     let hi := raw s s.pc xs
     have len := (argLength inputsOK).trans arity
-    have head : d.step (machine s env ks (.eval (.bind false [some (n+1),none] (.apply k.name [] ((inputShape k.op).exprs args)) convert))) =
-        some (machine s env (save::ks) (.eval (.apply k.name [] ((inputShape k.op).exprs args))),[]) := liveStep r rfl
+    have head : d.step (machine s env ks (.eval (replyExpr reply.id (.apply k.name [] ((inputShape k.op).exprs args)) convert))) =
+        some (machine s env (save::ks) (.eval (.apply k.name [] ((inputShape k.op).exprs args))),[]) := by
+      apply liveStep r
+      unfold save
+      cases reply.id <;> rfl
     have prepare := (Silent.one head).then ((inputShape k.op).prepare (d := d) (ks := save::ks) r k.name inputsOK)
     have srcStep := (instruction r site (argLength original ▸ cap)).trans (k.result s pc xs remaining len)
     have model := k.result s s.pc xs [] len
@@ -307,7 +353,7 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
         (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
       rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
     have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
-      resumeCode tail d st env ks remaining valid restOK free flagFree v flag sc inside
+      reply.resume d st env ks remaining valid restOK v flag sc inside
     cases out : kernel k s xs with
     | error e =>
       have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]

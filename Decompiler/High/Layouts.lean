@@ -23,9 +23,14 @@ private def bare : Expr → Expr
   | .meter _ e => bare e
   | e => e
 
+/-- A nested guard leaves no normal continuation if both of its
+    alternatives end the frame. A single reverting arm is insufficient. -/
 private def ends : Expr → Bool
   | .meter _ e | .bind _ _ _ e | .seq _ e => ends e
-  | .apply n _ _ => ["revert", "invalid", "return", "stop", "evm.selfdestruct"].contains n
+  | .branch _ yes no => ends yes && ends no
+  | .apply n _ _ =>
+    ["revert", "invalid", "return", "stop", "evm.selfdestruct", "evm.bad_jump",
+     "evm.bad_branch", "evm.stack_underflow"].contains n
   | _ => false
 
 private def literal? (e : Expr) : Option Nat := do
@@ -37,6 +42,8 @@ private def literal? (e : Expr) : Option Nat := do
 private inductive Route where
   | other
   | firstWord
+  | inputSize
+  | hasSelector
   | selector
   | test (key : Nat) (positive : Bool) (path : Path)
 
@@ -50,6 +57,8 @@ private def routingOp (name : String) (v : Route) (n : Nat) (reversed : Bool)
   | .firstWord =>
     if !reversed && ((name == ">>" && n == 224) || (name == "/" && n == 2^224)) then
       .selector else .other
+  | .inputSize =>
+    if !reversed && name == ">" && n == 3 then .hasSelector else .other
   | .selector =>
     if name == "&" && n == 0xffffffff then .selector
     else if (name == "==" || name == "!=") && n < 2^32 then .test n (name == "==") path
@@ -59,9 +68,28 @@ private def routingOp (name : String) (v : Route) (n : Nat) (reversed : Bool)
     else if (n == 0) == (name == "==") then invert v else v
   | _ => .other
 
+/-- A copied record may have unknown high bytes. The executable test
+    checks the record against the same literal as the selector. Use the
+    selector comparison's own span for navigation, never the record's. -/
+private def checksRecord (key : Nat) (e : Expr) : Bool :=
+  match bare e with
+  | .apply "==" [] [_,k] => literal? k == some key
+  | _ => false
+
 private def route (env : Env Route) (path : Path) : Expr → Route
   | .var i => env[i]?.getD .other
   | .meter _ e => route env (0::path) e
+  -- A shared return can package a selector in its own local block.
+  -- Evaluate the initializer in the outer scope, then follow only its
+  -- immutable binding in the body. It may shadow the destination name.
+  | .bind false [some i] value body =>
+    route (env.insert i (route env (0::path) value)) (1::path) body
+  | .apply "evm.calldatasize" [] [] => .inputSize
+  | .andThen a b =>
+    match route env (0::path) a with
+    | .hasSelector => route env (1::path) b
+    | .test k true loc => if checksRecord k b then .test k true loc else .other
+    | _ => .other
   | .apply "evm.calldataload" [] [p] =>
     if literal? p == some 0 then .firstWord else .other
   | .apply "bool.word" [] [v] => route env (0::path) v
@@ -77,25 +105,47 @@ private def route (env : Env Route) (path : Path) : Expr → Route
     | _,_ => .other
   | _ => .other
 
-private structure Entry where
-  key : Nat
-  comparison : Path
+/-- Returning a routed local, even under charges, picks its initializer
+    in the outer scope. Unrelated names still refer to their original
+    values. This concerns dataflow in the hint, not branch reachability. -/
+private theorem route_binding (env : Env Route) (p : Path) (fees : List Fee)
+    (name use : Nat) (e : Expr) :
+    route env p (.bind false [some name] e (.meter fees (.var use))) =
+      if name = use then route env (0::p) e else env[use]?.getD .other := by
+  by_cases h : name = use
+  · subst use; simp [route]
+  · simp [route,Std.HashMap.getElem?_insert,h]
+
+private structure Arm where
   body : Expr
   path : Path
+  shared : Bool := false
 
-/-- The last case in a dispatch chain may appear as an early-exit guard
-    followed by the selected body. Require the other arm to end the frame. -/
-private def guardCase (env : Env Route) (p : Path) : Expr → Option (Nat × Path)
-  | .meter _ e => guardCase env (0::p) e
-  | .branch c yes no => do
-    let .test key positive loc := route env (0::p) c | none
-    let .literal .unit := bare (if positive then yes else no) | none
-    guard (ends (if positive then no else yes))
-    return (key,loc)
-  | _ => none
+private structure Entry extends Arm where
+  key : Nat
+  comparison : Path
 
-private def dispatch (env : Env Route) (p : Path) : Expr → List Entry
-  | .meter _ e => dispatch env (0::p) e
+/-- The last case can be a guard followed by the selected body.
+    Only a closed opposite arm makes that continuation exclusive. -/
+private def exclusive (env : Env Route) (p : Path) : Expr → Bool
+  | .meter _ e => exclusive env (0::p) e
+  | .branch c yes no => Id.run do
+    let .test _ positive _ := route env (0::p) c | return false
+    let .literal .unit := bare (if positive then yes else no) | return false
+    return ends (if positive then no else yes)
+  | _ => false
+
+/-- A unit result of a statement continues at the next statement.
+    Carry it through nested guards, including two distinct selectors
+    leading to the very same body. A binding initializer has its own
+    result, so the continuation does not cross into that expression. -/
+private def selected (body : Expr) (path : Path) (after : Option Arm) : Arm :=
+  match bare body, after with
+  | .literal .unit, some a => a
+  | _, _ => {body,path}
+
+private def dispatch (env : Env Route) (p : Path) (after : Option Arm) : Expr → List Entry
+  | .meter _ e => dispatch env (0::p) after e
   | .bind writable ns v body =>
     let next := match ns, writable with
       | [some id], false => env.insert id (route env (0::p) v)
@@ -105,45 +155,77 @@ private def dispatch (env : Env Route) (p : Path) : Expr → List Entry
     let inner := match bare v with
       | .branch _ a b =>
         if (literal? a).isSome && (literal? b).isSome then []
-        else dispatch env (0::p) v
+        else dispatch env (0::p) none v
       | _ => []
-    inner ++ dispatch next (1::p) body
+    inner ++ dispatch next (1::p) after body
   | .seq g body =>
-    if let some (key,loc) := guardCase env (0::p) g then [⟨key,loc,body,1::p⟩]
-    else dispatch env (1::p) body
+    let only := exclusive env (0::p) g
+    let tail := selected body (1::p) after
+    let tail := if only then tail else {tail with shared := true}
+    -- A continuation which dispatches again can contain reads for a
+    -- different selector. Do not classify it as a shared implementation.
+    let later := if only then [] else dispatch env (1::p) after body
+    let next := if later.isEmpty then some tail else none
+    -- A terminating alternative can have selectors of its own even
+    -- though none of them reach the following statement.
+    dispatch env (0::p) next g ++ later
   | .branch c yes no =>
     match route env (0::p) c with
-    | .test k true loc => ⟨k,loc,yes,1::p⟩ :: dispatch env (2::p) no
-    | .test k false loc => ⟨k,loc,no,2::p⟩ :: dispatch env (1::p) yes
-    | _ => dispatch env (1::p) yes ++ dispatch env (2::p) no
+    | .test k true loc => ⟨selected yes (1::p) after,k,loc⟩ :: dispatch env (2::p) after no
+    | .test k false loc => ⟨selected no (2::p) after,k,loc⟩ :: dispatch env (1::p) after yes
+    | _ => dispatch env (1::p) after yes ++ dispatch env (2::p) after no
   | _ => []
 
 private inductive Source where
   | head (word : Nat)
   | field (word offset : Nat)
-  | item (word stride : Nat)
+  | item (word stride offset readId : Nat)
   deriving BEq
+
+/-- Equal widths do not imply equal encodings. The low 160 bits,
+    sign extension from byte 19 and a high 20-byte prefix are distinct
+    observations even though they all refer to exactly 160 bits. -/
+private inductive Encoding where
+  | low | signed | left
+  deriving BEq, Inhabited
 
 private structure Narrow where
   bits : Option Nat := none
+  encoding : Encoding := .low
   boolean : Bool := false
+  checkedWidth : Bool := false
+  arithmetic : Bool := false
   conflict : Bool := false
 
-private def Narrow.note (n : Narrow) (width : Nat) : Narrow :=
-  if width == 1 then {n with boolean := true, conflict := n.conflict || n.bits.isSome}
+private def Narrow.note (n : Narrow) (width : Nat) (encoding : Encoding := .low) : Narrow :=
+  if width == 1 then
+    -- A validated address may later be converted to a condition.
+    -- That use does not declare it to be a Boolean ABI argument.
+    if n.checkedWidth then n else {n with boolean := true, conflict := n.conflict || n.bits.isSome}
+  else if n.checkedWidth && n.encoding != encoding then n
   else {n with
-    bits := some width,
-    conflict := n.conflict || n.boolean || n.bits.any (· != width)}
+    bits := some width, encoding,
+    conflict := n.conflict || n.boolean || n.bits.any (fun w => w != width || n.encoding != encoding)}
+
+/-- Checked multiplication often uses both a nonzero flag and the
+    original operand as a divisor. The flag alone does not turn that
+    number into a Boolean input. A guard comparing the same raw word
+    with its canonical zero/one encoding is stronger evidence. -/
+private def Narrow.boolHint (n : Narrow) : Bool :=
+  n.boolean && (n.checkedWidth || !n.arithmetic)
 
 private def Narrow.candidate (n : Narrow) : String :=
-  if n.conflict then "unknown" else if n.boolean then "bool" else
-  match n.bits with
-  | some 160 => "address"
-  | some w => "uint" ++ toString w
-  | none => "unknown"
+  if n.conflict then "unknown" else if n.boolHint then "bool" else
+  match n.bits,n.encoding with
+  | some 160,.low => "address"
+  | some w,.low => "uint" ++ toString w
+  | some w,.signed => "int" ++ toString w
+  | some w,.left => "bytes" ++ toString (w/8)
+  | none,_ => "unknown"
 
 private structure FieldRead where
   offset : Nat
+  path : Path
   name : Option Nat
   hint : Narrow := {}
   nested : Option Nat := none
@@ -155,6 +237,10 @@ private structure Param where
   hint : Narrow := {}
   base : Option Nat := none
   fields : List FieldRead := []
+  -- Byte offsets inside a dynamically indexed element, excluding
+  -- the length prefix. Fixed reads above stay relative to the base.
+  elementFields : List FieldRead := []
+  conditional : Bool := false
   stride : Option Nat := none
   item : Narrow := {}
   bounds : Bool := false
@@ -178,13 +264,16 @@ private inductive Value where
   | data
   | raw (src : Source)
   | zeroTest (src : Source)
+  | nonzeroTest (src : Source)
+  | truncated (src : Source) (width : Nat) (encoding : Encoding)
+  | sameBits (src : Source) (width : Nat) (encoding : Encoding) (equal : Bool)
   | base (word offset : Nat)
   | member (word field delta : Nat)
   | count (word field stride : Nat)
   | memberEnd (word field stride : Nat)
   | scaled (root : Option Nat) (stride delta : Nat)
-  | indexed (word stride : Nat)
-  | beforeData (word stride : Nat)
+  | indexed (word stride offset : Nat)
+  | beforeData (word stride remaining : Nat)
   | endAt (word stride : Nat)
   | payload (word stride : Nat)
   | mem (id delta : Nat)
@@ -196,8 +285,15 @@ private inductive Value where
   | shared
   deriving BEq, Inhabited
 
+/-- Original low-bit AND uses indexed by the exact owning meter in
+    the checked expression. Multiple fees may share a single AST node.
+    The extra evidence is optional when scanning a standalone document. -/
+abbrev Masks := Std.HashMap Path (List (Nat × Nat))
+
 private structure Facts where
+  masks : Masks := {}
   params : Std.HashMap Nat Param := {}
+  conditional : Std.HashMap Nat Param := {}
   copies : Std.HashMap Nat (Nat × Nat) := {}
   fresh : Nat := 0
 
@@ -216,14 +312,29 @@ private def memberShape (i off stride : Nat) : Scan Unit :=
       else if f.nested.any (· != stride) then {f with hint := {conflict := true}}
       else {f with nested := some stride}}
 
-private def narrow (origin : Source) (w : Nat) : Scan Unit :=
+private def revise (origin : Source) (f : Narrow → Narrow) : Scan Unit :=
   match origin with
-  | .head i => update i fun a => {a with hint := a.hint.note w}
+  | .head i => update i fun a => {a with hint := f a.hint}
   | .field i off => update i fun a =>
     {a with fields := a.fields.map fun t =>
-      if t.offset == off then {t with hint := t.hint.note w} else t}
-  | .item i stride => update i fun a =>
-    if a.stride == some stride then {a with item := a.item.note w} else a
+      if t.offset == off then {t with hint := f t.hint} else t}
+  | .item i stride off _ => update i fun a =>
+    if a.stride != some stride then a
+    else if stride ≤ 32 then {a with item := f a.item}
+    else {a with elementFields := a.elementFields.map fun t =>
+      if t.offset == off then {t with hint := f t.hint} else t}
+
+private def narrow (origin : Source) (w : Nat) : Scan Unit :=
+  revise origin (·.note w)
+
+/-- A width check against the same word on the continuing arm is
+    stronger evidence than a later nonzero test. For an array value
+    the source comparison includes the individual read identity. -/
+private def validated (origin : Source) (w : Nat) (encoding : Encoding) : Scan Unit :=
+  revise origin fun n =>
+    if w == 1 then {n with boolean := true, checkedWidth := true, conflict := n.conflict || n.bits.isSome}
+    else if n.checkedWidth && (n.bits != some w || n.encoding != encoding) then {n with conflict := true}
+    else {(n.note w encoding) with checkedWidth := true}
 
 private def head (word : Nat) (name : Option Nat) (path : Path) : Scan Value := do
   -- Do not emit a rounded byte offset in JSON or allocate an array with
@@ -232,6 +343,14 @@ private def head (word : Nat) (name : Option Nat) (path : Path) : Scan Value := 
   modify fun s => {s with params := s.params.insertIfNew word {word,name,path}}
   return .raw (.head word)
 
+/-- Two indexed elements with identical stride and field position may
+    have different indices. Keep a distinct identity for each load.
+    Only the summary of observations is grouped by layout. -/
+private def indexedRead (i stride off : Nat) : Scan Value := do
+  let id := (← get).fresh
+  modify fun s => {s with fresh := id+1}
+  return .raw (.item i stride off id)
+
 private def load (address : Value) (name : Option Nat) (path : Path) : Scan Value := do
   match address with
   | .num p =>
@@ -239,14 +358,26 @@ private def load (address : Value) (name : Option Nat) (path : Path) : Scan Valu
   | .base i off =>
     if off % 32 != 0 || off ≥ 2^53 then return .unknown
     update i fun a => if a.fields.any (·.offset == off) then a else
-      {a with fields := {offset := off,name} :: a.fields}
+      {a with fields := {offset := off,path,name} :: a.fields}
     return .raw (.field i off)
   | .member i off 0 => return .count i off 1
-  | .indexed i stride =>
-    update i fun a => if a.lengthRead.isSome then
-      {(a.witness stride) with indexed := true} else a
-    return .raw (.item i stride)
+  | .indexed i stride off =>
+    update i fun a =>
+      if a.lengthRead.isNone then a else
+      let seen := {(a.witness stride) with indexed := true}
+      if stride ≤ 32 || seen.conflict || seen.elementFields.any (·.offset == off) then seen
+      else {seen with elementFields := {offset := off,path,name} :: seen.elementFields}
+    indexedRead i stride off
   | _ => return .unknown
+
+/-- When a head offset and its own scaled length are added first,
+    the expression still lacks the selector and length word (36 bytes).
+    A previously rebased head already includes the selector. Accept
+    only an exact completion, including split additions of 4 and 32. -/
+private def addToEnd (i stride remaining amount : Nat) : Value :=
+  if amount == remaining then .endAt i stride
+  else if amount < remaining then .beforeData i stride (remaining - amount)
+  else .unknown
 
 private def addN (v : Value) (n : Nat) : Value :=
   let plus := fun k : Nat => (k + n) % EvmSemantics.UInt256.size
@@ -256,7 +387,9 @@ private def addN (v : Value) (n : Nat) : Value :=
   | .raw (.head i) => if n ≥ 4 then .base i (n-4) else if n == 0 then v else .unknown
   | .base i off => .base i (plus off)
   | .member i off p => .member i off (plus p)
-  | .beforeData i k => if n == 32 then .endAt i k else .unknown
+  | .beforeData i k remaining => addToEnd i k remaining n
+  | .indexed i k off =>
+    if off+n < k && (off+n)%32 == 0 then .indexed i k (off+n) else .unknown
   | .mem id off => .mem id (plus off)
   | .scaled r stride off => .scaled r stride (plus off)
   | _ => if n == 0 then v else .unknown
@@ -283,11 +416,12 @@ private def plus (a b : Value) : Value :=
     if i == j && off == p then .memberEnd i off k else .unknown
   | .base i 32, .raw (.field j 0) | .raw (.field j 0), .base i 32 =>
     if i == j then .endAt i 1 else .unknown
+  | .raw (.head i), .scaled (some j) k delta | .scaled (some j) k delta, .raw (.head i) =>
+    if i == j then addToEnd i k 36 delta else .unknown
   | .base i off, .scaled root k delta | .scaled root k delta, .base i off =>
-    if off + delta == 0 && root == some i then .beforeData i k
-    else if off + delta != 32 then .unknown
-    else if root == some i then .endAt i k
-    else if root.isNone then .indexed i k
+    let n := (off + delta) % EvmSemantics.UInt256.size
+    if root == some i then addToEnd i k 32 n
+    else if root.isNone && n ≥ 32 && n - 32 < k && n%32 == 0 then .indexed i k (n-32)
     else .unknown
   | .mem id off, .scaled root k delta | .scaled root k delta, .mem id off =>
     if off + delta == 32 then .memAt id k root else .unknown
@@ -312,12 +446,58 @@ private def window (xs pos count : Value) : Scan Value := do
   | .shared,.mem id 32,.num 32 => return .memSlice id 32
   | _,_,_ => return .unknown
 
+/-- Recover the exact number of bits set in a proper, byte-aligned
+    high prefix. The low part must consist entirely of zeros. -/
+def prefixBits? (m : Nat) : Option Nat :=
+  let suffix := EvmSemantics.UInt256.size - m
+  let drop := suffix.log2
+  if 0 < drop ∧ drop < 256 ∧ drop%8 = 0 ∧ suffix = 2^drop then some (256-drop) else none
+
+/-- This checks the arithmetic recognized by the analyzer. The source
+    declaration of an argument is not part of the conclusion. -/
+theorem prefixBits_sound {m n : Nat} (ok : prefixBits? m = some n) :
+    0 < n ∧ n < 256 ∧ n%8 = 0 ∧ m = EvmSemantics.UInt256.size - 2^(256-n) := by
+  unfold prefixBits? at ok
+  dsimp only at ok
+  split at ok
+  · rename_i test
+    have size := Option.some.inj ok
+    obtain ⟨positive,small,_,power⟩ := test
+    have drop : 256-n = (EvmSemantics.UInt256.size-m).log2 := by omega
+    rw [drop,← power]
+    have nonzero : 0 < EvmSemantics.UInt256.size-m := by
+      rw [power]
+      exact Nat.pow_pos (by decide)
+    omega
+  · contradiction
+
 private def mask (src : Source) (m : Nat) : Scan Value := do
   let w := Nat.log2 (m+1)
-  if 0 < w && w < 256 && w%8 == 0 && m+1 == 2^w then narrow src w
+  if 0 < w && w < 256 && w%8 == 0 && m+1 == 2^w then
+    narrow src w
+    return .truncated src w .low
+  -- Clearing a low-order suffix is common in generic arithmetic.
+  -- Infer bytesN only if a guard compares this exact high prefix with
+  -- the original word and the other arm terminates.
+  if let some bits := prefixBits? m then
+    return .truncated src bits .left
+  return .unknown
+
+private def numericUse : Value → Scan Unit
+  | .raw src => revise src fun n => {n with arithmetic := true}
+  | _ => pure ()
+
+private def boundUse (op : String) (i stride : Nat) : Scan Value := do
+  if ["<",">","<=",">=","evm.slt","evm.sgt"].contains op then
+    update i fun a => {(a.witness stride) with bounds := true}
   return .unknown
 
 private def binary (name : String) (a b : Value) : Scan Value := do
+  match name with
+  | "*" | "/" | "%" | "evm.sdiv" | "evm.smod" | "+" | "-" =>
+    numericUse a
+    numericUse b
+  | _ => pure ()
   match name,a,b with
   | "+",x,y =>
     let result := plus x y
@@ -328,14 +508,25 @@ private def binary (name : String) (a b : Value) : Scan Value := do
   | "*",.num k,x | "*",x,.num k => return scale x k
   | "<<",x,.num n => if n < 256 then return scale x (2^n) else return .num 0
   | "&",.raw src,.num n | "&",.num n,.raw src => mask src n
+  | "evm.signextend",.num i,.raw src =>
+    -- EVM counts from the least significant byte, starting at zero.
+    -- At 31 or above the operation is the identity for every word.
+    if i ≥ 31 then return .raw src
+    let w := 8*(i+1)
+    revise src (·.note w .signed)
+    return .truncated src w .signed
+  | op,.truncated src w code,.raw other | op,.raw other,.truncated src w code =>
+    if src == other && (op == "==" || op == "!=") then return .sameBits src w code (op == "==")
+    return .unknown
   | "==",.raw src,.num 0 | "==",.num 0,.raw src => return .zeroTest src
-  | "==",.zeroTest src,.num 0 | "==",.num 0,.zeroTest src =>
-    narrow src 1
-    return .unknown
-  | op,.endAt i k,.size 0 | op,.size 0,.endAt i k =>
-    if ["<",">","<=",">=","evm.slt","evm.sgt"].contains op then
-      update i fun a => {(a.witness k) with bounds := true}
-    return .unknown
+  | "!=",.raw src,.num 0 | "!=",.num 0,.raw src => return .nonzeroTest src
+  | "==",.zeroTest src,.num 0 | "==",.num 0,.zeroTest src => return .nonzeroTest src
+  | op,.endAt i k,.size 0 | op,.size 0,.endAt i k => boundUse op i k
+  -- With no multiplication the length word can initially look like
+  -- an offset to member zero. The end test then compares
+  -- (base + load(base)) + 32 with the size of this same calldata.
+  -- Preserve the possible nested-member use until the comparison.
+  | op,.member i 0 32,.size 0 | op,.size 0,.member i 0 32 => boundUse op i 1
   | op,.memberEnd i off k,.size 0 | op,.size 0,.memberEnd i off k =>
     if ["<",">","<=",">=","evm.slt","evm.sgt"].contains op then memberShape i off k
     return .unknown
@@ -349,13 +540,28 @@ private def operation (op : String) (fs : List Field) (args : List Value)
   | "evm.calldataload",[],[v] => load v name path
   | "abi.head",[],[.num i] => head i name path
   | "abi.element",[],[p,i] | "abi.field",[],[p,i] => load (plus p (scale i 32)) name path
+  -- A materialized nonzero test is the normalized double ISZERO.
+  -- Testing the original word in a branch alone gives no such hint.
+  | "bool.word",[],[.nonzeroTest src] =>
+    narrow src 1
+    return .truncated src 1 .low
   | "bool.word",[],[v] => return v
+  | "evm.not",[],[.num n] => return .num (EvmSemantics.UInt256.ofNat n).lnot.toNat
   | "evm.iszero",[],[v] => binary "==" v (.num 0)
-  | "cast",[.address],[.raw src] => narrow src 160; return .unknown
+  | "cast",[.address],[.raw src] => narrow src 160; return .truncated src 160 .low
   | "cast",[.uint w],[.raw src] =>
-    if 0 < w && w < 256 && w%8 == 0 then narrow src w
+    if 0 < w && w < 256 && w%8 == 0 then
+      narrow src w
+      return .truncated src w .low
     return .unknown
   | "slice_zero_padded",[],[xs,p,k] | "slice",[],[xs,p,k] => window xs p k
+  | "abi.packed_store",_,.shared::writes =>
+    -- Keep the same evidence as for the individual scratch overlays.
+    -- Never transfer it across a write through a copied array pointer.
+    if writes.zipIdx.all (fun (v,k) => k%2 == 1 || match v with
+      | .num off => off == 0 || off == 32
+      | _ => false) then return .overlay
+    return .unknown
   | "overlay",[],[.shared,.mem id 32,.payload i k] => return .copyTo id i k
   | "overlay",[],[.shared,.memAt id k (some i),_] =>
     -- The usual zero sentinel is placed exactly after the copied data.
@@ -368,7 +574,7 @@ private def operation (op : String) (fs : List Field) (args : List Value)
       if let some (i,stride) := (← get).copies[id]? then
         if stride == k then
           update i fun a => {a with indexed := true}
-          return .raw (.item i k)
+          return ← indexedRead i k 0
     let id := (← get).fresh
     modify fun s => {s with fresh := id+1}
     return .mem id 0
@@ -398,11 +604,75 @@ private def single : List Value → Value
 private def forget (env : Env Value) (e : Expr) : Env Value :=
   if let .assign i _ := bare e then env.erase i else env
 
+/-- A terminating arm can observe the element type of an array
+    copied before the branch. Transfer only this observation. Do not
+    export its writes, new fields, variable bindings or memory names. -/
+private def elementUses (before after : Facts) : Facts :=
+  {before with params := before.params.map fun i p =>
+    match after.params[i]? with
+    | some q =>
+      if p.copied && p.stride.isSome && q.stride == p.stride && !q.conflict && q.indexed then
+        {p with item := q.item, indexed := true}
+      else p
+    | none => p}
+
+/- A compiler may delay a literal head load until a single arm of
+    a conditional (including an expression producing a tuple). Record
+    this exact occurrence, without propagating aliases, casts, stores
+    or bounds from one arm into another. A main-path read wins even
+    when discovered later. -/
+mutual
+private def armHeads (p : Path) (target : Option Nat) (e : Expr) : Scan Unit := do
+  match e with
+  | .meter _ body => armHeads (0::p) target body
+  | .bind _ ns v body =>
+    let name := match ns with | [n] => n | _ => none
+    armHeads (0::p) name v
+    armHeads (1::p) target body
+  | .branch c yes no =>
+    armHeads (0::p) none c
+    armHeads (1::p) none yes
+    armHeads (2::p) none no
+  | .seq a b | .andThen a b | .orElse a b | .whileDo a b | .forIn _ a b | .builder _ a b =>
+    armHeads (0::p) none a
+    armHeads (1::p) none b
+  | .loop _ body | .setBuffer body | .exitLoop body | .assign _ body =>
+    armHeads (0::p) none body
+  | .apply op [] [pos] =>
+    if let some n := literal? pos then
+      let off := if op == "abi.head" then 4 + n*32 else n
+      if (op == "abi.head" || op == "evm.calldataload") && off%32 == 4 && off < 2^53 then
+        let word := (off-4)/32
+        let read : Param := {word, name := target, path := p, conditional := true}
+        modify fun s => {s with conditional := s.conditional.insertIfNew word read}
+    else armHeads (0::p) none pos
+  | .tuple args | .apply _ _ args | .invoke _ args => armArgs p 0 args
+  | .literal _ | .var _ | .buffer | .nextIter => pure ()
+termination_by structural e
+
+private def armArgs (p : Path) (i : Nat) (es : List Expr) : Scan Unit := do
+  match es with
+  | [] => pure ()
+  | e::rest =>
+    armHeads (i::p) none e
+    armArgs p (i+1) rest
+termination_by structural es
+end
+
 mutual
 private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr) :
     Scan (List Value) := do
   match e with
-  | .meter _ body => scan env (0::path) target body
+  | .meter _ body =>
+    let masks := (← get).masks
+    unless masks.isEmpty do
+      for (id,w) in masks.getD path [] do
+        if let some (.raw src) := env[id]? then
+          -- A wider redundant mask adds no constraint to a value
+          -- already checked against the same or a narrower width.
+          revise src fun n =>
+            if n.checkedWidth && n.bits.any (· ≤ w) then n else n.note w
+    scan env (0::path) target body
   | .literal v => return [((v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown)]
   | .var i => return [env[i]?.getD .unknown]
   | .buffer => return [.shared]
@@ -418,11 +688,33 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     scan (forget env first) (1::path) target body
   | .branch c yes no =>
     let cond := single (← scan env (0::path) none c)
+    if let .sameBits src width code equal := cond then
+      if let .literal .unit := bare (if equal then yes else no) then
+        if ends (if equal then no else yes) then validated src width code
     if literal? yes == some 1 && literal? no == some 0 then return [cond]
-    if let .literal .unit := bare yes then return []
-    if let .literal .unit := bare no then return []
-    if let .exitLoop _ := bare yes then return ← scan env (2::path) target no
-    if let .exitLoop _ := bare no then return ← scan env (1::path) target yes
+    if let .literal .unit := bare yes then
+      armHeads (2::path) none no
+      return []
+    if let .literal .unit := bare no then
+      armHeads (1::path) none yes
+      return []
+    if let .exitLoop _ := bare yes then
+      armHeads (1::path) none yes
+      return ← scan env (2::path) target no
+    if let .exitLoop _ := bare no then
+      armHeads (2::path) none no
+      return ← scan env (1::path) target yes
+    armHeads (1::path) none yes
+    armHeads (2::path) none no
+    unless (← get).copies.isEmpty do
+      if ends yes then
+        let old ← get
+        let _ ← scan env (1::path) none yes
+        modify (elementUses old)
+      if ends no then
+        let old ← get
+        let _ ← scan env (2::path) none no
+        modify (elementUses old)
     let a := aliases env yes
     let b := aliases env no
     return List.zipWith (fun x y => if x == y then x else .unknown) a b
@@ -458,7 +750,7 @@ end
 
 private def combine (n m : Narrow) : Narrow :=
   if n.conflict || m.conflict then {conflict := true}
-  else if m.boolean then n.note 1 else m.bits.elim n n.note
+  else if m.boolHint then n.note 1 else m.bits.elim n (fun w => n.note w m.encoding)
 
 private def fieldCandidate (f : FieldRead) : String :=
   if f.hint.conflict then "unknown"
@@ -467,17 +759,27 @@ private def fieldCandidate (f : FieldRead) : String :=
     | some 1 => "bytes"
     | some _ => "unknown[]"
 
-private def fieldsJson (fs : List FieldRead) : Lean.Json := Lean.toJson <|
-  (fs.mergeSort (·.offset ≤ ·.offset)).map fun f =>
-    Lean.Json.mkObj [("offset", Lean.toJson f.offset), ("local", Lean.toJson f.name),
-      ("candidate", Lean.toJson (fieldCandidate f)),
-      ("bits", if f.hint.conflict then .null else Lean.toJson f.hint.bits)]
-
 private abbrev Locations := Std.HashMap Path (Span × Span)
 
 private def range (whereAt : Span × Span) : List (String × Lean.Json) :=
   [("start", Lean.toJson whereAt.1.first), ("end", Lean.toJson whereAt.1.past),
    ("readingStart", Lean.toJson whereAt.2.first), ("readingEnd", Lean.toJson whereAt.2.past)]
+
+/-- Some nodes, including unit arms, need no printed text. Link only
+    occurrences that have a nonempty interval in both projections. -/
+private def visibleRange (loc : Locations) (path : Path) : List (String × Lean.Json) :=
+  match loc[path]? with
+  | some spans =>
+    if spans.1.first < spans.1.past && spans.2.first < spans.2.past then range spans else []
+  | none => []
+
+/-- A field may be inlined. Its local number alone cannot identify
+    the exact load in both views. -/
+private def fieldsJson (loc : Locations) (fs : List FieldRead) : Lean.Json := Lean.toJson <|
+  (fs.mergeSort (·.offset ≤ ·.offset)).map fun f =>
+    Lean.Json.mkObj (visibleRange loc f.path ++ [("offset", Lean.toJson f.offset), ("local", Lean.toJson f.name),
+      ("candidate", Lean.toJson (fieldCandidate f)),
+      ("bits", if f.hint.conflict then .null else Lean.toJson f.hint.bits)])
 
 private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
   let spans ← loc[a.path]?
@@ -492,33 +794,76 @@ private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
     | "word" => hint.candidate
     | "array" => hint.candidate ++ "[]"
     | _ => kind
-  let evidence := [("head",true),("base",!a.fields.isEmpty),("length",isArray),
-    ("bounds",a.bounds),("copy",a.copied),("index",a.indexed || (isArray && a.fields.any (·.offset ≥ 32))),("fields",isTuple),
-    ("mask",hint.bits.isSome),("boolean",hint.boolean),("conflict",hint.conflict || a.conflict)]
-  return Lean.Json.mkObj (range spans ++ [
+  -- Fixed reads inside a byte payload or multiword element are still
+  -- useful evidence. Keep the actual offsets from the length word.
+  -- Offset zero is the length itself, never a member of the payload.
+  let fields := if isTuple then a.fields
+    else if isArray && a.stride != some 32 then a.fields.filter (·.offset ≥ 32)
+    else []
+  -- Require an independent length/stride check for symbolic fields.
+  -- A scale used to compute an address alone cannot establish a record.
+  let indexed := if isArray && a.stride.any (· > 32) && (a.bounds || a.copied)
+    then a.elementFields else []
+  let extra := if indexed.isEmpty then [] else [("elementFields", fieldsJson loc indexed)]
+  let lengthSite := if isArray then a.lengthRead.toList.flatMap (fun f => visibleRange loc f.path) else []
+  let extra := if lengthSite.isEmpty then extra else ("lengthRead",Lean.Json.mkObj lengthSite)::extra
+  let evidence := [("head",true),("conditional",a.conditional),("base",!a.fields.isEmpty),
+    ("length",isArray),("bounds",a.bounds),("copy",a.copied),
+    ("index",a.indexed || (isArray && a.fields.any (·.offset ≥ 32))),
+    ("fields",!fields.isEmpty || !indexed.isEmpty),
+    ("mask",hint.bits.isSome && hint.encoding == .low),
+    ("signextend",hint.bits.isSome && hint.encoding == .signed),
+    ("leftAligned",hint.bits.isSome && hint.encoding == .left),("boolean",hint.boolHint),
+    ("nonzero",hint.boolean && !hint.boolHint),("arithmetic",hint.boolean && hint.arithmetic),
+    ("validated",hint.checkedWidth && !hint.conflict),("conflict",hint.conflict || a.conflict)]
+  return Lean.Json.mkObj (range spans ++ extra ++ [
     ("word", Lean.toJson a.word), ("offset", Lean.toJson (4+32*a.word)),
     ("local", Lean.toJson a.name), ("kind", Lean.toJson kind),
     ("candidate", Lean.toJson candidate), ("bits", if hint.conflict then .null else Lean.toJson hint.bits),
     ("base", if a.fields.isEmpty then .null else Lean.toJson a.base),
     ("length", if isArray then Lean.toJson (a.lengthRead.bind (·.name)) else .null),
     ("stride", if isArray then Lean.toJson a.stride else .null),
-    ("fields", fieldsJson (if isTuple then a.fields else [])),
+    ("fields", fieldsJson loc fields),
     ("evidence", Lean.toJson ((evidence.filter Prod.snd).map Prod.fst))])
 
 private structure FunctionLayout where
   selector : Nat
   path : Path
+  arm : Path
+  shared : Bool
   params : List Param
 
-private def parameters (e : Entry) : FunctionLayout :=
-  let (_,s) := (scan {} e.path none e.body).run {}
-  ⟨e.key,e.comparison,s.params.values.mergeSort (·.word ≤ ·.word)⟩
+private def parameters (masks : Masks) (e : Entry) : List Param :=
+  let (_,s) := (scan {} e.path none e.body).run {masks}
+  let params := s.conditional.fold (fun m i a => m.insertIfNew i a) s.params
+  params.values.mergeSort (·.word ≤ ·.word)
+
+/-- Analyze a shared continuation once, using its actual syntax path
+    as the key. The selector comparisons keep their own positions. -/
+private def functions (masks : Masks) (body : Expr) : List FunctionLayout := Id.run do
+  let mut cached : Std.HashMap Path (List Param) := {}
+  let mut out := []
+  for entry in dispatch {} [0] none body do
+    let previous := if entry.shared then cached[entry.path]? else none
+    let params := match previous with
+      | some seen => seen
+      | none => parameters masks entry
+    if entry.shared && previous.isNone then
+      cached := cached.insert entry.path params
+    out := FunctionLayout.mk entry.key entry.comparison entry.path entry.shared params :: out
+  return out.reverse
 
 private def render (loc : Locations) (f : FunctionLayout) : Option Lean.Json := do
   let spans ← loc[f.path]?
   let bytes := EvmSemantics.Data.Bytes.natToBytesPadded f.selector 4
   let selector := "0x" ++ String.ofList (hexChars bytes.data.toList)
-  return Lean.Json.mkObj (range spans ++ [("selector",Lean.toJson selector),
+  -- This interval identifies just the selected AST arm. A common
+  -- prefix or return tail can lie outside it. A selector match alone
+  -- does not define an independent program or an ABI signature.
+  let body := visibleRange loc f.arm
+  let flags := if f.shared then [("shared",Lean.toJson true)] else []
+  let arm := if body.isEmpty then [] else [("branch", Lean.Json.mkObj (flags ++ body))]
+  return Lean.Json.mkObj (range spans ++ arm ++ [("selector",Lean.toJson selector),
     ("params", Lean.toJson (f.params.filterMap (describe loc)))])
 
 /-- Compare root-to-leaf paths in printer postorder, descendants before
@@ -541,9 +886,12 @@ private def positions (requests : List Path) (formal reading : List Span) : Loca
 
 /-- Project candidate layouts onto an existing pair of checked projections.
     Offsets always come from the two distinct spans of the same AST node. -/
-def analyzeWithSpans (doc : Document) (formal reading : List Span) : Lean.Json :=
-  let layouts := (dispatch {} [0] doc.body).map parameters
-  let requests := layouts.flatMap fun f => f.path :: (f.params.map (·.path))
+def analyzeWithSpans (doc : Document) (formal reading : List Span)
+    (masks : Masks := {}) : Lean.Json :=
+  let layouts := functions masks doc.body
+  let requests := layouts.flatMap fun f =>
+    f.path :: f.arm :: f.params.flatMap fun a =>
+      a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path))
   let loc := positions requests formal reading
   Lean.toJson (layouts.filterMap (render loc))
 

@@ -222,6 +222,23 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
           Option.some.inj (count.symm.trans (len.property known))]⟩
   | _ => none
 
+/-- Re-express a chain of cursor increments as a single offset from
+    the original sample. This includes wrapped additions. For a pending
+    end pointer, place the constant on the left for the length formula. -/
+def address? (src : ByteArray) (i : Image) (a b : Arg) (width : Nat) :
+    Option (Inputs src i .add a b) := do
+  let r ← replay? src i
+  let ⟨.address delta,eq⟩ ← equation? r.facts .add a b | none
+  if delta.toNat == width then
+    return ⟨.literal delta,r.basis,by
+      intro base env mem x y h av bv
+      obtain ⟨baseRead,known,_⟩ := r.sound h
+      exact ⟨delta,_,rfl,baseRead,(Reading.WordLayout.add_comm ..).trans (eq known av bv)⟩⟩
+  return ⟨r.basis,.literal delta,by
+    intro base env mem x y h av bv
+    obtain ⟨baseRead,known,_⟩ := r.sound h
+    exact ⟨_,delta,baseRead,rfl,eq known av bv⟩⟩
+
 /-- Reuse the HIR word equations to fold constant offsets, e.g.
     (base+36) - (base+4) = 32 including when an address wraps. -/
 def constant? (src : ByteArray) (i : Image) (op : IR.Binary) (a b : Arg) :

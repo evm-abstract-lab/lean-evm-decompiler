@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.ByteValues
+import Decompiler.High.Flow.SmallConstants
 
 /-!
 Recover a general source write as one byte-valued assignment. The typed
@@ -15,7 +15,7 @@ private def storeFee (narrow : Bool) (p : Arg) : Fee :=
   .memory 3 (operand p) (.const (width narrow)) 0
 
 private def encode (narrow : Bool) (value : Arg) : Expr :=
-  .apply "pack_bytes" [.uint (if narrow then 8 else 256)] [value.expr]
+  .apply "pack_bytes" [.uint (if narrow then 8 else 256)] [SmallConstants.compactArg value]
 
 private def encoded (narrow : Bool) (v : UInt256) : ByteArray :=
   if narrow then ⟨#[UInt8.ofNat (v.toNat % 256)]⟩ else Data.Bytes.natToBytesPadded v.toNat 32
@@ -136,7 +136,7 @@ def store {src pc port} (narrow : Bool) (p value : Arg) (rest : List Arg)
         rw [pay,if_pos enough]; rfl
       rw [settled,observeLive live] at high
       have packed : Eval d paid env (encode narrow value) (snapshot (encoded narrow v)) :=
-        unary live (word live val) (packValue narrow v)
+        unary live (SmallConstants.compactArg_eval live val) (packValue narrow v)
       have update := put_eval (ks := cont) live pos packed
       have resume : d.step (machine next env cont (.values [.unit])) =
           some (machine next env ks (.eval tail.body),[]) := liveStep after rfl

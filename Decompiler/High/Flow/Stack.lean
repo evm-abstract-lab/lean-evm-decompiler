@@ -50,6 +50,28 @@ def pushInput? (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) :
     | none => none
     | some (v,n) => return ⟨(v,n+1),by simp [empty,h]⟩
 
+/-- A checked physical PUSH together with its exact encoded width. -/
+structure PushStep (src : ByteArray) (pc v : UInt256) where
+  op : Operation.PushOp
+  imm : DecompilerBase.Formal.Imm
+  width : Nat
+  site : Valid src pc (.Push op) imm
+  encoding : if op.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1
+
+def PushStep.cost {src pc v} (p : PushStep src pc v) := Gas.baseCost .Osaka (.Push p.op)
+
+def pushAt? (src : ByteArray) (pc : UInt256) : Option (Σ v, PushStep src pc v) := do
+  let (.Push op,imm) ← DecompilerBase.Formal.decode src pc.toNat | none
+  if site : Valid src pc (.Push op) imm then
+    let ⟨(value,width),ok⟩ ← pushInput? op imm
+    return ⟨value,op,imm,width,site,ok⟩
+  else none
+
+def pushZero? (src : ByteArray) (pc : UInt256) : Option (PushStep src pc 0) := do
+  let ⟨v,ins⟩ ← pushAt? src pc
+  if h : v = 0 then return h ▸ ins
+  else none
+
 theorem paidPush (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) (v : UInt256) (width : Nat)
     (encoding : if p.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1)
     (s : State) (pc : UInt256) (vs : List UInt256) (paid : Gas.baseCost .Osaka (.Push p) ≤ s.gasAvailable) :

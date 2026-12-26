@@ -274,7 +274,7 @@ private theorem restore {src s} (r : Ready src s) (t : State) (env : t.execution
     rw [env]; exact r.inactive⟩
 
 private theorem resume {src pc rest id port} (tail : Region src pc (.local id::rest) port)
-    {d env ks remaining} (h : arguments env rest = some remaining) (free : Fresh id rest)
+    {d env ks remaining} (h : arguments env rest = some remaining) (free : Fresh id rest) (safe : floor port ≤ id)
     (sc : Scope src port d) (inside : sc.valid env ks)
     (s : State) (r : Ready src s) (v : UInt256) :
     Open d sc.cut (raw s pc (v::remaining))
@@ -282,7 +282,7 @@ private theorem resume {src pc rest id port} (tail : Region src pc (.local id::r
   have bind : d.step (machine s env (.bind [some id,none] tail.body::ks) (.values (values s v))) =
       some (machine s ((id,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep r rfl
   exact Open.before (r.raw pc _).live bind (tail.closes d s _ (.pop 1::ks) _ r
-    (pushLocal free h (v := v)) sc (sc.extend [(id,.uint v)] env ks inside))
+    (pushLocal free h (v := v)) sc (sc.push (.uint v) inside safe))
 
 end Creation
 
@@ -291,7 +291,7 @@ end Creation
 def creation {src pc port} (k : Creation) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
-    (id : Nat) (free : Fresh id rest)
+    (id : Nat) (free : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src (pc+1) (.local id::rest) port) : Region src pc (args++rest) port where
   body := .bind false [some id,none] (.apply k.name [] (Creation.inputs.exprs args)) tail.body
   closes := by
@@ -332,7 +332,7 @@ def creation {src pc port} (k : Creation) (site : Dispatcher.Valid src pc k.op n
       have low := lowStep r srcStep
       rw [instructionEvents r site,k.events s pc xs remaining len x y world halt depth] at low
       exact low
-    have resume := Creation.resume tail restOK free sc inside
+    have resume := Creation.resume tail restOK free safe sc inside
     cases out : k.kernel s xs with
     | error e =>
       have lx : x = {lo with halt := .Exception e} := by simp [x,out,Creation.complete,lo]
