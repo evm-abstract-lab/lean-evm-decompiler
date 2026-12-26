@@ -1,4 +1,4 @@
-import EvmLang.Codec
+import Decompiler.High.Emission
 
 /-!
 Read the checked language directly from a string. The decoder in the
@@ -91,14 +91,49 @@ def tokenize (s : String) : List String := finish (s.toList.foldl step ([],"",fa
 theorem tokenize_eq (s : String) : tokenize s = EvmLang.High.tokenize s := by
   rw [peel,tokens_list,tokenize]
 
-def stream (s : String) : List String := finish (s.foldl step ([],"",false))
+/-- Pass the cursor fields separately so the hot loop does not allocate
+    a pair for every character. The suffix proof covers arbitrary UTF-8
+    text, including unterminated quoted literals. -/
+private def consume (s : String) (pos : s.Pos) (done : List String)
+    (current : String) (quoted : Bool) : List String :=
+  if h : pos = s.endPos then finish (done,current,quoted)
+  else
+    let c := pos.get h
+    let next := pos.next h
+    if quoted then consume s next done (current.push c) (if c == '"' then false else true)
+    else if c == '"' && current == "ascii" then consume s next done (current.push c) true
+    else if c.isWhitespace || punctuation c then
+      let done := if current.isEmpty then done else current::done
+      consume s next (if c.isWhitespace then done else mark c::done) "" false
+    else consume s next done (current.push c) false
+termination_by pos
+
+private theorem consume_eq (s : String) (pos : s.Pos) (done : List String)
+    (current : String) (quoted : Bool) :
+    consume s pos done current quoted =
+      finish ((s.sliceFrom pos).copy.toList.foldl step (done,current,quoted)) := by
+  rw [consume]
+  split
+  · subst pos; simp
+  · rename_i h
+    rw [(pos.splits_next_right h).copy_sliceFrom_eq,String.toList_append,
+      String.toList_singleton,List.singleton_append,List.foldl_cons]
+    simp only [step]
+    split
+    · exact consume_eq s (pos.next h) _ _ _
+    · split
+      · exact consume_eq s (pos.next h) _ _ _
+      · split <;> exact consume_eq s (pos.next h) _ _ _
+termination_by pos
+
+def stream (s : String) : List String := consume s s.startPos [] "" false
 
 /-- Keep structural list recursion for reduction of concrete files in
     the kernel. The compiled traversal can consume the string directly.
     This compiler simplification is an equality on the entire function. -/
 @[csimp] theorem tokenize_eq_stream : tokenize = stream := by
   funext s
-  rw [stream,String.foldl_eq_foldl_toList,tokenize]
+  simp [stream,consume_eq,tokenize]
 
 /-- Factor out just the token supplier. Both declarations and expressions
     go through the original grammar, with its size, nesting and token limits.
@@ -135,7 +170,7 @@ theorem roundtrips_eq (d : Document) (text : String) (printed : d.pretty = text)
 
 def parseRaw (text : String) : Option Document := do
   let d ← decode text
-  guard (d.pretty == text)
+  guard ((Emission.texts d true).1 == text)
   return d
 
 theorem parseRaw_eq (text : String) : parseRaw text = EvmLang.High.parseRaw text := by

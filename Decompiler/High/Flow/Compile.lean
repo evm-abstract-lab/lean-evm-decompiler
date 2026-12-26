@@ -1,3 +1,4 @@
+import Decompiler.High.Emission
 import Decompiler.High.Flow.Engine
 import Decompiler.High.Flow.Demand
 import Decompiler.High.Layouts
@@ -98,8 +99,8 @@ theorem Block.preferShared_keeps {src} (first shared : Block src 0 []) :
     shorter. The occurrence count alone does not account for live values
     passed through a join. The normal publication check still follows. -/
 def Block.selectShorter {src} (original alternative : Block src 0 []) : Block src 0 [] :=
-  let before := original.evidence.document.texts false
-  let after := alternative.evidence.document.texts false
+  let before := Emission.texts original.evidence.document false
+  let after := Emission.texts alternative.evidence.document false
   if after.1.utf8ByteSize < before.1.utf8ByteSize && after.2.utf8ByteSize < before.2.utf8ByteSize then
     alternative
   else original
@@ -109,7 +110,7 @@ theorem Block.selectShorter_spec {src} (original alternative : Block src 0 []) :
       (original.selectShorter alternative = alternative ∧
        alternative.evidence.document.pretty.utf8ByteSize < original.evidence.document.pretty.utf8ByteSize ∧
        alternative.evidence.document.reading.utf8ByteSize < original.evidence.document.reading.utf8ByteSize) := by
-  simp only [selectShorter,Document.texts_eq, Bool.false_eq_true, if_false,
+  simp only [selectShorter,Emission.texts,Document.texts_eq, Bool.false_eq_true, if_false,
     Bool.and_eq_true,decide_eq_true_eq]
   split
   · rename_i shorter

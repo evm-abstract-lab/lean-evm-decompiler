@@ -19,7 +19,7 @@ private theorem checked_render (src : ByteArray) (e : Evidence) :
   simp [check,bound,render,Document.roundtrips_iff,parseWhole_iff,and_assoc]
 
 private def packet (d : Document) : Output :=
-  let (full,visible) := d.projections
+  let (full,visible) := Emission.projections d
   ⟨full.text,visible.text,full.spans,visible.spans⟩
 
 private theorem packet_eq (d : Document) : packet d = render d := rfl
@@ -44,7 +44,7 @@ theorem output_eq (produce : Producer) (src : ByteArray) :
 def request {α} (full : Bool) (select : String × String → α) (produce : Producer) (src : ByteArray) :
     Except Diagnostic α := do
   let e ← produce src
-  let pair := e.document.texts full
+  let pair := Emission.texts e.document full
   if bound src e pair.1 rfl then return select pair
   else throw rejected
 
@@ -92,7 +92,7 @@ theorem outputUsing_eq : outputUsing evidence typed plan source =
 
 def requestUsing (full : Bool) (select : String × String → β) : Except Diagnostic β := do
   let a ← plan
-  let pair := (evidence a).document.texts full
+  let pair := Emission.texts (evidence a).document full
   if reuse source (evidence a) (typed a) pair.1 rfl then return select pair
   else throw rejected
 
