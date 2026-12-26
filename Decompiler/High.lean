@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.Simplify.Rewrite
 import Decompiler.High.Publication
 import Decompiler.High.Entry
 import Decompiler.Soundness
@@ -37,6 +38,17 @@ private def recover {src : ByteArray} (a : DecompilerBase.Formal.Checked src {})
 structure Plan where
   evidence : Evidence
   sites : Option Flow.SiteTree := none
+  /-- The pre-edit lexical layout is used only to locate original sites.
+      The public certificate, checks, and both texts use the new body. -/
+  edits : Option (EvmLang.High.Expr × List Nat) := none
+
+private def structured {src} (block : Flow.Block src 0 []) : Plan :=
+  let e := block.evidence
+  let sites := some block.sites.tree
+  match Simplify.optimize? e.document.body with
+  | none => {evidence := e, sites}
+  | some out =>
+    ⟨Simplify.publish e out, sites, some (e.document.body, out.edits.removed.reverse)⟩
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region
@@ -53,7 +65,9 @@ private def emptyWindow? (src : ByteArray) (body : EvmLang.High.Expr) :
 
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile
-  let region (block : Flow.Block src 0 []) : Plan := ⟨attach block.evidence,some block.sites.tree⟩
+  let region (block : Flow.Block src 0 []) : Plan :=
+    let plan := structured block
+    {plan with evidence := attach plan.evidence}
   let closed (e : Evidence) : Plan :=
     match emptyWindow? src e.document.body with
     | some block => region block

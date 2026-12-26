@@ -1,0 +1,143 @@
+import Decompiler.High.Simplify.Code
+
+/-!
+Correspondence of the two continuation stacks, including user-visible
+mutation. A dropped let has a pop frame on only the old machine. A
+simultaneous mutable tuple introduces the same set of named entries on
+both sides. Assignments may target an outer register through both kinds
+of frames.
+-/
+namespace Decompiler.High.Simplify
+open EvmLang EvmLang.High EvmSemantics EVM Flow
+
+/- Characterize the fixed language's private update function by the
+   public transition and the two lookup equations. -/
+structure Update where
+  run : Nat → Scalar → Locals → Option Locals
+  step : ∀ d s env ks id v, transition d (machine s env (.assign id::ks) (.values [v])) =
+    (run id v env).bind (fun after => some (machine s after ks (.values [.unit]),[]))
+  nil : ∀ id v, run id v [] = none
+  cons : ∀ id v k old rest, run id v ((k,old)::rest) =
+    if id == k then some ((k,v)::rest) else (do return (k,old)::(← run id v rest))
+
+def update : Update := by
+  refine ⟨?fn,?step,?nil,?cons⟩
+  case step => intros; rfl
+  case nil => intros; rfl
+  case cons => intros; rfl
+
+private theorem otherNames {n v env after} (write : update.run n v env = some after)
+    {m} (diff : m ≠ n) : env.lookup m = after.lookup m := by
+  induction env generalizing after with
+  | nil => rw [update.nil] at write; contradiction
+  | cons x xs ih =>
+    obtain ⟨k,y⟩ := x
+    rw [update.cons] at write
+    split at write
+    · rename_i eq
+      obtain rfl := eq_of_beq eq
+      cases write
+      simp [List.lookup,beq_eq_false_iff_ne.mpr diff]
+    · cases sub : update.run n v xs with
+      | none => simp [sub] at write
+      | some rest =>
+        simp [sub] at write
+        subst after
+        simp [List.lookup,ih sub]
+
+private theorem writePrefix {n v tail after} (xs : Locals)
+    (write : update.run n v (xs++tail) = some after) :
+    (∃ ys : Locals, ys.map Prod.fst = xs.map Prod.fst ∧ after = ys ++ tail ∧
+      ∀ env, update.run n v (xs++env) = some (ys++env)) ∨
+    (∃ rest, update.run n v tail = some rest ∧ after = xs ++ rest ∧
+      ∀ env more, update.run n v env = some more → update.run n v (xs++env) = some (xs++more)) := by
+  induction xs generalizing after with
+  | nil => exact .inr ⟨_,write,rfl,fun _ _ eq => eq⟩
+  | cons x xs ih =>
+    obtain ⟨k,y⟩ := x
+    rw [List.cons_append,update.cons] at write
+    split at write
+    · rename_i eq
+      cases write
+      exact .inl ⟨(k,v)::xs,rfl,rfl,fun env => by rw [List.cons_append,update.cons,if_pos eq]; rfl⟩
+    · rename_i diff
+      cases sub : update.run n v (xs++tail) with
+      | none => simp [sub] at write
+      | some rest =>
+        simp [sub] at write
+        subst after
+        rcases ih sub with ⟨ys,shape,rfl,f⟩|⟨more,next,rfl,g⟩
+        · refine .inl ⟨(k,y)::ys,by simp [shape],rfl,?_⟩
+          intro e
+          rw [List.cons_append,update.cons,if_neg diff,f]; rfl
+        · refine .inr ⟨more,next,rfl,?_⟩
+          intro e result h
+          rw [List.cons_append,update.cons,if_neg diff,g e result h]; rfl
+
+inductive Direct : Target → Prop where
+  | tuple : Direct .tuple
+  | prim {op fs} : Direct (.prim op fs)
+
+inductive Frame (q : Scope) : Kont → Kont → Prop where
+  | bind {ns a b} : q.clear ns = true → Code q a b → Frame q (.bind ns a) (.bind ns b)
+  | assign {n} : q.limit ≤ n → Frame q (.assign n) (.assign n)
+  | setBuffer : Frame q .setBuffer .setBuffer
+  | next {a b} : Code q a b → Frame q (.next a) (.next b)
+  | choose {a b u v} : Code q a b → Code q u v → Frame q (.choose a u) (.choose b v)
+  | collect {t rev es es'} : Direct t → Codes q es es' →
+      Frame q (.collect t rev es) (.collect t rev es')
+  | leave : Frame q .leave .leave
+  | loop {a b} : Code q a b →
+      Frame q (.boundary (.repeatBody a)) (.boundary (.repeatBody b))
+
+inductive Stacks : Scope → Locals → Locals → List Kont → List Kont → Prop where
+  | empty : Stacks {} [] [] [] []
+  | push {q x y a b k l} : Stacks q x y a b → Frame q k l →
+      Stacks q x y (k::a) (l::b)
+  | block {q x y a b} (xs : Locals) : Stacks q x y a b → (∀ n ∈ xs.map Prod.fst, q.limit ≤ n) →
+      Stacks q (xs++x) (xs++y) (.pop xs.length::a) (.pop xs.length::b)
+  | remove {q : Scope} {x y a b n v e} :
+      Stacks q x y a b → q.limit ≤ n → simple n e = true → compute y e = some v →
+      Stacks (q.define n e) ((n,v)::x) y (.pop 1::a) b
+
+namespace Stacks
+variable {q : Scope} {x y : Locals} {a b : List Kont}
+
+theorem agree (stack : Stacks q x y a b) : q.agree x y := by
+  induction stack with
+  | empty => exact Scope.start
+  | push _ _ ih => exact ih
+  | block xs _ safe ih => exact ih.push xs safe
+  | remove _ safe simple read ih => exact ih.define safe simple read
+
+theorem assign {n v next} (stack : Stacks q x y a b) (safe : q.limit ≤ n)
+    (write : update.run n v x = some next) :
+    ∃ after, update.run n v y = some after ∧ Stacks q next after a b := by
+  induction stack generalizing next with
+  | empty => rw [update.nil] at write; contradiction
+  | push _ pair ih =>
+    obtain ⟨after,put,rest⟩ := ih safe write
+    exact ⟨after,put,.push rest pair⟩
+  | block xs _ bound ih =>
+    rcases writePrefix xs write with ⟨ys,same,rfl,put⟩|⟨rest,next,rfl,f⟩
+    · have len : xs.length = ys.length := by simpa using congrArg List.length same.symm
+      refine ⟨_,put _,?_⟩
+      rw [len]
+      exact .block ys (by assumption) (by rw [same]; exact bound)
+    · obtain ⟨_,put,h⟩ := ih safe next
+      exact ⟨_,f _ _ put,.block xs h bound⟩
+  | @remove prev old new ks ls id val e _ fresh pure read ih =>
+    have gt : id < n := safe
+    rw [update.cons,if_neg (mt eq_of_beq (Nat.ne_of_gt gt))] at write
+    cases sub : update.run n v old with
+    | none => simp [sub] at write
+    | some rest =>
+      simp [sub] at write
+      subst next
+      obtain ⟨after,put,rel⟩ := ih (by omega) sub
+      have keep := compute_congr (fun k (less : k < id) =>
+        otherNames put (show k ≠ n by omega)) _ pure
+      exact ⟨after,put,.remove rel fresh pure (keep.symm.trans read)⟩
+
+end Stacks
+end Decompiler.High.Simplify

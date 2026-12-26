@@ -1,0 +1,105 @@
+import Decompiler.High.Simplify.Prices
+
+namespace Decompiler.High.Simplify
+open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
+
+variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
+  {u v : Expr} {k : Nat}
+
+private theorem readName (live : s.isDone = false) (stack : Stacks q x y a b) (n : Nat) :
+    Advances d d' k (machine s x a (.eval (.var n))) (machine s y b (.eval (q.read n))) := by
+  intro z es source
+  rw [step_live live] at source
+  change (do let val ← x.lookup n
+             some (machine s x a (.values [val]),[])) = some (z,es) at source
+  cases lookup : x.lookup n with
+  | none => simp [lookup] at source
+  | some val =>
+    rw [lookup] at source
+    cases source
+    have same := stack.agree n
+    cases key : q.subst[n]? with
+    | none =>
+      have read : y.lookup n = some val := by rw [key] at same; exact same.symm.trans lookup
+      have step : d'.step (machine s y b (.eval (q.read n))) =
+          some (machine s y b (.values [val]),[]) := by
+        simp only [Scope.read,key,Option.getD_none,step_live live]
+        change (do let t ← y.lookup n
+                   some (machine s y b (.values [t]),[])) = _
+        rw [read]; rfl
+      exact .one step (.values stack)
+    | some expr =>
+      rw [key] at same
+      obtain ⟨_,pure,read⟩ := same
+      obtain ⟨j,steps⟩ := replay (d := d') live pure (read.symm.trans lookup) b
+      rw [Scope.read,key]
+      exact ⟨a.length,_,j+1,steps,.values stack,by omega⟩
+
+private theorem metered {fees : List Fee} (live : s.isDone = false)
+    (stack : Stacks q x y a b) (safe : fees.all q.keepFee = true) (body : Code q u v) :
+    Advances d d' k (machine s x a (.eval (.meter fees u))) (machine s y b (.eval (.meter fees v))) := by
+  cases fees with
+  | nil => exact Advances.pair live rfl rfl (.eval stack body)
+  | cons f fs =>
+    obtain ⟨keep,more⟩ := (Bool.and_eq_true _ _).mp safe
+    intro z es actual
+    rw [step_live live] at actual
+    change (do let t ← charge x s f
+               some (machine t x a (.eval (.meter fs u)),observeExit t)) = some (z,es) at actual
+    rw [stack.agree.fee s keep] at actual
+    cases paid : charge y s f with
+    | none => simp [paid] at actual
+    | some t =>
+      rw [paid] at actual
+      cases actual
+      have step : d'.step (machine s y b (.eval (.meter (f::fs) v))) =
+          some (machine t y b (.eval (.meter fs v)),observeExit t) := by
+        rw [step_live live]
+        change (do let p ← charge y s f
+                   some (machine p y b (.eval (.meter fs v)),observeExit p)) = _
+        rw [paid]; rfl
+      exact .one step (.eval stack (.meter more body))
+
+theorem Advances.eval (stack : Stacks q x y a b) (code : Code q u v) :
+    Advances d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)) := by
+  by_cases live : s.isDone = false
+  · cases code with
+    | literal | buffer => exact Advances.pair live rfl rfl (.values stack)
+    | var n => exact readName live stack n
+    | setBuffer h => exact Advances.pair live rfl rfl (.eval (.push stack .setBuffer) h)
+    | bind safe first body => exact Advances.pair live rfl rfl (.eval (.push stack (.bind safe body)) first)
+    | «omit» fresh bill term term' h body => exact Advances.omit live stack fresh bill term term' h body
+    | assign safe h => exact Advances.pair live rfl rfl (.eval (.push stack (.assign safe)) h)
+    | seq first body => exact Advances.pair live rfl rfl (.eval (.push stack (.next body)) first)
+    | tuple h => exact Advances.pair live rfl rfl (.args stack .tuple h)
+    | branch c t f => exact Advances.pair live rfl rfl (.eval (.push stack (.choose t f)) c)
+    | andThen c t =>
+      exact Advances.pair live rfl rfl (.eval (.push stack (.choose t (.literal (.boolean false)))) c)
+    | orElse c f =>
+      exact Advances.pair live rfl rfl (.eval (.push stack (.choose (.literal (.boolean true)) f)) c)
+    | loop body => exact Advances.pair live rfl rfl (.run stack body)
+    | exitLoop h => exact Advances.pair live rfl rfl (.eval (.push stack .leave) h)
+    | nextIter => exact Advances.pair live rfl rfl (.transfer stack)
+    | apply h => exact Advances.pair live rfl rfl (.args stack .prim h)
+    | meter prices h => exact metered live stack prices h
+  · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
+
+theorem Advances.inside (stack : Stacks q x y a b) (code : Code q u v) (pre : meterInOperand v = true) :
+    Advances d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
+  by_cases live : s.isDone = false
+  · cases code <;> try contradiction
+    case bind safe first body => exact Advances.idle live rfl (.eval (.push stack (.bind safe body)) first) (by decide)
+    case seq first body => exact Advances.idle live rfl (.eval (.push stack (.next body)) first) (by decide)
+    case «omit» => exact Advances.enteredOmit live stack (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) pre
+    case var n =>
+      have invariant := stack.agree n
+      cases key : q.subst[n]? with
+      | none => simp [Scope.read,key,meterInOperand] at pre
+      | some expr =>
+        rw [key] at invariant
+        have simple := invariant.2.1
+        simp only [Scope.read,key,Option.getD_some] at pre
+        cases expr <;> contradiction
+  · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
+
+end Decompiler.High.Simplify

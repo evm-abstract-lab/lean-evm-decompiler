@@ -1,3 +1,4 @@
+import Decompiler.High.Positions
 import Decompiler.High
 import Decompiler.High.Provenance
 import Decompiler.High.Selector
@@ -133,91 +134,13 @@ private def branching (p : Reading.Profile) (src : ByteArray) (out : Output) (q 
       links := links.push loc
   return ("guard",rows ++ yes ++ no,links)
 
-/-- Both projections enumerate spans in postorder. Keep one subtree for
-    each completed child, so a move to the next expression visits just its
-    immediate children, without hashing or copying every ancestor. -/
-private inductive SpanIndex where
-  | missing
-  | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
-  | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
-
-private inductive Shape where
-  | node (arity : Nat)
-  | group (fees : List EvmLang.High.Fee)
-
-/-- Enumerate node arities in postorder as in the two projections.
-    Keep the prices of grouped meters so each source step can select
-    its own integer even if the neighboring prices are equal. -/
-private def shapes (tail : List Shape) : EvmLang.High.Expr → List Shape
-  | .literal _ | .var _ | .buffer | .nextIter => .node 0::tail
-  | .meter fs v =>
-      let kind := match fs with
-        | _::_::_ => Shape.group fs
-        | _ => Shape.node 1
-      shapes (kind::tail) v
-  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes (.node 1::tail) v
-  | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
-  | .forIn _ a b | .builder _ a b => shapes (shapes (.node 2::tail) b) a
-  | .branch c a b => shapes (shapes (shapes (.node 3::tail) b) a) c
-  | .tuple xs | .apply _ _ xs | .invoke _ xs => arguments (.node xs.length::tail) xs
-where
-  arguments (acc : List Shape) : List EvmLang.High.Expr → List Shape
-    | [] => acc
-    | e::es => shapes (arguments acc es) e
-
-/-- The VM consumes one fee per step. Split the single syntax span into
-    matching locations without changing either public projection. -/
-private def priceEnd (text : ByteArray) (start stop : Nat) (fee : EvmLang.High.Fee) : Nat := Id.run do
-  if let .fixed n := fee then return start+n.repr.utf8ByteSize
-  -- The canonical codec prints a dynamic fee as one application with
-  -- flat operands. Its internal commas do not delimit checkpoints.
-  for i in [start:min text.size stop] do
-    if text[i]? == some 0x29 then return i+1
-  return start
-
-private def priceIndex (text : ByteArray) (formal reading : EvmLang.High.Span) (fees : List EvmLang.High.Fee)
-    (child : SpanIndex) : SpanIndex := Id.run do
-  let mut start := formal.first+5
-  let mut parts := []
-  for fee in fees do
-    let past := priceEnd text start formal.past fee
-    if past ≤ start || past > formal.past then return .missing
-    parts := (start,past)::parts
-    start := past+2
-  return parts.foldl (fun next (first,past) => .price formal reading first past next) child
-
-private def collectChildren (acc : List SpanIndex) :
-    Nat → List SpanIndex → List SpanIndex × List SpanIndex
-  | n+1, tree::rest => collectChildren (tree::acc) n rest
-  | _, rest => (acc,rest)
-
-private def spanIndex (doc : EvmLang.High.Document) (out : Output) : SpanIndex := Id.run do
-  let mut stack := []
-  let text := out.text.toUTF8
-  let kinds := doc.functions.foldr (fun f acc => shapes acc f.body) (shapes [] doc.body)
-  for a in out.formalSpans, b in out.readingSpans, kind in kinds do
-    match kind with
-    | .node n =>
-      let (children,rest) := collectChildren [] n stack
-      stack := SpanIndex.node a b children::rest
-    | .group prices =>
-      let child::rest := stack | return .missing
-      stack := priceIndex text a b prices child::rest
-  return stack.headD .missing
-
-private def SpanIndex.child : SpanIndex → Nat → SpanIndex
-  | .node _ _ children, i => children[i]?.getD .missing
-  | .price _ _ _ _ next,0 => next
-  | _, _ => .missing
-
-private def SpanIndex.down (index : SpanIndex) (steps : List Nat) : SpanIndex :=
-  steps.foldl SpanIndex.child index
+open Positions
 
 private def mappedNode (index : SpanIndex) (step : Nat) (role precision : String)
     (origins : List Origin) : Option Json := do
   match index with
   | .node a b _ | .price a b .. => return location step role precision a.first a.past b.first b.past origins
-  | .missing => none
+  | .missing | .moved _ => none
 
 private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
   if let .price _ reading first past _ := index then
@@ -233,7 +156,7 @@ private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option 
   let .node formal reading _ := index | none
   let inner ← match index.child 0 with
     | .node a .. | .price a .. => some a
-    | .missing => none
+    | .missing | .moved _ => none
   return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
@@ -243,6 +166,16 @@ private structure SiteMaps where
 
 private def SiteMaps.push (a : SiteMaps) (loc : Json) : SiteMaps :=
   {a with links := a.links.push loc}
+
+/-- A substituted scalar is mapped at its actual use. If the result
+    was dead, only its original charge remains. Retain both locations
+    for a live moved word, even when its consumer is several lines later. -/
+private def SiteMaps.value (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r : Row)
+    (origins : List Origin) (immediate := false) : SiteMaps :=
+  let (links,atValue) := match operand.child 0 with
+    | .moved use => ((immutableCharge operand step r).elim a a.push,use)
+    | other => (if immediate then (fixedCharge operand step r).elim a a.push else a,other)
+  (mappedNode atValue step "value" "direct" origins).elim links links.push
 
 private def SiteMaps.note (a : SiteMaps) (meter : SpanIndex) (mask : Option (Nat × Nat)) : SiteMaps :=
   match mask, meter with
@@ -278,9 +211,9 @@ private def immutableSites (path operand : SpanIndex) (rows : Array Row) (links 
     let next := path.child 1
     immutableSites next (next.child 0) rows links [] tail
   | .value r::tail =>
-    let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    let links := links.value operand rows.size r [siteOrigin r "operation"]
     let next := path.child 1
-    immutableSites next (next.child 0) (rows.push r) (direct.elim links links.push) pending tail
+    immutableSites next (next.child 0) (rows.push r) links pending tail
   | .terminal r::_ =>
     let action := path.child 0
     let links := pending.foldl (fun ls (step,w) =>
@@ -312,9 +245,9 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
     let next := path.child 1
     packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
   | .value r::tail =>
-    let part := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
+    let links := links.value operand rows.size r [siteOrigin r "operation"]
     let next := path.child 1
-    packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+    packedSites next (next.child 0) (rows.push r) links pending tail
 
 /-- Wiring can put several nested meters around a statement's first operand.
     Advance through those meters once while retaining the statement node. -/
@@ -368,17 +301,15 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     flowSites (path.child 1) (rows.push r) (assignment.elim links links.push) tail
   | .calculate r tail =>
     -- A named immediate has both a literal and its original PUSH fee.
-    let links := if 0x60 ≤ r.opcode && r.opcode ≤ 0x7f then
-        (fixedCharge operand rows.size r).elim links links.push else links
-    let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
+    let links := links.value operand rows.size r [siteOrigin r "operation"]
+      (0x60 ≤ r.opcode && r.opcode ≤ 0x7f)
+    flowSites (path.child 1) (rows.push r) links tail
   | .decoded leading r tail =>
     let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
       let cost := fixedCharge node rows.size op
       (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
     let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
-    let value := mappedNode (node.child 0) rows.size "value" "direct" origins
-    flowSites (path.child 1) (rows.push r) (value.elim links links.push) tail
+    flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail
   | .message numeric r tail =>
     let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
     let next := if numeric then path.down [1,1] else path.child 1
@@ -407,7 +338,7 @@ private def checkRange (p : Reading.Profile) (pos : SpanIndex) (i : Nat)
   if !Entry.excluded p x n then return out
   let (formal,reading) ← match pos with
     | .node a b _ | .price a b .. => pure (a,b)
-    | .missing => return out
+    | .missing | .moved _ => return out
   return out.push <| Json.mkObj [
     ("offset",toJson x.repr),("size",toJson n.repr),("charge",toJson i),
     ("start",toJson formal.first),("readingStart",toJson reading.first)]
@@ -418,11 +349,6 @@ private def checkFee (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) 
     checkRange p pos i a n out
   | (.ranges _ a b n _,i) => checkRange p pos i b n (checkRange p pos i a n out)
   | _ => out
-
-private def SpanIndex.afterMeter (index : SpanIndex) (fees : List EvmLang.High.Fee) : SpanIndex :=
-  match index with
-  | .price .. => fees.foldl (fun pos _ => pos.child 0) index
-  | _ => index.child 0
 
 private def excludedAccesses (p : Reading.Profile) (pos : SpanIndex) (out : Array Json) :
     EvmLang.High.Expr → Array Json
@@ -446,9 +372,9 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites⟩ =>
+  | some ⟨e, some sites, edits⟩ =>
     let index := spanIndex e.document out
-    let (rows,maps) := flowSites index #[] {} sites
+    let (rows,maps) := flowSites (sourceSites index edits) #[] {} sites
     let layouts := Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
     let issues := if p == .evm64 then excludedAccesses p index #[] e.document.body else #[]
     ("structured",rows.toList,maps.links,layouts,issues)

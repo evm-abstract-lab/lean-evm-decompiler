@@ -1,0 +1,94 @@
+import Decompiler.High.Simplify.Scope
+import Decompiler.High.Flow.Wiring
+
+/-!
+Checked rewrites of a lexical expression. Removing one immutable binding
+preserves the order of all its prices. The remaining body still starts
+with the same first evaluated operand. Merging two lists does not add
+their prices; the machine can fail after any one of the original steps.
+-/
+namespace Decompiler.High.Simplify
+open EvmLang EvmLang.High EvmSemantics EVM Flow
+
+def pending (fees : List Fee) : Expr → List Fee × Expr
+  | .meter next body =>
+    if !next.isEmpty && fees.length + next.length ≤ 128 then (next,body)
+    else ([],.meter next body)
+  | e => ([],e)
+
+def appendPrices (fees : List Fee) (e : Expr) : Expr :=
+  let (more,body) := pending fees e
+  .meter (fees ++ more) body
+
+def payFirst (fees : List Fee) : Expr → Expr
+  | .bind w ns v b => .bind w ns (appendPrices fees v) b
+  | .seq a b => .seq (appendPrices fees a) b
+  | e => appendPrices fees e
+
+theorem afterPrices {fees : List Fee} {e : Expr} {more body}
+    (shape : pending fees e = (more,body)) :
+    (more = [] ∧ e = body) ∨ e = .meter more body := by
+  unfold pending at shape
+  split at shape <;> first
+  | (split at shape <;> cases shape <;> simp)
+  | (cases shape; simp)
+
+mutual
+/-- The successful output is related to the actual input tree. No
+    hypothesis about the accuracy of the liveness or cost estimate. -/
+inductive Code : Scope → Expr → Expr → Prop where
+  | literal {q} (v) : Code q (.literal v) (.literal v)
+  | var {q} (n) : Code q (.var n) (q.read n)
+  | buffer {q} : Code q .buffer .buffer
+  | setBuffer {q a b} : Code q a b → Code q (.setBuffer a) (.setBuffer b)
+  | bind {q : Scope} {w ns a b u v} : q.clear ns = true → Code q a b → Code q u v →
+      Code q (.bind w ns a u) (.bind w ns b v)
+  | omit {q : Scope} {n f fs e e' a b} :
+      q.limit ≤ n → (f::fs).all q.keepFee = true →
+      simple n e = true → simple n e' = true → Code q e e' →
+      Code (q.define n e') a b →
+      Code q (.bind false [some n] (.meter (f::fs) e) a) (payFirst (f::fs) b)
+  | assign {q : Scope} {n a b} : q.limit ≤ n → Code q a b →
+      Code q (.assign n a) (.assign n b)
+  | seq {q a b u v} : Code q a b → Code q u v → Code q (.seq a u) (.seq b v)
+  | tuple {q es es'} : Codes q es es' → Code q (.tuple es) (.tuple es')
+  | branch {q e e' a b u v} : Code q e e' → Code q a b → Code q u v →
+      Code q (.branch e a u) (.branch e' b v)
+  | andThen {q a b u v} : Code q a b → Code q u v → Code q (.andThen a u) (.andThen b v)
+  | orElse {q a b u v} : Code q a b → Code q u v → Code q (.orElse a u) (.orElse b v)
+  | loop {q ks a b} : Code q a b → Code q (.loop ks a) (.loop ks b)
+  | exitLoop {q a b} : Code q a b → Code q (.exitLoop a) (.exitLoop b)
+  | nextIter {q} : Code q .nextIter .nextIter
+  | apply {q name fs es es'} : Codes q es es' → Code q (.apply name fs es) (.apply name fs es')
+  | meter {q : Scope} {fs : List Fee} {a b} :
+      fs.all q.keepFee = true → Code q a b → Code q (.meter fs a) (.meter fs b)
+inductive Codes : Scope → List Expr → List Expr → Prop where
+  | nil {q} : Codes q [] []
+  | cons {q a b xs ys} : Code q a b → Codes q xs ys → Codes q (a::xs) (b::ys)
+end
+
+mutual
+theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
+    (ok : q.agree old new) (rewrite : Code q a b) (pure : simple limit a = true) :
+    compute old a = compute new b := by
+  cases a <;> try contradiction
+  case literal => cases rewrite; rfl
+  case var n => cases rewrite; exact ok.read n
+  case apply =>
+    cases rewrite with | apply h =>
+      rw [compute,compute,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
+termination_by structural a
+
+theorem Codes.compute_eq {q : Scope} {old new : Locals} {limit xs ys}
+    (ok : q.agree old new) (rewrite : Codes q xs ys) (pure : simpleList limit xs = true) :
+    computeList old xs = computeList new ys := by
+  cases xs with
+  | nil => cases rewrite; rfl
+  | cons =>
+    cases rewrite with | cons a rest =>
+      obtain ⟨x,xs⟩ := (Bool.and_eq_true _ _).mp pure
+      rw [computeList,computeList,a.compute_eq ok x,rest.compute_eq ok xs]
+termination_by structural xs
+end
+
+end Decompiler.High.Simplify

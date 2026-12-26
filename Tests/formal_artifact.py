@@ -385,6 +385,15 @@ def fixture_price(source, rows, step):
     """Read the operand from the fixture, independently of its printed price."""
     row = rows[step]
     charge = row["gas"]
+    if row["opcode"] == 0x0a:
+        # The power uses the second load even after expression joining.
+        assert source == "5f355f3560020a5f5260205ff3" and step == 5 and charge == 10
+        return "exponent(10, x1)"
+    if row["opcode"] == 0x20:
+        # Push 32, push zero, hash. The separate dynamic price belongs
+        # to the hash, even when its value has moved to the return.
+        assert source == "345f5260205f205f5260205ff3" and step == 5 and charge == 30
+        return "memory(30, 0, 32, 6)"
     if row["opcode"] == 0x51:
         # A forwarded load has no expression, but keeps the entire memory price.
         offset = {"345f525f515f5260205ff3": 0, "336000526040516040510160205260406000f3": 64}[source]
@@ -963,7 +972,9 @@ def check_layouts(temp):
                 visible = data["formal"]["reading"].encode()[node["readingStart"]:node["readingEnd"]]
                 full = data["formal"]["text"].encode()[node["start"]:node["end"]]
                 if b"@use(" in full:
-                    assert re.fullmatch(rb"\(0x70cc73e8 == @use\(x[0-9]+\)\)", full)
+                    # The shift is now an executable operand. The read
+                    # retains its original local and sampling checkpoint.
+                    assert re.fullmatch(rb"\(0x70cc73e8 == \(@use\(x[0-9]+\) >> 224\)\)", full)
                     assert visible == b"(0x70cc73e8 == (evm.calldataload(0) >> 224))"
                 else:
                     assert visible == full and visible
@@ -1101,8 +1112,12 @@ def check_storage_and_constants(temp):
             continue
         rows = formal["certificate"]["rows"]
         assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
-        linked = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x20]
-        assert len(linked) == pairs + roots and all(m["role"] == "value" for m in linked)
+        hashes = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x20]
+        linked = [m for m in hashes if m["role"] == "value"]
+        assert len(linked) == pairs + roots
+        [price] = [m for m in hashes if m["role"] == "resource"]
+        assert price["step"] == linked[-1]["step"]
+        assert formal["text"][price["start"]:price["end"]] == f"memory(30, 0, {64 if pairs else 32}, 6)"
         for m in linked:
             view = reading[m["readingStart"]:m["readingEnd"]]
             assert "slot.mapping(" in view or "slot.array(" in view
@@ -1181,6 +1196,20 @@ def check_short_constants(temp):
     minus32 = "7f" + "ff" * 31 + "e0"
     low112 = "6d" + "ff" * 14
     end = "5f5260205ff3"
+
+    def scalar_at(data, pc):
+        # One value at the actual use. A moved definition also has a
+        # separate price in the original instruction order.
+        formal = data["formal"]
+        rows = formal["certificate"]["rows"]
+        sites = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc]
+        [value] = [m for m in sites if m["role"] == "value"]
+        assert [m["role"] for m in sites] in (["value"], ["resource", "value"])
+        if len(sites) == 2:
+            price = sites[0]
+            assert price["step"] == value["step"]
+            assert payment_spans(formal["text"])[price["start"], price["end"]] == "3"
+        return value
     for prefix, opcode, expression in [
         ("34" + minus32, "01", "(evm.callvalue() - 32)"),
         (minus32 + "34", "01", "(evm.callvalue() - 32)"),
@@ -1196,7 +1225,7 @@ def check_short_constants(temp):
         formal = data["formal"]
         assert formal["reading"] == f"return pack_bytes<uint256>({expression})"
         rows = formal["certificate"]["rows"]
-        [link] = [m for m in data["mapping"] if rows[m["step"]]["pc"] == len(prefix) // 2]
+        link = scalar_at(data, len(prefix) // 2)
         assert link["role"] == "value" and rows[link["step"]]["opcode"] == int(opcode, 16)
         assert formal["reading"][link["readingStart"]:link["readingEnd"]] == expression
         assert list(payment_spans(formal["text"]).values()) == ["3", "3", "2", "memory(3, 0, 32, 0)", "3", "2"]
@@ -1216,7 +1245,7 @@ def check_short_constants(temp):
         formal = data["formal"]
         rows = formal["certificate"]["rows"]
         assert [r["opcode"] for r in rows] == [0x34, 0x7f, 0x17, 0x5f, 0x52, 0x60, 0x5f, 0xf3]
-        [site] = [m for m in data["mapping"] if m["step"] == 2]
+        site = scalar_at(data, rows[2]["pc"])
         expr = f"({compact} << {shift})"
         for view, first, past in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             assert expr in formal[view][site[first]:site[past]]
@@ -1519,7 +1548,8 @@ def checked_regions(temp):
                 # first literal alone must invalidate exact text replay.
                 verify_text(temp / "changed.evm", source, text.replace("0x12345678", "0x12345679", 1), 1)
         if "evm.calldataload(0) >> 224" in required:
-            div = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 4]
+            div = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 4
+                   and m["role"] == "value"]
             assert len(div) == 1 and rows[div[0]["step"]]["gas"] == 5
             assert ">> 224" in reading[div[0]["readingStart"]:div[0]["readingEnd"]]
         if source == "5f5f5f5f5f5f5ff11580156011575f5ffd5b5f5260205ff3":

@@ -1,0 +1,127 @@
+import EvmLang.ErrorSyntax
+import Std.Data.HashMap.Basic
+
+/-!
+A lexical use census. Siblings see the same enclosing dictionary,
+not each other's declarations. Dynamic charges, writes and positions
+in compact ranges forbid expression substitution. These hints affect
+profitability only; the checked rewriter separately enforces all
+semantic conditions, even for an arbitrary census.
+-/
+namespace Decompiler.High.Simplify
+open EvmLang EvmLang.High
+
+structure Usage where
+  reads : Nat := 0
+  budget : Nat := 0
+  deriving Inhabited
+
+namespace Usage
+
+abbrev Census := Array Usage
+private abbrev Env := Std.HashMap Nat Nat
+
+private def used (env : Env) (out : Census) (n budget : Nat) : Census :=
+  match env[n]? with
+  | some i => out.modify i fun prev =>
+    if prev.reads < 2 then ⟨prev.reads+1,budget⟩ else prev
+  | none => out
+
+private def feeArg (env : Env) (out : Census) : Operand → Census
+  | .const _ => out
+  | .var n => used env out n 0
+
+private def fee (env : Env) (out : Census) : Fee → Census
+  | .fixed _ => out
+  | .amount a | .exponent _ a => feeArg env out a
+  | .branch n .. => used env out n 0
+  | .memory _ p n _ => feeArg env (feeArg env out p) n
+  | .returnRange _ a b n _ | .ranges _ a b n _ | .accountRange _ a b n _ =>
+    feeArg env (feeArg env (feeArg env out a) b) n
+
+/-- Do not destroy a checked compact message or a compact tuple range.
+    Immediate cursor samples also read the mutable buffer. -/
+private def possible : Expr → Bool
+  | .meter (_::_) (.apply _ _ args) => !args.any (fun a => match a with
+      | .buffer | .apply "slice_zero_padded" .. => true
+      | _ => false)
+  | .meter (_::_) (.literal _) => true
+  | _ => false
+
+mutual
+private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
+  | .literal _ | .buffer | .nextIter => out
+  | .var n => used env out n budget
+  | .meter fs e => scan env (fs.foldl (fee env) out) budget e
+  | .assign n e => scan env (used env out n 0) budget e
+  | .setBuffer e | .exitLoop e => scan env out budget e
+  | .loop _ e => scan env out 10 e
+  | .bind w ns v body =>
+    let frame : Option Nat := if let .meter _ (.apply "unpack_bytes" _ _) := v then
+        match ErrorSyntax.recognize (.bind w ns v body) with
+        | some f => some (ErrorSyntax.roles f.val.copied).length
+        | none => none
+      else none
+    match frame with
+    | some n => out ++ Array.replicate n (⟨2,0⟩ : Usage)
+    | none =>
+      let candidate := match w,ns with
+        | false,[some n] => if possible v then some n else none
+        | _,_ => none
+      let locals := match candidate with
+        | some n => env.insert n out.size
+        | none => ns.foldl (fun (acc : Env) (x : Option Nat) => x.elim acc acc.erase) env
+      let next := out.push (if candidate.isSome then {} else ⟨2,0⟩)
+      scan locals (scan env next 12 v) 12 body
+  | .branch c a b => scan env (scan env (scan env out 10 c) budget a) budget b
+  | .andThen a b | .orElse a b | .seq a b | .whileDo a b =>
+    scan env (scan env out budget a) budget b
+  | .forIn n a b | .builder n a b => scan (env.erase n) (scan env out budget a) budget b
+  | .tuple xs => scanList env out (if xs.length ≤ 3 then 6 else 0) xs
+  | .invoke _ xs => scanList env out budget xs
+  | .apply op fs xs =>
+    let left := budget - (fs.length + xs.length)
+    -- One event topic can already take 66 columns. Preserve its
+    -- surrounding names, and avoid joining a second wide byte window.
+    let remaining := match op with
+      | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" | "evm.delegatecall_into"
+      | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 0
+      | "overlay" => min 6 left
+      | "abi.packed_store" => min 4 left
+      | "bool.word" | "cast" => left - 2
+      | _ => left
+    scanList env out remaining xs
+termination_by structural e => e
+
+private def scanList (env : Env) (out : Census) (budget : Nat) : List Expr → Census
+  | [] => out
+  | a::as => scanList env (scan env out budget a) budget as
+termination_by structural es => es
+end
+
+def count (body : Expr) : Census := scan {} #[] 12 body
+
+mutual
+private def size : Expr → Nat
+  | .literal (.uint u) => if u.toNat < 65536 then 1 else if u.toNat < 2^32 then 5 else 24
+  | .var _ => 1
+  | .apply name fs es =>
+    let extra := if name == "bool.word" || name == "cast" then 2 else 0
+    1 + extra + fs.length + sizes es
+  | _ => 1000
+termination_by structural e => e
+
+private def sizes : List Expr → Nat
+  | [] => 0
+  | e::es => size e + sizes es
+termination_by structural es => es
+end
+
+def allows (uses : Census) (i : Nat) (value : Expr) : Bool :=
+  match uses[i]? with
+  | some ⟨0,_⟩ => true
+  | some ⟨1,budget⟩ => budget > 0 && size value ≤ budget
+  | _ => false
+
+end Usage
+end Decompiler.High.Simplify
