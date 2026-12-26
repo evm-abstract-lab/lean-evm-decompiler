@@ -86,10 +86,19 @@ private theorem tokens_list (cs : List Char) (q : Cursor) :
     simp only [step_eq]
     exact ih _
 
-def tokenize (s : String) : List String := finish (s.foldl step ([],"",false))
+def tokenize (s : String) : List String := finish (s.toList.foldl step ([],"",false))
 
 theorem tokenize_eq (s : String) : tokenize s = EvmLang.High.tokenize s := by
-  rw [peel,tokens_list,tokenize,String.foldl_eq_foldl_toList]
+  rw [peel,tokens_list,tokenize]
+
+def stream (s : String) : List String := finish (s.foldl step ([],"",false))
+
+/-- Keep structural list recursion for reduction of concrete files in
+    the kernel. The compiled traversal can consume the string directly.
+    This compiler simplification is an equality on the entire function. -/
+@[csimp] theorem tokenize_eq_stream : tokenize = stream := by
+  funext s
+  rw [stream,String.foldl_eq_foldl_toList,tokenize]
 
 /-- Factor out just the token supplier. Both declarations and expressions
     go through the original grammar, with its size, nesting and token limits.

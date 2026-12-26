@@ -1216,6 +1216,7 @@ inductive Observation where
   | stride (key index size : Nat)
   | field (key index : Nat) (symbolic : Bool) (offset : Nat) (candidate : String)
   | role (key index : Nat) (kind : String)
+  | nonzero (key index : Nat)
   | upper (key index limit : Nat)
   | checked (key index : Nat)
   deriving DecidableEq, Hashable
@@ -1225,7 +1226,14 @@ private def requirements (k : Nat) (p : Param) : List Observation := Id.run do
   let shape := classify p
   let i := p.word
   let mut out := [Observation.head k i]
-  if !shape.candidate.contains "unknown" then out := .encoding k i shape.candidate :: out
+  -- A comparison with zero is a use of a raw word. Both layouts must
+  -- preserve it, even if one exposes an additional arithmetic use that
+  -- rules out the tentative Boolean label. Checked Booleans retain
+  -- both the encoding and the width check as well.
+  let flag := shape.kind == "word" && shape.hint.boolean && !shape.hint.conflict
+  if flag then out := .nonzero k i :: out
+  if !shape.candidate.contains "unknown" && (!flag || shape.hint.checkedWidth) then
+    out := .encoding k i shape.candidate :: out
   if shape.hint.checkedWidth && !shape.hint.conflict then out := .checked k i :: out
   if let some bound := p.bound then out := .upper k i bound.test.exclusive :: out
   if shape.kind == "word" && unsignedUses p p.uses then out := .encoding k i "uint256" :: out
