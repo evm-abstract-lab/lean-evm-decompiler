@@ -260,7 +260,7 @@ private theorem start {ns vs} {f : Func} (live : s.isDone = false)
     have h := initial_matches s.memory original
     have first : d.step (machine s y b (.args (.fn f.name) [] (actuals true ns))) =
         some (machine s y (gather f.name ns b) (.eval .buffer),[]) := by rw [step_live live]; rfl
-    exact ⟨_,⟨h.lookup,fun _ => h.buffer,fun _ => h.bound⟩,
+    exact ⟨_,⟨h.lookup,h.buffer,h.bound⟩,
       (Silent.one first).then (Outline.invoke live read params found)⟩
 
 /-- The caller's binder is left in place. Its right hand side returns

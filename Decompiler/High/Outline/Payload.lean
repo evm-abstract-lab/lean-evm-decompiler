@@ -47,13 +47,13 @@ def pending (p : Payload ρ) := Kont.collect (.prim p.src.name []) [] []
 
 def invoke (p : Payload ρ) (arg : Expr) := Expr.apply p.src.name [] [arg]
 
-theorem enter {i prices ns} (p : Payload ρ) (live : s.isDone = false) (pre : Bool) :
-    Segment (language d) (Prepared s y b (p.invoke (call i prices ns)) pre) []
-      (machine s y (gather i ns (p.pending::b)) (.eval (Meters prices .buffer))) := by
-  let operand := call i prices ns
+theorem enter {i prices ns head} (p : Payload ρ) (live : s.isDone = false) (pre : Bool) :
+    Segment (language d) (Prepared s y b (p.invoke (call i prices head ns)) pre) []
+      (machine s y (gather i ns (p.pending::b)) (.eval (Meters prices head))) := by
+  let operand := call i prices head ns
   let primitive := Target.prim p.src.name []
   let ks := p.pending::b
-  let args := Meters prices .buffer::ns.map Expr.var
+  let args := Meters prices head::ns.map Expr.var
   have beginOp : d.step (machine s y b (.eval (p.invoke operand))) =
       some (machine s y b (.args primitive [] [operand]),[]) := by
     rw [step_live live]; rfl
@@ -64,7 +64,7 @@ theorem enter {i prices ns} (p : Payload ρ) (live : s.isDone = false) (pre : Bo
   have prepare : d.step (machine s y ks (.eval operand)) =
       some (machine s y ks (.args (.fn i) [] args),[]) := by rw [step_live live]; rfl
   have begin : d.step (machine s y ks (.args (.fn i) [] args)) =
-      some (machine s y (gather i ns ks) (.eval (Meters prices .buffer)),[]) := by rw [step_live live]; rfl
+      some (machine s y (gather i ns ks) (.eval (Meters prices head)),[]) := by rw [step_live live]; rfl
   exact scopes start (scopes take (scopes prepare ⟨0,Steps.one begin⟩))
 
 /-- A return from the helper must restore the caller with the very

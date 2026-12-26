@@ -88,6 +88,7 @@ structure Results (q : Scope) (ls : List Line) (ρ : Names) where
   update : Option Nat
   read : live.mapM (fun n => ρ.refs.lookup n) = some numbers
   writesBuffer : update.isSome = writes ls
+  published : update.isSome = true → ρ.image = true
   available : ∀ n ∈ live ++ update.toList, n ∈ boundNames ls
   unique : (live ++ update.toList).Nodup
   produced : live ++ update.toList ≠ []
@@ -111,11 +112,13 @@ def results? (q : Scope) (ls : List Line) (ρ : Names) (live : List Nat) :
     Option (Results q ls ρ) := do
   let update := if writes ls then (boundNames ls).find? (fun n => !live.contains n) else none
   let ⟨numbers,ok⟩ ← (live.mapM (fun n => ρ.refs.lookup n)).attach
-  if valid : update.isSome = writes ls ∧ (∀ n ∈ live ++ update.toList, n ∈ boundNames ls) ∧
-      (live ++ update.toList).Nodup ∧ live ++ update.toList ≠ [] ∧ boundNames ls ≠ [] ∧
-      q.table ≠ [] ∧ q.subst.isEmpty = true then
-    return ⟨live,numbers,update,ok,valid.1,valid.2.1,valid.2.2.1,valid.2.2.2.1,
-      valid.2.2.2.2.1,valid.2.2.2.2.2.1,valid.2.2.2.2.2.2⟩
+  if ready : update.isSome = true → ρ.image = true then
+    if valid : update.isSome = writes ls ∧ (∀ n ∈ live ++ update.toList, n ∈ boundNames ls) ∧
+        (live ++ update.toList).Nodup ∧ live ++ update.toList ≠ [] ∧ boundNames ls ≠ [] ∧
+        q.table ≠ [] ∧ q.subst.isEmpty = true then
+      return ⟨live,numbers,update,ok,valid.1,ready,valid.2.1,valid.2.2.1,valid.2.2.2.1,
+        valid.2.2.2.2.1,valid.2.2.2.2.2.1,valid.2.2.2.2.2.2⟩
+    else none
   else none
 
 end Decompiler.High.Outline

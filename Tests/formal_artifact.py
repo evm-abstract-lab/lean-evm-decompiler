@@ -1562,6 +1562,30 @@ def check_shared_decisions(temp):
     verify_text(temp / "nested.evm", source, doc["text"].replace("memory(3, x2", "memory(3, x1"), 1)
 
 
+def check_scalar_helpers(temp):
+    # Twelve callers have distinct argument names. Only the first price
+    # list belongs at the use, with all subsequent prices in the body.
+    source = "".join(
+        f"60{4 + i*4:02x}35" + "".join(f"8060{n:02x}01" for n in range(5, 10)) +
+        "".join(f"60{n:02x}55" for n in range(6))
+        for i in range(12)) + "00"
+    assert source == (Path(__file__).parent / "Fixtures/shared-scalars.hex").read_text().strip()
+    data = artifact(source)
+    doc = data["formal"]
+    assert doc["reading"].startswith("fn f0(x0: uint256) -> (uint256*4) {")
+    assert "buffer" not in doc["reading"]
+    [block] = doc["certificate"]["functions"]
+    assert len(block["calls"]) == 12
+    for pos in block["calls"]:
+        actual = doc["reading"][pos["readingStart"]:pos["readingEnd"]]
+        price = doc["text"][pos["start"]:pos["end"]]
+        assert re.fullmatch(r"f0\(x\d+\)", actual)
+        assert price == actual.replace("f0(", "f0(@gas(3, 3, 3) ")
+    verify_text(temp / "scalar.evm", source, doc["text"])
+    wrong = doc["text"].replace("f0(@gas(3, 3, 3)", "f0(@gas(3, 3, 4)", 1)
+    verify_text(temp / "wrong-scalar.evm", source, wrong, code=1)
+
+
 def check_recovered_words(temp):
     # The proofs establish equality for all inputs. Here we check that
     # scheduling finds the shape, that the codec survives text replay,
@@ -2150,17 +2174,27 @@ def router_roundtrip(temp):
     helpers = formal["certificate"]["functions"]
     assert len(helpers) == formal["text"].count("\nfn f") > 0
     assert any(len(fn["calls"]) >= 10 for fn in helpers)
+    scalar_blocks = 0
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
         node = fn["body"]
         value = formal["reading"][node["readingStart"]:node["readingEnd"]]
         pure_choice = value.startswith("if ")
         forwarded = value == "slice(x1, 0, x0)"
+        # Linear scalar calls carry the original prices on their first word.
+        # Determine the form from actual operands, independently of the header.
+        use = fn["calls"][0]
+        first_call = formal["reading"][use["readingStart"]:use["readingEnd"]]
+        linear = value.startswith("let ") and first_call.startswith(f"f{i}(x")
+        if linear:
+            scalar_blocks += 1
+            assert not re.search(r"\bbuffer\b", value)
+            assert value.startswith("let x" + str(first_call.count(", ") + 1) + " = ")
         for view, first, past in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             payload = formal[view].encode()
             block = fn["body"]
             prefix = payload[:block[first]].splitlines()[-2]
-            first_type = "uint256" if pure_choice or forwarded else "bytes"
+            first_type = "uint256" if pure_choice or forwarded or linear else "bytes"
             assert prefix.startswith(f"fn f{i}(x0: {first_type}".encode())
             assert payload[block[past]:block[past] + 4] == b"\n}\n\n"
             last = block[past]
@@ -2168,7 +2202,17 @@ def router_roundtrip(temp):
                 assert last < use[first] < use[past] <= len(payload)
                 invocation = payload[use[first]:use[past]]
                 assert invocation.startswith(f"f{i}(".encode()) and invocation.endswith(b")")
-                if pure_choice:
+                if linear:
+                    actual = formal["reading"][use["readingStart"]:use["readingEnd"]]
+                    assert re.fullmatch(r"f\d+\(x\d+(?:, x\d+)*\)", actual)
+                    assert actual.count(", ") + 1 == prefix.count(b": uint256")
+                    mark = f"f{i}("
+                    if view == "text":
+                        assert invocation.startswith((mark + "@gas(").encode())
+                        assert invocation.endswith((") " + actual[len(mark):]).encode())
+                    else:
+                        assert invocation.decode() == actual
+                elif pure_choice:
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
                 elif forwarded and view == "reading":
@@ -2176,6 +2220,7 @@ def router_roundtrip(temp):
                 elif view == "reading":
                     assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
                 last = use[past]
+    assert scalar_blocks > 0
     assert "set x" in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
     # The same address ordering decision is used under different prices.
     # Check both taken paths, their independent gas lists and actual callers.
@@ -2243,6 +2288,7 @@ def main():
         check_shared_decisions(path.parent)
         check_reload_sites(path.parent)
         check_recovered_words(path.parent)
+        check_scalar_helpers(path.parent)
         check_reply_functions(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)

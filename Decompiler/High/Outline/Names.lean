@@ -14,6 +14,8 @@ structure Names where
   refs : List (Nat × Nat)
   current : Nat
   next : Nat
+  /-- A buffer name is valid only after capture or an explicit write. -/
+  image : Bool
   deriving Inhabited
 
 def contents (m : ByteArray) := Scalar.bytes m.data.toList
@@ -24,15 +26,15 @@ def Reads (ρ : Names) (x y : Locals) : Prop :=
     j < ρ.next ∧ ∃ v, x.lookup i = some v ∧ y.lookup j = some v
 
 structure Matches (ρ : Names) (x y : Locals) (m : ByteArray) : Prop where
-  buffer : y.lookup ρ.current = some (contents m)
-  bound : ρ.current < ρ.next
+  buffer : ρ.image = true → y.lookup ρ.current = some (contents m)
+  bound : ρ.image = true → ρ.current < ρ.next
   lookup : Reads ρ x y
 
 /-- A new source binding and a new version of the byte buffer each
     occupy a single immutable local in the extracted function. -/
-def Names.save (ρ : Names) (n : Nat) : Names := ⟨(n,ρ.next)::ρ.refs,ρ.current,ρ.next+1⟩
+def Names.save (ρ : Names) (n : Nat) : Names := ⟨(n,ρ.next)::ρ.refs,ρ.current,ρ.next+1,ρ.image⟩
 
-def Names.write (ρ : Names) : Names := ⟨ρ.refs,ρ.next,ρ.next+1⟩
+def Names.write (ρ : Names) : Names := ⟨ρ.refs,ρ.next,ρ.next+1,true⟩
 
 variable {ρ : Names} {x y : Locals} {m : ByteArray}
 
@@ -54,14 +56,15 @@ theorem Reads.save (h : Reads ρ x y) (n : Nat) (v : Scalar) :
 theorem Matches.save (h : Matches ρ x y m) (n : Nat) (v : Scalar) :
     Matches (ρ.save n) ((n,v)::x) ((ρ.next,v)::y) m where
   buffer := by
-    simp [Names.save,List.lookup,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt h.bound),h.buffer]
-  bound := Nat.lt_succ_of_lt h.bound
+    intro uses
+    simp [Names.save,List.lookup,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt (h.bound uses)),h.buffer uses]
+  bound := fun uses => Nat.lt_succ_of_lt (h.bound uses)
   lookup := h.lookup.save n v
 
 theorem Matches.write (h : Matches ρ x y m) (bytes : Octets) :
     Matches ρ.write x ((ρ.next,.bytes bytes)::y) ⟨bytes.toArray⟩ where
   buffer := by simp [Names.write,contents,List.lookup]
-  bound := Nat.lt_succ_self _
+  bound := fun _ => Nat.lt_succ_self _
   lookup := by
     intro i j eq
     obtain ⟨less,w,a,b⟩ := h.lookup i j eq
@@ -128,7 +131,7 @@ def terms (image : Bool) (ρ : Names) : (es : List Expr) → Option (Terms image
 termination_by structural es => es
 end
 
-abbrev Value := Term true
-abbrev liftValue := term true
+abbrev Value (ρ : Names) := Term ρ.image ρ
+abbrev liftValue (ρ : Names) := term ρ.image ρ
 
 end Decompiler.High.Outline

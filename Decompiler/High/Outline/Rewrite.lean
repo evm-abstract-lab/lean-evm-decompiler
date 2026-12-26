@@ -104,8 +104,10 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
   let first ← readLine e
   let rest ← readLines first.tail (site.count-1)
   let ending ← if site.form == .payload then Ending.parse? rest.tail |>.map some else some none
-  let r ← recipe? q first.line rest.lines site.inputs site.live ending
-  let ⟨f,checked⟩ ← declared? r site.function
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  let image := f.params.head?.any (fun p => p.2 == .bytes)
+  let r ← recipe? q first.line rest.lines (Parameters.ofList image site.inputs) site.live ending
+  let ⟨checked⟩ ← declared? r site.function f found
   let ⟨suffix,matched⟩ ← remainder r.outputs rest.tail
   return ⟨suffix,r.outputs.next,site.count,r.use f.name,by
     intro out h

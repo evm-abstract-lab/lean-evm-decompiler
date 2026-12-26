@@ -8,7 +8,7 @@ numbers are independent of the names at different call sites.
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Flow
 
-def initial (ns : List Nat) : Names := ⟨ns.zip (List.range' 1 ns.length),0,1+ns.length⟩
+def initial (ns : List Nat) : Names := ⟨ns.zip (List.range' 1 ns.length),0,1+ns.length,true⟩
 
 def capturedEnv (ns : List Nat) (vs : List Scalar) (mem : ByteArray) : Locals :=
   (0,contents mem)::(List.range' 1 ns.length).zip vs
@@ -36,10 +36,46 @@ private theorem indexed {args : List Nat} {values : List Scalar}
       obtain ⟨lo,hi,val,word,bound⟩ := ih more (base+1) lookup
       exact ⟨by omega,by omega,val,word,by rw [beq_eq_false_iff_ne.mpr (show b ≠ base by omega)]; exact bound⟩
 
-def scalarNames (ns : List Nat) : Names := ⟨ns.zip (List.range' 0 ns.length),0,ns.length⟩
+def scalarNames (ns : List Nat) : Names := ⟨ns.zip (List.range' 0 ns.length),0,ns.length,false⟩
 
 def scalarEnv (ns : List Nat) (vs : List Scalar) : Locals :=
   (List.range' 0 ns.length).zip vs
+
+/-- A call always has a first argument carrying its local charges.
+    When the block never reads the incoming image, the first live
+    word fills that slot directly. -/
+inductive Parameters where
+  | buffered (tail : List Nat)
+  | words (first : Nat) (tail : List Nat)
+
+namespace Parameters
+
+def ofList (image : Bool) : List Nat → Parameters
+  | [] => .buffered []
+  | n::ns => if image then .buffered (n::ns) else .words n ns
+
+def first : Parameters → Expr
+  | .buffered _ => .buffer
+  | .words n _ => .var n
+
+def others : Parameters → List Nat
+  | .buffered ns | .words _ ns => ns
+
+def inputs : Parameters → List Nat
+  | .buffered ns => ns
+  | .words n ns => n::ns
+
+def root : Parameters → Names
+  | .buffered ns => initial ns
+  | .words n ns => scalarNames (n::ns)
+
+def indices (p : Parameters) := 0 :: List.range' 1 p.others.length
+
+def signature (p : Parameters) : List (Nat × Ty) :=
+  let head : Ty := match p with | .buffered _ => .bytes | .words .. => .number
+  (0,head) :: (List.range' 1 p.others.length).map fun n => (n,.number)
+
+end Parameters
 
 theorem scalarReads {values : List Scalar} (read : select x ns = some values) :
     Reads (scalarNames ns) x (scalarEnv ns values) := by

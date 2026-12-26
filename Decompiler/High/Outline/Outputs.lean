@@ -114,8 +114,8 @@ theorem results (r : Results q ls ρ) {xs : Locals} (bound : xs.map Prod.fst = b
   refine ⟨result,?_,sizes,restored r.active r.clean bound (by rw [zip_keys _ _ sizes]; exact r.available)
     agree r.nonempty,writes⟩
   unfold Results.selected result bs
-  cases r.update with
+  cases step : r.update with
   | none => simpa using right
-  | some tmp => exact addLast right reached.buffer
+  | some tmp => exact addLast right (reached.buffer (r.published (by rw [step]; rfl)))
 
 end Decompiler.High.Outline

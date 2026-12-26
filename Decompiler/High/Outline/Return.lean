@@ -173,7 +173,7 @@ theorem imageCompletion {xs : Locals} (active : q.table ≠ []) (clean : q.subst
     exact .frame (restored active clean bound (by simp) (by simp)
       (fun eq => nonempty (by simp [eq])))
 
-theorem returnImage {xs z : Locals} (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
+theorem returnImage {xs z : Locals} (ready : ρ.image = true) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
     (live : s.isDone = false) (bound : xs.map Prod.fst = boundNames ls)
     (reached : Matches ρ (xs++x) z m) (count : Nat) :
     Pair d d' (Resume q (afterImage q ls) x y a b u v)
@@ -181,7 +181,7 @@ theorem returnImage {xs z : Locals} (active : q.table ≠ []) (clean : q.subst.i
       (machine s z (List.replicate count (.pop 1) ++ .restore y::.setBuffer::.next v::b)
         (.eval (yieldValues [ρ.current]))) := by
   have selected : select z [ρ.current] = some [contents m] := by
-    rw [select_cons,reached.buffer]; rfl
+    rw [select_cons,reached.buffer ready]; rfl
   have store : d'.step (machine s y (.setBuffer::.next v::b) (.values [contents m])) =
       some (machine (withMemory s m) y (.next v::b) (.values [.unit]),[]) := by
     rw [step_live live]

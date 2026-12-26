@@ -245,9 +245,9 @@ private def candidate (log : Log) (first count : Nat) (terminal : Bool) : Option
   else guard (!live.isEmpty)
   return (key,⟨first,count,(free.reverse.map Prod.fst),live.reverse,if terminal then .payload else .linear⟩)
 
-private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
-  let first::rest ← (log.extract p.first (p.first+p.count)).toList.mapM id' | none
-  let fn ← lower (initial p.inputs) (stripped first rest)
+private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
+    (first : Line) (rest : List Line) : Option Func := do
+  let fn ← lower args.root (stripped first rest)
   let live ← p.live.mapM fun n => fn.finalNames.refs.lookup n
   let outputs := if writes (first::rest) then live ++ [fn.finalNames.current] else live
   let body ← if p.form == .payload then do
@@ -255,12 +255,16 @@ private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
       let result ← Payload.prepare fn.finalNames goal.exit
       pure (block fn.lines result.term)
     else some (block fn.lines (yieldValues outputs))
-  let params : List (Nat × Ty) := ((0,.bytes) :: (List.range' 1 p.inputs.length).map fun n => (n,.number))
+  let params := args.signature
   let ty ← infer {vars := params.map fun (n,k) => (n,(k,false))} body
   guard (if p.form == .payload then ty == [.bytes] else ty.length == outputs.length)
   return ⟨id,params,ty,body⟩
-where
-  id' : Option Site → Option Line := Option.map Site.line
+
+private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
+  let first::rest ← (log.extract p.first (p.first+p.count)).toList.mapM (Option.map Site.line) | none
+  if let n::ns := p.inputs then
+    if let some f := build? log id p (.words n ns) first rest then return f
+  build? log id p (.buffered p.inputs) first rest
 
 private def selection? (id : Nat) (s : Site) : Option Func :=
   build false <|> build true

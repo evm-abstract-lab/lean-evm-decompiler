@@ -15,7 +15,7 @@ def stripped (line : Line) (tail : List Line) := {line with fees := []} :: tail
     signatures can return both ordinary operands and a final image. -/
 inductive Delivery (q : Scope) (ls : List Line) (ρ : Names) where
   | values (out : Results q ls ρ)
-  | image (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
+  | image (ready : ρ.image = true) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
   | payload (result : Payload ρ) (pure : writes ls = false)
       (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
 
@@ -52,12 +52,12 @@ def stack (out : Delivery q ls ρ) (v : Expr) (b : List Kont) : List Kont :=
 theorem context (out : Delivery q ls ρ) : q.table ≠ [] ∧ q.subst.isEmpty = true := by
   cases out with
   | values r => exact ⟨r.active,r.clean⟩
-  | image a b | payload _ _ a b => exact ⟨a,b⟩
+  | image _ a b | payload _ _ a b => exact ⟨a,b⟩
 
-theorem start {d : Document} {s : State} {y b i prices ns v} (out : Delivery q ls ρ)
+theorem start {d : Document} {s : State} {y b i prices ns v head} (out : Delivery q ls ρ)
     (live : s.isDone = false) (pre : Bool) :
-    Segment (language d) (Prepared s y b (out.applyTo (call i prices ns) v) pre) []
-      (machine s y (gather i ns (out.stack v b)) (.eval (Meters prices .buffer))) := by
+    Segment (language d) (Prepared s y b (out.applyTo (call i prices head ns) v) pre) []
+      (machine s y (gather i ns (out.stack v b)) (.eval (Meters prices head))) := by
   cases out with
   | values => exact enter live pre
   | image => exact enterImage live pre
@@ -73,16 +73,16 @@ theorem complete {d d' : Document} {s : State} {m x y a b u v xs z} (out : Deliv
         (.eval out.term)) := by
   cases out with
   | values r => exact finish r live bound unchanged reached count
-  | image active clean => exact returnImage active clean live bound reached count
+  | image ready active clean => exact returnImage ready active clean live bound reached count
   | payload p pure active clean => exact p.finish active clean live bound (unchanged pure) reached count
 
 end Delivery
 
 structure Recipe (q : Scope) (first : Line) (tail : List Line) where
-  arguments : List Nat
-  generated : Body (initial arguments) (stripped first tail)
+  parameters : Parameters
+  generated : Body parameters.root (stripped first tail)
   outputs : Delivery q (stripped first tail) generated.finalNames
-  known : ∀ n ∈ arguments, q.visible n = true
+  known : ∀ n ∈ parameters.inputs, q.visible n = true
   bill : first.fees.all q.keepFee = true
 
 variable {q : Scope} {first : Line} {tail : List Line} {f : Func}
@@ -91,28 +91,28 @@ def Recipe.body (r : Recipe q first tail) : Expr :=
   block r.generated.lines r.outputs.term
 
 def Recipe.use (r : Recipe q first tail) (id : Nat) (v : Expr) : Expr :=
-  r.outputs.applyTo (call id first.fees r.arguments) v
+  r.outputs.applyTo (call id first.fees r.parameters.first r.parameters.others) v
 
-def recipe? (q : Scope) (first : Line) (tail : List Line) (arguments live : List Nat)
+def recipe? (q : Scope) (first : Line) (tail : List Line) (parameters : Parameters) (live : List Nat)
     (ending : Option Ending := none) : Option (Recipe q first tail) := do
-  if safe : (∀ n ∈ arguments, q.visible n = true) ∧ first.fees.all q.keepFee = true then
-    let generated ← lower (initial arguments) (stripped first tail)
+  if safe : (∀ n ∈ parameters.inputs, q.visible n = true) ∧ first.fees.all q.keepFee = true then
+    let generated ← lower parameters.root (stripped first tail)
     let outputs ← if let some exit := ending then do
         if ok : writes (stripped first tail) = false ∧ q.table ≠ [] ∧ q.subst.isEmpty = true then
           pure (Delivery.payload (← Payload.prepare generated.finalNames exit) ok.1 ok.2.1 ok.2.2)
         else none
       else if live.isEmpty then do
-        if ok : q.table ≠ [] ∧ q.subst.isEmpty = true then
-          pure (Delivery.image (ls := stripped first tail) (ρ := generated.finalNames) ok.1 ok.2)
+        if ok : generated.finalNames.image = true ∧ q.table ≠ [] ∧ q.subst.isEmpty = true then
+          pure (Delivery.image (ls := stripped first tail) (ρ := generated.finalNames) ok.1 ok.2.1 ok.2.2)
         else none
       else
         (results? q (stripped first tail) generated.finalNames live).map Delivery.values
-    return ⟨arguments,generated,outputs,safe.1,safe.2⟩
+    return ⟨parameters,generated,outputs,safe.1,safe.2⟩
   else none
 
 structure Declared (r : Recipe q first tail) (f : Func) : Prop where
   lookup : q.table.find? (·.name == f.name) = some f
-  arguments : f.params.map Prod.fst = 0 :: List.range' 1 r.arguments.length
+  arguments : f.params.map Prod.fst = r.parameters.indices
   equal : f.body = r.body
 
 private theorem start {s : State} {d : Document} {x : Locals} {a : List Kont} {u : Expr}
@@ -137,7 +137,8 @@ theorem share (r : Recipe q first tail) (ok : Declared r f) (u v : Expr) :
     let fromSource := machine s x (feeStack entry a) (.eval (Meters first.fees (feeOperand entry)))
     let source := machine s x a (.eval (block (first::tail) (r.outputs.source u)))
     let target := Prepared s y b (r.use f.name v) pre
-    let fromCall := machine s y (gather f.name r.arguments ret) (.eval (Meters first.fees .buffer))
+    let fromCall := machine s y (gather f.name r.parameters.others ret)
+      (.eval (Meters first.fees r.parameters.first))
     have one : d.step source = some (fromSource,[]) := start live
     have steps : Segment (language d') target [] fromCall := r.outputs.start live pre
     have after : Pair d d' (Resume q r.outputs.next x y a b u v) fromSource fromCall := by
@@ -145,21 +146,21 @@ theorem share (r : Recipe q first tail) (ok : Declared r f) (u v : Expr) :
       intro t active
       have resolve : d'.functions.find? (·.name == f.name) = some f := by
         rw [← available]; exact ok.lookup
-      have callStep := invoke (b := ret) active right ok.arguments resolve
+      obtain ⟨_,matched,callStep⟩ := r.parameters.run (b := ret) active left right ok.arguments resolve
       rw [ok.equal] at callStep
       apply before ⟨0,.nil _⟩ callStep
-      apply r.generated.lowered.run active (initial_matches t.memory left) true (by simp [stripped])
+      apply r.generated.lowered.run active matched true (by simp [stripped])
       intro z run unchanged xs ys mem bound same matched
       exact r.outputs.complete run bound (fun no => (same no).trans unchanged.symm) matched _
     obtain ⟨p,t,⟨_,a1⟩,⟨n,a2⟩,final⟩ := after
     obtain ⟨m,pace⟩ := steps
     exact ⟨_,_,⟨_,Steps.cons one a1⟩,⟨n+m,by simpa only [Nat.add_succ,List.nil_append] using pace.append a2⟩,final⟩
 
-def declared? (r : Recipe q first tail) (id : Nat) : Option {f : Func // Declared r f} := do
-  let ⟨f,found⟩ ← (q.table.find? (·.name == id)).attach
-  if checked : f.name = id ∧ f.params.map Prod.fst = 0 :: List.range' 1 r.arguments.length ∧
+def declared? (r : Recipe q first tail) (id : Nat) (f : Func)
+    (found : q.table.find? (·.name == id) = some f) : Option (PLift (Declared r f)) := do
+  if checked : f.name = id ∧ f.params.map Prod.fst = r.parameters.indices ∧
       f.body = r.body then
-    return ⟨f,by exact ⟨by rw [checked.1]; exact found,checked.2.1,checked.2.2⟩⟩
+    return ⟨⟨by rw [checked.1]; exact found,checked.2.1,checked.2.2⟩⟩
   else none
 
 end Decompiler.High.Outline
