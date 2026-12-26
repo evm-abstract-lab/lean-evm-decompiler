@@ -70,7 +70,7 @@ theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
     Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) :=
   termValue live agreement.lookup (fun _ => agreement.buffer) t after
 
-private theorem letStep {n : Nat} (live : s.isDone = false) (val : Scalar) :
+theorem letStep {n : Nat} (live : s.isDone = false) (val : Scalar) :
     d.step (machine s x (.bind [some n] v::a) (.values [val])) =
       some (machine s ((n,val)::x) (.pop 1::a) (.eval v),[]) := by
   rw [step_live live]; cases val <;> rfl

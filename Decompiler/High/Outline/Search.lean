@@ -19,6 +19,7 @@ inductive Form where
   | payload
   | selection
   | packing
+  | forwarded
   deriving BEq, Inhabited
 
 structure Proposal where
@@ -61,7 +62,7 @@ private def firstWindows (log : Log) : Buckets := Id.run do
     let some c := log[i+2]?.join | continue
     unless c.next do continue
     let some d := log[i+3]?.join | continue
-    if d.frame.isSome || d.packed.isSome || d.selection then continue
+    if d.frame.isSome || d.packed.isSome || d.selection || d.forwarded.isSome then continue
     let key := mixHash (mixHash a.term b.full) (mixHash c.full d.full)
     classes := classes.alter key fun old => some (i::old.getD [])
   return classes
@@ -77,7 +78,7 @@ private def expand (log : Log) (starts : List Nat) (count weight : Nat)
         let some last := log[i+count-1]?.join | continue
         unless last.next do continue
         let some s := log[i+count]?.join | continue
-        if s.frame.isSome || s.packed.isSome || s.selection then continue
+        if s.frame.isSome || s.packed.isSome || s.selection || s.forwarded.isSome then continue
         next := next.alter s.full fun old => some (i::old.getD [])
     -- A strictly longer region with exactly the same uses subsumes
     -- this one. At a split keep the common part as well.
@@ -94,7 +95,7 @@ private def expand (log : Log) (starts : List Nat) (count weight : Nat)
     return result
 
 private def ordinary (s : Site) : Bool :=
-  !s.selection && s.packed.isNone && s.frame.isNone
+  !s.selection && s.packed.isNone && s.frame.isNone && s.forwarded.isNone
 
 /-- A pair of words with two varying inputs can share a single update.
     Keep literal mapping roots at the use rather than making a distinct
@@ -133,6 +134,7 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   let mut buckets : Windows := {}
   let mut messages : Std.HashMap (UInt64 × Nat) (List Nat) := {}
   let mut selections : Buckets := {}
+  let mut replies : Std.HashMap Forwarded.Costs (List Nat) := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
   let mut short : Windows := {}
   for back in [:log.size] do
@@ -140,6 +142,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     let some point := log[last]?.join | continue
     if point.selection then
       selections := selections.alter point.term fun group => some (last::group.getD [])
+      continue
+    if let some c := point.forwarded then
+      replies := replies.alter c fun group => some (last::group.getD [])
       continue
     if let some bytes := point.packed then
       words := words.alter bytes fun group => some (last::group.getD [])
@@ -166,8 +171,10 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     let some step := log[i]?.join | continue
     let weight := step.weight
     let score := (starts.length-1)*weight
-    if score ≥ 20 then result := result.push ⟨starts,1,weight,score,.selection⟩
-  -- Defer both one-line forms until after multi-line savings are known.
+    if score ≥ 20 then result := result.push ⟨starts,step.span,weight,score,.selection⟩
+  -- Defer isolated helpers until after multi-line savings are known.
+  for (_,starts) in replies do
+    if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,.forwarded⟩
   for (_,starts) in words do
     if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,.packing⟩
   for ((_,count),starts) in messages do
@@ -255,13 +262,16 @@ private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
 where
   id' : Option Site → Option Line := Option.map Site.line
 
-private def selection? (id : Nat) (s : Site) : Option Func := do
-  let n := s.operands.length
-  let ⟨body,_⟩ ← Selection.lower (scalarNames s.operands) s.line.value
-  let params : List (Nat × Ty) := (List.range' 0 n).map fun k => (k,.number)
-  let ty ← infer {vars := params.map fun (k,t) => (k,(t,false))} body
-  guard (!ty.isEmpty && ty.length ≤ 6)
-  return ⟨id,params,ty,body⟩
+private def selection? (id : Nat) (s : Site) : Option Func :=
+  build false <|> build true
+where
+  build (image : Bool) : Option Func := do
+    let ⟨body,_⟩ ← Selection.lower image (Selection.root image s.operands) s.line.value
+    let params : List (Nat × Ty) := (Selection.indices image s.operands).map fun k =>
+      (k,if image && k == 0 then .bytes else .number)
+    let ty ← infer {vars := params.map fun (k,t) => (k,(t,false))} body
+    guard (!ty.isEmpty && ty.length ≤ 6)
+    return ⟨id,params,ty,body⟩
 
 private def freeAt (busy : Array Bool) (first count : Nat) : Bool := Id.run do
   for i in [first:first+count] do if busy[i]?.getD true then return false
@@ -312,16 +322,28 @@ def collect (log : Log) : Plan := Id.run do
   for family in groups log do
     if table.size ≥ 128 then break
     if family.form == .selection then
-      let i::_::_::_ := family.starts | continue
+      let available := family.starts.filter (fun i => freeAt busy i family.count)
+      let i::_::_::_ := available | continue
       let some step := log[i]?.join | continue
       let id := table.size
       let some f := selection? id step | continue
       table := table.push f
-      for pos in family.starts do
+      for pos in available do
         if let some hit := log[pos]?.join then
-          sites := sites.insert pos ⟨⟨pos,1,hit.operands,[],.selection⟩,id⟩
-      saved := saved + family.score
-      lines := lines + 4*family.starts.length - 8
+          sites := sites.insert pos ⟨⟨pos,hit.span,hit.operands,[],.selection⟩,id⟩
+          for i in [pos:pos+hit.span] do busy := busy.set! i true
+      saved := saved + (available.length-1)*family.weight
+      lines := lines + 4*available.length - 8
+      continue
+    if family.form == .forwarded then
+      let i::_ := family.starts | continue
+      let some c := (log[i]?.join).bind (·.forwarded) | continue
+      let id := table.size
+      table := table.push (Forwarded.declaration id c)
+      for pos in family.starts do
+        sites := sites.insert pos ⟨⟨pos,1,[],[],.forwarded⟩,id⟩
+      saved := saved + 8 * (family.starts.length-1)
+      -- These savings cannot subsidize unrelated one-line wrappers.
       continue
     if family.form == .packing then
       if lines < 4 then continue

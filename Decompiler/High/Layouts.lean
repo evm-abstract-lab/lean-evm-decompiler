@@ -254,6 +254,7 @@ private structure Use where
   role : String
   operation : String
   path : Path
+  comparesZero : Bool := false
 
 private structure CheckedBound where
   path : Path
@@ -283,6 +284,7 @@ private structure Param where
   uses : List Use := []
   bound : Option CheckedBound := none
   smallComparison : Bool := false
+  nonzeroUse : Bool := false
 
 private def Param.witness (a : Param) (stride : Nat) : Param :=
   {a with stride := some stride, conflict := a.conflict || a.stride.any (· != stride)}
@@ -371,15 +373,22 @@ private def update (i : Nat) (f : Param → Param) : Scan Unit := do
 
 /-- These are direct operand uses, independent of any source-level
     signature. In particular arithmetic alone does not determine an
-    integer type. Keep a single physical witness for each distinct role. -/
-private def role (op : String) (path : Path) (kind : String) : Value → Scan Unit
+    integer type. Keep one physical witness for each distinct role.
+    Storage values, zero tests and modular operands supplement the
+    branch-local publication scan only. A join must still preserve the
+    original direct uses observed before choosing the structure. -/
+private def role (op : String) (path : Path) (kind : String) (zero : Bool) : Value → Scan Unit
   | .raw (.head i) => update i fun a =>
-    if a.uses.any (·.role == kind) then a else {a with uses := ⟨kind,op,path⟩::a.uses}
+    if a.uses.any (·.role == kind) then a else {a with uses := ⟨kind,op,path,zero⟩::a.uses}
   | _ => pure ()
 
 private def roles (op : String) (path : Path) (args : List Value) : Scan Unit := do
-  let record := role op path
+  let record := fun kind => role op path kind false
   match op,args with
+  | "==",[a,.num 0] | "==",[.num 0,a] | "!=",[a,.num 0] | "!=",[.num 0,a] =>
+    if (← get).branchUses then record "zero" a
+  | "evm.slt",[a,.num 0] | "evm.sgt",[.num 0,a] | "evm.slt",[.num 0,a] | "evm.sgt",[a,.num 0] =>
+    role op path "signed" true a
   | "evm.slt",[a,b] | "evm.sgt",[a,b] | "evm.sdiv",[a,b] | "evm.smod",[a,b] =>
     record "signed" a
     record "signed" b
@@ -389,6 +398,11 @@ private def roles (op : String) (path : Path) (args : List Value) : Scan Unit :=
   | "+",[a,b] | "-",[a,b] | "*",[a,b] =>
     record "arithmetic" a
     record "arithmetic" b
+  | "evm.addmod",[a,b,m] | "evm.mulmod",[a,b,m] =>
+    if (← get).branchUses then
+      record "modular" a
+      record "modular" b
+      record "modular" m
   | "evm.call_into",g::account::value::_ | "evm.callcode_into",g::account::value::_ =>
     record "gas" g
     record "account" account
@@ -401,8 +415,10 @@ private def roles (op : String) (path : Path) (args : List Value) : Scan Unit :=
   | "evm.create_from",v::_ | "evm.create2_from",v::_ => record "value" v
   | "slot.mapping",[_,key] => record "mappingKey" key
   | "slot.array",[_,idx] | "abi.element",[_,idx] => record "index" idx
-  | "evm.sload",k::_ | "evm.sstore",k::_ | "evm.tload",k::_ | "evm.tstore",k::_ =>
+  | "evm.sstore",[k,v] | "evm.tstore",[k,v] =>
     record "slot" k
+    if (← get).branchUses then record "stored" v
+  | "evm.sload",[k] | "evm.tload",[k] => record "slot" k
   | _,_ => pure ()
 
 private def memberShape (i off stride : Nat) : Scan Unit :=
@@ -654,6 +670,7 @@ private def operation (op : String) (fs : List Field) (args : List Value)
   -- A materialized nonzero test is the normalized double ISZERO.
   -- Testing the original word in a branch alone gives no such hint.
   | "bool.word",[],[.nonzeroTest src] =>
+    if let .head i := src then update i fun a => {a with nonzeroUse := true}
     narrow src 1
     return .truncated src 1 .low
   | "bool.word",[],[v] => return v
@@ -735,10 +752,28 @@ private def elementUses (before after : Facts) : Facts :=
     observation is interpreted at publication, independently of any
     declarations inferred by examining just one arm. -/
 private def retainUses (p q : Param) : Param :=
-  {p with uses := q.uses, smallComparison := p.smallComparison || q.smallComparison}
+  {p with
+    uses := q.uses, smallComparison := p.smallComparison || q.smallComparison,
+    nonzeroUse := p.nonzeroUse || q.nonzeroUse}
+
+/-- A delayed head may already have been inventoried by armHeads.
+    Record direct operand uses only for that exact occurrence in that
+    same arm. Never make another load of the same offset into an alias
+    of this one, or export a branch-local pointer or type constraint. -/
+private def conditionalUses (before after : Facts) : Facts := Id.run do
+  if before.conditional.isEmpty then return before
+  if !before.branchUses then return before
+  let conditional := before.conditional.map fun i p =>
+    match after.params[i]? <|> after.conditional[i]? with
+    | some q =>
+      if q.path == p.path && !q.conflict && q.fields.isEmpty && q.hint.bits.isNone &&
+          !q.hint.conflict && !q.hint.boolean && q.bound.isNone then retainUses p q
+      else p
+    | _ => p
+  return {before with conditional}
 
 private def localUses (before after : Facts) : Facts :=
-  {before with params := before.params.map fun i p =>
+  {conditionalUses before after with params := before.params.map fun i p =>
     match after.params[i]? with
     | some q => retainUses p q
     | none => p}
@@ -747,7 +782,7 @@ private def localUses (before after : Facts) : Facts :=
     evidence for that source only, discarding all arm-local bindings and
     memory updates. For arrays, require the very same identified stride. -/
 private def transferredUses (before after : Facts) : Facts :=
-  {before with params := before.params.map fun i p =>
+  {conditionalUses before after with params := before.params.map fun i p =>
     match after.params[i]? with
     | none => p
     | some q =>
@@ -898,11 +933,10 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
       let _ ← scan env (2::path) none no handoff
       modify fun after => {transferredUses other after with links := after.links}
     else
-      -- Only the publication scan requests extra, arm-local usage
-      -- witnesses. These are not prerequisites on a structural join.
-      -- Do not transfer a bound, a new read, a width or an assignment.
+      -- Only publication asks for additional, branch-local uses.
+      -- Never reinterpret these as constraints at the join.
       let old ← get
-      let inspect := old.branchUses && !old.params.isEmpty
+      let inspect := old.branchUses && (!old.params.isEmpty || !old.conditional.isEmpty)
       let copy := !old.copies.isEmpty
       let yesCopy := copy && ends yes
       if inspect || yesCopy then
@@ -1020,24 +1054,43 @@ private def classify (a : Param) : Classification :=
 private def observed (a : Param) : Param :=
   let numeric := a.uses.any (fun u => u.role == "arithmetic" ||
     u.operation == "/" || u.operation == "%" || u.operation == "evm.sdiv" || u.operation == "evm.smod")
-  if numeric then {a with hint := {a.hint with arithmetic := true}} else a
+  -- A bare comparison with zero carries no numeric type on its own.
+  -- Keep the link when it can corroborate an independent numeric use.
+  let a := if !a.nonzeroUse && !a.hint.boolean &&
+      a.uses.any (fun u => u.role == "signed" || u.role == "value" ||
+      u.operation == "/" || u.operation == "%") then a
+    else {a with uses := a.uses.filter (·.role != "zero")}
+  if !numeric then a else
+    -- A nonzero flag observed only after a split is evidence of a
+    -- use, never an ABI width check on the other successors.
+    let flag := a.nonzeroUse && !a.hint.checkedWidth && a.hint.bits.isNone
+    {a with hint := {a.hint with arithmetic := true,boolean := a.hint.boolean || flag}}
 
-/-- A mapping key can just as well be an opaque identifier. Require
-    unsigned division or modulus on that same word. A comparison alone
-    needs a separate arithmetic use or a use as the actual wei amount. -/
+/-- Both sites must use the original word. A key or a storage value
+    by itself may be opaque. An order comparison on a key alone cannot
+    distinguish a numeric index from an ordered byte string. -/
 private def supportsUnsigned (u v : Use) : Bool :=
-  u.role == "unsigned" && (v.role == "arithmetic" || v.role == "value" ||
-    (v.role == "mappingKey" && (u.operation == "/" || u.operation == "%"))) &&
-  u.path != v.path
+  u.path != v.path && match u.role,v.role with
+    | "unsigned","arithmetic" | "unsigned","value" | "unsigned","stored"
+    | "modular","arithmetic" | "value","arithmetic" | "value","zero" => true
+    | "unsigned","mappingKey" | "unsigned","zero" => u.operation == "/" || u.operation == "%"
+    | _,_ => false
 
-/-- Require two distinct witnesses on the same raw head. Reject a small
-    domain, a signedness conflict or a validated width, even if the
-    conflicting operation has no usable pair of source coordinates. -/
-private def unsignedUses (a : Param) (uses : List Use) : Bool :=
-  !a.conflict && !a.hint.conflict && !a.hint.checkedWidth && !a.hint.boolHint &&
-  a.hint.bits.isNone && a.bound.isNone && !a.smallComparison &&
-  !(a.uses.any fun u => u.role == "signed" || u.role == "account" || u.role == "slot") &&
-  uses.any (fun u => uses.any (supportsUnsigned u))
+/-- Retain the complete set of conflicts even when a particular use
+    no longer has a location. By-use estimates never establish a width
+    or override an encoding. A signed order test against zero needs a
+    separate zero check and no arithmetic or competing role. -/
+private def inferredWord (a : Param) (uses : List Use) : Option String := do
+  guard (!a.conflict && !a.hint.conflict && !a.hint.checkedWidth && !a.hint.boolHint &&
+    a.hint.bits.isNone && a.bound.isNone && !a.smallComparison)
+  guard (!a.uses.any fun u => u.role == "account" || u.role == "slot")
+  if a.uses.any (·.role == "signed") then
+    guard (a.uses.all fun u => u.role == "signed" || u.role == "zero")
+    guard (uses.any fun u => u.role == "signed" && u.comparesZero &&
+      uses.any fun v => v.role == "zero" && u.path != v.path)
+    return "int256"
+  guard (uses.any fun u => uses.any (supportsUnsigned u))
+  return "uint256"
 
 private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
   let spans ← loc[a.path]?
@@ -1058,8 +1111,10 @@ private def describe (loc : Locations) (a : Param) : Option Lean.Json := do
   let located := a.uses.reverse.filterMap fun u =>
     let witness := visibleRange loc u.path
     if witness.isEmpty then none else some (u,witness)
-  let byUse := kind == "word" && candidate == "unknown" && unsignedUses a (located.map Prod.fst)
-  let candidate := if byUse then "uint256" else candidate
+  let numeric := if kind == "word" && candidate == "unknown" then
+      inferredWord a (located.map Prod.fst) else none
+  let byUse := numeric.isSome
+  let candidate := numeric.getD candidate
   let uses := located.map fun (u,witness) => Lean.Json.mkObj (witness ++
       [("role",Lean.toJson u.role), ("operation",Lean.toJson u.operation)])
   let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
@@ -1141,7 +1196,8 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     seen := seen.insert tag
     let env := values.zipIdx.foldl (fun (env : Env Value) pair => env.insert pair.2 pair.1) {}
     let preserved := values.tail.take (t.kept.getD 0)
-    let (out,more) := (scan env t.path none t.term).run {state with preserved}
+    let (out,more) := (scan env t.path none t.term (state.branchUses && t.kept.isSome)).run
+      {state with preserved}
     if reads.params.isEmpty && reads.conditional.isEmpty &&
         (!more.params.isEmpty || !more.conditional.isEmpty) then
       reads := more
@@ -1150,7 +1206,9 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     if t.kept.isNone then break
     values := carried preserved out
   let params := reads.params.map fun i arg => state.params[i]?.getD arg
-  return ({initial with params,conditional := reads.conditional},decoder)
+  -- Preserve alternate handoffs discovered while following a delayed
+  -- decoder. A continuation can still consume a word after that split.
+  return ({initial with params,conditional := reads.conditional,links := state.links},decoder)
 
 /-- A tag may be reached through more than one branch. Evaluate the
     roles of the surviving original words for each distinct input
@@ -1171,7 +1229,7 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
     let env := jump.slots.foldl (fun (e : Env Value) (slot,i) => e.insert slot (.raw (.head i))) {}
     let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
     let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
-      {params := known,redirected := true,guarded := true,preserved}
+      {params := known,redirected := true,guarded := true,preserved,branchUses := start.branchUses}
     known := known.map fun i p =>
       match more.params[i]? with
       | some next => retainUses p next
@@ -1236,7 +1294,8 @@ private def requirements (k : Nat) (p : Param) : List Observation := Id.run do
     out := .encoding k i shape.candidate :: out
   if shape.hint.checkedWidth && !shape.hint.conflict then out := .checked k i :: out
   if let some bound := p.bound then out := .upper k i bound.test.exclusive :: out
-  if shape.kind == "word" && unsignedUses p p.uses then out := .encoding k i "uint256" :: out
+  if shape.kind == "word" && shape.candidate == "unknown" then
+    if let some hint := inferredWord p p.uses then out := .encoding k i hint :: out
   if shape.isArray then out := .stride k i (p.stride.getD 0) :: out
   for f in shape.fields do out := .field k i false f.offset (fieldCandidate f) :: out
   for f in shape.indexed do out := .field k i true f.offset (fieldCandidate f) :: out

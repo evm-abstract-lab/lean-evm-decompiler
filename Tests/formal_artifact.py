@@ -890,6 +890,27 @@ def check_layout_evidence(temp):
         use["operation"] = "invented"
         assert verify(temp / "operand.json", data, 1, source)["mismatches"] == ["layouts"]
 
+    # Only uses of the same untruncated head can support the estimate.
+    # Changing the compared constant or the operand invalidates it.
+    [signed] = parameters(guarded("80", "5f13"))
+    assert signed["candidate"] == "int256" and signed["evidence"] == ["head", "byUse"]
+    assert {(u["role"], u["operation"]) for u in signed["uses"]} == {
+        ("signed", "evm.sgt"), ("zero", "!=")}
+    assert parameters(guarded("80", "600713"))[0]["candidate"] == "unknown"
+    assert all(p["candidate"] == "unknown" for p in parameters(guarded("80", "6024355f13")))
+    for write in ("55", "5d"):
+        test = prefix + "80602435106020575f5ffd5b5f"
+        [value, check] = parameters(test + write + "00")
+        assert value["candidate"] == "uint256" and check["candidate"] == "unknown"
+        assert {u["role"] for u in value["uses"]} == {"stored", "unsigned"}
+        assert parameters(test + "90" + write + "00")[0]["candidate"] == "unknown"
+    for op in ("08", "09"):
+        value = parameters(prefix + "806007026008600983" + op + "01" + out)[0]
+        assert value["candidate"] == "uint256" and value["bits"] is None
+        assert {u["role"] for u in value["uses"]} == {"modular", "arithmetic"}
+        other = parameters(prefix + "60070260086009602435" + op + "01" + out)
+        assert all(p["candidate"] == "unknown" for p in other)
+
     # Guard orientation and the exact spans survive rendering and replay.
     # A small checked domain is compatible with several ABI declarations.
     for test, op, left, limit in [("60058110", "<", True, "5"), ("80600511", ">", False, "5"),
@@ -1100,7 +1121,7 @@ def check_abi_types(temp):
         if suffix:
             [flag, amount] = amounts["0x31d6ef6d"]
             assert "validated" in flag["evidence"] and "byUse" in amount["evidence"]
-            assert {u["role"] for u in amount["uses"]} == {"arithmetic", "unsigned"}
+            assert {u["role"] for u in amount["uses"]} == {"arithmetic", "unsigned", "zero"}
         assert types(amounts["0xde2e0cf3"]) == ["bool"]
         # The checked product uses the first input in both MUL and DIV.
         # The other input has only a MUL witness.
@@ -1108,7 +1129,7 @@ def check_abi_types(temp):
         assert types(product) == ["uint256", "unknown"]
         assert product[0]["evidence"] == ["head", "byUse"] and product[0]["bits"] is None
         assert {(u["role"], u["operation"]) for u in product[0]["uses"]} == {
-            ("arithmetic", "*"), ("unsigned", "/")}
+            ("arithmetic", "*"), ("unsigned", "/"), ("zero", "==")}
         assert types(amounts["0x2bec1547"]) == ["uint256" if suffix else "unknown"]
 
         typed = load("typed" + suffix)
@@ -1469,6 +1490,195 @@ def check_forwarded_replies(temp):
     for source in ("3d60015f3e3d5ff3", "3d5f60013e3d5ff3", "3d5f803e385ffd", "5f5f5f3e3d5ff3"):
         # Distinct input offset, destination, exit length, or copy length.
         assert "buffer = overlay(" in cli(source).decode()
+
+
+def check_shared_decisions(temp):
+    # A local memory read supplies a second, independently priced
+    # decision. Each occurrence has different names in its caller.
+    code = bytearray()
+
+    def forward(op):
+        code.extend([0x61, 0, 0, op])
+        return len(code) - 3
+
+    def label(pos):
+        code[pos:pos + 2] = len(code).to_bytes(2, "big")
+        code.append(0x5B)
+
+    for i in range(12):
+        code.extend([0x60, 4 + 4*i, 0x35, 0x80])
+        yes = forward(0x57)
+        code.extend(bytes.fromhex("806023015180"))
+        loaded = forward(0x57)
+        code.extend(bytes.fromhex("600301"))
+        inner = forward(0x56)
+        label(loaded)
+        code.extend(bytes.fromhex("600401"))
+        label(inner)
+        outer = forward(0x56)
+        label(yes)
+        code.extend(bytes.fromhex("6004"))
+        label(outer)
+        code.extend(bytes.fromhex("01600155"))
+    source = code.hex() + "00"
+    assert source == (Path(__file__).parent / "Fixtures/shared-decisions.hex").read_text().strip()
+    data = artifact(source)
+    doc = data["formal"]
+    [helper] = doc["certificate"]["functions"]
+    start, end = helper["body"]["start"], helper["body"]["end"]
+    body = doc["text"][start:end]
+    assert body.count("if (") == 2 and "memory(3, x2, 32, 0)" in body
+    assert len(helper["calls"]) == 12
+    rows = doc["certificate"]["rows"]
+    locations = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x51]
+    assert len(locations) == len({m["step"] for m in locations}) == 12
+    assert all(start <= m["start"] < m["end"] <= end for m in locations)
+    assert len({(m["start"], m["end"]) for m in locations}) == 1
+    assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+    verify_text(temp / "nested.evm", source, doc["text"])
+    verify_text(temp / "nested.evm", source, doc["text"].replace("memory(3, x2", "memory(3, x1"), 1)
+
+
+def check_reload_sites(temp):
+    # At the 32-byte boundary an additional word can coexist with the
+    # known one. Inward shifts of one byte overlap on either side.
+    def source(pos):
+        return "346040523360" + f"{pos:02x}" + "5260405160015560805ff3"
+
+    for pos in (32, 33, 95, 96):
+        data = artifact(source(pos))
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        links = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x51]
+        assert len(links) == 1
+        [read] = links
+        if pos in (32, 96):
+            assert read["role"] == "resource"
+            assert doc["text"][read["start"]:read["end"]] == "memory(3, 64, 32, 0)"
+            assert "abi.packed_store<uint256, uint256>" in doc["reading"]
+            assert "evm.sstore(1, x0)" in doc["reading"] and "abi.cursor(" not in doc["reading"]
+            verify_text(temp / "reload.evm", source(pos), doc["text"])
+        else:
+            assert read["role"] == "value"
+            assert doc["reading"][read["readingStart"]:read["readingEnd"]] == "abi.cursor(buffer)"
+
+    # Distinct destinations have the same low byte. The lookahead
+    # may propose a match, but the address proof must reject it.
+    far = "34604052336060526101405160015560805ff3"
+    assert "slice_zero_padded(buffer, 320, 32)" in artifact(far)["formal"]["reading"]
+    # The returned word controls a jump over more than the indirect
+    # dispatch limit. A one-byte alias must not authorize this label.
+    suffix = "565b345f5260205ff3" + "5b00"*160
+    jump = "600d60405233606052604051" + suffix
+    doc = artifact(jump)["formal"]
+    assert doc["status"] == "certified" and "return pack_bytes<uint256>(evm.callvalue())" in doc["reading"]
+    verify_text(temp / "reload-jump.evm", jump, doc["text"])
+    near = artifact("600d60405233605f52604051" + suffix)
+    assert near["formal"]["status"] == "hir-only"
+
+    # Ordered persistent and transient effects keep their own origins
+    # between two scratch images. An intervening memory read blocks
+    # elimination of the first pair of writes.
+    for code, op, verb in [("54", "evm.sload", "value"), ("5c", "evm.tload", "value"),
+                           ("55", "evm.sstore", "statement"), ("5d", "evm.tstore", "statement")]:
+        storing = verb == "statement"
+        first = "602435" + ("602a" if storing else "") + "60043560076020525f5260405f20"
+        middle = code + ("6008" if storing else "")
+        last = "6020525f5260405f20545f5260605ff3"
+        src = first + middle + last
+        data = artifact(src)
+        doc = data["formal"]
+        assert doc["reading"].count("slot.mapping(") == 2
+        assert doc["reading"].count("abi.packed_store<") == 1
+        rows = doc["certificate"]["rows"]
+        links = [m for m in data["mapping"] if rows[m["step"]]["pc"] == len(first)//2]
+        assert any(m["role"] == verb and doc["reading"].startswith(op + "(", m["readingStart"]) for m in links)
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert artifact(first + middle + "5f5150" + last)["formal"]["reading"].count("abi.packed_store<") == 2
+        verify_text(temp / "effects.evm", src, doc["text"])
+
+
+def check_reply_functions(temp):
+    # Mix RETURN and REVERT, PUSH0 and PUSH1, and different call-site
+    # prices. The identity precompile receives a nonempty input.
+    code = bytearray.fromhex("345f525f5f60205f60045afa50")
+    actions = {}
+    for i in range(20):
+        zero = "5f" if i % 2 else "6000"
+        prefix = "5f50" if i % 4 < 2 else ""
+        action = "fd" if i % 3 else "f3"
+        arm = bytes.fromhex(prefix + "3d" + zero + "803e3d" + zero + action)
+        end = len(code) + 9 + len(arm)
+        code.extend([0x60, i, 0x36, 0x14, 0x15, 0x61])
+        code.extend(end.to_bytes(2, "big") + b"\x57" + arm + b"\x5b")
+        actions[end - 1] = ("revert" if action == "fd" else "return", 2 if i % 2 else 3)
+    source = code.hex() + "00"
+    assert source == (Path(__file__).parent / "Fixtures/shared-replies.hex").read_text().strip()
+    data = artifact(source)
+    formal = data["formal"]
+    cert = formal["certificate"]
+    assert len(cert["functions"]) == 2
+    assert {m["step"] for m in data["mapping"]} == set(range(len(cert["rows"])))
+    assert formal["text"].count("reply_range(") == 2
+    observed = {}
+    for f in cert["functions"]:
+        body = f["body"]
+        assert formal["reading"][body["readingStart"]:body["readingEnd"]] == "slice(x1, 0, x0)"
+        costs = formal["text"][body["start"]:body["end"]]
+        fee = re.fullmatch(r"@gas\(([23]), 3, reply_range\(3, 0, 0, x0, 3\), 2, \1, "
+                           r"memory\(0, 0, x0, 0\)\) slice\(x1, 0, x0\)", costs)
+        assert fee and len(f["calls"]) == 10
+        for call in f["calls"]:
+            text = formal["reading"][call["readingStart"]:call["readingEnd"]]
+            assert text == f'f{f["id"]}(evm.returndatasize(), evm.returndata())'
+            observed[call["readingStart"]] = (int(fee[1]), body)
+    by_step = {m["step"]: m for m in data["mapping"]}
+    for i, row in enumerate(cert["rows"]):
+        if row["pc"] not in actions:
+            continue
+        action, price = actions.pop(row["pc"])
+        node = by_step[i]
+        start = node["readingStart"]
+        assert formal["reading"].startswith(action + " f", start)
+        actual, body = observed.pop(start + len(action) + 1)
+        assert actual == price
+        value, copy = by_step[i - 6], by_step[i - 3]
+        assert formal["text"][value["start"]:value["end"]] == "evm.returndatasize()"
+        assert body["start"] <= copy["start"] < copy["end"] <= body["end"]
+        assert formal["text"][copy["start"]:copy["end"]] == "reply_range(3, 0, 0, x0, 3)"
+    assert not actions and not observed
+    verify_text(temp / "replies.evm", source, formal["text"])
+    for before, after in [("reply_range(3, 0, 0,", "reply_range(3, 1, 0,"),
+                          ("evm.returndata()", "evm.calldata()"), ("slice(x1, 0,", "slice(x1, 1,")]:
+        verify_text(temp / "replies.evm", source, formal["text"].replace(before, after, 1), 1)
+
+
+def check_interval_positions(temp):
+    # One byte bounds the argument. Test the emitted mask checkpoint
+    # and a subtraction spanning zero, where the mask must remain.
+    def sample(op):
+        return "5f3560ff16" + op + "61ffff165f5260205ff3"
+
+    for op, kept in [("61010001", False), ("601102", False), ("60081b", False),
+                     ("61040003", False), ("60809003", True), ("60fb1b", True)]:
+        data = artifact(sample(op))
+        doc = data["formal"]
+        assert ("65535 &" in doc["reading"]) == kept
+        rows = doc["certificate"]["rows"]
+        [_, second] = [i for i, row in enumerate(rows) if row["opcode"] == 0x16]
+        fees = [m for m in data["mapping"] if m["step"] == second and m["role"] == "resource"]
+        assert len(fees) == 1 and doc["text"][fees[0]["start"]:fees[0]["end"]] == "3"
+    # Unreachable code disappears. The charge at the proven comparison
+    # and its JUMPI are both still in the serialized program.
+    source = "5f3560ff1661010001156010575f5ffd5b00"
+    data = artifact(source)
+    doc = data["formal"]
+    assert "revert" in doc["reading"] and "stop" not in doc["reading"]
+    resources = {doc["certificate"]["rows"][m["step"]]["opcode"]:
+                 doc["text"][m["start"]:m["end"]] for m in data["mapping"] if m["role"] == "resource"}
+    assert resources[0x15] == "3" and resources[0x57] == "10"
+    verify_text(temp / "interval.evm", source, doc["text"])
 
 
 def check_short_constants(temp):
@@ -1865,12 +2075,14 @@ def router_roundtrip(temp):
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
         node = fn["body"]
-        pure_choice = formal["reading"][node["readingStart"]:node["readingEnd"]].startswith("if ")
+        value = formal["reading"][node["readingStart"]:node["readingEnd"]]
+        pure_choice = value.startswith("if ")
+        forwarded = value == "slice(x1, 0, x0)"
         for view, first, past in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             payload = formal[view].encode()
             block = fn["body"]
             prefix = payload[:block[first]].splitlines()[-2]
-            first_type = "uint256" if pure_choice else "bytes"
+            first_type = "uint256" if pure_choice or forwarded else "bytes"
             assert prefix.startswith(f"fn f{i}(x0: {first_type}".encode())
             assert payload[block[past]:block[past] + 4] == b"\n}\n\n"
             last = block[past]
@@ -1881,6 +2093,8 @@ def router_roundtrip(temp):
                 if pure_choice:
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
+                elif forwarded and view == "reading":
+                    assert invocation == f"f{i}(evm.returndatasize(), evm.returndata())".encode()
                 elif view == "reading":
                     assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
                 last = use[past]
@@ -1900,7 +2114,7 @@ def router_roundtrip(temp):
     verify_text(temp / "choice.evm", source, formal["text"].replace(order, changed, 1), code=1)
     assert re.search(r"let \(x(\d+), _\) = evm\.call_into\([^\n]*\n\s*unless x\1 ", formal["reading"])
     assert "unless (bool.word((bool.word(" not in formal["reading"]
-    assert "revert slice(evm.returndata(), 0, " in formal["reading"]
+    assert re.search(r"revert f\d+\(evm\.returndatasize\(\), evm\.returndata\(\)\)", formal["reading"])
     assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
     assert not re.search(r"if [^\n]+ \{\s*1\s*\} else \{\s*0\s*\}", formal["reading"])
     assert "abi.packed_store<address, address>" in formal["reading"]
@@ -1948,6 +2162,10 @@ def main():
         check_layout_evidence(path.parent)
         check_budget_and_call_frames(path)
         check_forwarded_replies(path.parent)
+        check_shared_decisions(path.parent)
+        check_reload_sites(path.parent)
+        check_reply_functions(path.parent)
+        check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)
         check_short_constants(path.parent)

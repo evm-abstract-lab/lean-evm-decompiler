@@ -36,24 +36,27 @@ def Names.write (ρ : Names) : Names := ⟨ρ.refs,ρ.next,ρ.next+1⟩
 
 variable {ρ : Names} {x y : Locals} {m : ByteArray}
 
+theorem Reads.save (h : Reads ρ x y) (n : Nat) (v : Scalar) :
+    Reads (ρ.save n) ((n,v)::x) ((ρ.next,v)::y) := by
+  intro i j eq
+  simp only [Names.save,List.lookup] at eq
+  by_cases same : i = n
+  · subst i
+    simp at eq
+    subst j
+    exact ⟨Nat.lt_succ_self _,v,by simp [List.lookup],by simp [List.lookup]⟩
+  · rw [beq_eq_false_iff_ne.mpr same] at eq
+    obtain ⟨less,w,a,b⟩ := h i j eq
+    refine ⟨Nat.lt_succ_of_lt less,w,?_,?_⟩
+    · simp [List.lookup,beq_eq_false_iff_ne.mpr same,a]
+    · simp [List.lookup,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt less),b]
+
 theorem Matches.save (h : Matches ρ x y m) (n : Nat) (v : Scalar) :
     Matches (ρ.save n) ((n,v)::x) ((ρ.next,v)::y) m where
   buffer := by
     simp [Names.save,List.lookup,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt h.bound),h.buffer]
   bound := Nat.lt_succ_of_lt h.bound
-  lookup := by
-    intro i j eq
-    simp only [Names.save,List.lookup] at eq
-    by_cases same : i = n
-    · subst i
-      simp at eq
-      subst j
-      exact ⟨Nat.lt_succ_self _,v,by simp [List.lookup],by simp [List.lookup]⟩
-    · rw [beq_eq_false_iff_ne.mpr same] at eq
-      obtain ⟨less,w,a,b⟩ := h.lookup i j eq
-      refine ⟨Nat.lt_succ_of_lt less,w,?_,?_⟩
-      · simp [List.lookup,beq_eq_false_iff_ne.mpr same,a]
-      · simp [List.lookup,beq_eq_false_iff_ne.mpr (Nat.ne_of_lt less),b]
+  lookup := h.lookup.save n v
 
 theorem Matches.write (h : Matches ρ x y m) (bytes : Octets) :
     Matches ρ.write x ((ρ.next,.bytes bytes)::y) ⟨bytes.toArray⟩ where

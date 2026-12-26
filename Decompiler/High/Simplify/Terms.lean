@@ -34,7 +34,7 @@ theorem unaryOutput_eq (op : String) (fs : List Field) :
     unaryOutput op fs = (((pureTypes op fs).map (fun t => t.2.length)) == some 1) :=
   (specialize op fs).property
 
-private theorem single_value {op fs vs result} (kind : unaryOutput op fs = true)
+theorem single_value {op fs vs result} (kind : unaryOutput op fs = true)
     (ok : pureValues op fs vs = some result) : ∃ v, result = [v] := by
   rw [unaryOutput_eq] at kind
   unfold pureTypes valueSignature at kind

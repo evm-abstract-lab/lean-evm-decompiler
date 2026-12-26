@@ -78,12 +78,21 @@ private def relocated (defs : Array SpanIndex) (path : Path) (pos : SpanIndex)
   let site::pending := st.pending | none
   guard (site.first + 1 == st.pos)
   let head ← defs[site.function]?
+  if site.form == .forwarded then
+    -- The actual size read and any prefix prices stay on argument zero.
+    -- The strict copy and terminal prices are inside the declaration.
+    let call := pos.child 0
+    let loc ← firstSpan call
+    let next := {st with pending,links := st.links.push ⟨site.function,loc,1⟩}
+    return ⟨call.child 0,finalOperand pos head,next⟩
   if site.form == .selection then
     let fees := (Outline.Occurrences.unmeter e).1
     let outer := pos.child 0
     let call := if fees.isEmpty then outer else outer.afterMeter fees
     let loc ← firstSpan call
-    let next := {st with pending, links := st.links.push ⟨site.function,loc,1⟩}
+    let next := {st with
+      pending,pos := site.first + site.count,
+      links := st.links.push ⟨site.function,loc,site.count⟩}
     return ⟨attach (0::path) outer head fees.length,pos.child 1,next⟩
   let direct := site.live.isEmpty && site.form != .payload
   let call := if direct then pos.down [0,0] else pos.child 0

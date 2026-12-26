@@ -1,5 +1,6 @@
 import Decompiler.High.Outline.Payload
 import Decompiler.High.Outline.Packing
+import Decompiler.High.Outline.Forwarded
 import EvmLang.ErrorSyntax
 import Std.Data.HashMap.Basic
 
@@ -123,7 +124,9 @@ structure Site where
   last : Nat := 0
   frame : Option (Nat × UInt64) := none
   packed : Option Octets := none
+  forwarded : Option Forwarded.Costs := none
   selection : Bool := false
+  span : Nat := 1
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -153,39 +156,79 @@ private def site (name : Option Nat) (v next : Expr) : Option Site := do
     charges := (fees.foldl feeReads []).reverse,weight := term.weight,next := more,
     ending := if more || name.isNone then none else terminal? next}
 
-private def resultShape (s : Shape) (e : Expr) : Option Shape := do
-  let (fees,out) := unmeter e
-  let s := {s with
-    code := fees.foldl feeHash (mixHash s.code (hash fees.length))
-    reads := fees.foldl feeReads s.reads
-    weight := s.weight + 1 + min 10 fees.length}
-  match out with
-  | .tuple es => shapes {s with code := mixHash s.code (hash es.length)} es
-  | plain => shape {s with code := mixHash s.code 313} plain
+private structure Choice where
+  code : UInt64 := 1301
+  weight : Nat := 0
+  locals : Nat := 0
+  inputs : List (Nat × Nat) := []
 
-/-- Label only a complete decision with straight-line scalar arms.
-    Include fees as operands and distinguish repeated captures. This
-    is a proposal, never the check which authorizes a call. -/
+/-- Distinguish lexical references in an arm from the incoming
+    arguments of the whole selection. Reserve a separate bit for each
+    namespace. A right-hand side still sees the previous bindings. -/
+private def captureNames (bound : List Nat) (prior : Choice) (s : Shape) : Option Choice := do
+  let mut inputs := prior.inputs
+  let mut code := mixHash prior.code s.code
+  for n in s.reads.reverse do
+    if let some index := bound.idxOf? n then
+      code := mixHash code (hash (2*index))
+    else
+      let k := inputs.length
+      let id := (inputs.lookup n).getD k
+      if id == k then
+        guard (k < 6)
+        inputs := (n,k)::inputs
+      code := mixHash code (hash (2*id+1))
+  return {prior with code,inputs,weight := prior.weight+s.weight}
+
+private def arm (bound : List Nat) (prior : Choice) (e : Expr) : Nat → Option Choice
+  | 0 => none
+  | depth+1 => do
+    guard (prior.locals ≤ 12)
+    let (fees,out) := unmeter e
+    let frame : Shape := ⟨fees.foldl feeHash (hash fees.length),
+      fees.foldl feeReads [],1 + min 10 fees.length⟩
+    match out with
+    | .bind false ns value body =>
+      let key := mixHash (mixHash frame.code 857) (hash (ns.map Option.isSome))
+      let seed ← captureNames bound prior {frame with code := key}
+      let next ← arm bound seed value depth
+      arm (ns.filterMap id ++ bound) {next with locals := next.locals+1} body depth
+    | .branch c a b =>
+      let key ← shape {frame with code := mixHash frame.code 859} c
+      let seed ← captureNames bound prior key
+      let left ← arm bound seed a depth
+      arm bound left b depth
+    | .tuple es =>
+      let result ← shapes {frame with code := mixHash frame.code (hash es.length)} es
+      captureNames bound prior result
+    | value =>
+      let result ← shape {frame with code := mixHash frame.code 313} value
+      captureNames bound prior result
+
+/-- Index short decisions with their arm-local calculations. Only the
+    proposal search is bounded here. Each accepted body is lowered and
+    checked at every point where it is called. -/
 private def selection? (v : Expr) : Option Site := do
   let (fees,value) := unmeter v
   let .branch c a b := value | none
   let test ← shape {code := 1301} c
-  let first ← resultShape test a
-  let last ← resultShape first b
-  let mut inputs : List (Nat × Nat) := []
-  let mut code := last.code
-  for n in last.reads.reverse do
-    let k := inputs.length
-    let id := (inputs.lookup n).getD k
-    if id == k then
-      guard (k < 6)
-      inputs := (n,k)::inputs
-    code := mixHash code (hash id)
-  let args := inputs.reverse.map Prod.fst
+  let seed ← captureNames [] {} test
+  let first ← arm [] seed a 7
+  let last ← arm [] first b 7
+  let args := last.inputs.reverse.map Prod.fst
   guard (!args.isEmpty)
   return {
-    line := ⟨none,fees,value⟩,term := code,full := code,operands := args,
-    charges := fees.foldl feeReads [],weight := last.weight,next := false,selection := true}
+    line := ⟨none,fees,value⟩,term := last.code,full := last.code,operands := args,
+    charges := fees.foldl feeReads [],weight := last.weight,next := false,
+    selection := true,span := last.locals+1}
+
+private def response? (ns : List (Option Nat)) (rhs body : Expr) : Option Site := do
+  let [some n] := ns | none
+  let p ← Forwarded.parse? n rhs body
+  guard (Forwarded.source p == .bind false ns rhs body)
+  return {
+    line := ⟨some n,p.front,rhs⟩,term := 0,full := 0,operands := [],
+    charges := p.front.foldl feeReads [],weight := 8,next := false,forwarded := some p.costs}
 
 private def insert (env : Symbols) (s : Site) (log : Log) : Log :=
   let mark := seen env log.size
@@ -237,8 +280,17 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
     | none =>
       let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
       match if w then none else selection? rhs with
-      | some s => visit env' (insert env s log) body
-      | none => visit env' (visit env (log.push none) rhs) body
+      | some s =>
+        let group := insert env s log
+        -- An unprofitable outer decision must not hide opportunities
+        -- in an individual arm. The outer candidate reserves this
+        -- interval only if it is actually chosen.
+        let group := if s.span == 1 then group else visit env group rhs
+        visit env' group body
+      | none =>
+        match if w then none else response? ns rhs body with
+        | some point => insert env point log
+        | none => visit env' (visit env (log.push none) rhs) body
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail

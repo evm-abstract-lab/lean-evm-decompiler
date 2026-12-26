@@ -6,12 +6,12 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
   {u v : Expr} {k : Nat} {vs : List Scalar}
 
-private def valuesFor (ns : List (Option Nat)) (vals : List Scalar) :=
+def valuesFor (ns : List (Option Nat)) (vals : List Scalar) :=
   match ns,vals with
   | [_],[.boolean flag,.bytes data] => [Scalar.reply flag data]
   | _,_ => vals
 
-private def added (ns : List (Option Nat)) (vals : List Scalar) : Locals :=
+def added (ns : List (Option Nat)) (vals : List Scalar) : Locals :=
   (ns.zip vals).filterMap fun (n,value) => n.map (·,value)
 
 private theorem newNames {ns} (clear : q.clear ns = true) (vals : List Scalar) :
@@ -43,7 +43,7 @@ private theorem names_added (ns : List (Option Nat)) (vals : List Scalar)
       | none => exact h
       | some k => exact congrArg (k :: ·) h
 
-private theorem bindStep (doc : Document) (s : State) (env : Locals) (ks : List Kont)
+theorem bindStep (doc : Document) (s : State) (env : Locals) (ks : List Kont)
     (ns : List (Option Nat)) (body : Expr) (vs : List Scalar) :
     transition doc (machine s env (.bind ns body::ks) (.values vs)) = (do
       let vals := valuesFor ns vs

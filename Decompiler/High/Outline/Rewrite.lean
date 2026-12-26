@@ -47,12 +47,13 @@ private def chooseCall (q : Simplify.Scope) (site : Use) (e : Expr) :
     Option {t : Expr // Simplify.Code q e t} := do
   let ns := site.inputs
   let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
-  let ⟨body,result⟩ ← Selection.lower (scalarNames ns) e
+  let image := f.params.head?.any (fun p => p.2 == .bytes)
+  let ⟨body,result⟩ ← Selection.lower image (Selection.root image ns) e
   if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ n ∈ ns, q.visible n = true) ∧
-      f.name = site.function ∧ f.params.map Prod.fst = List.range' 0 ns.length ∧ f.body = body then
-    return ⟨.invoke f.name (ns.map Expr.var),by
+      f.name = site.function ∧ f.params.map Prod.fst = Selection.indices image ns ∧ f.body = body then
+    return ⟨.invoke f.name (Selection.actuals image ns),by
       obtain ⟨active,clean,known,identity,params,same⟩ := ok
-      have chosen : Selection.Selects (scalarNames ns) e f.body := same.symm ▸ result
+      have chosen : Selection.Selects image (Selection.root image ns) e f.body := same.symm ▸ result
       have lookup : q.table.find? (·.name == f.name) = some f := by rw [identity]; exact found
       exact .extract (Selection.share chosen active clean known lookup params _ _) (.literal .unit)⟩
   else none
@@ -70,7 +71,7 @@ private def selectAt (q : Simplify.Scope) (site : Use) :
   | .bind false names rhs body => do
     let ⟨out,code⟩ ← selectedRhs q site rhs
     if ok : q.clear names then
-      return ⟨body,q.extend (names.filterMap id),1,Expr.bind false names out,
+      return ⟨body,q.extend (names.filterMap id),site.count,Expr.bind false names out,
         fun tail => .bind ok code tail⟩
     else none
   | _ => none
@@ -78,6 +79,18 @@ private def selectAt (q : Simplify.Scope) (site : Use) :
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
   if site.form == .selection then return ← selectAt q site e
+  if site.form == .forwarded then
+    let .bind false [some n] rhs tail := e | none
+    let p ← Forwarded.parse? n rhs tail
+    let id := site.function
+    if ok : Forwarded.source p = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.front.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (Forwarded.declaration id p.costs) then
+      return ⟨.literal .unit,Forwarded.next q p,1,fun _ => Forwarded.replacement p id,by
+        intro v h
+        rw [← ok.1]
+        exact .extract (Forwarded.share p id ok.2.1 ok.2.2.1 ok.2.2.2.1 ok.2.2.2.2 _ v) h⟩
+    else none
   if site.form == .packing then
     let p ← Packing.parse? e
     let id := site.function
