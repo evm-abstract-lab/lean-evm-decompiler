@@ -1,4 +1,4 @@
-import Decompiler.High.Track.Facts
+import Decompiler.High.Track.Copy
 
 /-!
 Derive exact scalars and byte images from successful evaluation.
@@ -62,10 +62,10 @@ def binary? (op : String) (l : Fact q a) (r : Fact q b) :
       exact Option.some.inj (answer.symm.trans value)⟩
   | _ => none
 
-private theorem slice (mem : ByteArray) (address : UInt256) :
-    oneValue "slice_zero_padded" [] [Bytes.snapshot mem,.uint address,.uint 32] =
-      some (Bytes.snapshot (MachineState.readPadded mem address.toNat 32)) := by
-  change some (Scalar.bytes (Octets.padded mem.data.toList address.toNat 32)) = _
+private theorem window (mem : ByteArray) (address count : UInt256) :
+    oneValue "slice_zero_padded" [] [Bytes.snapshot mem,.uint address,.uint count] =
+      some (Bytes.snapshot (MachineState.readPadded mem address.toNat count.toNat)) := by
+  change some (Scalar.bytes (Octets.padded mem.data.toList address.toNat count.toNat)) = _
   rw [Bytes.padded]; rfl
 
 def load? (buffer : Fact q a) (offset : Fact q b) :
@@ -81,7 +81,7 @@ def load? (buffer : Fact q a) (offset : Fact q b) :
     obtain ⟨base,rfl,model⟩ := getBuffer holds left bytes
     have pos := getWord holds right place
     cases width
-    rw [pos,slice] at sliced
+    rw [pos,window,show (32 : UInt256).toNat = 32 from rfl] at sliced
     cases sliced
     rw [oneValue,Bytes.unpackWord_value _ (Proof.Memory.read_size _ _ 32)] at answer
     have actual : v = .uint (MachineState.readWord base p.toNat) := (Option.some.inj answer).symm
@@ -89,22 +89,53 @@ def load? (buffer : Fact q a) (offset : Fact q b) :
     rw [model p.toNat n (by rw [eq];simp)] at actual
     exact actual⟩
 
-private theorem packed (v : UInt256) :
-    oneValue "pack_bytes" [.uint 256] [.uint v] = some (Bytes.snapshot (IR.be32 v)) := by
+private def encoded (narrow : Bool) (w : UInt256) : ByteArray :=
+  if narrow then ⟨#[UInt8.ofNat (w.toNat % 256)]⟩ else IR.be32 w
+
+private def width (narrow : Bool) : Nat := if narrow then 8 else 256
+
+private theorem packed (narrow : Bool) (v : UInt256) :
+    oneValue "pack_bytes" [.uint (width narrow)] [.uint v] =
+      some (Bytes.snapshot (encoded narrow v)) := by
   unfold oneValue
-  have pack : pureValues "pack_bytes" [.uint 256] [.uint v] = some [Bytes.snapshot (IR.be32 v)] :=
-    Bytes.packValue false v
+  have pack : pureValues "pack_bytes" [.uint (width narrow)] [.uint v] =
+      some [Bytes.snapshot (encoded narrow v)] := by
+    cases narrow
+    · exact Bytes.packValue false v
+    · exact Bytes.packValue true v
   rw [pack]; rfl
 
-private theorem packedWord {word data} (hit : oneValue "pack_bytes" [.uint 256] [word] = some data) :
-    ∃ n, word.numeric = some n ∧ data = Bytes.snapshot (IR.be32 n) := by
-  cases word <;> try contradiction
+private theorem packedWord (narrow : Bool) {word data}
+    (hit : oneValue "pack_bytes" [.uint (width narrow)] [word] = some data) :
+    ∃ n, word.numeric = some n ∧ data = Bytes.snapshot (encoded narrow n) := by
+  cases word <;> try (cases narrow <;> contradiction)
   case uint n => rw [packed] at hit; cases hit; exact ⟨_,rfl,rfl⟩
   case sint n =>
-    change oneValue "pack_bytes" [.uint 256] [.uint n] = some data at hit
-    rw [packed] at hit
+    have same : oneValue "pack_bytes" [.uint (width narrow)] [.sint n] =
+        oneValue "pack_bytes" [.uint (width narrow)] [.uint n] := by cases narrow <;> rfl
+    rw [same,packed] at hit
     cases hit
     exact ⟨_,rfl,rfl⟩
+
+/-- A byte store truncates before updating existing words. An unknown
+    byte drops only the affected words. It never supplies a whole cell. -/
+private def update (narrow : Bool) (cells : Cells) (p : Nat) (value : Option UInt256) : Cells :=
+  if !narrow then record cells p value
+  else match value with
+    | none => preserved cells p 1
+    | some w => splice cells p 1 (fun _ => encoded true w)
+
+private theorem update_ok (narrow : Bool) {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
+    (v : Option UInt256) (known : ∀ x, v = some x → w = x) :
+    represents (MachineState.writeBytes m (encoded narrow w) p) (update narrow cells p v) := by
+  cases narrow
+  · exact record_ok h p w v known
+  cases v with
+  | none => exact preserve h (encoded true w) p
+  | some x =>
+    have same := known x rfl
+    subst x
+    exact splice_ok h p 1 (fun _ => encoded true w) rfl
 
 private theorem overlay (base data : ByteArray) (offset : UInt256) :
     oneValue "overlay" [] [Bytes.snapshot base,.uint offset,Bytes.snapshot data] =
@@ -113,23 +144,43 @@ private theorem overlay (base data : ByteArray) (offset : UInt256) :
     ⟨data.data.toList.toArray⟩ offset.toNat)) = _
   simp
 
-def store? (buffer : Fact q a) (offset : Fact q b) (source : Fact q c) :
-    Option (Fact q (.apply "overlay" [] [a,b,.apply "pack_bytes" [.uint 256] [c]])) := do
+def store? (narrow : Bool) (buffer : Fact q a) (offset : Fact q b) (source : Fact q c) :
+    Option (Fact q (.apply "overlay" [] [a,b,.apply "pack_bytes" [.uint (width narrow)] [c]])) := do
   let ⟨p,place⟩ ← offset.info.word?.attach
   let ⟨cells,bytes⟩ ← buffer.info.cells?.attach
   let value := source.info.word?
-  return ⟨.snapshot (record cells p.toNat value),by
+  return ⟨.snapshot (update narrow cells p.toNat value),by
     intro m x v holds h
     obtain ⟨image,pos,data,left,atPos,str,answer⟩ := three h
     obtain ⟨base,rfl,model⟩ := getBuffer holds left bytes
     obtain ⟨word,arg,pack⟩ := one str
-    obtain ⟨n,observed,rfl⟩ := packedWord pack
+    obtain ⟨n,observed,rfl⟩ := packedWord narrow pack
     rw [getWord holds atPos place,overlay] at answer
     cases answer
-    refine ⟨_,rfl,record_ok model p.toNat n value ?_⟩
+    refine ⟨_,rfl,update_ok narrow model p.toNat n value ?_⟩
     intro w known
     rw [getWord (g := source) holds arg known] at observed
     exact (Option.some.inj observed).symm⟩
+
+def copy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
+    (origin : Fact q c) (pos : Fact q d) (width : Fact q e) :
+    Option (Fact q (.apply "overlay" [] [a,b,.apply "slice_zero_padded" [] [c,d,e]])) := do
+  let ⟨cells,old⟩ ← buffer.info.cells?.attach
+  let ⟨src,input⟩ ← origin.info.cells?.attach
+  let ⟨p,place⟩ ← dest.info.word?.attach
+  let ⟨i,start⟩ ← pos.info.word?.attach
+  let ⟨n,count⟩ ← width.info.word?.attach
+  return ⟨.snapshot (copyCells cells src p.toNat i.toNat n.toNat),by
+    intro m x v holds h
+    obtain ⟨image,target,data,left,atPos,str,answer⟩ := three h
+    obtain ⟨base,rfl,model⟩ := getBuffer holds left old
+    obtain ⟨bytes,first,size,source,offset,len,cut⟩ := three str
+    obtain ⟨snapshot,rfl,recorded⟩ := getBuffer holds source input
+    rw [getWord holds offset start,getWord holds len count,window] at cut
+    cases cut
+    rw [getWord holds atPos place,overlay] at answer
+    cases answer
+    exact ⟨_,rfl,copyCells_ok model recorded _ _ _⟩⟩
 
 end Fact
 end Decompiler.High.Track

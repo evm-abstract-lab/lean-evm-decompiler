@@ -98,6 +98,10 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
       -- Retain the identity of a decoded base even when the value
       -- is only sampled once. The ABI evidence can then name it.
       | "evm.calldataload" | "abi.element" | "abi.field" => 0
+      -- A fixed offset or length inside a view can take the place
+      -- of its name. Keep the zero budget for topics and remaining
+      -- call arguments, even when the event itself is very wide.
+      | "buffer.view" => 1
       | "overlay" => min 6 left
       | "abi.packed_store" => min 4 left
       | "bool.word" | "cast" => left - 2

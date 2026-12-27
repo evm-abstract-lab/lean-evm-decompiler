@@ -25,7 +25,11 @@ def derive (q : Context) : Nat → (e : EvmLang.High.Expr) → Fact q e
       eq.symm ▸ ((load? (derive q fuel a) (atom q b)).getD (unknown _ _))
     else unknown _ _
   | fuel+1,.apply "overlay" [] [a,b,.apply "pack_bytes" [.uint 256] [c]] =>
-    (store? (derive q fuel a) (atom q b) (derive q fuel c)).getD (unknown _ _)
+    (store? false (derive q fuel a) (atom q b) (derive q fuel c)).getD (unknown _ _)
+  | fuel+1,.apply "overlay" [] [a,b,.apply "pack_bytes" [.uint 8] [c]] =>
+    (store? true (derive q fuel a) (atom q b) (derive q fuel c)).getD (unknown _ _)
+  | fuel+1,.apply "overlay" [] [a,b,.apply "slice_zero_padded" [] [c,d,n]] =>
+    (copy? (derive q fuel a) (atom q b) (derive q fuel c) (atom q d) (atom q n)).getD (unknown _ _)
   | fuel+1,.apply "abi.packed_store" fields (a::xs) =>
     (packed? (derive q fuel a) fields xs).getD (unknown _ _)
   | fuel+1,.apply name [] [a,b] =>
@@ -76,6 +80,11 @@ private def load : String → Option Load
   | "evm.calldataload" => some .calldata
   | "evm.sload" => some .storage
   | "evm.tload" => some .transient
+  | "evm.balance" => some .balance
+  | "evm.extcodesize" => some .extcodesize
+  | "evm.extcodehash" => some .extcodehash
+  | "evm.blockhash" => some .blockhash
+  | "evm.blobhash" => some .blobhash
   | _ => none
 
 def limit := 1048576
@@ -95,6 +104,7 @@ private def observe {q : Context} {e : EvmLang.High.Expr} (ok : Prefix q.holds e
   exact after ready ⟨kept,_,rfl,trivial⟩⟩
 
 private def read? (q : Context) : (e : EvmLang.High.Expr) → Option (InputValue q e)
+  | .apply "evm.gas" [] [] => some (observe sampleGas)
   | .apply name [] [] => do
     let a ← environment name
     if eq : name = a.name then return eq.symm ▸ observe (sample a)

@@ -42,6 +42,14 @@ private def unpriced (q : Context) (attempt : (e : EvmLang.High.Expr) → Option
       let g := Fact.derive q 5 e
       some ⟨g.updated,.setBuffer e,0,g.store ok⟩
     else none
+  | .apply "evm.sstore" [] [k,v] =>
+    if ok : admissibleList true limit [k,v] then
+      some ⟨q,.apply "evm.sstore" [] [k,v],0,Write.through .storage ok⟩
+    else none
+  | .apply "evm.tstore" [] [k,v] =>
+    if ok : admissibleList true limit [k,v] then
+      some ⟨q,.apply "evm.tstore" [] [k,v],0,Write.through .transient ok⟩
+    else none
   | .branch c a b => do
     if ok : admissible true limit c then
       let yes ← arm q attempt a

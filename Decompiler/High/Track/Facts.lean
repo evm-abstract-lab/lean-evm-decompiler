@@ -1,7 +1,7 @@
 import Decompiler.High.Track.Steps
 import Decompiler.High.Flow.ReadBytes
 import Decompiler.High.Flow.WordPart
-import Decompiler.Proof.Segments
+import Decompiler.High.Track.Window
 import Std.Data.HashMap.Lemmas
 
 /-!
@@ -29,19 +29,45 @@ theorem preserve {m cells} (h : represents m cells) (data : ByteArray) (p : Nat)
   rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _ (by omega)]
   exact h addr v found
 
+/-- Retain disjoint cells without encoding the new data. A cell covered
+    completely by the new word will be installed by the caller. -/
+def splice (cells : Cells) (dst width : Nat) (data : Unit → ByteArray) : Cells :=
+  cells.filterMap fun (a,v) =>
+    if a+32 ≤ dst || dst+width ≤ a then some (a,v)
+    else if a == dst && width == 32 then none
+    else some (a,patchWord a dst v (data ()))
+
+theorem splice_ok {m cells} (h : represents m cells) (dst width : Nat)
+    (data : Unit → ByteArray) (size : (data ()).size = width) :
+    represents (MachineState.writeBytes m (data ()) dst) (splice cells dst width data) := by
+  intro a v found
+  obtain ⟨⟨p,w⟩,old,same⟩ := List.mem_filterMap.mp found
+  dsimp only at same
+  have hit := h _ _ old
+  split at same
+  · rename_i apart
+    simp only [Bool.or_eq_true,decide_eq_true_eq] at apart
+    cases same
+    rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _ (by omega)]
+    exact hit
+  · split at same
+    · contradiction
+    · cases same
+      rw [← hit,patchWord_eq]
+
 def record (cells : Cells) (p : Nat) (value : Option UInt256) : Cells :=
-  let rest := preserved cells p 32
   match value with
-  | none => rest
-  | some w => (p,w) :: rest.take 7
+  | none => preserved cells p 32
+  | some w => (p,w) :: (splice cells p 32 (fun _ => IR.be32 w)).take 7
 
 theorem record_ok {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
     (v : Option UInt256) (known : ∀ x, v = some x → w = x) :
     represents (MachineState.writeBytes m (IR.be32 w) p) (record cells p v) := by
-  have rest := preserve h (IR.be32 w) p
-  rw [Proof.Memory.be32_size] at rest
   cases v with
-  | none => exact rest
+  | none =>
+    have rest := preserve h (IR.be32 w) p
+    rw [Proof.Memory.be32_size] at rest
+    exact rest
   | some x =>
     have same := known x rfl
     subst x
@@ -50,7 +76,8 @@ theorem record_ok {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
     · cases eq
       rw [MachineState.readWord,Proof.Memory.inside_slice _ _ _ _ _ (Nat.le_refl _) (by simp),
         Nat.sub_self,Bytes.wholeWord,Proof.Memory.decode_be32]
-    · exact rest addr y (List.mem_of_mem_take tail)
+    · exact splice_ok h p 32 (fun _ => IR.be32 w) (Proof.Memory.be32_size w)
+        addr y (List.mem_of_mem_take tail)
 
 inductive Info where
   | unknown
