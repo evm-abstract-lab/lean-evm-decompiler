@@ -149,7 +149,50 @@ private def offset? {src : ByteArray} (frame : ErrorHint src)
 termination_by fuel => fuel
 decreasing_by all_goals omega
 
-private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
+/-- STOP has no payload. The virtual writes no longer need a byte
+    image in the output, but every preceding memory expansion remains
+    in the ordered fee list. Keep the terminal zero checkpoint. -/
+private def stop {src pc i} (slots : List Arg) (site : Valid src pc .STOP none)
+    (cap : slots.length + Operation.STOP.pushArity ≤ 1024 + Operation.STOP.popArity) :
+    Suffix src pc slots i where
+  body := .meter [.fixed 0] (.apply "stop" [] [])
+  closes := by
+    intro port d s env ks vs mem r vals _ sc _
+    let lo := raw {s with memory := mem} pc vs
+    let low := {lo with halt := HaltKind.Success, hReturn := ByteArray.empty}
+    let high := {s with halt := HaltKind.Success, hReturn := ByteArray.empty}
+    let done := Expr.apply "stop" [] []
+    have ready : Ready src {s with memory := mem} := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
+    have run : Osaka.next lo = low := (instruction ready site (argLength vals ▸ cap)).trans rfl
+    have step := lowStep ready run
+    rw [instructionEvents ready site] at step
+    have price := feeStep (d := d) (env := env) (ks := ks) r 0 done
+    simp only [Nat.zero_le,if_true,deduct,Nat.sub_zero,observeLive r] at price
+    have enter : d.step (machine s env ks (.eval done)) =
+        some (machine s env ks (.args (.prim "stop" []) [] []),[]) := liveStep r rfl
+    have finish : d.step (machine s env ks (.args (.prim "stop" []) [] [])) =
+        some (machine high env ks (.values []),observeExit high) :=
+      nativeStep (d := d) (env := env) (ks := ks) (name := "stop") (args := [])
+        (hi := high) (vals := []) (es := observeExit high) r
+        (by intro _ _ _ _ _; rfl) rfl r.top
+    have terminal : high.isDone = true := by
+      simp [high,State.isDone,State.isHalted,State.isRunning,r.top]
+    exact Open.join (show Segment reference _ (observeExit high) low from ⟨0,Steps.one step⟩)
+      (scopes price (scopes (afterFee r) (scopes enter ⟨0,Steps.one finish⟩)))
+      (Open.done terminal terminal)
+
+/-- Only the stand-alone entry walk may cross an ordinary jump. A
+    hinted error frame already has a checked destination index. For
+    literal entry targets check the original code, including PUSH data. -/
+private def jumpTarget? {src} (hint : Option (ErrorHint src)) (entry : Bool)
+    (addr : UInt256) : Option (PLift (Decode.isValidJumpDest src addr.toNat = true)) :=
+  match hint with
+  | some frame =>
+    if valid : frame.graph.targets.accepts addr.toNat then some ⟨frame.graph.target valid⟩ else none
+  | none =>
+    if ok : entry = true ∧ Decode.isValidJumpDest src addr.toNat = true then some ⟨ok.2⟩ else none
+
+private def compileAt? {src : ByteArray} (entry : Bool) (error : Option (ErrorHint src))
     (rowAt : ByteArray → UInt256 → Operation → Row)
     (stepCost : Nat → Nat → Nat) (pc : UInt256) (slots : List Arg) (fresh : Nat) (i : Image) :
     Nat → Option (Plan src pc slots i)
@@ -160,12 +203,12 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op
         let work := stepCost pc.toNat slots.length
-        let next := fun stack id image => compileAt? (src := src) error rowAt stepCost (pc+1) stack id image fuel
+        let next := fun stack id image => compileAt? (src := src) entry error rowAt stepCost (pc+1) stack id image fuel
         let go : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Option (Plan src pc slots i) := fun
         | .Push p,arg,checked,room => do
           let ⟨(v,w),rule⟩ ← pushInput? p arg
-          let t ← compileAt? error rowAt stepCost (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
+          let t ← compileAt? entry error rowAt stepCost (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
           return charged row work false t (wire checked room (fun _ _ => rfl) (fun s env vs _ vals h => by
             refine ⟨v::vs,?_,paidPush p arg v w rule s pc vs h⟩
             rw [arguments_cons,vals]; rfl) t.suffix)
@@ -188,14 +231,24 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
             return charged row work false t (by subst slots; exact wire checked room (fun _ _ => rfl) popStep t.suffix)
           | _ => none
         | .StackMemFlow .JUMP,none,checked,room => do
-          let frame ← error
           match hs : slots with
           | .literal addr::rest =>
-            if valid : frame.graph.targets.accepts addr.toNat then
-              let t ← compileAt? error rowAt stepCost addr rest fresh i fuel
+            let ⟨valid⟩ ← jumpTarget? error entry addr
+            let t ← compileAt? entry error rowAt stepCost addr rest fresh i fuel
+            return charged row work false t (by
+              subst slots
+              exact wire checked room (fun _ _ => rfl) (jumpStep valid) t.suffix)
+          | _ => none
+        | .StackMemFlow .JUMPI,none,checked,room => do
+          guard entry
+          match hs : slots with
+          | .literal addr::.literal cond::rest =>
+            if ok : cond.toNat = 0 ∨ Decode.isValidJumpDest src addr.toNat = true then
+              let dest := if cond.toNat = 0 then pc+1 else addr
+              let t ← compileAt? entry error rowAt stepCost dest rest fresh i fuel
               return charged row work false t (by
                 subst slots
-                exact wire checked room (fun _ _ => rfl) (jumpStep (frame.graph.target valid)) t.suffix)
+                exact wire checked room (fun _ _ => rfl) (knownIfStep ok) t.suffix)
             else none
           | _ => none
         | .StackMemFlow .JUMPDEST,none,checked,room => do
@@ -253,6 +306,9 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
               return named row work t (by subst slots; exact a)
             else none
           | _ => none
+        | .StopArith .STOP,none,checked,room => do
+          guard entry
+          return ⟨stop slots checked room,[.terminal row],1,work⟩
         | .System .RETURN,none,checked,room => do
           match hs : slots with
           | p::n::rest =>
@@ -313,7 +369,7 @@ private def compileAt? {src : ByteArray} (error : Option (ErrorHint src))
                 if ending then
                   if free : Fresh (fresh+1) rest then
                     let resume := fun dest stack id =>
-                      compileAt? (src := src) error rowAt stepCost dest stack id i fuel
+                      compileAt? (src := src) entry error rowAt stepCost dest stack id i fuel
                     if let some t := offset? frame rowAt stepCost i fresh use.left use.right resume
                         (pc+1) (.local (fresh+1)::rest) (min fuel 32) then
                       if t.count ≤ fuel then
@@ -378,7 +434,13 @@ decreasing_by all_goals omega
     enclosing continuation whose label could be consumed. A fall-through
     JUMPDEST is rechecked and charged by the same terminal walk. -/
 def closedPath? (src : ByteArray) : Option (Plan src 0 [] .initial) :=
-  compileAt? none sourceRow (fun _ height => 1 + height / 16) 0 [] 0 .initial 48
+  compileAt? false none sourceRow (fun _ height => 1 + height / 16) 0 [] 0 .initial 48
+
+/-- A closed path that has already been evaluated by the dispatcher
+    can still expose its physical charges. Check every source site and
+    forward each memory load only on this exact path. -/
+def transferPath? (src : ByteArray) (steps : Nat) : Option (Plan src 0 [] .initial) :=
+  compileAt? true none sourceRow (fun _ height => 1 + height / 16) 0 [] 0 .initial (min steps 128)
 
 /-- Cheap lookahead, not a certificate. Never speculate across control
     flow. The checked walk independently decodes every selected site. -/
@@ -396,7 +458,7 @@ def recognize (src : ByteArray) (rowAt : ByteArray → UInt256 → Operation →
     (pc : UInt256) (slots : List Arg) (fresh budget : Nat) : Option (Plan src pc slots .initial) := do
   let fuel := min budget 48
   guard (terminalAhead src pc.toNat fuel)
-  compileAt? none rowAt stepCost pc slots fresh .initial fuel
+  compileAt? false none rowAt stepCost pc slots fresh .initial fuel
 
 /-- The HIR frame identifies the first cursor read. The checked walk
     still validates the bytecode, input aliases, ordered fees and both
@@ -406,6 +468,6 @@ def errorFrame? {src : ByteArray} (graph : SourceInfo src) (frame : MemoryPresen
     (pc : UInt256) (slots : List Arg) (fresh budget : Nat) : Option (Plan src pc slots .initial) := do
   let fuel := min budget 192
   guard (frame.firstPC == pc.toNat)
-  compileAt? (some ⟨frame,graph⟩) rowAt stepCost pc slots fresh .initial fuel
+  compileAt? false (some ⟨frame,graph⟩) rowAt stepCost pc slots fresh .initial fuel
 
 end Decompiler.High.Flow.Immutable

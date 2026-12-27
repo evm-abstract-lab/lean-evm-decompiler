@@ -822,10 +822,13 @@ private def entryPath? (src : ByteArray) := arm? src {} {} (min (src.size+1) 409
 def entryRows? (src : ByteArray) : Option (List Row) :=
   (entryPath? src).map (·.rows)
 
-def entryEvidence? (src : ByteArray) : Option Evidence := do
+/-- Return the certificate and the actual instruction path in one
+    pass. This avoids rerunning the constant evaluator to distinguish
+    a real control transfer from an opcode byte in a PUSH or appendix. -/
+def entryWithRows? (src : ByteArray) : Option (Evidence × List Row) := do
   let a ← entryPath? src
   let d : Document := ⟨[],a.body,[],.evm64⟩
-  return ⟨src,d,ofFinite (by
+  return (⟨src,d,ofFinite (by
     intro i
     cases active : precompileActive (i.start src) with
     | true => exact precompileEntry src d i active
@@ -837,7 +840,15 @@ def entryEvidence? (src : ByteArray) : Option Evidence := do
         simp only [transition,inactive,Bool.false_eq_true,if_false]
         rfl
       obtain ⟨es,x,y,left,right,halt⟩ := a.closes i active i.gas d
-      exact ⟨es,x,y,left,concat ⟨0,Steps.one start⟩ right,halt⟩)⟩
+      exact ⟨es,x,y,left,concat ⟨0,Steps.one start⟩ right,halt⟩)⟩,a.rows)
+
+def entryEvidence? (src : ByteArray) : Option Evidence :=
+  (entryWithRows? src).map Prod.fst
+
+theorem entryWithRows_rows (src : ByteArray) :
+    (entryWithRows? src).map Prod.snd = entryRows? src := by
+  unfold entryWithRows? entryRows?
+  cases entryPath? src <;> rfl
 
 /-- Closing both arms makes the dispatcher a complete program. The short
     arm starts at the JUMPDEST itself. This is significant with exactly

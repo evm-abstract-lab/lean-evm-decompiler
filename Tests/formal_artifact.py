@@ -1927,6 +1927,40 @@ class LabeledRuntime:
         return self.code.hex()
 
 
+def check_closed_transfer(temp):
+    # The address in the first store becomes the target of the second
+    # JUMP. The first store grows memory to five words. The load and
+    # both jumps retain their individual charges after forwarding.
+    direct = "61000f60805261000a565b608051565b"
+    taken = "6001608052608051600e575f5ffd5b"
+    # A zero condition need not validate address 1 in the PUSH payload.
+    skipped = "6000608052608051600157"
+    for start, jumps in ((direct, [0x56, 0x56]), (taken, [0x57]), (skipped, [0x57])):
+        code = start + "607060005260206000f3"
+        data = artifact(code)
+        doc = data["formal"]
+        assert doc["status"] == "certified" and doc["certificate"]["kind"] == "structured"
+        assert doc["reading"] == "return pack_bytes<uint256>(112)"
+        assert doc["text"].count("memory(3, 128, 32, 0)") == 2
+        rows = doc["certificate"]["rows"]
+        assert [r["opcode"] for r in rows if r["opcode"] in (0x56, 0x57)] == jumps
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert all(row["opcode"] == int(code[row["pc"] * 2:row["pc"] * 2 + 2], 16)
+                   for row in rows)
+        verify_text(temp / "paid-transfer.evm", code, doc["text"])
+        changed = doc["text"].replace("memory(3, 128, 32, 0)", "18", 1)
+        verify_text(temp / "static-cost.evm", code, changed, code=1)
+
+        for tail, result in (("00", "stop"), ("607060005260206000fd", "revert pack_bytes<uint256>(112)")):
+            src = start + tail + "605b00" + "5b00" * 36
+            packet = artifact(src)
+            body = packet["formal"]
+            assert body["reading"] == result
+            assert body["text"].count("memory(3, 128, 32, 0)") == 2
+            assert {m["step"] for m in packet["mapping"]} == set(range(len(body["certificate"]["rows"])))
+            assert verify(temp / "closed-transfer.json", packet, source=src)["behavior"] == "certified"
+
+
 def check_memory_labels(temp):
     # Give the scanner more physical destinations than the bounded
     # menu. Each admitted entry must still point to a real instruction.
@@ -2727,6 +2761,7 @@ def main():
         check_reply_functions(path.parent)
         check_shared_returns(path.parent)
         check_memory_labels(path.parent)
+        check_closed_transfer(path.parent)
         check_paid_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)

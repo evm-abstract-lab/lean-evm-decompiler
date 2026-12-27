@@ -83,6 +83,48 @@ private def emptyWindow? (src : ByteArray) (body : EvmLang.High.Expr) :
   guard (exit == action && fees.any fun f => match f with | .memory 3 .. => true | _ => false)
   return ⟨endPath.suffix.region,⟨.immutable endPath.sites,endPath.count,false,false,0⟩⟩
 
+/-- An alternative to an already-closed program must itself pass
+    the ordinary source, static and canonical text checks. Comparing
+    the formal projection avoids building a second full span index. -/
+private def admissiblePlan (src : ByteArray) (p : Plan) : Bool :=
+  (Publication.requestUsing Plan.evidence Plan.typed (.ok p) src true Prod.snd).toOption.isSome
+
+private def replaceClosed (src : ByteArray) (prior next : Plan) : Plan :=
+  if admissiblePlan src next then next else prior
+
+private theorem admissible_iff (src : ByteArray) (p : Plan) :
+    admissiblePlan src p =
+      (Publication.outputUsing Plan.evidence Plan.typed (.ok p) src).toOption.isSome := by
+  rw [admissiblePlan,Publication.requestUsing_eq,Publication.outputUsing_eq,Publication.request_eq]
+  generalize Publication.output _ _ = out
+  cases out <;> rfl
+
+/-- Upgrading the fee schedule of a closed path never loses a
+    publishable program, including when the replacement is rejected. -/
+private theorem replaceClosed_preserves (src : ByteArray) (prior next : Plan)
+    (ok : (Publication.outputUsing Plan.evidence Plan.typed (.ok prior) src).toOption.isSome = true) :
+    (Publication.outputUsing Plan.evidence Plan.typed (.ok (replaceClosed src prior next)) src).toOption.isSome =
+      true := by
+  rw [← admissible_iff] at ok ⊢
+  unfold replaceClosed
+  split <;> assumption
+
+/-- A jump reached after a load may use a return label held in
+    memory. Reconstruct the individual memory expansion checkpoints
+    even if a single closed path would suffice to compute the result.
+    Inspect only decoded, executed rows, never PUSH data or metadata. -/
+private def closedTransfer? (src : ByteArray) (rows : List DecompilerBase.Formal.Row) :
+    Option (Flow.Block src 0 []) := do
+  let first := rows.dropWhile (·.opcode != 0x51)
+  guard (first.any (fun row => row.opcode == 0x56 || row.opcode == 0x57))
+  if let some path := Flow.Immutable.transferPath? src rows.length then
+    return ⟨path.suffix.region,⟨.immutable path.sites,path.count,false,false,0⟩⟩
+  -- An unfamiliar instruction may require a materialized buffer.
+  -- Keep the existing closed form on refusal or excessive expansion.
+  let block ← Flow.compile src
+  guard (block.sites.count ≤ 2 * rows.length)
+  return block
+
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
@@ -94,12 +136,17 @@ def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Pl
     | none => {evidence := attach e}
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
-    match Dispatcher.evidence? src <|> Dispatcher.entryEvidence? src with
+    match Dispatcher.evidence? src with
     | some evidence => .ok (closed evidence)
     | none =>
-      match Flow.analyze src with
-      | .ok block => .ok (region block)
-      | .error err => .error ⟨some err.pc,none,err.reason⟩
+      if let some (evidence,rows) := Dispatcher.entryWithRows? src then
+        match closedTransfer? src rows with
+        | some block => .ok (replaceClosed src (closed evidence) (region block))
+        | none => .ok (closed evidence)
+      else
+        match Flow.analyze src with
+        | .ok block => .ok (region block)
+        | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
     .ok (closed e)

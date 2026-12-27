@@ -23,6 +23,23 @@ def jump {src pc addr rest port} (site : Valid src pc .JUMP none)
     (tail : Region src addr rest port) : Region src pc (.literal addr::rest) port :=
   wiring site cap (fun _ _ => rfl) (jumpStep target) tail
 
+theorem knownIfStep {src pc addr cond rest}
+    (target : cond.toNat = 0 ∨ Decode.isValidJumpDest src addr.toNat = true) :
+    ∀ s env vs, Ready src s → arguments env (.literal addr::.literal cond::rest) = some vs →
+      ∀ h : Gas.baseCost .Osaka .JUMPI ≤ s.gasAvailable, ∃ ws,
+        arguments env rest = some ws ∧
+        callOperation .JUMPI (raw s pc vs) ((raw s pc vs).consumeGas _ h) none =
+          .ok (raw (deduct s (Gas.baseCost .Osaka .JUMPI)) (if cond.toNat = 0 then pc+1 else addr) ws) := by
+  intro s env vs r vals paid
+  rw [arguments_cons,arguments_cons] at vals
+  cases h : arguments env rest <;> simp [h,Arg.word] at vals
+  subst vs
+  refine ⟨_,rfl,?_⟩
+  simp only [callOperation,stepF.stackMemFlow,raw,r.code]
+  by_cases zero : cond.toNat = 0
+  · simp only [if_pos zero]; rfl
+  · rw [if_neg zero,if_pos (target.resolve_left zero),if_neg zero]; rfl
+
 /-- A zero condition never validates its destination on the EVM. This
     matters when disassembly contains an otherwise invalid taken edge. -/
 def knownIf {src pc addr cond rest port} (site : Valid src pc .JUMPI none)
@@ -30,15 +47,7 @@ def knownIf {src pc addr cond rest port} (site : Valid src pc .JUMPI none)
     (target : cond.toNat = 0 ∨ Decode.isValidJumpDest src addr.toNat = true)
     (tail : Region src (if cond.toNat = 0 then pc+1 else addr) rest port) :
     Region src pc (.literal addr::.literal cond::rest) port :=
-  wiring site cap (fun _ _ => rfl) (fun s env vs r vals _ => by
-    rw [arguments_cons,arguments_cons] at vals
-    cases h : arguments env rest <;> simp [h,Arg.word] at vals
-    subst vs
-    refine ⟨_,rfl,?_⟩
-    simp only [callOperation,stepF.stackMemFlow,raw,r.code]
-    by_cases zero : cond.toNat = 0
-    · simp only [if_pos zero]; rfl
-    · rw [if_neg zero,if_pos (target.resolve_left zero),if_neg zero]; rfl) tail
+  wiring site cap (fun _ _ => rfl) (knownIfStep target) tail
 
 private def test (c : Arg) := Expr.apply "!=" [] [c.expr,.literal (.uint 0)]
 
