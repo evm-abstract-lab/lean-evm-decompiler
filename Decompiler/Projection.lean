@@ -30,7 +30,6 @@ import Decompiler.Reading.ImplicitDepths
 import Decompiler.Reading.PinHistory
 import Decompiler.Reading.SnapshotControl
 import Decompiler.Reading.SampleBarriers
-import Decompiler.IndexedMembership
 import Decompiler.Reading.CapturePaths
 import Decompiler.Reading.CaptureJoins
 import Decompiler.Reading.ByteCanonicalNames
@@ -1188,38 +1187,40 @@ private def invariantEntrySource (v : View) (block depth : Nat) : Option Ref := 
 /-- Expand pure aliases, retaining sampled operations as references to their
     original checkpoints. A byte rule may inspect an AND/EXP tree, but it is
     never authorized to repeat GAS, SLOAD, a hash, or a returndata sample. -/
-private def byteAliasExpr (v : View) : Nat → Nat → Expr → Expr
-  | 0,_,e => e
-  | fuel+1,consumer,.ref ref@(.word producer) =>
+@[specialize] private def byteAliasM {m : Type → Type} [Monad m] (v : View)
+    (unchanged : Nat → Nat → MemoryBytes.Value → m Bool) : Nat → Nat → Expr → m Expr
+  | 0,_,e => pure e
+  | fuel+1,consumer,.ref ref@(.word producer) => do
     let replacement := (v.values[producer]?.map Prod.fst) <|>
       (if (v.rows[producer]?).any (fun row => pureWord row.instruction.opcode) then
         v.locals[producer]? else none)
-    match replacement with
-    | some e =>
-      let e := Reading.CaptureValues.captureSamples e
-      if e == .ref ref then .ref ref
-      else
-        let candidate := byteAliasExpr v fuel producer e
-        if captureUnchanged v producer consumer (.word candidate) then candidate else .ref ref
-    | none => .ref ref
-  | fuel+1,consumer,.ref ref@(.entry block depth) =>
-    if v.sourceBoundary block depth then .ref ref else
-      let incoming := (v.incoming.getD block #[]).toList.map (fun edge => edge.stack.peek depth)
-      let source := (SSA.common? incoming).map (·.val) <|> invariantEntrySource v block depth
-      match source with
-      | some source =>
-        if source == ref then .ref ref else
-          let candidate := byteAliasExpr v fuel block (.ref source)
-          if captureUnchanged v block consumer (.word candidate) then candidate else .ref ref
-      | none => .ref ref
-  | fuel+1,consumer,.unary op a => .unary op (byteAliasExpr v fuel consumer a)
-  | fuel+1,consumer,.binary op a b =>
-      .binary op (byteAliasExpr v (fuel/2) consumer a) (byteAliasExpr v (fuel/2) consumer b)
-  | fuel+1,consumer,.ternary op a b c =>
-      .ternary op (byteAliasExpr v (fuel/3) consumer a) (byteAliasExpr v (fuel/3) consumer b)
-        (byteAliasExpr v (fuel/3) consumer c)
-  | _+1,_,.sampledHash site | _+1,_,.sampledUnary site _ _ => .ref (.word site)
-  | _+1,_,e => e
+    let some e := replacement | return .ref ref
+    let e := Reading.CaptureValues.captureSamples e
+    if e == .ref ref then return .ref ref
+    let candidate ← byteAliasM v unchanged fuel producer e
+    return if ← unchanged producer consumer (.word candidate) then candidate else .ref ref
+  | fuel+1,consumer,.ref ref@(.entry block depth) => do
+    if v.sourceBoundary block depth then return .ref ref
+    let incoming := (v.incoming.getD block #[]).toList.map (fun edge => edge.stack.peek depth)
+    let some source := (SSA.common? incoming).map (·.val) <|> invariantEntrySource v block depth
+      | return .ref ref
+    if source == ref then return .ref ref
+    let candidate ← byteAliasM v unchanged fuel block (.ref source)
+    return if ← unchanged block consumer (.word candidate) then candidate else .ref ref
+  | fuel+1,consumer,.unary op a => do
+      return .unary op (← byteAliasM v unchanged fuel consumer a)
+  | fuel+1,consumer,.binary op a b => do
+      return .binary op (← byteAliasM v unchanged (fuel/2) consumer a)
+        (← byteAliasM v unchanged (fuel/2) consumer b)
+  | fuel+1,consumer,.ternary op a b c => do
+      return .ternary op (← byteAliasM v unchanged (fuel/3) consumer a)
+        (← byteAliasM v unchanged (fuel/3) consumer b)
+        (← byteAliasM v unchanged (fuel/3) consumer c)
+  | _+1,_,.sampledHash site | _+1,_,.sampledUnary site _ _ => pure (.ref (.word site))
+  | _+1,_,e => pure e
+
+private def byteAliasExpr (v : View) : Nat → Nat → Expr → Expr :=
+  byteAliasM (m := Id) v (captureUnchanged v)
 
 private def byteAliasFuel := 256
 
@@ -1297,24 +1298,44 @@ theorem byteSnapshotExpr_eval (v : View) (consumer : Nat) (env : Ref → UInt256
   rw [Expr.substitute_sound env _ (MemoryBytes.ScalarNames.expandRef_eval env _ named),
     Expr.substitute_sound env _ bound]
 
+/-- With no feasible path the frontend uses its unconditional list. Otherwise
+    membership of a site in the intersection only asks about that one site. -/
+private def commonSite (paths : List MemoryBytes.AvailablePath)
+    (sites : MemoryBytes.AvailablePath → List Nat) (fallback : List Nat) (site : Nat) : Bool :=
+  if paths.isEmpty then fallback.contains site else paths.all (fun path => (sites path).contains site)
+
+private theorem commonSite_eq (paths : List MemoryBytes.AvailablePath)
+    (sites : MemoryBytes.AvailablePath → List Nat) (fallback : List Nat) :
+    commonSite paths sites fallback =
+      (if let some first := paths.head? then
+        (sites first).filter fun site => paths.all (fun path => (sites path).contains site)
+      else fallback).contains := by
+  funext site
+  cases paths with
+  | nil => rfl
+  | cons first rest =>
+    apply Bool.eq_iff_iff.mpr
+    simp [commonSite,List.mem_filter,List.all_cons]
+
+private theorem returnSite_eq (samples : List Nat) (isReturn : Nat → Bool) :
+    (fun site => isReturn site && samples.contains site) =
+      (samples.filter isReturn).contains := by
+  funext site
+  apply Bool.eq_iff_iff.mpr
+  simp [List.mem_filter,and_comm]
+
 private def byteScope (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) : Reading.LayoutSharing.Scope :=
   let index := MemoryBytes.FactIndex.Index.ofFacts facts
-  let paths := v.memoryDisplay.content.availablePaths.getD pc []
-  let paths := paths.filter (·.feasibleWithIndex index)
-  let samples := if let some first := paths.head? then
-      IndexedMembership.keepCommon first.samples (paths.map (·.samples))
-    else v.memoryDisplay.content.availableSamples.getD pc []
-  let captures := if let some first := paths.head? then
-      IndexedMembership.keepCommon first.captures (paths.map (·.captures))
-    else v.memoryDisplay.content.availableCaptures.getD pc []
-  ({input := .empty,context := {},profile := v.profile,
-    samples,captures,returns := samples.filter v.memoryDisplay.content.callResults.contains,
-    regions := v.memoryDisplay.content.availableRegions.getD pc []} :
-    Reading.LayoutCache.Request).scope
+  let paths := (v.memoryDisplay.content.availablePaths.getD pc []).filter (·.feasibleWithIndex index)
+  let samples := commonSite paths (·.samples) (v.memoryDisplay.content.availableSamples.getD pc [])
+  let captures := commonSite paths (·.captures) (v.memoryDisplay.content.availableCaptures.getD pc [])
+  Reading.LayoutCache.scopeBy samples captures
+    (fun site => v.memoryDisplay.content.callResults.contains site && samples site)
+    (v.memoryDisplay.content.availableRegions.getD pc []).contains
 
-/-- The production scope has exactly the old path set, binding lists and
-    sharing callbacks. Indexing interval facts changes only repeated lookup
-    work; it cannot authorize a sample absent on an admitted incoming path. -/
+/-- The complete scope agrees with materializing the ordered intersection
+    and building all four sets. This includes the test callback and the
+    unconditional fallback when no incoming path remains feasible. -/
 theorem byteScope_index_eq_original (v : View) (pc : Nat) (facts : List MemoryBytes.Fact) :
     byteScope v pc facts =
       let paths := (v.memoryDisplay.content.availablePaths.getD pc []).filter (·.feasible facts)
@@ -1329,7 +1350,7 @@ theorem byteScope_index_eq_original (v : View) (pc : Nat) (facts : List MemoryBy
         regions := v.memoryDisplay.content.availableRegions.getD pc []} :
         Reading.LayoutCache.Request).scope := by
   simp only [byteScope,MemoryBytes.AvailablePath.feasibleWithIndex_eq,
-    IndexedMembership.keepCommon_eq,List.all_map,Function.comp_def]
+    commonSite_eq,returnSite_eq,Reading.LayoutCache.Request.scope_eq]
 
 /-- The source capture must have been available on every incoming path, and
     the replacement's own samples/captures must exist there too. Its omitted
@@ -1484,6 +1505,20 @@ theorem canonicalBytePlan_preserves_selection (v : View) (pc : Nat)
     Reading.CapturePaths.rewriteReport,Reading.CapturePaths.input]
   rfl
 
+/-- While predicting an alias, retain the exact nested questions asked on
+    the way to that alias. The table is bounded and tied to the original
+    successor function. Actual callers still check their entire requests. -/
+private def predictScope {next : Reading.SnapshotScope.Next} (budget producer consumer : Nat)
+    (value : MemoryBytes.Value) : StateM (Reading.SnapshotControl.Queries next) Bool := fun table =>
+  if !value.regionRefs.isEmpty then (false,table) else
+  let dependencies := captureDependencies value
+  if dependencies.isEmpty then (true,table) else
+  let q : Reading.SnapshotControl.Request := ⟨producer,consumer,dependencies,budget⟩
+  let table := Reading.SnapshotControl.suggest table q
+  match table.get? q with
+  | some answer => (answer.get.val,table)
+  | none => (q.check next,table)
+
 /-- Predict requests once, after scalar rewrites. Only the question is
     predicted. Later rounds always reconstruct their own dependencies and
     run the original checker on a miss. The limit bounds speculation alone. -/
@@ -1492,8 +1527,11 @@ private def prepareScopeQueries (v : View) : Option (Reading.SnapshotControl.Cac
   let control ← v.snapshotControl
   if control.queries.isSome then return control
   let mut queries : Reading.SnapshotControl.Queries (fun pc => control.entries.getD pc none) := {}
+  let budget := min 512 (v.rows.size+1)
+  let predict := predictScope (next := fun pc => control.entries.getD pc none) budget
+  let sites := v.memoryDisplay.layouts.keys ++ v.memoryDisplay.content.captures.keys
   let mut remaining := Reading.SnapshotControl.queryLimit
-  for pc in v.memoryDisplay.layouts.keys ++ v.memoryDisplay.content.captures.keys do
+  for pc in sites do
     if remaining == 0 then break
     for producer in byteNameSites v pc do
       if remaining == 0 then break
@@ -1502,12 +1540,35 @@ private def prepareScopeQueries (v : View) : Option (Reading.SnapshotControl.Cac
       let expr := Reading.CaptureValues.captureSamples expr
       if expr == .ref (.word producer) then continue
       remaining := remaining - 1
-      let value := MemoryBytes.Value.word (byteAliasExpr v (byteAliasFuel-1) producer expr)
+      let (expanded,updated) := (byteAliasM v predict (byteAliasFuel-1) producer expr).run queries
+      queries := updated
+      let value := MemoryBytes.Value.word expanded
       if !value.regionRefs.isEmpty then continue
       let dependencies := captureDependencies value
       if dependencies.isEmpty then continue
-      queries := Reading.SnapshotControl.suggest queries
-        ⟨producer,pc,dependencies,min 512 (v.rows.size+1)⟩
+      queries := Reading.SnapshotControl.suggest queries ⟨producer,pc,dependencies,budget⟩
+  -- A byte plan may spell a capture or an entry directly, without a named
+  -- local. Only use the remaining prediction budget for those inputs.
+  for pc in sites do
+    if remaining == 0 || queries.size ≥ Reading.SnapshotControl.queryLimit then break
+    let plans := (v.memoryDisplay.layouts[pc]?).toList ++
+      (v.memoryDisplay.content.captures[pc]?).toList.map Reading.LayoutFacts.Plan.value
+    for plan in plans do
+      if remaining == 0 || queries.size ≥ Reading.SnapshotControl.queryLimit then break
+      for producer in plan.savedSites do
+        if remaining == 0 then break
+        let some value := v.memoryDisplay.content.captures[producer]? <|>
+          v.memoryDisplay.captureDefinitions[producer]? | continue
+        remaining := remaining - 1
+        let deps := captureDependencies value
+        if deps.isEmpty || !value.regionRefs.isEmpty then continue
+        queries := Reading.SnapshotControl.suggest queries ⟨producer,pc,deps,budget⟩
+      if remaining == 0 || queries.size ≥ Reading.SnapshotControl.queryLimit then break
+      for ref in plan.exprs.flatMap Reading.Finalize.refs do
+        if remaining == 0 || queries.size ≥ Reading.SnapshotControl.queryLimit then break
+        remaining := remaining - 1
+        let (_,updated) := (byteAliasM v predict byteAliasFuel pc (.ref ref)).run queries
+        queries := updated
   return {control with queries := some queries}
 
 theorem prepareScopeQueries_preserves_successors (v : View) (pc : Nat) :
@@ -1595,22 +1656,30 @@ private def refreshBytePlans (v : View) : View := Id.run do
     result := {result with values := result.values.insert pc (named,1)}
   return result
 
-private def refreshScalarSlots (v : View) : View := Id.run do
-  let mut slots : Std.HashSet Nat := {}
-  for (pc,row) in v.rows.toList do
-    if v.readingDead.contains pc || v.values.contains pc then continue
-    if let some slot := v.memoryDisplay.loads[pc]? then slots := slots.insert slot
+/-- Enumerate candidate slot demands in the original row and operand order.
+    The two changing gates are applied to each occurrence in each round. -/
+private def scalarSlotRequests (v : View) (rows : List (Nat × Line)) : Array (Nat × Nat) := Id.run do
+  let mut slots := #[]
+  for (pc,row) in rows do
+    if let some slot := v.memoryDisplay.loads[pc]? then slots := slots.push (pc,slot)
     let rule := v.memoryRule pc
     if !v.memoryDisplay.content.loads.contains pc then
-      if let some (.argument slot) := rule.word then slots := slots.insert slot
+      if let some (.argument slot) := rule.word then slots := slots.push (pc,slot)
     if !v.memoryDisplay.content.consumers.contains pc then
       for (operand,index) in (rule.bytes.getD []).zipIdx do
         if let .argument slot := operand then
-          if ((v.flow.byteRefs.getD pc [])[index]?.join).isNone then slots := slots.insert slot
+          if ((v.flow.byteRefs.getD pc [])[index]?.join).isNone then slots := slots.push (pc,slot)
     -- CALL input/output structures continue to use the original source
     -- operands; only the scalar forwarding interface is being minimized.
     if row.instruction.opcode == 0x51 && v.memoryDisplay.memory.contains pc then
-      if let some (.argument slot) := rule.word then slots := slots.insert slot
+      if let some (.argument slot) := rule.word then slots := slots.push (pc,slot)
+  return slots
+
+private def refreshScalarSlots (v : View) (requests : Array (Nat × Nat)) : View := Id.run do
+  let mut slots : Std.HashSet Nat := {}
+  for (pc,slot) in requests do
+    if v.readingDead.contains pc || v.values.contains pc then continue
+    slots := slots.insert slot
   return {v with readingSlots := some slots}
 
 private def byteContext (v : View) (pc : Nat) : Reading.ByteText.Context :=
@@ -2677,19 +2746,33 @@ private def operationDependencies (v : View) (row : Line) : List ReadingDependen
     else []
   Reading.EmptyBranch.operationInputs v.emptyBranches row.pc (physical ++ index)
 
-private def definitionOnly (v : View) (row : Line) : Bool :=
+/-- All definition gates except current inlining depend solely on the
+    frozen source and display. `none` requests a fresh inlining lookup. -/
+private def definitionGate (v : View) (row : Line) : Option Bool :=
   let op := row.instruction.opcode
   if v.memoryDisplay.joinedBytes.sentinels.contains row.pc || v.memoryDisplay.outputBuffers.starts.contains row.pc || v.memoryDisplay.outputBuffers.writes.contains row.pc ||
       v.memoryDisplay.dynamicABI.headStores.contains row.pc || v.memoryDisplay.dynamicABI.roles.contains row.pc ||
       v.memoryDisplay.moves.moves.contains row.pc || v.memoryDisplay.arrays.headers.contains row.pc ||
       v.memoryDisplay.arrays.reserves.contains row.pc || v.memoryDisplay.wordFrames.roles.contains row.pc || v.memoryDisplay.copyObjects.roles.contains row.pc ||
-      v.memoryDisplay.copyObjects.zeroFills.contains row.pc then false else
-  if let some (_,role) := v.memoryDisplay.packedHashes.atSite row.pc then role == .length else
-  pureWord op || literal op || stackMove op || (environment op).isSome ||
+      v.memoryDisplay.copyObjects.zeroFills.contains row.pc then some false else
+  if let some (_,role) := v.memoryDisplay.packedHashes.atSite row.pc then some (role == .length) else
+  if pureWord op || literal op || stackMove op || (environment op).isSome ||
     v.memoryDisplay.content.loads.contains row.pc || v.memoryDisplay.loads.contains row.pc ||
-    v.memoryDisplay.buffers.loads.contains row.pc ||
-    (v.values.contains row.pc && (v.flow.copies.contains row.pc || op == 0x20 ||
-      op == 0x35 || IR.DefUse.ordered op))
+    v.memoryDisplay.buffers.loads.contains row.pc then some true
+  else if v.flow.copies.contains row.pc || op == 0x20 || op == 0x35 || IR.DefUse.ordered op then
+    none
+  else some false
+
+private structure FinalRow where
+  key : Nat
+  row : Line
+  gate : Option Bool
+  inside : Bool
+
+private def FinalRow.definitionOnly (info : FinalRow) (v : View) : Bool :=
+  match info.gate with
+  | some fixed => fixed
+  | none => v.values.contains info.row.pc
 
 private def definitionDependencies (v : View) (row : Line) : List ReadingDependency :=
   let value := (v.values[row.pc]?.map Prod.fst) <|> v.locals[row.pc]?
@@ -2791,18 +2874,43 @@ private def resolvedTarget (v : View) (row : Line) : Bool :=
         | .producer source => (v.values[source]?).any (fun (e,_) => e matches .lit _)
     | _ => false
 
+/-- Each candidate asks about its join and possibly every statement in both
+    arms. Index the live entry blocks once per round, on first demand. -/
+private def liveEntryBlocks (live : Std.HashSet Ref) : Thunk (Std.HashSet Nat) :=
+  ⟨fun _ => live.fold (fun sites ref => match ref with
+    | .entry block _ => sites.insert block
+    | .word _ => sites) {}⟩
+
+theorem liveEntryBlocks_contains (live : Std.HashSet Ref) (pc : Nat) :
+    (liveEntryBlocks live).get.contains pc = live.toList.any (fun
+      | .entry block _ => block == pc
+      | .word _ => false) := by
+  let add := fun (sites : Std.HashSet Nat) (ref : Ref) => match ref with
+    | .entry block _ => sites.insert block
+    | .word _ => sites
+  have fold (refs : List Ref) (sites : Std.HashSet Nat) :
+      (refs.foldl add sites).contains pc = (sites.contains pc || refs.any (fun
+        | .entry block _ => block == pc
+        | .word _ => false)) := by
+    induction refs generalizing sites with
+    | nil => simp
+    | cons ref rest ih =>
+      rw [List.foldl_cons,ih]
+      cases ref <;> simp [add,Bool.or_assoc,Bool.or_left_comm]
+  change (live.fold add {}).contains pc = _
+  rw [Std.HashSet.fold_eq_foldl_toList,fold]
+  simp
+
 /-- The emitted statement is the observation policy, so this checker cannot
     drift from instruction omission when a new byte/capture form is added.
     Labels additionally carry entry bindings and possible outside transfers;
     an extra incoming edge keeps their source destination visible. -/
-private def refreshEmptyBranches (v : View) : View :=
+private def refreshEmptyBranches (v : View) (jumps : List Line) : View :=
+  let entries := liveEntryBlocks v.live
   let hasEntry := fun pc =>
     v.memoryDisplay.content.regionPhis.any (·.slot.reference.header == pc) ||
-      v.live.toList.any fun
-        | .entry block _ => block == pc
-        | _ => false
-  let hasOpaque := v.rows.toList.any fun (_,row) =>
-    [0x56,0x57].contains row.instruction.opcode && !resolvedTarget v row
+      entries.get.contains pc
+  let hasOpaque := jumps.any (!resolvedTarget v ·)
   let observed := fun pc => if v.memoryDisplay.content.regionPhis.any
       (fun phi => phi.incoming.any (·.source == pc)) then true else match v.rows[pc]? with
     | none => true
@@ -2818,16 +2926,74 @@ private def refreshEmptyBranches (v : View) : View :=
     return operand v pc 1
   {v with emptyBranches := Reading.EmptyBranch.controls v.controlCandidates observed hasEntry conditionAt}
 
-/-- Build dependencies lazily for reached block parameters. Missing incoming
-    wiring is an explicit physical source input, never a fabricated zero. An
-    opaque transfer retains its existing implicit-tail interface in addition
-    to explicit outgoing words. -/
-private def finalGraph (v : View) (budget : Nat) :
-    Option (Reading.Finalize.Graph × Nat × Std.HashMap Nat Nat) := Id.run do
-  let mut graph : Reading.Finalize.Graph := {}
-  let incomingAt (pc : Nat) := match v.collapsed[pc]? with
-    | some summary => (v.edge? pc summary.entryPC).toArray
-    | none => v.incoming.getD pc #[]
+/-- Within one finalization the source edges are fixed. A collapsed header
+    still uses only its admitted external edge, including the guarded-label
+    fallback of `edge?`. -/
+private def frameIncoming (v : View) (pc : Nat) : Array Incoming :=
+  match v.collapsed[pc]? with
+  | some summary => (v.edge? pc summary.entryPC).toArray
+  | none => v.incoming.getD pc #[]
+
+private abbrev TailInputs := Nat → Nat → Option (List ReadingDependency)
+
+private def frameInputs (incomingAt : Nat → Array Incoming) (budget : Nat) : TailInputs := fun pc frontier => do
+  let tail ← Reading.FrameDemand.closeProducers (fun at_ => (incomingAt at_).toList.map (·.stack))
+    pc frontier budget
+  -- Preserve producer order and multiplicity. Entry relays remain internal
+  -- to the checked closure and do not create displayed parameters.
+  return tail.sources.map Reading.Finalize.Dependency.scalar
+
+theorem frameInputs_eq (a b : View) (budget : Nat)
+    (collapsed : a.collapsed = b.collapsed) (incoming : a.incoming = b.incoming)
+    (rows : a.rows = b.rows) (jumps : a.jumpStacks = b.jumpStacks) :
+    frameInputs (frameIncoming a) budget = frameInputs (frameIncoming b) budget := by
+  have same : frameIncoming a = frameIncoming b := by
+    funext pc
+    simp only [frameIncoming,View.edge?,collapsed,incoming,rows,jumps]
+  rw [same]
+
+/-- Retain just the previous round's checked inputs for each boundary,
+    indexed by the exact source query (including budget) and block. -/
+private structure CheckedTail (query : TailInputs) (pc : Nat) where
+  frontier : Nat
+  inputs : List ReadingDependency
+  checked : query pc frontier = some inputs
+
+private abbrev Tails (query : TailInputs) := Std.DHashMap Nat (CheckedTail query)
+
+private def checkedTail (query : TailInputs) (pc frontier : Nat) : Option (CheckedTail query pc) :=
+  match checked : query pc frontier with
+  | none => none
+  | some inputs => some ⟨frontier,inputs,checked⟩
+
+private def reuseTail {query : TailInputs} (previous : Tails query) (pc frontier : Nat) :
+    Option (CheckedTail query pc) :=
+  match previous.get? pc with
+  | some tail => if tail.frontier == frontier then some tail else checkedTail query pc frontier
+  | none => checkedTail query pc frontier
+
+theorem reuseTail_eq {query : TailInputs} (previous : Tails query) :
+    reuseTail previous = checkedTail query := by
+  funext pc frontier
+  unfold reuseTail
+  split
+  · rename_i tail _
+    split
+    · rename_i equal
+      rw [← beq_iff_eq.mp equal]
+      unfold checkedTail
+      split
+      · rename_i refused
+        have impossible := tail.checked.symm.trans refused
+        contradiction
+      · rename_i inputs computed
+        have same := Option.some.inj (tail.checked.symm.trans computed)
+        subst inputs
+        rfl
+    · rfl
+  · rfl
+
+private def sharedReturnSites (v : View) : Std.HashSet Nat := Id.run do
   -- A single physical return can serve callers with different stack heights.
   -- Its explicit returned prefix is still an ordinary value relation. The
   -- implicit tail belongs to the selected continuation's dynamic source
@@ -2841,22 +3007,47 @@ private def finalGraph (v : View) (budget : Nat) :
       if let some first := firstDestination[edge.source]? then
         if first != destination then sharedReturns := sharedReturns.insert edge.source
       else firstDestination := firstDestination.insert edge.source destination
+  return sharedReturns
+
+/-- These inputs belong to one finalization. Scalar rewrites and pinning
+    change the current bindings, never the physical source rows, edge stacks,
+    collapsed regions or memory rules. Keep the map key separate from the
+    row PC: the former orders rewrites and indexes the published graph. -/
+private structure FinalizerSource where
+  rows : List FinalRow
+  jumps : List Line
+  slots : Array (Nat × Nat)
+  sharedReturns : Std.HashSet Nat
+  incomingAt : Nat → Array Incoming
+
+private def freezeSource (v : View) : FinalizerSource :=
+  let source := v.rows.toList
+  let collapsed := v.collapsed.toList
+  let rows := source.map fun (key,row) =>
+    {key,row,gate := definitionGate v row,inside := collapsed.any fun (_,summary) =>
+      summary.header ≤ row.pc && row.pc < summary.exitPC : FinalRow}
+  let jumps := source.filterMap fun (_,row) =>
+    if [0x56,0x57].contains row.instruction.opcode then some row else none
+  {rows,jumps,slots := scalarSlotRequests v source,
+   sharedReturns := sharedReturnSites v,incomingAt := frameIncoming v}
+
+/-- Build dependencies lazily for reached block parameters. Missing incoming
+    wiring is an explicit physical source input, never a fabricated zero. An
+    opaque transfer retains its existing implicit-tail interface in addition
+    to explicit outgoing words. -/
+private def finalGraph (v : View) (source : FinalizerSource) (budget : Nat)
+    (lookup : (pc frontier : Nat) → Option (CheckedTail (frameInputs source.incomingAt budget) pc)) :
+    Option (Reading.Finalize.Graph × Nat × Std.HashMap Nat Nat ×
+      Tails (frameInputs source.incomingAt budget)) := Id.run do
+  let mut graph : Reading.Finalize.Graph := {}
   -- A boundary stops recursive value equations, not dependency tracking.
   -- The finite tail domain follows upstream relays with the minimum needed
   -- frontier at each block and checks that every possible explicit producer
   -- is retained, including prefixes reached only after another source visit.
-  let tailInputs (pc frontier : Nat) : Option (List ReadingDependency) := do
-    let tail ← Reading.FrameDemand.closeProducers (fun at_ => (incomingAt at_).toList.map (·.stack))
-      pc frontier budget
-    -- The certificate closes intermediate entry relays for producer liveness.
-    -- They are not additional displayed interfaces or replacement values.
-    -- Preserve each returned producer identity before following its definition.
-    return tail.sources.map Reading.Finalize.Dependency.scalar
-  let mut tailCache : Std.HashMap Nat (List ReadingDependency) := {}
+  let mut tailCache : Tails (frameInputs source.incomingAt budget) := {}
   for (pc,frontier) in v.frameBoundaries.toList do
-    let some inputs := tailInputs pc frontier |
-      return none
-    tailCache := tailCache.insert pc inputs
+    let some tail := lookup pc frontier | return none
+    tailCache := tailCache.insert pc tail
   let mut opaqueOwners : List Nat := []
   -- Every retained region has one complete, edge-scoped definition. Missing
   -- definitions fail the closure; default empty lookup never authorizes one.
@@ -2874,10 +3065,11 @@ private def finalGraph (v : View) (budget : Nat) :
       inputSites := graph.inputSites.insert key sites}
   for (pc,value) in v.memoryDisplay.content.captures.toList do
     graph := {graph with inputs := graph.inputs.insert (.capture pc) (byteDependencies v pc value)}
-  for (_,row) in v.rows.toList do
-    if v.collapsed.toList.any (fun (_,summary) => summary.header ≤ row.pc && row.pc < summary.exitPC) then continue
+  for info in source.rows do
+    if info.inside then continue
+    let row := info.row
     let op := row.instruction.opcode
-    let onlyDefinition := definitionOnly v row
+    let onlyDefinition := info.definitionOnly v
     if let some ref := row.output then
       let inputs := if onlyDefinition then definitionDependencies v row else []
       graph := {graph with inputs := graph.inputs.insert (.scalar ref) inputs}
@@ -2956,23 +3148,23 @@ private def finalGraph (v : View) (budget : Nat) :
         graph := {graph with inputs := graph.inputs.insert item (expressionDependencies v value)}
     if let .scalar (.entry pc depth) := item then
       if (frontiers[pc]?).any (· ≤ depth) then
-        let some inputs := tailCache[pc]? |
-          return none
+        let some tail := tailCache.get? pc | return none
+        let inputs := tail.inputs
         graph := {graph with inputs := graph.inputs.insert item inputs}
         todo := inputs.map (·,([] : List (Nat × Nat))) ++ todo
         boundaries := boundaries+1
         continue
-      let incoming := incomingAt pc
+      let incoming := source.incomingAt pc
       let returnTail := incoming.any fun edge =>
-        sharedReturns.contains edge.source && edge.stack.words.length ≤ depth
+        source.sharedReturns.contains edge.source && edge.stack.words.length ≤ depth
       let growing := (ancestry.find? (·.1 == pc)).filter (·.2 < depth)
       let boundary := if returnTail then some depth else growing.map Prod.snd
       if let some first := boundary then
         let frontier := min first (frontiers.getD pc first)
         frontiers := frontiers.insert pc frontier
-        let some earlierInputs := tailInputs pc frontier |
-          return none
-        tailCache := tailCache.insert pc earlierInputs
+        let some tail := lookup pc frontier | return none
+        tailCache := tailCache.insert pc tail
+        let earlierInputs := tail.inputs
         graph := {graph with inputs :=
           (graph.inputs.insert (.scalar (.entry pc frontier)) earlierInputs).insert item earlierInputs}
         todo := earlierInputs.map (·,([] : List (Nat × Nat))) ++ todo
@@ -3004,10 +3196,18 @@ private def finalGraph (v : View) (budget : Nat) :
   graph := {graph with inputs := Std.HashMap.ofList (graph.inputs.toList.map fun (key,inputs) =>
     let boundaryInputs := match key with
       | .scalar (.entry pc depth) => if (frontiers[pc]?).any (· ≤ depth) then
-          tailCache[pc]? else none
+          (tailCache.get? pc).map CheckedTail.inputs else none
       | _ => none
     (key,boundaryInputs.getD inputs))}
-  return some (graph,boundaries,frontiers)
+  return some (graph,boundaries,frontiers,tailCache)
+
+/-- Even exhaustion and a previously unseen shallower frontier produce the
+    same graph result as recomputing every closure in this round. -/
+theorem finalGraph_reuse_eq (v : View) (source : FinalizerSource) (budget : Nat)
+    (previous : Tails (frameInputs source.incomingAt budget)) :
+    finalGraph v source budget (reuseTail previous) =
+      finalGraph v source budget (checkedTail (frameInputs source.incomingAt budget)) := by
+  rw [reuseTail_eq]
 
 private def scalarOnly (v : View) : Expr → Bool
   | .sampledHash _ | .sampledUnary _ _ _ => false
@@ -3163,9 +3363,11 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
   if initial.readingFallback || !initial.flow.enabled || initial.allLive then return initial
   let budget := if budget == 0 then min 2000000 (128*initial.rows.size+2048) else budget
   let rounds := initial.rows.size*2+1
-  let orderedRows := (initial.rows.toList.mergeSort (fun a b => a.1 ≤ b.1)).map Prod.snd
+  let source := freezeSource initial
+  let orderedRows := source.rows.mergeSort (fun a b => a.key ≤ b.key)
   let declarations := initial.locals.fold (fun table pc e => table.insert pc e) initial.definitions
   let mut v := {initial with locals := declarations,readingDead := {},readingDeadCaptures := {}}
+  let mut tails : Tails (frameInputs source.incomingAt budget) := {}
   let mut pinnedTotal := 0
   let mut history : Reading.PinHistory := {retained := initial.keepDefinitions}
   for round in [:rounds] do
@@ -3173,13 +3375,13 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
     -- Source definitions are ordered inside each block. Install a rewritten
     -- predecessor before rebuilding its consumers; a long chain must not
     -- require one whole-program round for every source instruction.
-    for row in orderedRows do
+    for info in orderedRows do
+      let row := info.row
       let pc := row.pc
       let existing := (v.values[pc]?.map Prod.fst) <|> v.locals[pc]?
       let some expression := existing | continue
-      let inside := v.collapsed.toList.any fun (_,summary) => summary.header ≤ pc && pc < summary.exitPC
       let value := Id.run do
-        if pureWord row.instruction.opcode && !inside then
+        if pureWord row.instruction.opcode && !info.inside then
           if let some alias := v.memoryDisplay.content.scalarAliases[pc]? then
             return boundExpr v (alias.substitute fun ref => some (expr v ref))
           if let some source := v.flow.copies[pc]? then return boundExpr v (expr v source)
@@ -3190,9 +3392,10 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
       if let some (_,cost) := v.values[pc]? then
         v := {v with values := v.values.insert pc (value,cost)}
       if v.locals.contains pc then v := {v with locals := v.locals.insert pc value}
-    v := refreshEmptyBranches (refreshScalarSlots (refreshBytePlans v))
-    let some (graph,boundaries,frontiers) := finalGraph v budget |
+    v := refreshEmptyBranches (refreshScalarSlots (refreshBytePlans v) source.slots) source.jumps
+    let some (graph,boundaries,frontiers,checked) := finalGraph v source budget (reuseTail tails) |
       return finalizerRefusal initial (round+1)
+    tails := checked
     v := {v with frameBoundaries := frontiers}
     let some closed := Reading.Finalize.close graph budget |
       return finalizerRefusal initial (round+1)
@@ -3260,8 +3463,9 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
         depths := depths.insert pc (depth :: depths.getD pc [])
     for (pc,_) in v.memoryDisplay.content.captures.toList do
       if !live.contains (.capture pc) then deadCaptures := deadCaptures.insert pc
-    for (_,row) in v.rows.toList do
-      if row.output.isSome && definitionOnly v row &&
+    for info in source.rows do
+      let row := info.row
+      if row.output.isSome && info.definitionOnly v &&
           !live.contains (.scalar (.word row.pc)) then dead := dead.insert row.pc
     for (pc,e) in v.locals.toList do
       if history.retained.contains pc || v.pinnedWords.contains pc || regionWords.contains pc ||
@@ -3296,7 +3500,8 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
     if stable then
       let roots : Std.HashMap Nat (List ReadingDependency) := graph.roots.foldl
         (fun roots (pc,inputs) => roots.insert pc (roots.getD pc [] ++ inputs)) {}
-      let inputs := Std.HashMap.ofList (v.rows.toList.map fun (pc,_) =>
+      let inputs := Std.HashMap.ofList (source.rows.map fun info =>
+        let pc := info.key
         (pc,(graph.inputs.getD (.scalar (.word pc)) [] ++
           roots.getD pc []).filterMap fun
             | .scalar ref => some ref | .capture _ | .region _ => none))

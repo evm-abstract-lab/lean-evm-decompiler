@@ -28,32 +28,44 @@ structure Request where
 
 /-- A sampled operation still carries its original checkpoint and printed
     argument. An entry-stack reference is not accepted as an all-path sample. -/
-private def availableExpr (samples : Std.HashSet Nat) : Expr → Bool
-  | .ref (.word producer) | .sampledHash producer => samples.contains producer
+@[specialize] private def availableExpr (samples : Nat → Bool) : Expr → Bool
+  | .ref (.word producer) | .sampledHash producer => samples producer
   | .ref _ => false
   | .sampledUnary producer _ argument =>
-      samples.contains producer && availableExpr samples argument
+      samples producer && availableExpr samples argument
   | .lit _ => true
   | .unary _ argument => availableExpr samples argument
   | .binary _ left right => availableExpr samples left && availableExpr samples right
   | .ternary _ a b c =>
       availableExpr samples a && availableExpr samples b && availableExpr samples c
 
-/-- This is the production sharing policy. Captured data can move only when
-    its binding exists on every incoming path; raw source reads remain inside
-    their original choice. All policy inputs are included in Request equality. -/
+/-- The sharing policy only observes membership in these four namespaces.
+    Layout recovery keeps its indexed sets. A single forwarding check can
+    instead ask about just the bindings its candidate actually mentions. -/
+@[inline] def scopeBy (samples captures returns : Nat → Bool) (regions : RegionRef → Bool) :
+    LayoutSharing.Scope :=
+  let words := fun expressions => expressions.all (availableExpr samples)
+  let bytes := fun values => values.all fun (value : Value) =>
+    value.sourceSites.all returns && value.savedSites.all captures &&
+      value.regionRefs.all regions
+  {tests := fun tests => words (tests.flatMap ByteLift.Test.exprs) &&
+      bytes (tests.flatMap ByteLift.Test.values)
+   values := fun plan => words plan.exprs && bytes plan.values}
+
+/-- Captured data can move only when its binding exists on every incoming
+    path. All policy inputs are included in Request equality. -/
 def Request.scope (request : Request) : LayoutSharing.Scope :=
   let samples := Std.HashSet.ofList request.samples
   let captures := Std.HashSet.ofList request.captures
   let returns := Std.HashSet.ofList request.returns
   let regions := Std.HashSet.ofList request.regions
-  let words := fun expressions => expressions.all (availableExpr samples)
-  let bytes := fun values => values.all fun (value : Value) =>
-    value.sourceSites.all returns.contains && value.savedSites.all captures.contains &&
-      value.regionRefs.all regions.contains
-  {tests := fun tests => words (tests.flatMap ByteLift.Test.exprs) &&
-      bytes (tests.flatMap ByteLift.Test.values)
-   values := fun plan => words plan.exprs && bytes plan.values}
+  scopeBy samples.contains captures.contains returns.contains regions.contains
+
+theorem Request.scope_eq (request : Request) :
+    request.scope = scopeBy request.samples.contains request.captures.contains
+      request.returns.contains request.regions.contains := by
+  dsimp only [scope]
+  congr 1 <;> funext _ <;> exact Std.HashSet.contains_ofList
 
 /-- Only pure recovery/sharing results are memoized. Capture decoding, derived
     load aliases and numeric bounds are intentionally outside this result and
