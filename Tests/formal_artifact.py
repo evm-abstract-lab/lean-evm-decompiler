@@ -1645,6 +1645,38 @@ def check_guarded_images(temp):
     assert "ranges(3, 64, 32, 96, 3)" in doc["text"]
     verify_text(temp / "overlapping-copy.evm", code, doc["text"])
 
+    # The native reader can recover a load across the seam at 96.
+    # A forty-byte overlapping copy needs only its first two source
+    # bytes to recover the word at 64. Both range charges stay intact.
+    first = "6001604052"
+    pair = first + "5f606052"
+    for state, expected in ((pair, True), (first, False)):
+        read = artifact(guarded(state) + "6041515f5500")["formal"]
+        assert ("evm.sstore(0, 256)" in read["reading"]) == expected
+        assert "memory(3, 65, 32, 0)" in read["text"]
+        code = guarded(state) + "6028605f605e5e" + use
+        doc = artifact(code)["formal"]
+        assert ("evm.sstore(0, 256)" in doc["reading"]) == expected
+        assert ("abi.cursor(buffer)" in doc["reading"]) != expected
+        assert "ranges(3, 94, 95, 40, 3)" in doc["text"]
+        verify_text(temp / "copy-seam.evm", code, doc["text"])
+
+    # An empty range pays for MCOPY but cannot overwrite a cell, even
+    # with unknown endpoints. A dynamic length can overwrite the last
+    # byte at 95. With only the source unknown, respect the exact end.
+    for move, known in [
+        ("5f600160515e", True), ("5f33345e", True),
+        ("365f60605e", True), ("365f605f5e", False),
+        ("6040335f5e", True), ("6041335f5e", False),
+    ]:
+        code = guarded(first) + move + use
+        data = artifact(code)
+        doc = data["formal"]
+        assert ("evm.sstore(0, 1)" in doc["reading"]) == known
+        assert ("abi.cursor(buffer)" in doc["reading"]) != known
+        assert doc["text"].count("ranges(3,") == 1
+        assert {m["step"] for m in data["mapping"]} == set(range(len(doc["certificate"]["rows"])))
+
     # Preserve the observable operations even if the later load folds.
     code = guarded(init) + "5a5f555f60015d333b50" + use
     doc = artifact(code)["formal"]

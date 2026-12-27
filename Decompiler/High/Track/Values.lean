@@ -73,7 +73,7 @@ def load? (buffer : Fact q a) (offset : Fact q b) :
       [.apply "slice_zero_padded" [] [a,b,.literal (.uint 32)]])) := do
   let ⟨p,place⟩ ← offset.info.word?.attach
   let ⟨cells,bytes⟩ ← buffer.info.cells?.attach
-  let ⟨n,found⟩ ← (cells.lookup p.toNat).attach
+  let ⟨n,found⟩ ← (readCells cells p.toNat).attach
   return ⟨.word n,by
     intro m x v holds h
     obtain ⟨data,read,answer⟩ := one h
@@ -85,8 +85,7 @@ def load? (buffer : Fact q a) (offset : Fact q b) :
     cases sliced
     rw [oneValue,Bytes.unpackWord_value _ (Proof.Memory.read_size _ _ 32)] at answer
     have actual : v = .uint (MachineState.readWord base p.toNat) := (Option.some.inj answer).symm
-    obtain ⟨_,_,eq,_⟩ := List.lookup_eq_some_iff.mp found
-    rw [model p.toNat n (by rw [eq];simp)] at actual
+    rw [readCells_ok model found] at actual
     exact actual⟩
 
 private def encoded (narrow : Bool) (w : UInt256) : ByteArray :=
@@ -162,7 +161,7 @@ def store? (narrow : Bool) (buffer : Fact q a) (offset : Fact q b) (source : Fac
     rw [getWord (g := source) holds arg known] at observed
     exact (Option.some.inj observed).symm⟩
 
-def copy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
+private def knownCopy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
     (origin : Fact q c) (pos : Fact q d) (width : Fact q e) :
     Option (Fact q (.apply "overlay" [] [a,b,.apply "slice_zero_padded" [] [c,d,e]])) := do
   let ⟨cells,old⟩ ← buffer.info.cells?.attach
@@ -181,6 +180,98 @@ def copy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
     rw [getWord holds atPos place,overlay] at answer
     cases answer
     exact ⟨_,rfl,copyCells_ok model recorded _ _ _⟩⟩
+
+/-- Even when no source address is available, a successful padded
+    slice has exactly the requested size. -/
+private theorem sliceSize {image address data : Scalar} {n : UInt256}
+    (cut : oneValue "slice_zero_padded" [] [image,address,.uint n] = some data) :
+    ∃ bytes : ByteArray, data = Bytes.snapshot bytes ∧ bytes.size = n.toNat := by
+  cases image <;> try contradiction
+  case bytes xs =>
+    cases address <;> try contradiction
+    all_goals
+      rename_i i
+      change some (Scalar.bytes (Octets.padded xs i.toNat n.toNat)) = some data at cut
+      cases cut
+      exact ⟨⟨(Octets.padded xs i.toNat n.toNat).toArray⟩,by simp [Bytes.snapshot],
+        by simp [ByteArray.size,Octets.padded]⟩
+
+private theorem overlayResult {image : ByteArray} {p data v : Scalar}
+    (hit : oneValue "overlay" [] [Bytes.snapshot image,p,data] = some v) :
+    ∃ dst bytes, p.numeric = some dst ∧ data = Bytes.snapshot bytes ∧
+      v = Bytes.snapshot (MachineState.writeBytes image bytes dst.toNat) := by
+  cases p <;> cases data <;> try contradiction
+  all_goals
+    rename_i dst xs
+    change oneValue "overlay" [] [Bytes.snapshot image,.uint dst,.bytes xs] = some v at hit
+    let bytes : ByteArray := ⟨xs.toArray⟩
+    have same : Scalar.bytes xs = Bytes.snapshot bytes := by simp [bytes,Bytes.snapshot]
+    rw [same,overlay] at hit
+    exact ⟨_,_,rfl,same,(Option.some.inj hit).symm⟩
+
+/-- An unknown length can touch every byte from the destination on.
+    A known length only kills overlapping cells. A known zero cannot
+    change memory even at unknown source and destination addresses. -/
+private def untouched (cells : Cells) (dest width : Option UInt256) : Cells :=
+  match width with
+  | some n =>
+    if n.toNat == 0 then cells else
+    dest.elim [] fun p => preserved cells p.toNat n.toNat
+  | none => dest.elim [] fun p => cells.filter fun (a,_) => a+32 ≤ p.toNat
+
+private theorem untouched_ok {m cells} (model : represents m cells) (bytes : ByteArray)
+    (p : UInt256) (dst len : Option UInt256)
+    (whereAt : ∀ a, dst = some a → p = a)
+    (lenAt : ∀ n, len = some n → bytes.size = n.toNat) :
+    represents (MachineState.writeBytes m bytes p.toNat) (untouched cells dst len) := by
+  cases len with
+  | some n =>
+    have size := lenAt n rfl
+    by_cases zero : n.toNat = 0
+    · rw [MachineState.writeBytes,if_pos (size.trans zero)]
+      simpa [untouched,zero] using model
+    cases dst with
+    | none => simp [untouched,zero,represents]
+    | some dest =>
+      rw [whereAt dest rfl]
+      simpa [untouched,size,zero] using preserve model bytes dest.toNat
+  | none =>
+    cases dst with
+    | none => simp [untouched,represents]
+    | some dest =>
+      rw [whereAt dest rfl]
+      intro a v mem
+      obtain ⟨found,apart⟩ := List.mem_filter.mp mem
+      simp only [decide_eq_true_eq] at apart
+      rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _ (.inl apart)]
+      exact model a v found
+
+private def disjointCopy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
+    (_origin : Fact q c) (_pos : Fact q d) (width : Fact q e) :
+    Option (Fact q (.apply "overlay" [] [a,b,.apply "slice_zero_padded" [] [c,d,e]])) := do
+  let ⟨cells,old⟩ ← buffer.info.cells?.attach
+  guard (!cells.isEmpty)
+  return ⟨.snapshot (untouched cells dest.info.word? width.info.word?),by
+    intro m x v holds h
+    obtain ⟨image,target,data,left,atPos,str,answer⟩ := three h
+    obtain ⟨base,rfl,model⟩ := getBuffer holds left old
+    obtain ⟨bytes,first,size,source,offset,len,cut⟩ := three str
+    obtain ⟨p,delta,num,rfl,rfl⟩ := overlayResult answer
+    refine ⟨_,rfl,untouched_ok model delta p _ _ ?_ ?_⟩
+    · intro a known
+      rw [getWord (g := dest) holds atPos known] at num
+      exact (Option.some.inj num).symm
+    · intro n known
+      rw [getWord (g := width) holds len known] at cut
+      obtain ⟨xs,same,exactSize⟩ := sliceSize cut
+      have equal : delta.data.toList = xs.data.toList := Scalar.bytes.inj same
+      simpa using (congrArg List.length equal).trans (by simpa using exactSize :
+        xs.data.toList.length = n.toNat)⟩
+
+def copy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
+    (origin : Fact q c) (pos : Fact q d) (width : Fact q e) :
+    Option (Fact q (.apply "overlay" [] [a,b,.apply "slice_zero_padded" [] [c,d,e]])) :=
+  knownCopy? buffer dest origin pos width <|> disjointCopy? buffer dest origin pos width
 
 end Fact
 end Decompiler.High.Track
