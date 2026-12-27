@@ -11,7 +11,7 @@ lake build decompile
 return evm.keccak256(bytes.zeros(32))
 ```
 
-[覆盖率、耗时与可读性](StructuredResults.md) · [正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
+[覆盖率、耗时与可读性](ExecutableSimplification.md#如何读基准结果) · [正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
 
 | 目的 | 命令 |
 |---|---|
@@ -30,6 +30,19 @@ return evm.keccak256(bytes.zeros(32))
 从[一个带参数的短例子](ExecutableSimplification.md)开始，可以追踪被内联的值、
 汇合时省去的固定参数、显式缓冲区和函数调用。参数用途还会链接到对应运算。
 原始类型无法唯一确定时，候选和执行保证分别展示。
+
+以 Router02 的入口 `0x38ed1739` 为例，阅读器先展示 250 行的入口分支，
+完整正文有 4,207 行。比较第 5 个头部字和时间戳的代码为
+
+```text
+let x21 = abi.head(4);
+let x22 = evm.timestamp();
+((x21 >= x22) || revert f7(buffer));
+```
+
+如果该字小于当前时间戳，右边的短路分支会构造 `UniswapV2Router: EXPIRED`
+并回滚。正文中的 `f7` 是这份程序局部的函数编号。多处失败分支可以调用同一段代码，
+每次调用仍有自己的计费位置。[复核这轮对照](benchmarks/verified-simplification-ad3a421.json)
 
 ## 独立的 soundness 基础层
 
@@ -290,18 +303,16 @@ return pack_bytes<uint256>(x0)
 
 例如发起调用前，写入的字可能以 `0x23b872dd` 开头，其余 28 个字节全为零。生成器把它写成 `(0x23b872dd << 224)`，四字节值和对齐位置都可以直接读出。表达式必须重建整个原始字。即使下一条指令会覆盖末尾的字节，这里也不会提前省略非零位。
 
-例如 Router02 的一条调用失败路径可以直接读成
+例如 Router02 的一条调用失败路径使用返回值 `x53` 控制回滚。
 
 ```text
-unless x54 {
-  let x55 = evm.returndatasize();
-  revert slice(evm.returndata(), 0, x55)
-};
+let (x53, _) = evm.call_into(evm.gas(), x45, 0, buffer.view(x48, x51), buffer.view(x48, 32));
+(x53 || revert f2(evm.returndatasize(), evm.returndata()));
 ```
 
-这里的长度仍是 EVM 的 256 位值。[返回数据证明](Decompiler/High/Flow/Reply.lean) 检查了严格的复制范围、两次读取长度的费用和退出时的内存扩展。如果复制起点、目标位置或实际退出长度不同，就保留原始字节操作。对于反复参与算术的长立即数，[局部绑定](Decompiler/High/Flow/WordNames.lean) 让多个使用点可以引用同一条 `PUSH` 的值。
+这里的 `f2(x0, x1)` 返回 `slice(x1, 0, x0)`，长度仍是 EVM 的 256 位值。[返回数据证明](Decompiler/High/Flow/Reply.lean) 检查了严格的复制范围、两次读取长度的费用和退出时的内存扩展。如果复制起点、目标位置或实际退出长度不同，就保留原始字节操作。对于反复参与算术的长立即数，[局部绑定](Decompiler/High/Flow/WordNames.lean) 让多个使用点可以引用同一条 `PUSH` 的值。
 
-[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [当前覆盖率和耗时](StructuredResults.md) · [旧版本对比](LangCoverage.md#timing-the-two-revisions)
+[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [当前覆盖率和耗时](ExecutableSimplification.md#如何读基准结果) · [早期结构化版本的测量](StructuredResults.md) · [旧版本对比](LangCoverage.md#timing-the-two-revisions)
 
 ### 控制流与范围
 
