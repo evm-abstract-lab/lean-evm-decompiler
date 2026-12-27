@@ -1678,6 +1678,17 @@ def check_guarded_images(temp):
         assert doc["text"].count("ranges(3,") == 1
         assert {m["step"] for m in data["mapping"]} == set(range(len(doc["certificate"]["rows"])))
 
+    # Two unaligned stores compete with seven independent words.
+    # Keep the earlier cursor under the bounded observation budget,
+    # without dropping either charge at address 64.
+    offsets = [160] + [164 + 32 * i for i in range(7)]
+    stores = "".join(f"5f61{pos:04x}52" for pos in offsets)
+    code = guarded(init) + stores + use
+    doc = artifact(code)["formal"]
+    assert "evm.sstore(0, 128)" in doc["reading"]
+    assert doc["text"].count("memory(3, 64, 32, 0)") == 2
+    verify_text(temp / "overlapping-words.evm", code, doc["text"])
+
     # Preserve the observable operations even if the later load folds.
     code = guarded(init) + "5a5f555f60015d333b50" + use
     doc = artifact(code)["formal"]
