@@ -367,6 +367,7 @@ private structure Param where
   packedWord : Bool := false
   nonzeroUse : Bool := false
   ifLengthsFit64 : Option (List Nat × String) := none
+  paidCopy : Bool := false
 
 private def Param.witness (a : Param) (stride : Nat) : Param :=
   {a with stride := some stride, conflict := a.conflict || a.stride.any (· != stride)}
@@ -607,13 +608,27 @@ private def packedEdits : List Value → List Copies.Edit
   | [] => []
   | _ => [.unknown]
 
-private def install (s : Facts) (e : Expr) (v : Value) : Facts :=
+private def operandOf : Expr → Option Operand
+  | .literal (.uint v) => some (.const v.toNat)
+  | .var id => some (.var id)
+  | _ => none
+
+/-- Only a direct calldata copy with its own expansion fee can
+    release an unbounded reservation. Match both operands. -/
+private def chargedCopy (fees : List Fee) (e : Expr) : Bool := Id.run do
+  let .setBuffer (.apply "overlay" [] [.buffer,pos,.apply "slice_zero_padded" []
+      [.apply "evm.calldata" [] [],_,count]]) := e | return false
+  let some dst := operandOf pos | return false
+  let some size := operandOf count | return false
+  return fees.contains (.memory 3 dst size 3)
+
+private def install (s : Facts) (e : Expr) (v : Value) (charged : Bool) : Facts :=
   match bare e,v with
   | .apply "abi.packed_store" _ (.buffer::_),.edits changes =>
-    {s with memory := changes.foldl Copies.Inventory.apply s.memory}
+    {s with memory := changes.foldl (fun m edit => m.apply edit) s.memory}
   | .apply "overlay" [] [.buffer,_,_],.edit change
   | .apply "abi.packed_store" _ (.buffer::_),.edit change =>
-    {s with memory := s.memory.apply change}
+    {s with memory := s.memory.apply change charged}
   | _,_ => resetMemory s
 
 private def cursorRead : Scan Value := do
@@ -1316,10 +1331,10 @@ private def optionalArm (path : Path) (e : Expr) (cond : Value) (act : Scan (Lis
       memory := if ends e then s.memory else s.memory.join s.memory after.memory}
 
 mutual
-private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr) (handoff := false) :
-    Scan (List Value) := do
+private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr)
+    (handoff := false) (charged := false) : Scan (List Value) := do
   match e with
-  | .meter _ body =>
+  | .meter fees body =>
     let masks := (← get).masks
     unless masks.isEmpty do
       for (id,w) in masks.getD path [] do
@@ -1328,7 +1343,8 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
           -- already checked against the same or a narrower width.
           revise src fun n =>
             if n.checkedWidth && n.bits.any (· ≤ w) then n else n.note w
-    scan env (0::path) target body handoff
+    let paid := (← get).memory.checkCharges && chargedCopy fees body
+    scan env (0::path) target body handoff paid
   | .literal v =>
     let result := [(v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown]
     if handoff then
@@ -1464,7 +1480,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     let val := single (← scan env (0::path) none v)
     -- An unknown address can denote the very same bytes, including
     -- scratch writes at constant offsets and one-byte writes.
-    modify fun s => install s v val
+    modify fun s => install s v val charged
     return []
   | .apply op fs args =>
     let vs ← arguments env path 0 args
@@ -1659,7 +1675,7 @@ private def describe (loc : Resolve) (a : Param) : Option Lean.Json := do
       ("ifLengthsFit64",Lean.Json.mkObj [
         ("words",Lean.toJson words),("candidate",Lean.toJson alternative)]) :: extra
   let evidence := [("head",true),("conditional",a.conditional),("byUse",byUse),("base",!a.fields.isEmpty),
-    ("length",isArray),("bounds",a.bounds),("copy",a.copied),
+    ("length",isArray),("bounds",a.bounds),("copy",a.copied),("paidCopy",a.paidCopy),
     ("index",a.indexed || (isArray && a.fields.any (·.offset ≥ 32))),
     ("fields",!fields.isEmpty || !indexed.isEmpty),
     ("mask",hint.bits.isSome && hint.encoding == .low && !hint.paddingOnly),
@@ -1779,49 +1795,60 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
     if dest.kept.isSome then todo := more.links.reverse ++ todo
   return {start with params := known,links := []}
 
-/-- Some older decoders allocate several arrays without first
-    constraining all lengths. Keep a separate hypothesis for that case.
-    It cannot supply a kind, a primary candidate, a use, or a guard. -/
-private def conditionalElement (words : List Nat) (strict guess : Param) : Param := Id.run do
-  if strict.path != guess.path || strict.word != guess.word ||
-      strict.stride != some 32 || guess.stride != some 32 ||
-      !strict.copied || !guess.copied || !guess.indexed ||
-      strict.lengthRead.map (·.path) != guess.lengthRead.map (·.path) then return strict
+/-- A second scan may clarify an element type, never a different
+    parameter, length origin, or ambiguous shape. -/
+private def elementHint (strict guess : Param) : Option Classification := do
+  guard (strict.path == guess.path && strict.word == guess.word &&
+    strict.stride == some 32 && guess.stride == some 32 &&
+    strict.copied && guess.copied && guess.indexed &&
+    strict.lengthRead.map (·.path) == guess.lengthRead.map (·.path))
   let original := classify strict
-  if original.candidate != "unknown[]" || original.hint.conflict then return strict
+  guard (original.candidate == "unknown[]" && !original.hint.conflict)
   let result := classify guess
-  if result.kind != "array" || result.candidate == "unknown[]" || result.hint.conflict then return strict
-  return {strict with ifLengthsFit64 := some (words,result.candidate)}
+  guard (result.kind == "array" && result.candidate != "unknown[]" && !result.hint.conflict)
+  return result
+
+private def conditionalElement (words : List Nat) (strict guess : Param) : Param :=
+  match elementHint strict guess with
+  | none => strict
+  | some result => {strict with ifLengthsFit64 := some (words,result.candidate)}
 
 /-- Additional hypotheses do not participate in primary classification.
     In particular, no uncertain width is turned into a validation. -/
 private theorem classify_conditional (words : List Nat) (strict guess : Param) :
     classify (conditionalElement words strict guess) = classify strict := by
   unfold conditionalElement
-  simp only [Id.run]
-  split
-  · rfl
-  · split
-    · rfl
-    · split <;> rfl
+  split <;> rfl
 
-private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool) :
-    List Param × Option Path := Id.run do
+private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool)
+    (profile : EntryGas) : List Param × Option Path := Id.run do
   let arena : Copies.Arena := if e.ready then .initial else .lost
-  let read : List Nat → Std.HashMap Nat Param × Option Path := fun capped =>
-    let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run {masks,branchUses,memory := {arena,capped}}
+  let read : List Nat → Bool → Std.HashMap Nat Param × Option Path := fun capped checkCharges =>
+    let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run
+      {masks,branchUses,memory := {arena,capped,checkCharges}}
     let (first,decoder) := propagate table xs initial
     let s := followUses table first
     (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
-  let (actual,decoder) := read []
-  let params := actual.values.mergeSort (·.word ≤ ·.word)
+  let (actual,decoder) := read [] false
+  let mut params := actual.values.mergeSort (·.word ≤ ·.word)
   if !branchUses || arena == Copies.Arena.lost then return (params,decoder)
   let copied := params.filter fun p => p.copied && (p.stride == some 32 || p.stride == some 1) &&
     p.lengthRead.isSome && !p.conflict
   if copied.isEmpty || copied.length > 16 ||
       !copied.any (fun p => (classify p).candidate == "unknown[]") then return (params,decoder)
+  -- Resource evidence concerns the *effective byte range* only.
+  -- Independent encoding checks retain precedence over this pass.
+  if profile == .evm64 then
+    let (paid,path) := read [] true
+    if path == decoder then
+      params := params.map fun p =>
+        match paid[p.word]?.bind (elementHint p) with
+        | some result => {p with item := result.hint,indexed := true,paidCopy := true}
+        | none => p
+  unless params.any (fun p => p.copied && (classify p).candidate == "unknown[]") do
+    return (params,decoder)
   let words := copied.map (·.word)
-  let (alternate,path) := read words
+  let (alternate,path) := read words false
   if path != decoder then return (params,decoder)
   let hints := params.map fun p =>
     match alternate[p.word]? with
@@ -1831,15 +1858,15 @@ private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : 
 
 /-- Analyze a shared continuation once, using its actual syntax path
     as the key. The selector comparisons keep their own positions. -/
-private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses := false) :
-    List FunctionLayout := Id.run do
+private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses := false)
+    (profile : EntryGas := .unrestricted) : List FunctionLayout := Id.run do
   let mut cached : Std.HashMap Path (List Param × Option Path) := {}
   let mut out := []
   for entry in dispatch {} [0] none false body do
     let previous := if entry.shared then cached[entry.path]? else none
     let found := match previous with
       | some seen => seen
-      | none => parameters masks table entry branchUses
+      | none => parameters masks table entry branchUses profile
     if entry.shared && previous.isNone then
       cached := cached.insert entry.path found
     let (params,decoder) := found
@@ -1932,14 +1959,14 @@ private def positions (requests : List Path) (formal reading : List Span) : Loca
   return result
 
 /-- Choose the actual use before looking up its position. -/
-private def publish (body : Expr) (masks : Masks) (table : Menu) : List FunctionLayout :=
-  (functions masks table body true).map fun f => {f with params := f.params.map observed}
+private def publish (body : Expr) (masks : Masks) (table : Menu) (profile : EntryGas) : List FunctionLayout :=
+  (functions masks table body true profile).map fun f => {f with params := f.params.map observed}
 
 /-- Project candidate layouts onto an existing pair of checked projections.
     Offsets always come from the two distinct spans of the same AST node. -/
 def analyzeWithSpans (doc : Document) (formal reading : List Span)
     (masks : Masks := {}) : Lean.Json :=
-  let layouts := publish doc.body masks {}
+  let layouts := publish doc.body masks {} doc.entryGas
   let requests := layouts.flatMap fun f =>
     f.path :: f.arm :: f.params.flatMap fun a =>
       a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path) ++
@@ -1951,10 +1978,10 @@ def analyzeWithSpans (doc : Document) (formal reading : List Span)
     the resulting paths in the actual document at the corresponding call
     or declaration. Selectors and implicit input reads stay in the caller. -/
 def analyzeOccurrences (body : Expr) (masks : Masks) (resolve : Path → Option (Span × Span))
-    (routes : List RegionPath := []) : Lean.Json :=
+    (routes : List RegionPath := []) (profile : EntryGas := .unrestricted) : Lean.Json :=
   -- The supplied syntax index already resolves paths. Use it directly
   -- instead of building and looking up a second hash table of deep paths.
-  let layouts := publish body masks (menu body routes)
+  let layouts := publish body masks (menu body routes) profile
   Lean.toJson (layouts.filterMap (render resolve))
 
 /-- Standalone replay for a parsed document without cached positions. -/

@@ -1,4 +1,6 @@
+import EvmLang.High
 import EvmLang.Values
+import Decompiler.Reading.Resources
 
 /-!
 Array evidence on the input layout tree. Keep each copy local to the
@@ -42,6 +44,9 @@ structure Allocation where
   later : Option Nat := none
   pending : Option (Nat × Bool) := none
   block : Option Nat := none
+  -- An unchecked reservation cannot justify a subsequent cursor read
+  -- until this very payload has been copied and charged.
+  waiting : Bool := false
   deriving BEq
 
 inductive Arena where
@@ -73,6 +78,47 @@ private theorem allowed_end {capped word generation base} (lengths : Nat → Nat
   dsimp only [EvmSemantics.UInt256.size]
   rw [Nat.mod_eq_of_lt (by omega)]
   omega
+
+open EvmSemantics EVM in
+/-- A continuing CALLDATACOPY bounds the number of bytes actually
+    copied, including sizes computed by modular multiplication. No
+    upper bound on the unscaled calldata word is needed or inferred. -/
+theorem paid_copy_size (entry : Invocation) (source : ByteArray)
+    {before after : State} {dst src size : UInt256} {rest : List UInt256}
+    (reachable : Steps (entry.start source) before)
+    (bounded : EvmLang.High.EntryGas.evm64.admits entry.gas = true)
+    (running : before.halt = .Running)
+    (operation : before.decodedOp = some .CALLDATACOPY)
+    (stack : before.stack = dst :: src :: size :: rest)
+    (step : Step before after) (success : after.halt = .Running) :
+    size.toNat < Reading.Resources.memoryLimit := by
+  by_cases empty : size.toNat = 0
+  · rw [empty]; decide
+  have enough : before.canExpandMemory dst.toNat size.toNat := by
+    cases step with
+    | running active ordinary machine =>
+      cases machine <;> simp_all [State.canExpandMemory,Gas.calldatacopyTotal]
+      omega
+    | precompileSuccess => simp_all
+    | precompileOog => simp_all
+    | returning returning => cases returning <;> simp_all
+  have extent := Reading.Resources.affordableAccess_extent entry source before _ _ reachable
+    ((EvmLang.High.EntryGas.evm64_admits _).mp bounded) (Nat.pos_of_ne_zero empty) enough
+  omega
+
+/-- In a word array the end calculation need only fit for the
+    effective copy size. The original length may exceed 64 bits. -/
+private theorem paid_word_end {v : EvmSemantics.UInt256} {base generation : Nat}
+    (amount : (32*v.toNat) % EvmSemantics.UInt256.size < Reading.Resources.memoryLimit)
+    (steps : generation < 1024) (room : base ≤ ceiling generation) :
+    let dst := (base+32+32*v.toNat) % EvmSemantics.UInt256.size
+    dst = base + 32 + (32*v.toNat) % EvmSemantics.UInt256.size ∧
+    dst ≤ ceiling (generation+1) := by
+  unfold ceiling at *
+  unfold Reading.Resources.memoryLimit EvmSemantics.UInt256.size at amount
+  dsimp only [EvmSemantics.UInt256.size]
+  rw [← Nat.add_mod_mod (base+32),Nat.mod_eq_of_lt (by omega)]
+  exact ⟨rfl,by omega⟩
 
 /-- A fixed increment fits the same budget as a guarded array. -/
 private theorem fixed_end {base n generation : Nat} (amount : n ≤ 2^64) (steps : generation < 1024)
@@ -145,6 +191,7 @@ structure Inventory where
   copy : Option CopyOrigin := none
   arena : Arena := .lost
   capped : List Nat := []
+  checkCharges : Bool := false
 
 namespace Inventory
 
@@ -154,7 +201,11 @@ def clear (s : Inventory) : Inventory :=
 def cap (s : Inventory) (i : Nat) : Inventory :=
   if s.capped.contains i then s else {s with capped := i :: s.capped}
 
-def positioned (s : Inventory) : Bool := s.arena != .lost
+def positioned (s : Inventory) : Bool :=
+  match s.arena with
+  | .lost => false
+  | .advanced a => !a.waiting
+  | _ => true
 
 private def original : Arena → Bool
   | .initial | .sampled _ => true
@@ -166,6 +217,7 @@ private def commonArena (s a b : Arena) : Arena := Id.run do
   if a == s && b == s then return s
   if original s && original a && original b then return .initial
   let (.advanced o,.advanced l,.advanced r) := (s,a,b) | return .lost
+  if o.waiting || l.waiting || r.waiting then return .lost
   if o.origin != l.origin || o.origin != r.origin ||
       o.earlier != l.earlier || o.earlier != r.earlier then return .lost
   return .advanced {
@@ -185,13 +237,13 @@ theorem join_copy {s a b : Inventory} {c : CopyOrigin} :
 def current (s : Inventory) : Option Nat :=
   match s.arena with
   | .sampled id => some id
-  | .advanced a => a.later
+  | .advanced a => if a.waiting then none else a.later
   | _ => none
 
 def sample (s : Inventory) (id : Nat) : Inventory :=
   let arena := match s.arena with
     | .initial | .sampled _ => Arena.sampled id
-    | .advanced a => .advanced {a with later := some id,pending := none}
+    | .advanced a => if a.waiting then .lost else .advanced {a with later := some id,pending := none}
     | _ => .lost
   {s with arena}
 
@@ -202,21 +254,24 @@ private def advanced (s : Inventory) (a : Allocation) := {s with arena := .advan
 private def advance (s : Inventory) (id i stride : Nat) : Inventory :=
   match s.arena with
   | .sampled base =>
-    if id == base && allowed s.capped i 0 then
-      advanced {s with copy := none} {origin := ⟨id,32,i,stride⟩}
+    let known := allowed s.capped i 0
+    if id == base && (known || s.checkCharges) then
+      advanced {s with copy := none} {origin := ⟨id,32,i,stride⟩,waiting := !known}
     else s.clear
   | .advanced a =>
-    if a.later == some id && allowed s.capped i a.generation then
+    let known := allowed s.capped i a.generation
+    if !a.waiting && a.later == some id && (known || (s.checkCharges && a.generation < 1024)) then
       let earlier := if a.header && s.copy == some a.origin then a.origin :: a.earlier else a.earlier
       advanced {s with copy := none} {
-        origin := ⟨id,32,i,stride⟩, earlier, generation := a.generation + 1,
+        origin := ⟨id,32,i,stride⟩, earlier, generation := a.generation + 1, waiting := !known,
         header := a.pending.any (·.1 == i), borrowed := a.pending == some (i,true)}
     else s.clear
   | _ => s.clear
 
 /-- Starts in the next extent cannot hit an earlier payload.
     Headers may appear before or after publishing the cursor. -/
-def apply (s : Inventory) : Edit → Inventory
+def apply (s : Inventory) (e : Edit) (charged := false) : Inventory :=
+  match e with
   | .reserve id i stride => s.advance id i stride
   | .fixed id n => Id.run do
     let .advanced a := s.arena | return s.clear
@@ -228,7 +283,9 @@ def apply (s : Inventory) : Edit → Inventory
     let origin : CopyOrigin := ⟨id,off,i,k⟩
     let arena := match s.arena with
       | .advanced a =>
-        if a.origin == origin && a.header then .advanced a else .lost
+        if a.origin == origin && a.header && (!a.waiting || (s.checkCharges && charged)) then
+          .advanced {a with waiting := false}
+        else .lost
       | _ => Arena.lost
     {s with copy := some origin, arena}
   | .constant id off data => Id.run do
@@ -248,7 +305,8 @@ def apply (s : Inventory) : Edit → Inventory
     if k != 1 && k != 32 then return s.clear
     if s.arena == .lost && k == 32 && oneWord && s.copy == some ⟨id,off,i,32⟩ then return s
     let .advanced a := s.arena | return s.clear
-    if off > 2^64 || !s.capped.contains i then return s.clear
+    let covered := !a.waiting && a.origin.word == i && a.origin.stride == k
+    if off > 2^64 || !(s.capped.contains i || covered) then return s.clear
     if a.later == some id then
       return if off ≥ 32 then s else s.advanced {a with pending := none}
     if a.block == some id then return s.advanced {a with pending := none}
@@ -257,6 +315,22 @@ def apply (s : Inventory) : Edit → Inventory
     if a.origin.stride == k && i == a.origin.word && off ≥ 32 then
       return if off ≥ 64 then s else s.advanced {a with pending := none}
     return advanced {s with copy := none} {a with header := off ≥ 32 && a.header,pending := none}
+
+theorem pending_sample {s : Inventory} {a : Allocation}
+    (atCursor : s.arena = .advanced a) (pending : a.waiting = true) (id : Nat) :
+    s.current = none ∧ (s.sample id).arena = .lost := by
+  simp [current,sample,atCursor,pending]
+
+theorem pending_commit {s : Inventory} {a : Allocation}
+    (atCursor : s.arena = .advanced a) (pending : a.waiting = true)
+    {id off i k charged next} (ok : (s.apply (.payload id off i k) charged).arena = .advanced next) :
+    s.checkCharges = true ∧ charged = true ∧ a.origin = ⟨id,off,i,k⟩ ∧ a.header = true := by
+  simp only [apply,atCursor,pending,Bool.not_true,Bool.false_or] at ok
+  split at ok
+  · rename_i accepted
+    simp only [Bool.and_eq_true,beq_iff_eq] at accepted
+    exact ⟨accepted.2.1,accepted.2.2,accepted.1.1,accepted.1.2⟩
+  · contradiction
 
 def copiedWord (s : Inventory) (id off k : Nat) : Option Nat :=
   let atRead := fun o : CopyOrigin => id == o.pointer && off == o.offset && k == o.stride
@@ -294,7 +368,7 @@ theorem unknown_clears (s : Inventory) (id off k : Nat) :
   split
   · rename_i h
     cases s with
-    | mk copy arena capped =>
+    | mk copy arena capped checkCharges =>
       cases arena <;> cases copy <;> first | rfl | contradiction
   · rfl
 

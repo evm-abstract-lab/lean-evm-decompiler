@@ -22,8 +22,9 @@ def cli(*args, code=0, stdin=None):
     return result.stdout
 
 
-def artifact(source):
-    data = json.loads(cli("--artifact", source))
+def artifact(source, profile=None):
+    args = [] if profile is None else ["--reading-context", profile]
+    data = json.loads(cli("--artifact", *args, source))
     assert set(data) == {"versions", "source", "sourceKeccak256", "formal",
                          "hir", "disassembly", "mapping", "layouts"}
     assert data["versions"]["schema"] == "evm-decompiler-artifact"
@@ -1881,30 +1882,159 @@ def check_reply_functions(temp):
         verify_text(temp / "replies.evm", source, formal["text"].replace(before, after, 1), 1)
 
 
+class LabeledRuntime:
+    """Assemble the jumps of a synthetic native CLI input with PUSH2 labels."""
+
+    def __init__(self):
+        self.code = bytearray()
+        self.labels = {}
+        self.refs = []
+
+    def emit(self, text):
+        self.code.extend(bytes.fromhex(text))
+
+    def label(self, name):
+        assert name not in self.labels
+        self.labels[name] = len(self.code)
+        self.code.append(0x5B)
+
+    def push(self, value, width=2):
+        self.code.append(0x5F + width)
+        self.code.extend(value.to_bytes(width, "big"))
+
+    def target(self, name):
+        self.refs.append((len(self.code) + 1, name))
+        self.push(0)
+
+    def jump(self, name):
+        self.target(name)
+        self.code.append(0x56)
+
+    def finish(self):
+        for start, name in self.refs:
+            self.code[start:start + 2] = self.labels[name].to_bytes(2, "big")
+        return self.code.hex()
+
+
+def check_memory_labels(temp):
+    # Give the scanner more physical destinations than the bounded
+    # menu. Each admitted entry must still point to a real instruction.
+    def finish(r):
+        r.emit("5b00" * 36)
+        return r.finish()
+
+    def indexed(floating, gap=32, count=9, edit=""):
+        r = LabeledRuntime()
+        if floating:
+            r.emit("600035")
+        for i in range(9):
+            r.target(i)
+            if floating:
+                r.emit("81")
+                if i:
+                    r.push(i * gap)
+                    r.emit("01")
+            else:
+                r.push(128 + i * gap)
+            r.emit("52")
+        r.emit(edit)
+        r.push(count, 1)
+        r.emit("60203506")
+        r.push(gap, 1)
+        r.emit("02")
+        if not floating:
+            r.emit("6080")
+        r.emit("015163ffffffff1656")
+        for i in range(9):
+            r.label(i)
+            r.push(112 + i, 1)
+            r.emit("60005260206000f3")
+        return finish(r)
+
+    def called(offset, size=32):
+        r = LabeledRuntime()
+        r.target("resume")
+        r.emit("608052")
+        r.push(size, 1)
+        r.push(offset, 1)
+        r.emit("600060006000600035610384f160805156")
+        r.label("resume")
+        r.emit("5000")
+        return finish(r)
+
+    def loop(edit=""):
+        r = LabeledRuntime()
+        r.emit("600035")
+        r.target("alternate")
+        r.emit("57")
+        for shift in (0, 1):
+            if shift:
+                r.label("alternate")
+            for i in range(4):
+                r.target((i + shift) % 4)
+                r.push(128 + 32 * i, 1)
+                r.emit("52")
+            r.jump("ready")
+        r.label("ready")
+        r.emit("6000")
+        r.label("loop")
+        r.emit("6004811015")
+        r.target("done")
+        r.emit("57" + edit + "608081602002015163ffffffff1656")
+        for i in range(4):
+            r.label(i)
+            r.push(i + 1, 1)
+            r.emit("600052600101")
+            r.jump("loop")
+        r.label("done")
+        r.emit("60206000f3")
+        return finish(r)
+
+    def exported(source):
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified" and "bad_jump" not in doc["reading"]
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert any(row["opcode"] == 0x51 for row in rows)
+        assert all(row["opcode"] == int(source[row["pc"] * 2:row["pc"] * 2 + 2], 16)
+                   for row in rows)
+        verify_text(temp / "memory-jump.evm", source, doc["text"])
+        return doc
+
+    for src in (indexed(False), indexed(True), indexed(False, edit="6000606052")):
+        doc = exported(src)
+        assert doc["reading"].count("unpack_bytes<uint256>") == 1
+        assert re.search(r"memory\(3, x\d+, 32, 0\)", doc["text"])
+        for i in range(9):
+            assert f"return pack_bytes<uint256>({112 + i})" in doc["reading"]
+
+    # The two preceding blocks install different permutations. A
+    # separate region must keep each route's actual memory requirements.
+    for src in (loop(), loop("6000606052")):
+        doc = exported(src)
+        assert "loop {" in doc["reading"] and doc["certificate"]["regions"]
+    for src in (called(160), called(96), called(128, 0)):
+        doc = exported(src)
+        assert doc["reading"].count("evm.call_into(") == 1
+        assert "memory(3, 128, 32, 0)" in doc["text"]
+
+    # A tenth index, overlapping cells, an unknown address, an alias in
+    # the loop and even a one-byte call overlap invalidate the shortcut.
+    for src in (indexed(False, count=10), indexed(True, gap=31),
+                indexed(False, edit="600060203552"), loop("6000609f53"),
+                called(159), called(97)):
+        doc = artifact(src)["formal"]
+        assert doc["status"] == "hir-only" and doc["reason"] == "unresolved jump destination"
+
+
 def check_shared_returns(temp):
     # Eight nested two-way calls make 256 combinations of saved return
     # addresses. Check physical origins, the published register interfaces
     # and every transferred tag in both native projections.
-    code = bytearray()
-    labels = {}
-    references = []
-
-    def label(name):
-        labels[name] = len(code)
-        code.append(0x5B)
-
-    def push(value):
-        code.append(0x61)
-        code.extend(value.to_bytes(2, "big"))
-
-    def send(name):
-        references.append((len(code) + 1, name))
-        push(0)
-
-    def jump(name):
-        send(name)
-        code.append(0x56)
-
+    r = LabeledRuntime()
+    code = r.code
+    label, push, send, jump = r.label, r.push, r.target, r.jump
     send("done")
     jump(0)
     label("done")
@@ -1933,10 +2063,7 @@ def check_shared_returns(temp):
     code.extend([0x5F, 0x52, 0x56])
     label("fail")
     code.extend([0x5F, 0x5F, 0xFD])
-    for start, dest in references:
-        code[start:start + 2] = labels[dest].to_bytes(2, "big")
-
-    source = code.hex()
+    source = r.finish()
     result = artifact(source)
     program = result["formal"]
     assert program["status"] == "certified"
@@ -2588,6 +2715,7 @@ def main():
         check_scalar_helpers(path.parent)
         check_reply_functions(path.parent)
         check_shared_returns(path.parent)
+        check_memory_labels(path.parent)
         check_paid_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)

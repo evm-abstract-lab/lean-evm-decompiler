@@ -464,7 +464,7 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
       | none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
       | _,_,_,_ =>
         let body := (layoutInput <|> edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
-        Layouts.analyzeOccurrences body maps.masks (findSyntax original) sites.routes
+        Layouts.analyzeOccurrences body maps.masks (findSyntax original) sites.routes e.document.entryGas
     ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with

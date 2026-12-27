@@ -7,7 +7,7 @@ Run with python3 -B Tests/layout_hints.py after building decompile.
 from pathlib import Path
 import tempfile
 
-from formal_artifact import artifact, verify
+from formal_artifact import LabeledRuntime, artifact, verify
 
 
 ENTRY = "5f3560e01c6312345678146011575f80fd5b"
@@ -170,17 +170,29 @@ def check_copy_origins(path):
     ):
         data = array(array(start, 0, first), 1, second)
         src = data + "50" + effect + read + RETURN
-        doc = artifact(src)
+        # Keep unrestricted behavior independent of entry gas. In
+        # evm64 the exact paid copy can also justify separation.
+        doc = artifact(src, "unrestricted")
         a, b = doc["layouts"][0]["params"]
         assert a["candidate"] == expected and b["candidate"] == "unknown[]"
         assert all("copy" in arg["evidence"] and arg["stride"] == 32 for arg in (a, b))
         assert "ifLengthsFit64" not in b
+        limited = artifact(src)
+        paid, other = limited["layouts"][0]["params"]
+        assert other["candidate"] == "unknown[]" and "paidCopy" not in other["evidence"]
         if effect or first and second:
             assert "ifLengthsFit64" not in a
+            assert paid["candidate"] == expected and "paidCopy" not in paid["evidence"]
         else:
+            assert "paidCopy" not in a["evidence"]
+            assert paid["candidate"] == "address[]" and "paidCopy" in paid["evidence"]
+            assert "validated" not in paid["evidence"] and "ifLengthsFit64" not in paid
             assert a["ifLengthsFit64"] == {"candidate": "address[]", "words": [0, 1]}
             assert a["bits"] is None and "mask" not in a["evidence"]
             if not first and not second:
+                assert verify(path, limited, source=src)["layouts"] == "replayed"
+                paid["evidence"].remove("paidCopy")
+                assert verify(path, limited, 1, src)["mismatches"] == ["layouts"]
                 assert verify(path, doc, source=src)["layouts"] == "replayed"
                 a["ifLengthsFit64"]["words"].pop()
                 assert verify(path, doc, 1, src)["mismatches"] == ["layouts"]
@@ -191,24 +203,8 @@ def check_caller_uses():
     # Only one return site compares and multiplies the carried word.
     # Swap the return labels to distinguish the input from the literal.
     def program(matched):
-        code = bytearray()
-        labels, refs = {}, []
-
-        def emit(text):
-            code.extend(bytes.fromhex(text))
-
-        def label(key):
-            labels[key] = len(code)
-            code.append(0x5B)
-
-        def target(key):
-            refs.append((len(code) + 1, key))
-            emit("610000")
-
-        def jump(key):
-            target(key)
-            emit("56")
-
+        r = LabeledRuntime()
+        emit, label, target, jump = r.emit, r.label, r.target, r.jump
         emit("5f3560e01c63a101beef14")
         target("head")
         emit("576020")
@@ -239,9 +235,7 @@ def check_caller_uses():
         for i in range(19):
             emit(f"61{384 + i * 32:04x}3518")
         emit("5f5256")
-        for offset, key in refs:
-            code[offset:offset + 2] = labels[key].to_bytes(2, "big")
-        return code.hex()
+        return r.finish()
 
     for matched in (False, True):
         doc = artifact(program(matched))
