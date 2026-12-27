@@ -263,9 +263,27 @@ end Dispatch
 
 def choose (arms : Dispatch (Arm src g)) := arms.emit
 
+/-- Different constraints can describe the same physical stack. Preserve
+    the label, tag, full source height and register padding on every use. -/
+def entryShape (r : Route) := (r.pc,r.tag,r.fixed.length,r.padding)
+
 structure Menu (src : ByteArray) (g : Group) where
   arms : Dispatch (Arm src g)
-  complete : ∀ r ∈ g.entries, (arms.pick r.tag).entry = r
+  /-- Different refinements of the same register tuple may use a single
+      arm only if its exact expression is checked at every interface. -/
+  complete : ∀ r ∈ g.entries, entryShape (arms.pick r.tag).entry = entryShape r ∧
+    ∃ code : Code src g r, (arms.pick r.tag).body.body = code.body
+
+/-- The original one-tag-per-entry menu is a special case. -/
+def Menu.distinct (arms : Dispatch (Arm src g))
+    (full : ∀ r ∈ g.entries, (arms.pick r.tag).entry = r) : Menu src g where
+  arms := arms
+  complete := by
+    intro r mem
+    have same := full r mem
+    generalize arms.pick r.tag = arm at same ⊢
+    cases same
+    exact ⟨rfl,arm.body,rfl⟩
 
 theorem Menu.pick {doc s ks vs r} (menu : Menu src g) (ready : Ready src s)
     (mem : r ∈ g.entries) (valid : Port.accepts r.fixed vs) {spare : List UInt256}
@@ -281,9 +299,10 @@ theorem Menu.pick {doc s ks vs r} (menu : Menu src g) (ready : Ready src s)
     rw [List.range'_succ,List.map_cons,List.zip_cons_cons]
     exact List.mem_cons_self ..
   have steps := Dispatch.select (doc := doc) (ks := ks) ready found menu.arms
-  have same := menu.complete r mem
-  generalize menu.arms.pick r.tag = arm at steps same
-  cases same
-  exact ⟨arm.body,arm.site,read mem valid size outer,steps⟩
+  obtain ⟨shape,body,eq⟩ := menu.complete r mem
+  have address : (menu.arms.pick r.tag).entry.pc = r.pc := congrArg Prod.fst shape
+  have site : Valid src r.pc .JUMPDEST none := address ▸ (menu.arms.pick r.tag).site
+  rw [eq] at steps
+  exact ⟨body,site,read mem valid size outer,steps⟩
 
 end Decompiler.High.Flow.Routes

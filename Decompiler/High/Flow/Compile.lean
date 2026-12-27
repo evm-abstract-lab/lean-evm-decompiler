@@ -1,6 +1,7 @@
 import Decompiler.High.Emission
 import Decompiler.High.Flow.Engine
 import Decompiler.High.Flow.Demand
+import Decompiler.High.Flow.SharedReturns
 import Decompiler.High.Layouts
 
 namespace Decompiler.High.Flow
@@ -189,6 +190,7 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
     if e.reason == "structured instruction budget exhausted" ||
         e.reason == "structured search work limit" || e.blocked.isSome then
       if let some block := Routes.demand graph points then return .ok block
+      if let some block := Routes.SharedReturns.recover graph points then return .ok block
     return .error e
 
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption

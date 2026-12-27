@@ -30,6 +30,7 @@ structure SourceInfo (src : ByteArray) where
   keys : StorageKeys.Schedule := {}
   nameWords : Std.HashSet Nat := {}
   allowIndirect : Bool := false
+  sharedReturns : Std.HashMap (Nat × Nat) (List Nat) := {}
   continuations : Std.HashSet Context.Key := {}
   joinAtBranch : Bool := false
 

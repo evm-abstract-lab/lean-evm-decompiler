@@ -1849,6 +1849,89 @@ def check_reply_functions(temp):
         verify_text(temp / "replies.evm", source, formal["text"].replace(before, after, 1), 1)
 
 
+def check_shared_returns(temp):
+    # Eight nested two-way calls make 256 combinations of saved return
+    # addresses. Check physical origins, the published register interfaces
+    # and every transferred tag in both native projections.
+    code = bytearray()
+    labels = {}
+    references = []
+
+    def label(name):
+        labels[name] = len(code)
+        code.append(0x5B)
+
+    def push(value):
+        code.append(0x61)
+        code.extend(value.to_bytes(2, "big"))
+
+    def send(name):
+        references.append((len(code) + 1, name))
+        push(0)
+
+    def jump(name):
+        send(name)
+        code.append(0x56)
+
+    send("done")
+    jump(0)
+    label("done")
+    code.extend(bytes.fromhex("60205ff3"))
+    for level in range(8):
+        label(level)
+        push(level * 32)
+        code.append(0x35)
+        send(("other", level))
+        code.append(0x57)
+        for branch in (0, 1):
+            if branch:
+                label(("other", level))
+            send((level, branch))
+            jump(level + 1)
+            label((level, branch))
+            code.append(0x56)
+    label(8)
+    push(8 * 32)
+    code.append(0x35)
+    send("fail")
+    code.extend([0x57, 0x5F])
+    for word in range(9, 31):
+        push(32 * word)
+        code.extend([0x35, 0x18])
+    code.extend([0x5F, 0x52, 0x56])
+    label("fail")
+    code.extend([0x5F, 0x5F, 0xFD])
+    for start, dest in references:
+        code[start:start + 2] = labels[dest].to_bytes(2, "big")
+
+    source = code.hex()
+    result = artifact(source)
+    program = result["formal"]
+    assert program["status"] == "certified"
+    certificate = program["certificate"]
+    rows = certificate["rows"]
+    assert {m["step"] for m in result["mapping"]} == set(range(len(rows)))
+    regions = certificate["regions"]
+    assert sorted(r["tag"] for r in regions) == list(range(len(regions)))
+    assert any(r.get("preserved", 0) >= 2 and len(r["jumps"]) > 1 for r in regions)
+    seen = set()
+    for region in regions:
+        row = rows[region["step"]]
+        assert row["pc"] == region["pc"] and row["opcode"] == code[row["pc"]] == 0x5B
+        for jump in region["jumps"]:
+            pair = (jump["start"], jump["readingStart"])
+            assert pair not in seen
+            seen.add(pair)
+            text = program["text"][jump["start"]:jump["end"]]
+            reading = program["reading"][jump["readingStart"]:jump["readingEnd"]]
+            tag = str(region["tag"])
+            assert text == reading and (text == tag or text.startswith("(" + tag + ", "))
+    verify_text(temp / "returns.evm", source, program["text"])
+    assert "@gas(8)" in program["text"]
+    verify_text(temp / "wrong-return-price.evm", source,
+                program["text"].replace("@gas(8)", "@gas(7)", 1), code=1)
+
+
 def check_paid_guards(temp):
     # The first test masks a numeric call flag. Keep the conversion
     # inline in that condition, without inhibiting later short guards.
@@ -2472,6 +2555,7 @@ def main():
         check_guarded_images(path.parent)
         check_scalar_helpers(path.parent)
         check_reply_functions(path.parent)
+        check_shared_returns(path.parent)
         check_paid_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)

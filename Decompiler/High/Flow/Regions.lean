@@ -4,7 +4,7 @@ import Decompiler.High.Flow.MultiEntry
 namespace Decompiler.High.Flow.Routes
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 
-private def origins {α : Type} (info : α → Sites) : Dispatch α → Sites
+def origins {α : Type} (info : α → Sites) : Dispatch α → Sites
   | .body a => info a
   | .branch _ yes no =>
     let s := origins info yes
@@ -20,7 +20,7 @@ private def gather {α : Type} (tag : α → UInt256) (a : α) (rest : List α) 
   | b::tail => .branch (.eq (tag a)) (.body a) (gather tag b tail)
 termination_by structural rest
 
-private def menu? {α : Type} (tag : α → UInt256) (items : List α) : Option (Dispatch α) := do
+def menu? {α : Type} (tag : α → UInt256) (items : List α) : Option (Dispatch α) := do
   let n := items.length
   let size := if n ≤ 64 then 8 else if n ≤ 256 then 16 else if n ≤ 1024 then 32 else 48
   let mut todo := items.mergeSort (fun a b => tag a ≤ tag b)
@@ -113,7 +113,7 @@ def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (
   let arms := tree.map Prod.fst
   if full : ∀ r ∈ g.entries, (arms.pick r.tag).entry = r then
     let second := origins Prod.snd tree
-    let program := connect ⟨arms,full⟩ first.region
+    let program := connect (Menu.distinct arms full) first.region
     let all := first.sites.shared second
     return ⟨program,{all with tree := .multiEntry first.sites.tree second.tree,returns := false}⟩
   else throw {pc := 0,reason := "incomplete set of regions"}

@@ -26,7 +26,7 @@ import Decompiler.High.Flow.TableValue
 import Decompiler.High.Flow.Creation
 import Decompiler.High.Flow.SelfDestruct
 import Decompiler.High.Flow.Faults
-import Decompiler.High.Flow.Indirect
+import Decompiler.High.Flow.ReturnCases
 import Decompiler.High.Flow.ImmutableCompile
 import Decompiler.High.Flow.PackedCompile
 import Decompiler.High.Flow.Reply
@@ -708,6 +708,37 @@ private def alternatives {src} (g : SourceInfo src) (pc : UInt256) (a : Arg) (ar
     return ⟨arms,ok,Sites.choices (entries.map Prod.snd ++ [.terminal row])⟩
   else reject pc "incomplete computed jump destinations"
 
+/-- On a shared menu, keep the same code and provenance for disjoint
+    caller refinements. The direct form only applies to a proved singleton. -/
+private def checkedReturn? {src pc a rest port} (graph : SourceInfo src)
+    (site : Valid src pc .JUMP none) (cap : (a::rest : List Arg).length ≤ 1024+1)
+    (row : Row) (recur : (dest : UInt256) → Attempt (Block src dest rest port)) :
+    Attempt (Option (Block src pc (a::rest) port)) := do
+  match ae : a with
+  | .choices id labels =>
+    match he : port with
+    | some h =>
+      if let some menu := graph.sharedReturns[(pc.toNat,rest.length)]? then
+        spend pc (labels.length + menu.length)
+        if let some arms := ReturnCases.alternatives? graph h rest labels menu then
+          if all : ∀ n ∈ labels, UInt256.ofNat n ∈ arms.map ReturnCases.Arm.addr then
+            let sites := arms.map (fun arm => Sites.wire (meterInOperand arm.text) row
+              {Sites.returnedWords with tree := .forwarded arm.addr.toNat arm.tag.toNat rest})
+            return some ⟨by subst a; subst port; exact ReturnCases.jump site cap arms all,
+              .choices sites⟩
+    | none => pure ()
+    match found : labels with
+    | [n] =>
+      let addr := UInt256.ofNat n
+      if dest : graph.targets.accepts addr.toNat then
+        spend pc 1
+        let tail ← recur addr
+        return some ⟨by subst a; subst labels; exact ReturnCases.singleton site cap (graph.target dest) tail.region,
+          .wire (meterInOperand tail.region.body) row tail.sites⟩
+    | _ => pure ()
+    return none
+  | _ => return none
+
 private def indirectIf {src pc slots port} (graph : SourceInfo src)
     (site : Valid src pc .JUMPI none) (cap : slots.length ≤ 1024+2) (row : Row)
     (budget : Nat) (recur : (dest : UInt256) → (args : List Arg) → Nat → Attempt (Block src dest args port)) :
@@ -900,6 +931,11 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
           | a::rest =>
             unless graph.allowIndirect do
               throw {pc := pc.toNat,reason := "unresolved jump destination",lost := a.binding}
+            if !graph.sharedReturns.isEmpty then
+              if let some plan ← checkedReturn? (a := a) (rest := rest) (port := port) graph checked
+                  (by subst slots; exact cap) row
+                  (fun addr => compileAt graph path port barriers addr rest fresh fuel) then
+                return hs ▸ plan
             let alt ← alternatives graph pc a rest port row fuel
               (fun addr left => compileAt graph path port barriers addr rest fresh (min left fuel))
             return ⟨by subst slots; exact Indirect.jump graph checked cap alt.arms alt.complete,alt.sites⟩
