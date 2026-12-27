@@ -1012,6 +1012,23 @@ def check_layout_evidence(temp):
         code = before + moves + f"60{offset:02x}0137" + middle + f"60{read:02x}01" + index
         return parameters(code + "5173" + "ff"*20 + "16" + out)[0]
 
+    # Specializing a known pointer to 160 should preserve the original
+    # copy identity. Check evidence against the actual emitted spans on
+    # both sides of the one-byte displacement boundary.
+    for offset, expected in [(32, "address[]"), (33, "unknown[]")]:
+        code = ("60806040525f3560e01c6312345678146016575f80fd5b" +
+                "6040516004356004018035602002906020018260200137" +
+                f"60{offset:02x}015173" + "ff"*20 + "16" + out)
+        data = artifact(code)
+        doc = data["formal"]
+        assert "overlay(buffer, 160," in doc["reading"]
+        [param] = data["layouts"][0]["params"]
+        assert param["candidate"] == expected and param["stride"] == 32
+        assert ("index" in param["evidence"]) == (offset == 32)
+        for view, first, last in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            assert doc[view][param[first]:param[last]] == "abi.head(0)"
+        assert verify(temp / "cursor-array.json", data, source=code)["ok"]
+
     assert copied(32, 32, reload=True)["candidate"] == "address[]"
     assert copied(64, 64, "3460200201")["candidate"] == "address[]"
     for delta in (0, 32, 64, 65):

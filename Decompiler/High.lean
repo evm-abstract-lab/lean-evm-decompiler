@@ -45,16 +45,22 @@ structure Plan where
   edits : Option (EvmLang.High.Expr × Simplify.Edits) := none
   calls : Option (EvmLang.High.Expr × List Outline.Use) := none
   typed : Publication.Typed evidence := none
+  /-- Exact constants no longer show which cursor produced an array
+      base. Keep its origin for layout analysis only. Prices and binder
+      locations are still indexed on the specialized tree. -/
+  layoutInput : Option EvmLang.High.Expr := none
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
-  let e := if src.data.contains 0x51 && src.data.contains 0x52 then
-      (Track.optimize? block.region).getD block.evidence
-    else block.evidence
+  let tracked := if src.data.contains 0x51 && src.data.contains 0x52 then
+      Track.optimize? block.region
+    else none
+  let e := tracked.getD block.evidence
+  let layoutInput := tracked.map fun _ => block.region.body
   let sites := some block.sites.tree
   let scalar : Plan := match Simplify.optimize? e.document.body with
-    | none => {evidence := e, sites}
+    | none => {evidence := e, sites, layoutInput}
     | some out =>
-      {evidence := Simplify.publish e out, sites, edits := some (e.document.body,out.edits)}
+      {evidence := Simplify.publish e out, sites, layoutInput, edits := some (e.document.body,out.edits)}
   if block.sites.count < 256 then scalar
   else match Outline.optimize? scalar.evidence with
     | none => scalar

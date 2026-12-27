@@ -450,17 +450,19 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, calls, _⟩ =>
+  | some ⟨e, some sites, edits, calls, _, layoutInput⟩ =>
     let tree := spanIndex e.document out
     let index := expandCalls tree calls
     let original := sourceSites index.root edits
     let (rows,maps) := flowSites original #[] {} sites
     -- A removed conversion can still be the only evidence for a width.
-    -- Read the original computations and link to the emitted occurrences.
-    let layouts := match edits,calls,maps.regions.isEmpty with
-      | none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
-      | _,_,_ =>
-        let body := (edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
+    -- A folded pointer can also hide the identity of a copied slice.
+    -- Track changes right sides and fee operands, never the nesting of
+    -- statements. Resolve all evidence in the final pair of projections.
+    let layouts := match layoutInput,edits,calls,maps.regions.isEmpty with
+      | none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+      | _,_,_,_ =>
+        let body := (layoutInput <|> edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
         Layouts.analyzeOccurrences body maps.masks (findSyntax original) sites.routes
     ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>

@@ -1,4 +1,5 @@
 import Decompiler.High.Track.Derive
+import EvmLang.ErrorSyntax
 
 /-!
 Traverse a branch-sensitive prefix of the actual program. A guard must
@@ -67,6 +68,10 @@ private def advance (dead : Bool) (q : Context)
     (e : EvmLang.High.Expr) → Option (Change dead q e)
   | .bind false [some n] e u => do
     let input ← binding? (!dead) q n e
+    -- A compact error frame owns its whole binding sequence, including
+    -- the initial cursor. Specializing that cursor alone would undo the
+    -- checked abbreviation on a terminal arm of an ordinary branch.
+    guard (input.edits == 0 || (ErrorSyntax.recognize (.bind false [some n] e u)).isNone)
     let t ← next dead input.next u
     return ⟨.bind false [some n] input.output t.body,input.edits+t.edits,input.enter t.correct⟩
   | .seq a b => do
