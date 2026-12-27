@@ -259,8 +259,8 @@ private structure ReplayMemo (b : Body) (rows : Array Rule) where
 
 /-- Check every full incoming frame. The speculative prefix is reusable only
     when every instruction reads within it. On a miss, verify the prefix
-    independently and fall back to full replay for an unsafe cut. Each hit
-    checks every successor with this caller's own words, including the
+    independently and replay the full frame if the prefix depends on the tail.
+    Each hit checks every successor with this caller's own words, including the
     ordinary back-edge widening proved by ValueSummary.exits_exact. -/
 private def checkEntry (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
     (entry : Point) (memo : ReplayMemo b rows) :
