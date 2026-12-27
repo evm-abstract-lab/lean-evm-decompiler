@@ -149,7 +149,7 @@ private def leading (src : ByteArray) (points : Context.Points) : Std.HashSet (N
     let some (i,rest) := pending.dequeue? | break
     pending := rest
     let x := points.states[i]!
-    keep := keep.insert (x.pc,x.stack.length)
+    keep := keep.insert (x.pc,points.height i)
     for j in points.predecessors[i]?.getD [] do
       if !seen[j]?.getD true then
         pending := pending.enqueue j
@@ -159,14 +159,14 @@ private def leading (src : ByteArray) (points : Context.Points) : Std.HashSet (N
 /-- Initial cuts record the actual values reaching candidate joins.
     The exploratory region is never published. Rebuild every selected
     arm with the proposed interface and recheck every transfer. -/
-private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool) : List Route := Id.run do
+private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool) : List (Nat × Nat) := Id.run do
   let mut seen : Std.HashSet (Nat × Nat) := {}
   let mut out := []
   for c in points.states, i in [:points.states.size] do
     if c.pc == 0 || !g.targets.accepts c.pc then continue
     if (points.predecessors[i]?.getD []).length < 2 then continue
     if (points.successors[i]?.getD []).all (· ≥ points.states.size) then continue
-    let size := c.stack.length
+    let size := points.height i
     if seen.contains (c.pc,size) then continue
     if seen.size ≥ 4096 then break
     seen := seen.insert (c.pc,size)
@@ -180,7 +180,7 @@ private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional
     let body := out.filter (fun k => !keep.contains k)
     let fraction := if points.states.size ≤ 4096 then 16 else 8
     if (seen.size - body.length) * fraction ≤ seen.size then out := body
-  return out.reverse.map fun (pc,size) => ⟨.ofNat pc,0,List.replicate size .any,0⟩
+  return out
 
 private def score (r : Route) : Nat :=
   r.fixed.foldl (fun n a => match a with
@@ -230,10 +230,12 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
 def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none) :
     Option (Block src 0 []) := do
   guard (points.states.size < Context.graphLimit src)
-  guard (points.states.all fun c => c.stack[maxHeight]?.isNone)
-  let initial := stops graph points incumbent.isSome
-  guard (!initial.isEmpty)
-  guard (incumbent.all (fun size => initial.length * maxHeight ≤ size))
+  guard (points.within maxHeight)
+  let cuts := stops graph points incumbent.isSome
+  guard (!cuts.isEmpty)
+  guard (incumbent.all (fun size => cuts.length * maxHeight ≤ size))
+  -- Allocate the operand lists only for a menu we can actually try.
+  let initial := cuts.reverse.map fun (pc,size) => Route.mk (.ofNat pc) 0 (List.replicate size .any) 0
   let budget := incumbent.elim cap (fun size => min cap (2*size/3 + 512))
   let effort := incumbent.elim work (fun size => min work (3*size + 4096))
   -- On small graphs an early guard can keep the successful path flat.

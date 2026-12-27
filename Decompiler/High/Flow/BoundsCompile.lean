@@ -59,11 +59,26 @@ inductive Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Optio
 private def retained (id : Nat) (rest : List Arg) : Bool :=
   (rest.take 6).any (·.binding == some id)
 
+/-- A retained sign can be one input of a compound overflow test.
+    Track copies of the SGT result through a short run of DUPs and other
+    comparisons. Only a bitwise consumer suppresses the speculative split.
+    A sign passed to a guard helper can still refine the caller. -/
+private def combinedSign (src : ByteArray) (start : Nat) : Bool := Id.run do
+  let mut flags := [true]
+  for i in [:8] do
+    let some (op,_) := Fetch.decode src (start+i) | return false
+    match op with
+    | .Dup k => flags := (flags[k.idx.val]?.getD false)::flags
+    | .CompBit .SGT | .CompBit .SLT => flags := false::flags.drop 2
+    | .CompBit .AND | .CompBit .OR | .CompBit .XOR => return (flags.take 2).contains true
+    | _ => return false
+  return false
+
 /-- An SGT against zero may implement absolute value. A split there
     would duplicate both callers. Only suggest a positive range for an
     immediate rejection or for the non-inverted guard helper convention. -/
 private def positiveGuard {src} (g : SourceInfo src) (pc : UInt256) : Bool := Id.run do
-  if src[(pc+1).toNat]? != some 0x15 then return true
+  if src[(pc+1).toNat]? != some 0x15 then return !combinedSign src (pc+1).toNat
   let some site := ZeroBranch.site? g (pc+1) | return false
   let mut atOp := site.addr.toNat
   for _ in [:48] do
@@ -88,8 +103,8 @@ def recognize {src pc port op} (graph : SourceInfo src) (slots : List Arg)
     match hs : slots with
     | a::.literal z::rest =>
       let ⟨id,name⟩ ← numeric a
-      guard (retained id rest && positiveGuard graph pc)
       if ok : z = 0 ∧ rest.length+1 ≤ 1024 then
+        guard (retained id rest && positiveGuard graph pc)
         return .guard false (by
           rw [hs,ok.1]
           exact decideAt (binaryRule .sgt) (by rw [ho] at site; exact site) _ _ rest rfl ok.2 rfl
@@ -130,11 +145,14 @@ def recognize {src pc port op} (graph : SourceInfo src) (slots : List Arg)
     | _ => none
   | .StopArith .SDIV =>
     match hs : slots with
-    | .literal n::.bounded id lo hi::rest =>
-      if ok : rest.length+1 ≤ 1024 ∧ n.toNat < half ∧ 0 < lo ∧ hi ≤ half ∧ Fresh fresh rest then
-        return .step ⟨.bounded fresh (n.toNat / (hi-1)) (n.toNat+1)::rest,true,fun tail => by
+    | a::b::rest =>
+      guard (a.binding.isSome || b.binding.isSome)
+      if ok : rest.length+1 ≤ 1024 ∧ (interval a).2 ≤ half ∧ 0 < (interval b).1 ∧
+          (interval b).2 ≤ half ∧ Fresh fresh rest then
+        let r := divisionRange a b
+        return .step ⟨.bounded fresh r.1 r.2::rest,true,fun tail => by
           rw [hs]
-          exact quotient n id lo hi rest (by rw [ho] at site; exact site) ok.1 ok.2.1 ok.2.2.1 ok.2.2.2.1
+          exact quotient a b rest (by rw [ho] at site; exact site) ok.1 ok.2.1 ok.2.2.1 ok.2.2.2.1
             fresh ok.2.2.2.2 safe tail⟩
       else none
     | _ => none

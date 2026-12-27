@@ -19,6 +19,27 @@ private theorem nonnegative {v : UInt256} (inside : Arg.inRange false v = true) 
   simp [UInt256.toSignedNat,small]
   rfl
 
+private theorem localBinding {env id v} (read : Arg.word env (.local id) = some v) :
+    env.lookup id = some (.uint v) := by
+  cases found : env.lookup id with
+  | none => simp [Arg.word,found] at read
+  | some w => cases w <;> simp [Arg.word,found] at read <;> simp [read]
+
+/-- An untaken negative test constrains the retained operand, including
+    zero. A signed-negative input would give a nonzero comparison. -/
+private theorem retained_nonnegative {env id v} (read : Arg.word env (.local id) = some v)
+    (test : v.slt 0 = 0) : Arg.word env (.bounded id 0 (UInt256.size/2)) = some v := by
+  apply Arg.bounded_word.mpr
+  refine ⟨localBinding read,Nat.zero_le _,?_⟩
+  by_cases small : v.toNat < UInt256.size/2
+  · exact small
+  · have bound : v.toNat < UInt256.size := v.val.isLt
+    have negative : v.toSignedNat < 0 := by
+      simp only [UInt256.toSignedNat,if_neg small]
+      omega
+    rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl,if_pos negative] at test
+    exact False.elim ((by decide : UInt256.ofNat 1 ≠ 0) test)
+
 private theorem ordinary {v : UInt256} (lt : v.slt 0 ≠ 0) (diff : v ≠ minimum) :
     Arg.inRange true v = true := by
   have ne : v.toNat ≠ UInt256.size/2 := by
@@ -55,8 +76,10 @@ def negate {src pc port} (id : Nat) (rest : List Arg)
       apply Arg.signed_word.mpr
       exact ⟨by simp [List.lookup],positive_negation (Arg.signed_word.mp v).2⟩) tail
 
+/-- Release the sign marker after the repeated comparison. An ordinary
+    join may now be used while retaining its proved numeric interval. -/
 def plain : Arg → Arg
-  | .signed id _ => .local id
+  | a@(.signed id _) => .bounded id (Bounds.interval a).1 (Bounds.interval a).2
   | a => a
 
 def refined : Arg → Bool
@@ -75,7 +98,7 @@ private theorem erase_read {env vs} (args : List Arg) (ok : arguments env args =
     subst vs
     have value : (plain a).word env = some v := by
       cases a with
-      | signed id neg => simp [plain,Arg.word,(Arg.signed_word.mp val).1]
+      | signed => exact Arg.bounded_word.mpr ⟨(Arg.signed_word.mp val).1,Bounds.within val⟩
       | _ => exact val
     rw [List.map_cons,arguments_cons,value,ih tail]; rfl
 
@@ -139,7 +162,7 @@ private theorem choose {src s doc env ks id v} (r : Ready src s)
 
 def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List Arg)
     (site : Valid src pc .SLT none) (room : rest.length + 4 ≤ 1024)
-    (yes : Region src b.test.addr (saved::.local id::rest) port)
+    (yes : Region src b.test.addr (saved::.bounded id 0 (UInt256.size/2)::rest) port)
     (low : Region src (b.test.jumpPC+1) (saved::.literal minimum::rest) port)
     (neg : Region src (b.test.jumpPC+1) (saved::.signed id true::rest) port) :
     Region src pc (.local id::.literal 0::saved::.local id::rest) port where
@@ -179,8 +202,8 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
         rw [if_neg ne,if_neg zero]; rfl
     · by_cases zero : v.slt 0 = 0
       · rw [if_pos zero,if_pos zero]
-        have keep : arguments env (saved::.local id::rest) = some (u::v::ws) := by
-          rw [arguments_cons,arguments_cons,sv,val,rv]; rfl
+        have keep : arguments env (saved::.bounded id 0 (UInt256.size/2)::rest) = some (u::v::ws) := by
+          rw [arguments_cons,arguments_cons,sv,retained_nonnegative val zero,rv]; rfl
         exact yes.closes doc _ env ks _ r₄ keep sc inside
       · rw [if_neg zero,if_neg zero]
         split
@@ -190,12 +213,8 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
             rw [arguments_cons,arguments_cons,sv,rv]; rfl
           exact low.closes doc _ env ks _ r₄ keep sc inside
         · rename_i other
-          have found : env.lookup id = some (.uint v) := by
-            cases q : env.lookup id with
-            | none => simp [Arg.word,q] at val
-            | some w => cases w <;> simp [Arg.word,q] at val; simp [val]
           have fact : Arg.word env (.signed id true) = some v :=
-            Arg.signed_word.mpr ⟨found,ordinary zero other⟩
+            Arg.signed_word.mpr ⟨localBinding val,ordinary zero other⟩
           have keep : arguments env (saved::.signed id true::rest) = some (u::v::ws) := by
             rw [arguments_cons,arguments_cons,sv,fact,rv]; rfl
           exact neg.closes doc _ env ks _ r₄ keep sc inside
@@ -205,7 +224,7 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
     leads to the negating call and the fallthrough is nonnegative. -/
 def direct {src pc port} (b : ZeroBranch.Site src pc) (id : Nat) (rest : List Arg)
     (site : Valid src pc .SLT none) (room : rest.length + 3 ≤ 1024)
-    (yes : Region src (b.jumpPC+1) (.local id::rest) port)
+    (yes : Region src (b.jumpPC+1) (.bounded id 0 (UInt256.size/2)::rest) port)
     (low : Region src b.addr (.literal minimum::rest) port)
     (neg : Region src b.addr (.signed id true::rest) port) :
     Region src pc (.local id::.literal 0::.local id::rest) port where
@@ -241,19 +260,15 @@ def direct {src pc port} (b : ZeroBranch.Site src pc) (id : Nat) (rest : List Ar
         rw [if_neg ne,if_neg zero]
     · by_cases zero : v.slt 0 = 0
       · rw [if_pos zero,if_pos zero]
-        exact yes.closes doc _ env ks _ r₃ (by rw [arguments_cons,val,rv]; rfl) sc inside
+        exact yes.closes doc _ env ks _ r₃ (by rw [arguments_cons,retained_nonnegative val zero,rv]; rfl) sc inside
       · rw [if_neg zero,if_neg zero]
         split
         · rename_i atMin
           subst v
           exact low.closes doc _ env ks _ r₃ (by rw [arguments_cons,rv]; rfl) sc inside
         · rename_i other
-          have found : env.lookup id = some (.uint v) := by
-            cases q : env.lookup id with
-            | none => simp [Arg.word,q] at val
-            | some w => cases w <;> simp [Arg.word,q] at val; simp [val]
           have fact : Arg.word env (.signed id true) = some v :=
-            Arg.signed_word.mpr ⟨found,ordinary zero other⟩
+            Arg.signed_word.mpr ⟨localBinding val,ordinary zero other⟩
           exact neg.closes doc _ env ks _ r₃ (by rw [arguments_cons,fact,rv]; rfl) sc inside
 
 /-- Both branch polarities expose the same three cases and can share a
@@ -281,7 +296,7 @@ def split? {src} (graph : SourceInfo src) (pc : UInt256) (slots : List Arg)
         if good : again = id ∧ rest.length+4 ≤ 1024 then
           if let some b := at? graph pc then
             let leading := [row,sourceRow src (pc+1) .ISZERO,sourceRow src (pc+1+1) (.Push b.test.push)]
-            return ⟨b.test.addr,b.test.jumpPC+1,saved::.local id::rest,
+            return ⟨b.test.addr,b.test.jumpPC+1,saved::.bounded id 0 (UInt256.size/2)::rest,
               saved::.literal minimum::rest,saved::.signed id true::rest,rest,leading,b.test.jumpPC,
               fun yes low neg => by
                 rw [eq,zero,named,good.1]
@@ -292,8 +307,8 @@ def split? {src} (graph : SourceInfo src) (pc : UInt256) (slots : List Arg)
         if good : again = id ∧ rest.length+3 ≤ 1024 then
           let b ← ZeroBranch.site? graph pc
           guard (Context.takenNegation? src b.jumpPC.toNat b.addr.toNat).isSome
-          return ⟨b.jumpPC+1,b.addr,.local id::rest,.literal minimum::rest,.signed id true::rest,
-            rest,[row,sourceRow src (pc+1) (.Push b.push)],b.jumpPC,
+          return ⟨b.jumpPC+1,b.addr,.bounded id 0 (UInt256.size/2)::rest,
+            .literal minimum::rest,.signed id true::rest,rest,[row,sourceRow src (pc+1) (.Push b.push)],b.jumpPC,
             fun yes low neg => by
               rw [eq,zero,named,good.1]
               exact direct b id rest site good.2 yes low neg⟩

@@ -128,34 +128,57 @@ private def guardedBackedge (src : ByteArray) (jump dest : Nat) : Bool := Id.run
     pc := pc+1+pushWidth b
   return false
 
-private def negatedCall? (src : ByteArray) (jump start : Nat) (move : UInt8) : Option UInt256 := do
-  let (.Push _,some (dest,w)) ← Fetch.decode src start | none
-  let dup := start+1+w
+private def literalAt (src : ByteArray) (pc : Nat) : Option (Nat × Nat) := do
+  let (.Push _,some (n,w)) ← Fetch.decode src pc | none
+  return (n.toNat,pc+1+w)
+
+private def negatedCall? (src : ByteArray) (jump dest dup : Nat) (move : UInt8) : Option UInt256 := do
   guard (src[dup]? == some move)
-  let (.Push _,some (z,width)) ← Fetch.decode src (dup+1) | none
-  let sub := dup+2+width
+  let (z,sub) ← literalAt src (dup+1)
   guard (z == 0 && src[sub]? == some 0x03)
-  let (.Push _,some (back,k)) ← Fetch.decode src (sub+1) | none
-  guard (src[sub+2+k]? == some 0x56 && dest.toNat == sub+3+k && guardedBackedge src jump back.toNat)
-  return dest
+  let (back,call) ← literalAt src (sub+1)
+  guard (src[call]? == some 0x56 && dest == call+1 && guardedBackedge src jump back)
+  return UInt256.ofNat dest
+
+/-- Check the shape of a direct internal call at a PUSH. This does
+    not establish that the callee returns or that it computes a particular
+    value. The region producer checks each instruction on both paths. -/
+private def callsBack (src : ByteArray) (pc resume : Nat) : Bool := Id.run do
+  let some (callee,jump) := literalAt src pc | return false
+  return src[callee]? == some 0x5b && src[jump]? == some 0x56 &&
+    resume == jump+1 && src[resume]? == some 0x5b
+
+/-- A checked unary negation can be an internal call rather than
+    inline arithmetic. Both the continuation of the checked helper
+    and that of the outer call must follow their respective jumps.
+    This hint never supplies a value. The ordinary signed branch
+    proves all cases, including a possible signed-minimum failure. -/
+private def nestedNegation? (src : ByteArray) (jump after inner : Nat) : Option UInt256 := do
+  let (resume,dup) ← literalAt src inner
+  guard (src[dup]? == some 0x83 && callsBack src (dup+1) resume)
+  let (back,tail) ← literalAt src (resume+1)
+  guard (src[tail]? == some 0x56 && after == tail+1 && src[after]? == some 0x5b &&
+    src[back]? == some 0x5b && guardedBackedge src jump back)
+  return UInt256.ofNat after
 
 /-- Some signed helpers first reject a very negative argument with a
     lower-bound check. A constant may be encoded as PUSH or PUSH/NOT.
     Recognize the subsequent call without assuming that the check passed. -/
-def negatedReturn? (src : ByteArray) (jump : Nat) : Option UInt256 :=
-  negatedCall? src jump (jump+1) 0x82 <|> do
-    let (.Push _,some (_,w)) ← Fetch.decode src (jump+1) | none
-    let pos := jump+2+w
+def negatedReturn? (src : ByteArray) (jump : Nat) : Option UInt256 := do
+  let (after,pos) ← literalAt src (jump+1)
+  negatedCall? src jump after pos 0x82 <|> nestedNegation? src jump after pos <|> do
     let dup := if src[pos]? == some 0x19 then pos+1 else pos
     guard (src[dup]? == some 0x82 && src[dup+1]? == some 0x12 && src[dup+2]? == some 0x15)
-    let (.Push _,some (target,n)) ← Fetch.decode src (dup+3) | none
-    guard (src[dup+4+n]? == some 0x57 && src[target.toNat]? == some 0x5b)
-    negatedCall? src jump (target.toNat+1) 0x82
+    let (target,branch) ← literalAt src (dup+3)
+    guard (src[branch]? == some 0x57 && src[target]? == some 0x5b)
+    let (dest,move) ← literalAt src (target+1)
+    negatedCall? src jump dest move 0x82
 
 /-- A direct negative test can also branch to a SWAP1/negate call. -/
 def takenNegation? (src : ByteArray) (jump target : Nat) : Option UInt256 := do
   guard (src[target]? == some 0x5b)
-  negatedCall? src jump (target+1) 0x90
+  let (dest,move) ← literalAt src (target+1)
+  negatedCall? src jump dest move 0x90
 
 /-- Detect a small-input case which divides a constant by the argument
     and calls the same helper again. The value range and division, including
@@ -165,9 +188,31 @@ structure Reciprocal where
   label : Nat
   taken : Bool
 
-private def literalAt (src : ByteArray) (pc : Nat) : Option (Nat × Nat) := do
-  let (.Push _,some (n,w)) ← Fetch.decode src pc | none
-  return (n.toNat,pc+1+w)
+/-- A checked square followed by a checked quotient. Both internal
+    calls return to the instruction just after their JUMP. Keep the
+    original argument for the division and look for a tail call there.
+    No arithmetic result, divisor bound or non-wrapping fact is assumed. -/
+private def squareQuotient? (src : ByteArray) (start : Nat) : Option Nat := do
+  let (afterMul,first) ← literalAt src start
+  let (_,dup) ← literalAt src first
+  guard (src[dup]? == some 0x80 && callsBack src (dup+1) afterMul)
+  let (afterDiv,swap) ← literalAt src (afterMul+1)
+  guard (src[swap]? == some 0x91 && src[swap+1]? == some 0x90 &&
+    callsBack src (swap+2) afterDiv)
+  return afterDiv+1
+
+/-- A constant or shifted constant, followed by DUP2, a zero check
+    and an inline SDIV. The returned position starts the tail call. -/
+private def inlineQuotient? (src : ByteArray) (start : Nat) : Option Nat := do
+  let (_,after) ← literalAt src start
+  let dup ← if src[after]? == some 0x81 then pure after else do
+    let (_,shift) ← literalAt src after
+    guard (src[shift]? == some 0x1b)
+    pure (shift+1)
+  guard (src[dup]? == some 0x81)
+  let (skip,check) ← literalAt src (dup+1)
+  guard (src[check]? == some 0x57 && src[skip]? == some 0x5b && src[skip+1]? == some 0x05)
+  return skip+2
 
 private def reciprocal? (src : ByteArray) (pc : Nat) : Option Reciprocal := do
   let invert := src[pc+1]? == some 0x15
@@ -175,17 +220,9 @@ private def reciprocal? (src : ByteArray) (pc : Nat) : Option Reciprocal := do
   guard (src[jump]? == some 0x57 && src[dest]? == some 0x5b)
   let (first,atArg) ← literalAt src (if invert then jump+1 else dest+1)
   let (label,atCall) ← if invert then do
-      -- DUP3, a constant or shifted constant, DUP2, a zero check, SDIV.
       guard (src[atArg]? == some 0x82)
-      let (_,after) ← literalAt src (atArg+1)
-      let dup ← if src[after]? == some 0x81 then pure after else do
-        let (_,shift) ← literalAt src after
-        guard (src[shift]? == some 0x1b)
-        pure (shift+1)
-      guard (src[dup]? == some 0x81)
-      let (skip,check) ← literalAt src (dup+1)
-      guard (src[check]? == some 0x57 && src[skip]? == some 0x5b && src[skip+1]? == some 0x05)
-      pure (first,skip+2)
+      let call ← inlineQuotient? src (atArg+1) <|> squareQuotient? src (atArg+1)
+      pure (first,call)
     else do
       -- A separate division helper returns to a tail call.
       let (label,swap) ← literalAt src atArg
@@ -589,15 +626,66 @@ private def loopExits (targets : IR.Targets) (states : Array Cursor) (edges : Ar
       node := p
   return loops
 
-/-- Candidate split points for a bounded retry after the ordinary
-    tree search. Reuse the actual predecessor and successor vectors
-    instead of decoding the entire program a second time. -/
+/-- The search already computes each stack height while admitting new
+    context keys. Retain it beside the cursor so a later route proposal
+    need not walk every suspended caller again. -/
 structure Points where
   states : Array Cursor
   predecessors : Array (List Nat)
   successors : Array (List Nat)
+  heights : Array Nat
+  aligned : heights = states.map (fun c => c.stack.length)
+
+private def Points.push (g : Points) (c : Cursor) (height : Nat) (h : height = c.stack.length) :
+    Points :=
+  {g with
+    states := g.states.push c
+    heights := g.heights.push height
+    aligned := by rw [Array.map_push, g.aligned, h]}
+
+def Points.height (g : Points) (i : Nat) : Nat := g.heights[i]?.getD 0
+
+theorem Points.height_eq (g : Points) (i : Nat) :
+    g.height i = (g.states[i]?.map (fun c => c.stack.length)).getD 0 := by
+  rw [height,g.aligned,Array.getElem?_map]
+
+def Points.within (g : Points) (limit : Nat) : Bool :=
+  g.heights.all (· ≤ limit)
+
+/-- The cached check accepts exactly the former depth test, including
+    a stack of exactly the allowed height. -/
+theorem Points.within_eq (g : Points) (limit : Nat) :
+    g.within limit = (g.states.all fun c => c.stack[limit]?.isNone) := by
+  rw [Bool.eq_iff_iff]
+  simp [within,g.aligned]
 
 def graphLimit (src : ByteArray) := min 32768 (max 128 (4*src.size))
+
+/-- Rebuild the prefix through the last filtered literal. The untouched
+    suffix already consists of labels and unknowns and can be shared
+    with the caller. Return none when the entire list can be reused. -/
+private def changedWords (targets : IR.Targets) : Words → Option Words
+  | [] => none
+  | w::ws =>
+    let rest := changedWords targets ws
+    if w.any (fun v => !targets.accepts v.toNat) then some (none::rest.getD ws)
+    else rest.map (w::·)
+
+private def labelWords (targets : IR.Targets) (ws : Words) : Words :=
+  (changedWords targets ws).getD ws
+
+private theorem labelWords_eq (targets : IR.Targets) (ws : Words) :
+    labelWords targets ws = ws.map (fun v => v.filter (fun w => targets.accepts w.toNat)) := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    rw [List.map_cons,← ih]
+    unfold labelWords
+    rw [changedWords]
+    cases w with
+    | none => cases changedWords targets ws <;> rfl
+    | some v =>
+      cases ok : targets.accepts v.toNat <;> cases changedWords targets ws <;> simp [ok,Option.filter]
 
 /-- Build a context-sensitive block graph first. In particular, the same
     Solidity helper called from two return addresses has two successors.
@@ -606,7 +694,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
     Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) × Points := Id.run do
   let entry : Cursor := ⟨0,[]⟩
   let mut ids : Std.HashMap Key Nat := ({} : Std.HashMap Key Nat).insert (key targets entry) 0
-  let mut states := #[entry]
+  let mut points : Points := ⟨#[entry],#[],#[],#[0],by simp [entry]⟩
   let mut edges : Array Edges := #[]
   let mut neighborIds : Array (List Nat) := #[]
   let mut statusSites : Std.HashSet Nat := {}
@@ -615,16 +703,16 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
   let mut parents : Std.HashMap Nat (List Nat) := {}
   let limit := graphLimit src
   for i in [:limit] do
-    let some start := states[i]? | break
+    let some start := points.states[i]? | break
     -- A checked tuple layout retains jump labels but turns ordinary values
     -- into parameters. Do not prune edges on a concrete first example of
     -- such a parameter. Block-local constants still fold normally.
     -- A PUSH1 1 before a label does not imply a retained call flag.
     -- Only a recognized incoming zero test can propose retaining that
     -- flag, and this exception never extends to the rest of the stack.
-    let labels := fun v : Option UInt256 => v.filter (fun w => targets.accepts w.toNat)
     let stack := match start.stack with
-      | v::tail => if statusSites.contains start.pc then v::tail.map labels else start.stack.map labels
+      | v::tail =>
+        if statusSites.contains start.pc then v::labelWords targets tail else labelWords targets start.stack
       | [] => []
     -- Avoid the dense table altogether for small context graphs.
     -- At most one summary survives per physical start address.
@@ -649,18 +737,20 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
       -- Assign the edge now, while its context key is still available.
       -- The cap is a sentinel only for ineligible new states. Such a key
       -- cannot later enter the graph, since its height is part of the key.
-      if states.size ≥ limit || k.2.length > 160 then
+      let height := k.2.length
+      if points.states.size ≥ limit || height > 160 then
         neighbors := ids.getD k limit :: neighbors
       else
-        let (prior,more) := ids.getThenInsertIfNew? k states.size
+        let (prior,more) := ids.getThenInsertIfNew? k points.states.size
         ids := more
-        neighbors := prior.getD states.size :: neighbors
+        neighbors := prior.getD points.states.size :: neighbors
         if prior.isNone then
-          states := states.push after
+          points := points.push after height (by simp [height,k,key])
           if after.pc > 0 && src[after.pc-1]? == some 0x56 then
             returns := returns.insert k
     edges := edges.push {facts with next := []}
     neighborIds := neighborIds.push neighbors.reverse
+  let states := points.states
   let sink := states.size
   let mut succ := Array.replicate (sink+1) []
   let mut pred := succ
@@ -695,10 +785,10 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
       else normalPost[i]?.bind eligible
     if let some (node,target) := ordinary <|> successful then
       if target.pc != site.1 then
-        let saved := untouchedSuffix edges succ i node (min (site.2.length-2) target.stack.length)
+        let saved := untouchedSuffix edges succ i node (min (site.2.length-2) (points.height node))
         plans := plans.insert site (target,saved)
   let dom := Graph.immediateDominators succ pred 0
   return (plans,loopExits targets states edges succ pred dom normalPost,guards,returns,parents,
-    ⟨states,pred,succ⟩)
+    {points with predecessors := pred, successors := succ})
 
 end Decompiler.High.Flow.Context

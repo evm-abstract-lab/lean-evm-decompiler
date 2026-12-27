@@ -210,32 +210,39 @@ private theorem sdiv_nat {a b : UInt256} (pos : 0 < b.toNat) (x : a.toNat < half
       (show (↑(a.toNat/b.toNat) : Int) < UInt256.size by omega),Int.toNat_natCast]
   exact Nat.mod_eq_of_lt fits
 
-/-- Truncation toward zero agrees with natural division in this domain.
-    In particular a fixed-point reciprocal of a small positive input
-    need not re-enter the same small-input case. -/
-def quotient {src pc port} (n : UInt256) (id lo hi : Nat) (rest : List Arg)
+/-- On nonnegative signed inputs with a strictly positive divisor,
+    SDIV is monotone in its numerator and antitone in its denominator.
+    Use the inclusive last word of each half-open interval. -/
+def divisionRange (a b : Arg) : Nat × Nat :=
+  ((interval a).1 / ((interval b).2-1), ((interval a).2-1) / (interval b).1 + 1)
+
+/-- Keep the original SDIV binding and checkpoint. A bounded quotient
+    can rule out a second small-input branch after a reciprocal call. -/
+def quotient {src pc port} (a b : Arg) (rest : List Arg)
     (site : Valid src pc .SDIV none) (cap : rest.length+1 ≤ 1024)
-    (small : n.toNat < half) (positive : 0 < lo) (upper : hi ≤ half)
+    (small : (interval a).2 ≤ half) (positive : 0 < (interval b).1) (upper : (interval b).2 ≤ half)
     (fresh : Nat) (free : Fresh fresh rest) (safe : floor port ≤ fresh)
-    (tail : Region src (pc+1) (.bounded fresh (n.toNat / (hi-1)) (n.toNat+1)::rest) port) :
-    Region src pc (.literal n::.bounded id lo hi::rest) port :=
-  calculationAs (binaryRule .sdiv).metered site [.literal n,.bounded id lo hi] rest rfl
+    (tail : Region src (pc+1) (.bounded fresh (divisionRange a b).1 (divisionRange a b).2::rest) port) :
+    Region src pc (a::b::rest) port :=
+  calculationAs (binaryRule .sdiv).metered site [a,b] rest rfl
     (by change rest.length+1+1+1 ≤ 1024+2; omega) fresh free safe
-    (.bounded fresh (n.toNat / (hi-1)) (n.toNat+1)) (by
+    (.bounded fresh (divisionRange a b).1 (divisionRange a b).2) (by
       intro env xs read
       rw [arguments_cons,arguments_cons] at read
-      cases v : Arg.word env (.bounded id lo hi) <;>
-        simp [v,show Arg.word env (.literal n) = some n from rfl,arguments] at read
-      rename_i b
+      cases av : a.word env <;> simp [av] at read
+      cases bv : b.word env <;> simp [bv,arguments] at read
+      rename_i x y
       subst xs
-      obtain ⟨_,low,high⟩ := Arg.bounded_word.mp v
-      have pos := Nat.lt_of_lt_of_le positive low
+      obtain ⟨xl,xh⟩ := within av
+      obtain ⟨yl,yh⟩ := within bv
+      have pos := Nat.lt_of_lt_of_le positive yl
       apply Arg.bounded_word.mpr
       refine ⟨by simp [List.lookup],?_⟩
-      change n.toNat / (hi-1) ≤ (n.sdiv b).toNat ∧ (n.sdiv b).toNat < n.toNat+1
-      rw [sdiv_nat pos small (Nat.lt_of_lt_of_le high upper)]
-      exact ⟨Nat.div_le_div_left (by omega) pos,Nat.lt_succ_of_le (Nat.div_le_self ..)⟩) tail
-
+      change (divisionRange a b).1 ≤ (x.sdiv y).toNat ∧ (x.sdiv y).toNat < (divisionRange a b).2
+      rw [sdiv_nat pos (Nat.lt_of_lt_of_le xh small) (Nat.lt_of_lt_of_le yh upper)]
+      exact ⟨Nat.le_trans (Nat.div_le_div_right xl) (Nat.div_le_div_left (Nat.le_sub_one_of_lt yh) pos),
+        Nat.lt_succ_of_le (Nat.le_trans (Nat.div_le_div_right (Nat.le_sub_one_of_lt xh))
+          (Nat.div_le_div_left yl positive))⟩) tail
 
 /-- Replace an arithmetic result by another operand only when its value
     is determined in every environment in which the two inputs exist. -/
