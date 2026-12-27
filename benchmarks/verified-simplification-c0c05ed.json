@@ -1,0 +1,929 @@
+{
+  "baseline": "e7471f0187999c19cecdf3d54bc2e3a6f8f36619",
+  "core": "c0c05ed55694662eac6ffa6f2ba9d9c4c0b29aad",
+  "reader": "ff54063a2c4bd42905ee99811b265e79a2c5b17b",
+  "base": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "binaries": {
+    "baseline": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+    "core": "27f04c624092eec6a37659769c7a6d2029e7cc2c85cb98d485cb2834cce0fe3e",
+    "reader": "968021ec7ef86926632520bec31029b86705f5670e6e0d0fbfb3b147757d09a8"
+  },
+  "primary": {
+    "inputs": 7936,
+    "before": 7875,
+    "after": 7876,
+    "common": 7875,
+    "added": [
+      "blind584"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 1175033393,
+        "after": 781752721,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "chars": {
+        "before": 564168823,
+        "after": 383177355,
+        "smaller": 7549,
+        "larger": 0
+      },
+      "lines": {
+        "before": 12670575,
+        "after": 9447272,
+        "smaller": 7508,
+        "larger": 0
+      },
+      "long": {
+        "before": 43642,
+        "after": 22340,
+        "smaller": 1141,
+        "larger": 120
+      },
+      "wide": {
+        "before": 23751,
+        "after": 7888,
+        "smaller": 452,
+        "larger": 34
+      },
+      "letAll": {
+        "before": 9262421,
+        "after": 4253165,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "bind": {
+        "before": 5690394,
+        "after": 3422909,
+        "smaller": 7505,
+        "larger": 1
+      },
+      "inline": {
+        "before": 3572027,
+        "after": 830256,
+        "smaller": 5751,
+        "larger": 53
+      },
+      "cursor": {
+        "before": 722478,
+        "after": 260629,
+        "smaller": 5815,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 555021,
+        "after": 264578,
+        "smaller": 3940,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 1702037,
+        "after": 1516940,
+        "smaller": 2791,
+        "larger": 4
+      }
+    }
+  },
+  "confirmation": {
+    "inputs": 1024,
+    "before": 1015,
+    "after": 1017,
+    "common": 1015,
+    "added": [
+      "again410",
+      "again825"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 144827967,
+        "after": 97924472,
+        "smaller": 970,
+        "larger": 0
+      },
+      "chars": {
+        "before": 68930620,
+        "after": 47712447,
+        "smaller": 969,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1573418,
+        "after": 1186474,
+        "smaller": 963,
+        "larger": 0
+      },
+      "long": {
+        "before": 5255,
+        "after": 2190,
+        "smaller": 142,
+        "larger": 15
+      },
+      "wide": {
+        "before": 3312,
+        "after": 848,
+        "smaller": 57,
+        "larger": 7
+      },
+      "letAll": {
+        "before": 1149839,
+        "after": 530531,
+        "smaller": 970,
+        "larger": 0
+      },
+      "bind": {
+        "before": 700280,
+        "after": 424546,
+        "smaller": 961,
+        "larger": 1
+      },
+      "inline": {
+        "before": 449559,
+        "after": 105985,
+        "smaller": 735,
+        "larger": 9
+      },
+      "cursor": {
+        "before": 88459,
+        "after": 33014,
+        "smaller": 751,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 64681,
+        "after": 31279,
+        "smaller": 501,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 211994,
+        "after": 190411,
+        "smaller": 357,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-frozen-callers-20261226-v4",
+      "inputs": 1024,
+      "sampleHashesSha256": "c01dded1e7f5197eba845e3965a03aeb61af77e0c2ec2685aae2bcad8521b3f2",
+      "overlap": 0,
+      "excluded": 7936,
+      "selection": "Selected after freezing 459798859ba23054339ec26e880dd408baa61c29, after the nine original paired groups. All prior hashes excluded.",
+      "excludedHashesSha256": "1eede0790d784e703311d4a6e5ea17a0f60fc3534a7457ae89ea8248b12958ef"
+    }
+  },
+  "additional": {
+    "inputs": 1024,
+    "before": 1017,
+    "after": 1017,
+    "common": 1017,
+    "added": [],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 152220177,
+        "after": 102744865,
+        "smaller": 974,
+        "larger": 0
+      },
+      "chars": {
+        "before": 73406126,
+        "after": 50520856,
+        "smaller": 974,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1648314,
+        "after": 1243572,
+        "smaller": 972,
+        "larger": 0
+      },
+      "long": {
+        "before": 4663,
+        "after": 2245,
+        "smaller": 141,
+        "larger": 17
+      },
+      "wide": {
+        "before": 2324,
+        "after": 703,
+        "smaller": 47,
+        "larger": 7
+      },
+      "letAll": {
+        "before": 1199982,
+        "after": 557937,
+        "smaller": 974,
+        "larger": 0
+      },
+      "bind": {
+        "before": 740615,
+        "after": 449948,
+        "smaller": 970,
+        "larger": 1
+      },
+      "inline": {
+        "before": 459367,
+        "after": 107989,
+        "smaller": 738,
+        "larger": 7
+      },
+      "cursor": {
+        "before": 92284,
+        "after": 34607,
+        "smaller": 749,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 65520,
+        "after": 32373,
+        "smaller": 506,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 219597,
+        "after": 196157,
+        "smaller": 362,
+        "larger": 1
+      }
+    },
+    "manifest": {
+      "seed": "lang-lifted-decisions-4ec248b-20261227-v1",
+      "key": "unused7",
+      "inputs": 1024,
+      "excluded": 8960,
+      "excludedHashesSha256": "f77fc154e3855f20f548db8d74252ed636dc3e7a4faa1b8260552256ada9b3df",
+      "sampleHashesSha256": "39de6004a237ba85885b099bbc57e2a19c6436672b69952d0ff93f61a1d1ceec",
+      "candidate": "4ec248b5fc5e65404df8f70a9a91baee019360d0"
+    }
+  },
+  "reserve": {
+    "inputs": 2048,
+    "before": 2028,
+    "after": 2028,
+    "common": 2028,
+    "added": [],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 301398682,
+        "after": 198361604,
+        "smaller": 1942,
+        "larger": 0
+      },
+      "chars": {
+        "before": 145635130,
+        "after": 97717341,
+        "smaller": 1938,
+        "larger": 0
+      },
+      "lines": {
+        "before": 3246939,
+        "after": 2387244,
+        "smaller": 1926,
+        "larger": 0
+      },
+      "long": {
+        "before": 9264,
+        "after": 4595,
+        "smaller": 282,
+        "larger": 27
+      },
+      "wide": {
+        "before": 5502,
+        "after": 1912,
+        "smaller": 106,
+        "larger": 8
+      },
+      "letAll": {
+        "before": 2361183,
+        "after": 1083274,
+        "smaller": 1942,
+        "larger": 0
+      },
+      "bind": {
+        "before": 1445660,
+        "after": 868483,
+        "smaller": 1926,
+        "larger": 0
+      },
+      "inline": {
+        "before": 915523,
+        "after": 214791,
+        "smaller": 1508,
+        "larger": 11
+      },
+      "cursor": {
+        "before": 177740,
+        "after": 64361,
+        "smaller": 1524,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 157373,
+        "after": 69569,
+        "smaller": 1011,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 429884,
+        "after": 378892,
+        "smaller": 743,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-independent-guarded-words-c0c05ed-20261227-v2",
+      "key": "reserve8d",
+      "inputs": 2048,
+      "excluded": 9984,
+      "excludedHashesSha256": "dc11031190715a5a04713635e8f6ff635381d3ad38cc1378fba6ca34fa5debdd",
+      "sampleHashesSha256": "7c2a04e9e84046801422c4766a2aaebfa590c36148a3104694d7c4401d7d5a06",
+      "candidate": "c0c05ed55694662eac6ffa6f2ba9d9c4c0b29aad"
+    }
+  },
+  "cold": {
+    "count": 7936,
+    "status": {
+      "certified": 7876,
+      "hir-only": 60
+    },
+    "baseline": {
+      "certified": 7875,
+      "hir-only": 61
+    },
+    "gained": [
+      "blind584"
+    ],
+    "lost": [],
+    "comparison": {
+      "common": 7875,
+      "metrics": {
+        "ms": {
+          "baseline": {
+            "sum": 904030,
+            "p50": 56,
+            "p95": 373,
+            "max": 5256
+          },
+          "candidate": {
+            "sum": 719150,
+            "p50": 54,
+            "p95": 264,
+            "max": 2600
+          },
+          "lower": 5461,
+          "higher": 1750
+        },
+        "readingMs": {
+          "baseline": {
+            "sum": 909958,
+            "p50": 55,
+            "p95": 377,
+            "max": 5011
+          },
+          "candidate": {
+            "sum": 715900,
+            "p50": 53,
+            "p95": 268,
+            "max": 2530
+          },
+          "lower": 5506,
+          "higher": 1698
+        },
+        "replayMs": {
+          "baseline": {
+            "sum": 859985,
+            "p50": 55,
+            "p95": 349,
+            "max": 4758
+          },
+          "candidate": {
+            "sum": 723115,
+            "p50": 53,
+            "p95": 279,
+            "max": 3904
+          },
+          "lower": 5378,
+          "higher": 1789
+        },
+        "documentBytes": {
+          "baseline": {
+            "sum": 1175033393,
+            "p50": 45724,
+            "p95": 746068,
+            "max": 6140489
+          },
+          "candidate": {
+            "sum": 781752721,
+            "p50": 38793,
+            "p95": 442336,
+            "max": 2468350
+          },
+          "lower": 7556,
+          "higher": 0
+        },
+        "readingBytes": {
+          "baseline": {
+            "sum": 564168823,
+            "p50": 19042,
+            "p95": 369230,
+            "max": 3231602
+          },
+          "candidate": {
+            "sum": 383177355,
+            "p50": 15473,
+            "p95": 232285,
+            "max": 1502847
+          },
+          "lower": 7549,
+          "higher": 0
+        },
+        "readingLines": {
+          "baseline": {
+            "sum": 12670575,
+            "p50": 490,
+            "p95": 8355,
+            "max": 66818
+          },
+          "candidate": {
+            "sum": 9447272,
+            "p50": 410,
+            "p95": 5346,
+            "max": 37817
+          },
+          "lower": 7508,
+          "higher": 0
+        },
+        "longLines": {
+          "baseline": {
+            "sum": 43642,
+            "p50": 0,
+            "p95": 27,
+            "max": 946
+          },
+          "candidate": {
+            "sum": 22340,
+            "p50": 0,
+            "p95": 9,
+            "max": 910
+          },
+          "lower": 1141,
+          "higher": 120
+        },
+        "bindings": {
+          "baseline": {
+            "sum": 5690394,
+            "p50": 234,
+            "p95": 3645,
+            "max": 23344
+          },
+          "candidate": {
+            "sum": 3422909,
+            "p50": 156,
+            "p95": 2021,
+            "max": 12598
+          },
+          "lower": 7505,
+          "higher": 1
+        },
+        "conversions": {
+          "baseline": {
+            "sum": 361458,
+            "p50": 6,
+            "p95": 219,
+            "max": 4833
+          },
+          "candidate": {
+            "sum": 245749,
+            "p50": 5,
+            "p95": 150,
+            "max": 2341
+          },
+          "lower": 2857,
+          "higher": 4
+        }
+      }
+    }
+  },
+  "coldBySize": {
+    "0-1024": {
+      "common": 2341,
+      "ms": {
+        "before": {
+          "totalMs": 91214,
+          "medianMs": 38,
+          "p95Ms": 44
+        },
+        "after": {
+          "totalMs": 92054,
+          "medianMs": 38,
+          "p95Ms": 44
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 88667,
+          "medianMs": 37,
+          "p95Ms": 43
+        },
+        "after": {
+          "totalMs": 89149,
+          "medianMs": 37,
+          "p95Ms": 44
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 88229,
+          "medianMs": 37,
+          "p95Ms": 43
+        },
+        "after": {
+          "totalMs": 89846,
+          "medianMs": 37,
+          "p95Ms": 44
+        }
+      }
+    },
+    "1024-4096": {
+      "common": 1853,
+      "ms": {
+        "before": {
+          "totalMs": 101289,
+          "medianMs": 49,
+          "p95Ms": 71
+        },
+        "after": {
+          "totalMs": 95437,
+          "medianMs": 48,
+          "p95Ms": 65
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 100257,
+          "medianMs": 49,
+          "p95Ms": 70
+        },
+        "after": {
+          "totalMs": 94871,
+          "medianMs": 47,
+          "p95Ms": 66
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 99895,
+          "medianMs": 49,
+          "p95Ms": 71
+        },
+        "after": {
+          "totalMs": 94491,
+          "medianMs": 47,
+          "p95Ms": 65
+        }
+      }
+    },
+    "4096-8192": {
+      "common": 1676,
+      "ms": {
+        "before": {
+          "totalMs": 148771,
+          "medianMs": 78.0,
+          "p95Ms": 144
+        },
+        "after": {
+          "totalMs": 132425,
+          "medianMs": 72.0,
+          "p95Ms": 129
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 147554,
+          "medianMs": 79.0,
+          "p95Ms": 145
+        },
+        "after": {
+          "totalMs": 132421,
+          "medianMs": 72.0,
+          "p95Ms": 127
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 147976,
+          "medianMs": 78.0,
+          "p95Ms": 147
+        },
+        "after": {
+          "totalMs": 133750,
+          "medianMs": 71.0,
+          "p95Ms": 132
+        }
+      }
+    },
+    "8192-16384": {
+      "common": 1276,
+      "ms": {
+        "before": {
+          "totalMs": 223675,
+          "medianMs": 132.0,
+          "p95Ms": 421
+        },
+        "after": {
+          "totalMs": 177138,
+          "medianMs": 113.0,
+          "p95Ms": 329
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 228818,
+          "medianMs": 134.0,
+          "p95Ms": 431
+        },
+        "after": {
+          "totalMs": 176734,
+          "medianMs": 113.0,
+          "p95Ms": 326
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 220045,
+          "medianMs": 134.0,
+          "p95Ms": 421
+        },
+        "after": {
+          "totalMs": 182798,
+          "medianMs": 119.0,
+          "p95Ms": 339
+        }
+      }
+    },
+    "16384-50000": {
+      "common": 729,
+      "ms": {
+        "before": {
+          "totalMs": 339081,
+          "medianMs": 326,
+          "p95Ms": 1545
+        },
+        "after": {
+          "totalMs": 222096,
+          "medianMs": 250,
+          "p95Ms": 922
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 344662,
+          "medianMs": 337,
+          "p95Ms": 1652
+        },
+        "after": {
+          "totalMs": 222725,
+          "medianMs": 241,
+          "p95Ms": 944
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 303840,
+          "medianMs": 317,
+          "p95Ms": 1369
+        },
+        "after": {
+          "totalMs": 222230,
+          "medianMs": 255,
+          "p95Ms": 896
+        }
+      }
+    }
+  },
+  "batchBelow1KiB": {
+    "baseline": [
+      {
+        "binary": "baseline",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 18070606833,
+        "cycles": 7893675392,
+        "cpuMs": 2311.93,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 18070780294,
+        "cycles": 7816645440,
+        "cpuMs": 2303.24,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 18070779613,
+        "cycles": 7908591048,
+        "cpuMs": 2339.37,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 18070601140,
+        "cycles": 7861151393,
+        "cpuMs": 2382.24,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 18070600723,
+        "cycles": 7793805794,
+        "cpuMs": 2291.34,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      }
+    ],
+    "stage8d": [
+      {
+        "binary": "stage8d",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 14659949241,
+        "cycles": 6907313460,
+        "cpuMs": 2023.12,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "stage8d",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 14659892748,
+        "cycles": 6897611114,
+        "cpuMs": 2088.69,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "stage8d",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 14659951269,
+        "cycles": 6909863209,
+        "cpuMs": 2053.57,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "stage8d",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 14659894201,
+        "cycles": 6921106665,
+        "cpuMs": 2047.56,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "stage8d",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 14659893897,
+        "cycles": 6868343792,
+        "cpuMs": 2084.41,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      }
+    ]
+  },
+  "layouts": {
+    "old": {
+      "artifactBytes": 37103924730,
+      "links": 76208102,
+      "steps": 74583508,
+      "layoutCount": 112217,
+      "branchLinks": 112217,
+      "selectors": 112132,
+      "headLinks": 109470,
+      "words": 109286,
+      "singleCandidate": 67347,
+      "scalarCandidates": 59845,
+      "lengths": 9143,
+      "lengthLinks": 9143,
+      "inputs": 7936,
+      "certified": 7875,
+      "structured": 7594,
+      "arrays": 4462,
+      "fieldLinks": 3628,
+      "fields": 3611,
+      "conditionalWords": 1198,
+      "linear": 281,
+      "hir-only": 61,
+      "sharedBranchLinks": 24,
+      "indexedFields": 17
+    },
+    "new": {
+      "artifactBytes": 36098339991,
+      "links": 75224015,
+      "steps": 70842656,
+      "layoutCount": 112251,
+      "branchLinks": 112251,
+      "selectors": 112166,
+      "headLinks": 109549,
+      "words": 109365,
+      "singleCandidate": 80402,
+      "scalarCandidates": 72836,
+      "lengths": 9244,
+      "lengthLinks": 9244,
+      "inputs": 7936,
+      "certified": 7876,
+      "structured": 7595,
+      "arrays": 4504,
+      "fieldLinks": 3629,
+      "fields": 3612,
+      "conditionalWords": 2573,
+      "linear": 281,
+      "hir-only": 60,
+      "sharedBranchLinks": 30,
+      "indexedFields": 17
+    },
+    "gains": {
+      "singleCandidate": 13056,
+      "scalarCandidates": 12992,
+      "conditionalWords": 1375,
+      "lengths": 101,
+      "words": 79,
+      "arrays": 42,
+      "selectors": 34,
+      "fields": 1
+    },
+    "losses": {
+      "scalarCandidates": 1,
+      "singleCandidate": 1
+    },
+    "byUse": {
+      "total": 12628,
+      "dictionaryAgree": 11013,
+      "dictionaryDisagree": 2,
+      "notComparable": 1613
+    },
+    "observations": "Selector and word keys are counted per runtime. The dictionary is an external check on hints and cannot establish source types."
+  },
+  "samples": {
+    "weth9": [
+      404,
+      349
+    ],
+    "router02": [
+      7048,
+      4850
+    ]
+  },
+  "native": {
+    "focused": {
+      "programs": 184,
+      "steps": 272857378,
+      "inputs": 4616276,
+      "normal": 1365902,
+      "reverted": 1321658,
+      "exceptions": 1928716,
+      "events": 7042303,
+      "storage": 1906623,
+      "calls": 149080,
+      "enter": 110620,
+      "logs": 0,
+      "gasReads": 149084,
+      "longArguments": 0,
+      "activeWordDifferences": 0
+    },
+    "named": {
+      "weth9": 240,
+      "router02": 180
+    }
+  },
+  "verification": {
+    "theorems": [
+      "DecompilerBaseAcceptance.all_modes",
+      "DecompilerBaseAcceptance.default_entry",
+      "DecompilerBaseAcceptance.actual_execution",
+      "DecompilerBaseAcceptance.formal_text",
+      "DecompilerBaseAcceptance.formal_wire",
+      "DecompilerBaseAcceptance.high_command"
+    ],
+    "allowedAxioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "positive": 2,
+    "negative": 13,
+    "chromium": 27,
+    "offline": 2
+  }
+}
