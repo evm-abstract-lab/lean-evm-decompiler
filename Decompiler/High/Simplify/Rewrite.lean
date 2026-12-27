@@ -1,6 +1,7 @@
 import Decompiler.High.Simplify.Sound
 import Decompiler.High.Simplify.Reduction
 import Decompiler.High.Simplify.Uses
+import Decompiler.High.Simplify.Tuple
 
 /-!
 Join pure expressions across intervening statements. Each successful
@@ -145,6 +146,11 @@ private def rewrite (plan : Strategy) :
       else none
     | .bind w ns rhs body => do
       let i := st.cursor
+      -- The accepted right side and tuple contain no further binders.
+      -- Record the single removal for the original fee and use paths.
+      if !plan.outlining then
+        if let some ⟨joined,proof⟩ := Tuple.combine? q w ns rhs body then
+          return ⟨joined,{st with cursor := i+1, removed := i::st.removed},proof⟩
       let v ← rewrite plan fuel q {st with cursor := i+1} rhs
       if let some move := move? plan.uses i q w ns rhs v.value v.valid then
         let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body

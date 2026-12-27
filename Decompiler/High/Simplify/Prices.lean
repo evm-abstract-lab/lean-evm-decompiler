@@ -12,6 +12,13 @@ private theorem entered (stack : Stacks d'.functions q x y a b) (body : Code q u
 
 /-- Paying the last old price leaves either a pending empty meter in
     the target or the first original price of the next expression. -/
+private theorem resumePrices (live : s.isDone = false)
+    (shape : (more = [] ∧ v = inner) ∨ v = .meter more inner) :
+    Silent d' (machine s y b (.eval (.meter more inner))) (machine s y b (.eval v)) := by
+  rcases shape with ⟨rfl,rfl⟩|eq
+  · apply Silent.one; rw [step_live live]; rfl
+  · rw [eq]; exact ⟨0,.nil _⟩
+
 private theorem finish (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (input : simple n e = true) (output : simple n e' = true)
     (term : Code q e e') (body : Code (q.define n e') u v)
@@ -36,24 +43,38 @@ private theorem finish (live : s.isDone = false) (stack : Stacks d'.functions q 
     have get : compute y e' = some word := (term.compute_eq stack.agree input).symm.trans value
     obtain ⟨k,next⟩ := entered (d := d) (d' := d') (s := s)
       (.remove stack fresh output get) body
-    have resume : Silent d' target (machine s y (feeStack v b) (.eval (feeOperand v))) := by
-      dsimp only [target]
-      rcases shape with ⟨rfl,rfl⟩|eq
-      · apply Silent.one; rw [step_live live]; rfl
-      · rw [eq]; exact ⟨0,.nil _⟩
+    have resume : Silent d' target (machine s y (feeStack v b) (.eval (feeOperand v))) :=
+      resumePrices live shape
     obtain ⟨m,back⟩ := resume
     have rest : Silent d (machine s x ks (.eval e)) (machine s ((n,word)::x) (.pop 1::a) (.eval u)) :=
       Silent.then run (.one install)
     obtain ⟨j,path⟩ := rest
     exact ⟨_,.silent (m := m) (n := j) live (.cons first path) back next⟩
 
-theorem Advances.charging {f fs} (stack : Stacks d'.functions q x y a b)
-    (fresh : q.limit ≤ n) (bill : (f::fs).all q.keepFee = true)
-    (input : simple n e = true) (output : simple n e' = true)
-    (term : Code q e e') (body : Code (q.define n e') u v)
-    (shape : (more = [] ∧ feeOperand v = inner) ∨ feeOperand v = .meter more inner) :
+private theorem afterFees {ks} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (after : AfterFees q n e u b ks more inner) :
+    ∃ k, Related d d' k (machine s x (.bind [some n] u::a) (.eval (.meter [] e)))
+        (machine s y ks (.eval (.meter more inner))) := by
+  cases after with
+  | move fresh input output term body shape => exact finish live stack fresh input output term body shape
+  | inlineLocal run shape =>
+    obtain ⟨p,t,⟨r,left⟩,right,active,ready,out⟩ := run d d' s live x y stack.agree a b
+    have next : ∃ j, Related d d' j p t := by
+      cases out with
+      | stuck bad => exact ⟨_,.closed (active.trans ready.symm) bad⟩
+      | exit l h lo hi => exact ⟨_,.exit active ready l h lo hi⟩
+      | success ok => cases ok; exact ⟨_,.values stack⟩
+    obtain ⟨j,rel⟩ := next
+    let ks := Kont.bind [some n] u::a
+    have clear : d.step (machine s x ks (.eval (.meter [] e))) =
+        some (machine s x ks (.eval e),[]) := by rw [step_live live]; rfl
+    obtain ⟨_,back⟩ := (resumePrices live shape).then right
+    exact ⟨_,.silent live (.cons clear left) back rel⟩
+
+theorem Advances.charging {f fs ks} (stack : Stacks d'.functions q x y a b)
+    (bill : (f::fs).all q.keepFee = true) (after : AfterFees q n e u b ks more inner) :
     Advances d d' 0 (machine s x (.bind [some n] u::a) (.eval (.meter (f::fs) e)))
-      (machine s y (feeStack v b) (.eval (.meter (f::(fs++more)) inner))) := by
+      (machine s y ks (.eval (.meter (f::(fs++more)) inner))) := by
   cases live : s.isDone with
   | true => apply Advances.inactive; exact live
   | false =>
@@ -69,20 +90,20 @@ theorem Advances.charging {f fs} (stack : Stacks d'.functions q x y a b)
     | some t =>
       rw [paid] at actual
       cases actual
-      have step : d'.step (machine s y (feeStack v b) (.eval (.meter (f::(fs++more)) inner))) =
-          some (machine t y (feeStack v b) (.eval (.meter (fs++more) inner)),observeExit t) := by
+      have step : d'.step (machine s y ks (.eval (.meter (f::(fs++more)) inner))) =
+          some (machine t y ks (.eval (.meter (fs++more) inner)),observeExit t) := by
         rw [step_live live]
         change (do
           let w ← charge y s f
-          some (machine w y (feeStack v b) (.eval (.meter (fs++more) inner)),observeExit w)) = _
+          some (machine w y ks (.eval (.meter (fs++more) inner)),observeExit w)) = _
         rw [paid]; rfl
       cases fs with
-      | cons f fs => exact .one step (.charging stack fresh fees input output term body shape)
+      | cons f fs => exact .one step (.charging stack fees after)
       | nil =>
         cases active : t.isDone with
         | true => exact .one step (.closed rfl (Document.halted active))
         | false =>
-          obtain ⟨_,rel⟩ := finish (d := d) (d' := d') active stack fresh input output term body shape
+          obtain ⟨_,rel⟩ := afterFees (d := d) (d' := d') active stack after
           exact .one step rel
 
 private theorem enter (live : s.isDone = false) (fees : List Fee) (v : Expr) (y : Locals) (b : List Kont) :
@@ -103,7 +124,19 @@ theorem Advances.omit {f fs} (live : s.isDone = false) (stack : Stacks d'.functi
   cases h : pending (f::fs) (feeOperand v) with
   | mk more inner =>
     rw [h] at path
-    exact ⟨0,_,m,path,.charging stack fresh bill input output term body (afterPrices h),by omega⟩
+    exact ⟨0,_,m,path,.charging stack bill (.move fresh input output term body (afterPrices h)),by omega⟩
+
+theorem Advances.inlineLocal {f fs} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (bill : (f::fs).all q.keepFee = true) (join : LocalEvaluation q n e u v) :
+    Advances d d' 1 (machine s x a (.eval (.bind false [some n] (.meter (f::fs) e) u)))
+      (machine s y b (.eval (appendPrices (f::fs) v))) := by
+  intro z es first
+  rw [step_live live] at first
+  cases first
+  unfold appendPrices
+  cases h : pending (f::fs) v with
+  | mk more inner =>
+    exact .wait (.charging stack bill (.inlineLocal join (afterPrices h))) (by decide)
 
 theorem Advances.enteredOmit {f fs} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (fresh : q.limit ≤ n) (bill : (f::fs).all q.keepFee = true) (input : simple n e = true)
@@ -121,6 +154,6 @@ theorem Advances.enteredOmit {f fs} (live : s.isDone = false) (stack : Stacks d'
   unfold appendPrices
   cases h : pending (f::fs) (feeOperand v) with
   | mk more inner =>
-    exact .wait (.charging stack fresh bill input output term body (afterPrices h)) (by decide)
+    exact .wait (.charging stack bill (.move fresh input output term body (afterPrices h))) (by decide)
 
 end Decompiler.High.Simplify

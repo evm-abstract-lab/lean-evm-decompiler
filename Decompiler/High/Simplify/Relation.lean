@@ -10,6 +10,19 @@ pure term and installing its value in the old lexical environment.
 namespace Decompiler.High.Simplify
 open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 
+/-- A normal omission may join the next price list and resume with
+    a lexical substitution. A terminal join finishes inside the binding
+    with no outstanding substitution. Both preserve each individual fee. -/
+inductive AfterFees (q : Scope) (n : Nat) (e u : Expr) (b : List Kont) :
+    List Kont → List Fee → Expr → Prop where
+  | move {e' v more inner} : q.limit ≤ n → simple n e = true → simple n e' = true →
+      Code q e e' → Code (q.define n e') u v →
+      ((more = [] ∧ feeOperand v = inner) ∨ feeOperand v = .meter more inner) →
+      AfterFees q n e u b (feeStack v b) more inner
+  | inlineLocal {v more inner} : LocalEvaluation q n e u v →
+      ((more = [] ∧ v = inner) ∨ v = .meter more inner) →
+      AfterFees q n e u b b more inner
+
 inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
   | start {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 0 (machine s x a (.start u)) (machine s y b (.start v))
@@ -29,12 +42,11 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 0 (machine s x a (.args t vs us)) (machine s y b (.args t vs us'))
   | child {q s x y a b name} : Stacks d'.functions q x y a b →
       Related d d' 0 (machine s x a (.child name)) (machine s y b (.child name))
-  | charging {q : Scope} {s x y a b n f fs u v e e' more inner} :
-      Stacks d'.functions q x y a b → q.limit ≤ n → (f::fs).all q.keepFee = true →
-      simple n e = true → simple n e' = true → Code q e e' → Code (q.define n e') u v →
-      ((more = [] ∧ feeOperand v = inner) ∨ feeOperand v = .meter more inner) →
+  | charging {q : Scope} {s x y a b n f fs u e more inner ks} :
+      Stacks d'.functions q x y a b → (f::fs).all q.keepFee = true →
+      AfterFees q n e u b ks more inner →
       Related d d' 0 (machine s x (.bind [some n] u::a) (.eval (.meter (f::fs) e)))
-        (machine s y (feeStack v b) (.eval (.meter (f::(fs++more)) inner)))
+        (machine s y ks (.eval (.meter (f::(fs++more)) inner)))
   | silent {k m n x y x' y'} : y.done = false →
       Steps (language d) (n+1) x [] x' → Steps (language d') m y [] y' →
       Related d d' k x' y' → Related d d' (k+n+1) x y

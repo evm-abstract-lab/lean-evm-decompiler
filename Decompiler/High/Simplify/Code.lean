@@ -32,6 +32,18 @@ theorem afterPrices {fees : List Fee} {e : Expr} {more body}
   | (split at shape <;> cases shape <;> simp)
   | (cases shape; simp)
 
+/-- A local computation can be consumed by the final expression of
+    its scope. No binding escapes this fragment on either machine. -/
+inductive SameValues (x y : Locals) (a b : List Kont) : Machine → Machine → Prop where
+  | values {s vs} : SameValues x y a b
+      (machine s x a (.values vs)) (machine s y b (.values vs))
+
+def LocalEvaluation (q : Scope) (n : Nat) (e u v : Expr) : Prop :=
+  ∀ (d d' : Document) (s : State), s.isDone = false →
+    ∀ (x y : Locals), q.agree x y → ∀ a b,
+    Pair d d' (SameValues x y a b)
+      (machine s x (.bind [some n] u::a) (.eval e)) (machine s y b (.eval v))
+
 mutual
 /-- The successful output is related to the actual input tree. No
     hypothesis about the accuracy of the liveness or cost estimate. -/
@@ -48,6 +60,9 @@ inductive Code : Scope → Expr → Expr → Prop where
       simple n e = true → simple n e' = true → Code q e e' →
       Code (q.define n e') a b →
       Code q (.bind false [some n] (.meter (f::fs) e) a) (payFirst (f::fs) b)
+  | inlineLocal {q : Scope} {n f fs e u v} :
+      (f::fs).all q.keepFee = true → LocalEvaluation q n e u v →
+      Code q (.bind false [some n] (.meter (f::fs) e) u) (appendPrices (f::fs) v)
   | assign {q : Scope} {n a b} : q.limit ≤ n → Code q a b →
       Code q (.assign n a) (.assign n b)
   | discard {q a b u v} : Discard q a b → Code q u v → Code q (.seq a u) (.seq b v)

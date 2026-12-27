@@ -104,8 +104,7 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
   | inside stack code pre => exact Advances.inside stack code pre
   | values stack => exact Advances.values stack
   | transfer stack => exact Advances.transfer stack
-  | charging stack fresh safe left right h body shape =>
-    exact Advances.charging stack fresh safe left right h body shape
+  | charging stack safe after => exact Advances.charging stack safe after
   | silent live path steps next => exact Advances.silent live path steps next
   | exit _ _ lo hi left right =>
     intro z es step

@@ -98,6 +98,7 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | setBuffer h => exact Advances.pair live rfl rfl (.eval (.push stack .setBuffer) h)
     | bind safe first body => exact Advances.pair live rfl rfl (.eval (.push stack (.bind safe body)) first)
     | extract h body => exact Advances.fragment live stack h body false
+    | inlineLocal bill join => exact Advances.inlineLocal live stack bill join
     | «omit» fresh bill term term' h body => exact Advances.omit live stack fresh bill term term' h body
     | assign safe h => exact Advances.pair live rfl rfl (.eval (.push stack (.assign safe)) h)
     | discard first body => exact Advances.pair live rfl rfl (.discard stack first body)

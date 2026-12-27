@@ -113,8 +113,19 @@ private abbrev Windows := Std.HashMap (UInt64 × Nat) (Nat × List Nat)
 private def note (table : Windows) (key : UInt64) (count weight start : Nat) : Windows :=
   table.alter (key,count) fun g => some (weight,start::(g.map Prod.snd).getD [])
 
+/-- A repeated decode can occupy a full line by itself. Keep an
+    immediately joined reader in its consumer, and keep the short
+    cursor spelling. The call still takes an explicit byte image. -/
+private def wideDecode (s : Site) : Bool :=
+  match s.line.name,s.line.value with
+  | some _,.apply "unpack_bytes" _ [.apply "slice_zero_padded" _ [.buffer,_,_]] =>
+    !s.mayInline && s.line.value != ErrorSyntax.cursor && !s.line.fees.isEmpty
+  | _,_ => false
+
 private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Windows := Id.run do
-  let table := if pair p then note table p.term 1 p.weight i else table
+  let table := if pair p then note table p.term 1 p.weight i
+    else if wideDecode p then note table p.term 1 p.weight i
+    else table
   unless p.next do return table
   let some b := log[i+1]?.join | return table
   unless ordinary b do return table
@@ -184,7 +195,8 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   for (_,starts) in words do
     if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,.packing⟩
   for ((_,count),starts) in messages do
-    if starts.length ≥ 16 then
+    -- A smaller family must also pay for its declaration in guardSaving.
+    if starts.length ≥ 6 then
       result := result.push ⟨starts,count,40,0,.payload⟩
   for ((_,count),(weight,starts)) in buckets do
     let _::_::_ := starts | continue
@@ -196,14 +208,18 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     if score ≥ 48 then result := result.push ⟨starts,count,weight,savings,.payload⟩
   let mut tiny := #[]
   let mut pairs := #[]
+  -- A one-line decode always comes after every multi-line opportunity.
+  let mut singles := #[]
   for ((_,count),(weight,starts)) in short do
     let n := starts.length
     if n ≥ minimumUses count then
       let g := Group.mk starts count weight (weight*(n-1)) .linear
-      if count == 2 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
+      if count == 1 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
+        if n ≥ 16 then singles := singles.push g
+      else if count == 2 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
         pairs := pairs.push g
       else tiny := tiny.push g
-  return result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred
+  return result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred ++ singles.qsort preferred
 where
   preferred (a b : Group) :=
     a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
@@ -341,12 +357,29 @@ private def pairLines (log : Log) (p : Proposal) : Nat := Id.run do
           before.line.name.any p.inputs.contains then return 0
   return 1
 
+/-- Reserve the lines of the declaration and two copies of the
+    message in its body. Use a 32-column allowance per declaration
+    line, and estimate 36 columns plus the message for replacing an
+    indented error guard with a call. An isolated exit is already one
+    line. These estimates only rank proposed rewrites. -/
+private def guardSaving (log : Log) (sites : List Proposal) (count : Nat) : Nat := Id.run do
+  let mut guards := 0
+  let mut width := 0
+  for p in sites do
+    if let some len := (log[p.first]?.join).bind (·.guardMessageBytes) then
+      guards := guards+1
+      width := max width len
+  let declaration := count+3
+  if guards * (width+36) < 32*declaration + 2*width then return 0
+  return 2*guards-declaration
+
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
   let mut busy := Array.replicate log.size false
   let mut saved := 0
   let mut lines := 0
+  let mut guardLines := 0
   for family in groups log do
     if table.size ≥ 128 then break
     if family.form == .selection then
@@ -389,6 +422,10 @@ def collect (log : Log) : Plan := Id.run do
     for i in family.starts do
       if i < last || !freeAt busy i family.count then continue
       let some (key,p) := candidate log i family.count (family.form == .payload) | continue
+      -- A call also interrupts inlining of its address operand.
+      if p.count == 1 && !p.live.isEmpty && i > 0 then
+        if let some prev := log[i-1]?.join then
+          if prev.next && prev.mayInline && prev.line.name.any p.inputs.contains then continue
       last := i + family.count
       choices := choices.alter key fun old => some (p::old.getD [])
     for (_,occurs) in choices do
@@ -402,13 +439,19 @@ def collect (log : Log) : Plan := Id.run do
       if valuesOnly && (occurs.foldl (fun total x => total+pairLines log x) 0) < 8 then continue
       let cost := if p.form == .payload then 0 else if p.live.isEmpty || valuesOnly then 1 else 2
       let short := p.count < 4 && p.form != .payload
-      if short && p.live.isEmpty then
+      let reader := p.count == 1 && !p.live.isEmpty
+      -- A shared decode saves columns but its declaration needs four
+      -- lines. Require a saving from newly shortened guards or at least
+      -- 32 uses per line of the declaration in a larger body.
+      if reader && (n < 16 || (guardLines < 4 && n < 4*32)) then continue
+      if short && (p.live.isEmpty || reader) then
         if n < minimumUses p.count || (p.count == 1 && lines < 4) then continue
       else if (p.count-cost) * (n-1) < 6 then continue
       if short && p.count == 3 && !p.live.isEmpty && lines < n+6 && compactUpdate log p.first then
         continue
       let frame := (log[p.first]?.join).any (·.frame.isSome)
-      if frame && (n < 16 || lines < p.count+4) then continue
+      let credit := if frame && n < 16 then guardSaving log occurs p.count else 0
+      if frame && ((n < 16 && credit < 2) || lines < p.count+4) then continue
       let gain := (n-1) * (family.weight + p.count)
       let overhead := ((if short then 3 else 5)+p.inputs.length+p.live.length) * n + 8
       if gain ≤ overhead + 6 then continue
@@ -416,6 +459,7 @@ def collect (log : Log) : Plan := Id.run do
       let some f := function? log id p | continue
       table := table.push f
       saved := saved + (gain-overhead)
+      guardLines := if reader then guardLines-4 else guardLines+credit
       lines := if p.count == 1 then lines-4 else if frame then lines-(p.count+4)
         else lines+((p.count-cost)*(n-1)-6)
       for offer in occurs do

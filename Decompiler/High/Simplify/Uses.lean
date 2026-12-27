@@ -48,10 +48,23 @@ private def possible : Expr → Bool
   | .meter (_::_) (.literal _) => true
   | _ => false
 
+/-- A short tuple can absorb a small expression. Longer tuples get
+    space only for charged, literal-headed results with compact atoms.
+    Preserve the zero budget for long register ranges and loop seeds. -/
+private def tupleBudget (paid : Bool) (xs : List Expr) : Nat :=
+  if xs.length ≤ 3 then 8
+  else if paid && xs.length ≤ 10 && xs.head?.any (· matches .literal (.uint _)) &&
+      xs.all (fun x => match x with
+        | .var _ => true
+        | .literal (.uint k) => k.toNat < 65536
+        | _ => false) then 7
+  else 0
+
 mutual
 private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .literal _ | .buffer | .nextIter => out
   | .var n => used env out n budget
+  | .meter fs (.tuple xs) => scanList env (fs.foldl (fee env) out) (tupleBudget true xs) xs
   | .meter fs e => scan env (fs.foldl (fee env) out) budget e
   -- A temporary used by a parallel copy can have a higher index
   -- than the register being updated. Moving it through that write
@@ -78,15 +91,20 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
       -- A direct return has the entire line to itself. Keeping a
       -- large, single-use word solely to return its name adds one
       -- declaration without shortening the result expression.
-      let room := match candidate,body with
-        | some k,.var j | some k,.meter _ (.var j) => if k == j then 64 else 12
+      -- At the end of the scope a word-valued equality can also use
+      -- the two units normally reserved for its outer conversion.
+      let tail := match body with | .meter _ e => e | e => e
+      let room := match candidate,tail with
+        | some k,.var j => if k == j then 64 else 12
+        | _,.apply "bool.word" [] [.apply "==" [] _]
+        | _,.apply "bool.word" [] [.apply "!=" [] _] => 14
         | _,_ => 12
       scan locals (scan env next 12 v) room body
   | .branch c a b => scan env (scan env (scan env out 10 c) budget a) budget b
   | .andThen a b | .orElse a b | .seq a b | .whileDo a b =>
     scan env (scan env out budget a) budget b
   | .forIn n a b | .builder n a b => scan (env.erase n) (scan env out budget a) budget b
-  | .tuple xs => scanList env out (if xs.length ≤ 3 then 6 else 0) xs
+  | .tuple xs => scanList env out (tupleBudget false xs) xs
   | .invoke _ xs => scanList env out budget xs
   | .apply op fs xs =>
     let left := budget - (fs.length + xs.length)
@@ -99,9 +117,9 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
       -- is only sampled once. The ABI evidence can then name it.
       | "evm.calldataload" | "abi.element" | "abi.field" => 0
       -- A fixed offset or length inside a view can take the place
-      -- of its name. Keep the zero budget for topics and remaining
-      -- call arguments, even when the event itself is very wide.
-      | "buffer.view" => 1
+      -- of its name. Preserve a larger allowance when the parent
+      -- already has space for both the length and the address.
+      | "buffer.view" => max left 1
       | "overlay" => min 6 left
       | "abi.packed_store" => min 4 left
       | "bool.word" | "cast" => left - 2

@@ -2,6 +2,7 @@ import Decompiler.High.Outline.Payload
 import Decompiler.High.Outline.Packing
 import Decompiler.High.Outline.Forwarded
 import EvmLang.ErrorSyntax
+import EvmLang.Inline
 import Std.Data.HashMap.Basic
 
 /-!
@@ -14,6 +15,8 @@ namespace Decompiler.High.Outline
 open EvmLang EvmLang.High EvmSemantics
 
 namespace Occurrences
+
+open private EvmLang.High.Inline.first EvmLang.High.Inline.weight from EvmLang.Inline
 
 private structure Shape where
   code : UInt64
@@ -130,6 +133,10 @@ structure Site where
   forwarded : Option Forwarded.Costs := none
   selection : Bool := false
   span : Nat := 1
+  /-- The fixed codec could already join this binding to its consumer. -/
+  mayInline : Bool := false
+  /-- Present only for an error frame in the failing arm of a guard. -/
+  guardMessageBytes : Option Nat := none
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -157,6 +164,8 @@ private def site (name : Option Nat) (v next : Expr) : Option Site := do
   return {
     line := ⟨name,fees,value⟩,term := term.code,full,operands := term.reads.reverse,
     charges := (fees.foldl feeReads []).reverse,weight := term.weight,next := more,
+    mayInline := name.any fun n =>
+      EvmLang.High.Inline.first n next && EvmLang.High.Inline.weight value ≤ 9
     ending := if more || name.isNone then none else terminal? next}
 
 private structure Choice where
@@ -257,6 +266,20 @@ private def frameSites (log : Log) (f : ErrorSyntax.Frame) (e : Expr) (n : Nat) 
   return result.modify log.size fun item => item.map fun s =>
     {s with frame := some (n,key)}
 
+/-- A discarded branch with one empty arm may turn into a short-circuit
+    expression when its other arm becomes a payload call. That frame is
+    the last run of bindings in the statement, in either orientation. -/
+private def markGuard (log : Log) : Expr → Log
+  | .meter _ e => markGuard log e
+  | .branch _ (.literal .unit) fail | .branch _ fail (.literal .unit) =>
+    match ErrorSyntax.recognize fail with
+    | none => log
+    | some frame =>
+      let count := (ErrorSyntax.roles frame.val.copied).length
+      log.modify (log.size-count) fun entry => entry.map fun s =>
+        {s with guardMessageBytes := some frame.val.message.length}
+  | _ => log
+
 mutual
 private def visit (env : Symbols) (log : Log) : Expr → Log
   | .literal _ | .buffer | .nextIter => log
@@ -297,7 +320,7 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail
-    | none => visit env (visit env (log.push none) e) tail
+    | none => visit env (markGuard (visit env (log.push none) e) e) tail
   | .branch c a b => visit env (visit env (visit env log c) a) b
   | .andThen a b | .orElse a b | .whileDo a b => visit env (visit env log a) b
   | .forIn i a b | .builder i a b => visit (env.erase i) (visit env log a) b
