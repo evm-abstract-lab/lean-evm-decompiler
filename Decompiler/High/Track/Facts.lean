@@ -6,8 +6,8 @@ import Std.Data.HashMap.Lemmas
 
 /-!
 Bounded exact words in the current image or an immutable byte snapshot.
-An update must forget every cell whose 32-byte range may overlap it,
-including both neighbours of an unaligned word. No memory convention
+An update must account for every cell whose 32-byte range may overlap
+it, including both neighbours of an unaligned word. No memory convention
 or value at an unwritten address is assumed.
 -/
 namespace Decompiler.High.Track
@@ -55,10 +55,15 @@ theorem splice_ok {m cells} (h : represents m cells) (dst width : Nat)
     · cases same
       rw [← hit,patchWord_eq]
 
+/-- Keep independent words ahead of overlapping slices. An unaligned
+    store can preserve useful fragments, but those fragments should
+    not evict a completely unrelated word when the budget is full. -/
 def record (cells : Cells) (p : Nat) (value : Option UInt256) : Cells :=
   match value with
   | none => preserved cells p 32
-  | some w => (p,w) :: (splice cells p 32 (fun _ => IR.be32 w)).take 7
+  | some w =>
+    let (apart, touched) := cells.partition (fun (a,_) => a+32 ≤ p || p+32 ≤ a)
+    (p,w) :: (apart ++ splice touched p 32 (fun _ => IR.be32 w)).take 7
 
 theorem record_ok {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
     (v : Option UInt256) (known : ∀ x, v = some x → w = x) :
@@ -72,12 +77,17 @@ theorem record_ok {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
     have same := known x rfl
     subst x
     intro addr y mem
+    simp only [record,List.partition_eq_filter_filter] at mem
     rcases List.mem_cons.mp mem with eq|tail
     · cases eq
       rw [MachineState.readWord,Proof.Memory.inside_slice _ _ _ _ _ (Nat.le_refl _) (by simp),
         Nat.sub_self,Bytes.wholeWord,Proof.Memory.decode_be32]
-    · exact splice_ok h p 32 (fun _ => IR.be32 w) (Proof.Memory.be32_size w)
-        addr y (List.mem_of_mem_take tail)
+    · rcases List.mem_append.mp (List.mem_of_mem_take tail) with apart | patched
+      · have kept := preserve h (IR.be32 w) p
+        rw [Proof.Memory.be32_size] at kept
+        exact kept addr y apart
+      · exact splice_ok (fun a v hit => h a v (List.mem_filter.mp hit).1)
+          p 32 (fun _ => IR.be32 w) (Proof.Memory.be32_size w) addr y patched
 
 inductive Info where
   | unknown
