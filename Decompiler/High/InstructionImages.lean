@@ -1,3 +1,4 @@
+import Decompiler.High.Records
 import EvmIR.IR.Body
 import Lean.Data.Json
 
@@ -10,9 +11,9 @@ entire actual stored instruction agrees, including its length and fee.
 namespace Decompiler.High.InstructionImages
 open Lean EvmSemantics EVM
 
-def render (i : IR.Instruction) := Json.mkObj [
-  ("action",toJson (reprStr i.action)),("baseGas",toJson i.fee),("required",toJson i.required),
-  ("produced",toJson i.produced),("span",toJson i.span)]
+def render (i : IR.Instruction) :=
+  Records.instruction (toJson (reprStr i.action)) (toJson i.fee) (toJson i.required)
+    (toJson i.produced) (toJson i.span)
 
 private structure Cached where
   instruction : IR.Instruction

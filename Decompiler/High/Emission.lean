@@ -1,4 +1,5 @@
 import EvmLang.Codec
+import Decompiler.High.Coordinates
 
 /-!
 Reuse the fixed printer's expression and inline decisions. The local
@@ -13,7 +14,7 @@ open private EvmLang.High.Tape EvmLang.High.Tape.chunk EvmLang.High.Tape.pair
   EvmLang.High.flatten EvmLang.High.Document.plan EvmLang.High.Document.rawPieces
   EvmLang.High.printExpr EvmLang.High.printFunctions EvmLang.High.usesBuffer
   EvmLang.High.visibleText EvmLang.High.literal EvmLang.High.Plan EvmLang.High.Plan.pieces
-  EvmLang.High.joinExpressions EvmLang.High.positions from EvmLang.Codec
+  EvmLang.High.joinExpressions from EvmLang.Codec
 
 /-- A right fold needs no auxiliary stack of unfinished left operands. -/
 private def pieces : EvmLang.High.Tape → List Piece → List Piece
@@ -42,14 +43,6 @@ private theorem expand (t : EvmLang.High.Tape) (fuel : Nat)
 private theorem pieces_eq (t : EvmLang.High.Tape) : EvmLang.High.flatten t = pieces t [] := by
   have h := expand t 0 [] []
   simpa [EvmLang.High.flatten,EvmLang.High.flattenWork,List.reverseAux_eq] using h
-
-private def join (ps : List Piece) (formal : Bool) : String :=
-  ps.foldl (fun s p => s ++ p.text formal) ""
-
-private theorem join_eq (ps : List Piece) (formal : Bool) :
-    join ps formal = String.join (ps.map (Piece.text formal)) := by
-  rw [String.join_eq_foldl,List.foldl_map]
-  rfl
 
 /-- Walk right before left and prepend chunks in their original order.
     The structural weight is used only for termination. No runtime call
@@ -318,9 +311,7 @@ private theorem direct_eq (d : Document) (full : Bool) : direct d full = d.texts
   cases full <;> rfl
 
 private def spans (d : Document) : Located × Located :=
-  let p := schedule d
-  let ps := EvmLang.High.Plan.pieces p
-  (⟨join ps true,EvmLang.High.positions true p⟩,⟨join ps false,EvmLang.High.positions false p⟩)
+  Coordinates.paired (schedule d)
 
 /-- The kernel retains the original definitions. Only these local
     wrappers use the equivalent compiled traversal. -/
@@ -333,7 +324,7 @@ def projections (d : Document) := d.projections
 
 @[csimp] theorem projections_eq : projections = spans := by
   funext d
-  simp only [spans,schedule_eq,join_eq]
+  rw [spans,schedule_eq,Coordinates.paired_eq]
   rfl
 
 end Decompiler.High.Emission

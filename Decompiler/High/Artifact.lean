@@ -1,3 +1,4 @@
+import Decompiler.High.Records
 import Decompiler.High.CallPositions
 import Decompiler.High.InstructionImages
 import Decompiler.High
@@ -32,8 +33,8 @@ private def version (p : Reading.Profile) := Json.mkObj [
   ("memoryEndLimitExclusive",toJson ((Entry.memoryEndLimit p).map Nat.repr)),
   ("generation","fullTrace/dispatcher/default")]
 
-private def rowJson (r : Row) := Json.mkObj [
-  ("pc",toJson r.pc),("width",toJson r.width),("opcode",toJson r.opcode),("gas",toJson r.cost)]
+private def rowJson (r : Row) :=
+  Records.checkpoint (toJson r.pc) (toJson r.width) (toJson r.opcode) (toJson r.cost)
 
 /-- Store each field of the actual public HIR in a replay image.
     Executable templates are byte-indexed (even inside a PUSH); physical
@@ -43,14 +44,14 @@ private def hirImage (h : HIR.Program) := Json.mkObj [
   ("destinations",toJson h.code.targets.pcs),("padding",toJson h.code.padding),
   ("statements",toJson (InstructionImages.renderAll h.source h.executable.statements)),
   ("layout",toJson (reprStr h.layout)),("layoutRecovered",toJson h.layoutRecovered),
-  ("sourceSSA",toJson (h.sourceSSA.map fun line => Json.mkObj [("pc",toJson line.pc),("value",toJson (reprStr line))]))]
+  ("sourceSSA",toJson (h.sourceSSA.map fun line => Records.item (toJson line.pc) (toJson (reprStr line))))]
 
 private def disassembly (source : ByteArray) : Array Json := Id.run do
   let mut pc := 0
   let mut rows := #[]
   for op in decode source.data.toList do
-    rows := rows.push (Json.mkObj [("pc",toJson pc),("end",toJson (pc+op.size)),("name",toJson (instrName op)),
-      ("bytes",toJson (hex op.encode)),("immediate",toJson (hex op.immediate))])
+    rows := rows.push (Records.opcode (toJson pc) (toJson (pc+op.size)) (toJson (instrName op))
+      (toJson (hex op.encode)) (toJson (hex op.immediate)))
     pc := pc+op.size
   return rows
 
@@ -58,11 +59,11 @@ open Provenance
 
 private def location (step : Nat) (role precision : String)
     (first past readingFirst readingPast : Nat) (origins : List Origin) : Json :=
-  Json.mkObj [("id",toJson s!"{step}.{role}"),("step",toJson step),
-    ("role",toJson role),("precision",toJson precision),("start",toJson first),("end",toJson past),
-    ("readingStart",toJson readingFirst),("readingEnd",toJson readingPast),
-    ("origins",toJson (origins.map fun o => Json.mkObj [("hirIndex",toJson o.pc),("pc",toJson o.pc),
-      ("start",toJson o.first),("end",toJson o.past),("kind",toJson o.kind)]))]
+  let image := origins.map fun o =>
+    let pc := toJson o.pc
+    Records.origin pc pc (toJson o.first) (toJson o.past) (toJson o.kind)
+  Records.site (toJson s!"{step}.{role}") (toJson step) (toJson role) (toJson precision)
+    (toJson first) (toJson past) (toJson readingFirst) (toJson readingPast) (toJson image)
 
 /-- Resolve a node twice by its AST path. Removing a meter can change both
     offsets, and repeated subexpressions can have identical spelling. -/
@@ -404,9 +405,9 @@ where
     | [], _, acc => acc
     | x::xs, i, acc => visitArgs xs (i+1) (excludedAccesses p (pos.child i) acc x)
 
-private def pairJson (spans : Positions.Pair) := Json.mkObj [
-  ("start",toJson spans.1.first),("end",toJson spans.1.past),
-  ("readingStart",toJson spans.2.first),("readingEnd",toJson spans.2.past)]
+private def pairJson (spans : Positions.Pair) :=
+  Records.position (toJson spans.1.first) (toJson spans.1.past)
+    (toJson spans.2.first) (toJson spans.2.past)
 
 private def functionSites (tree : Forest) (index : Positions.Index) : Array Json := Id.run do
   let mut calls : Array (Array Json) := Array.replicate tree.functions.size #[]
