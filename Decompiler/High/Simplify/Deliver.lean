@@ -155,12 +155,46 @@ private theorem unwind {xs ys : Locals} {c : Control} {rank}
       simp [popMany,fits]
       omega
 
+/-- On success the two literals differ for precisely two silent steps.
+    Each machine then resumes the corresponding tail with the same state. -/
+private theorem skip (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (body : Code q u v) (pass : Bool) :
+    Related d d' 3 (machine s x (.next u::a) (.eval (.literal .unit)))
+      (machine s y (.next v::b) (.eval (.literal (.boolean pass)))) := by
+  have run (doc : Document) (env : Locals) (ks : List Kont) (e : Expr) (value : Scalar) :
+      Steps (language doc) 2 (machine s env (.next e::ks) (.eval (.literal value))) []
+        (machine s env ks (.eval e)) := by
+    have first : doc.step (machine s env (.next e::ks) (.eval (.literal value))) =
+        some (machine s env (.next e::ks) (.values [value]),[]) := by rw [step_live live]; rfl
+    have last : doc.step (machine s env (.next e::ks) (.values [value])) =
+        some (machine s env ks (.eval e),[]) := by rw [step_live live]; rfl
+    exact Steps.cons (s := language doc) (a := []) first (Steps.one (s := language doc) last)
+  exact .silent (n := 1) live (run ..) (run ..) (.eval stack body)
+
+/-- The exit arm retains the pending sequence. No totality assumption on
+    that arm or on the condition is needed, even for a malformed result. -/
+private theorem chooseGuard {e e'} (live : s.isDone = false) (pass : Bool)
+    (stack : Stacks d'.functions q x y a b) (arm : Code q e e') (body : Code q u v) :
+    Advances d d' k
+      (machine s x (guardChoice pass .unit e:: .next u::a) (.values vs))
+      (machine s y (guardChoice pass (.boolean pass) e':: .next v::b) (.values vs)) := by
+  cases pass <;> rcases vs with _|⟨val,_|⟨_,_⟩⟩ <;> try (apply Advances.stuck; rw [step_live live]; rfl)
+  all_goals cases val <;> try (apply Advances.stuck; rw [step_live live]; rfl)
+  all_goals
+    rename_i flag
+    cases flag
+    all_goals first
+      | exact Advances.pair live rfl rfl (.eval (.push stack (.next body)) arm)
+      | exact Advances.pair live rfl rfl (skip live stack body true)
+      | exact Advances.pair live rfl rfl (skip live stack body false)
+
 theorem Advances.values (stack : Stacks d'.functions q x y a b) :
     Advances d d' a.length (machine s x a (.values vs)) (machine s y b (.values vs)) := by
   by_cases live : s.isDone = false
   · cases stack with
     | empty => apply Advances.stuck; rw [step_live live]; rfl
     | push prev frame => exact deliver live prev frame
+    | guard pass prev arm body => exact chooseGuard live pass prev arm body
     | remove prev _ _ _ => exact Advances.idle live rfl (.values prev) (Nat.lt_succ_self _)
     | fragment prev ext => exact unwind live ext.nonempty (.values prev) rfl (fun _ _ _ _ => rfl)
     | block xs prev _ =>
@@ -183,6 +217,8 @@ theorem Advances.transfer {result} (stack : Stacks d'.functions q x y a b) :
       cases result with
       | none => exact Advances.pair live rfl rfl (.run prev body)
       | some vs => exact Advances.pair live rfl rfl (.values prev)
+    | guard pass prev _ body =>
+      cases pass <;> exact Advances.pair live rfl rfl (.transfer (.push prev (.next body)))
     | remove prev _ _ _ => exact Advances.idle live rfl (.transfer prev) (Nat.lt_succ_self _)
     | fragment prev ext => exact unwind live ext.nonempty (.transfer prev) rfl (fun _ _ _ _ => rfl)
     | block xs prev _ =>

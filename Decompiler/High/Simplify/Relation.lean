@@ -15,6 +15,8 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 0 (machine s x a (.start u)) (machine s y b (.start v))
   | eval {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v))
+  | discard {q s x y a b e e' u v} : Stacks d'.functions q x y a b → Discard q e e' → Code q u v →
+      Related d d' 1 (machine s x (.next u::a) (.eval e)) (machine s y (.next v::b) (.eval e'))
   | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true →
       Related d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v)))
   | values {q s x y a b vs} : Stacks d'.functions q x y a b →

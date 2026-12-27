@@ -110,6 +110,16 @@ private def packed (pos : SpanIndex) (st : State) : State := Id.run do
   let some loc := firstSpan (pos.child 0) | return next
   return {next with pending, links := st.links.push ⟨site.function,loc,1⟩}
 
+/-- The original branch has children [test, yes, no]. Short-circuit
+    syntax has [test, failure]. Restore the absent, unpriced unit slot
+    before walking the source paths, keeping the actual failure span
+    for both its helper invocation and the charges on the arguments. -/
+private def branchArms (pos : SpanIndex) (yes no : EvmLang.High.Expr) : SpanIndex × SpanIndex :=
+  match pos,yes,no with
+  | .node _ _ [_,failure],.literal .unit,_ => (.missing,failure)
+  | .node _ _ [_,failure],_,.literal .unit => (failure,.missing)
+  | _,_,_ => (pos.child 1,pos.child 2)
+
 mutual
 private def expand (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (st : State) :
     EvmLang.High.Expr → SpanIndex × State
@@ -135,9 +145,10 @@ private def expand (defs : Array SpanIndex) (path : Path) (pos : SpanIndex) (st 
     let (rest,st) := expand defs (1::path) (pos.child 1) st b
     (group pos [first,rest],st)
   | .branch c a b =>
+    let (onTrue,onFalse) := branchArms pos a b
     let (test,st) := expand defs (0::path) (pos.child 0) st c
-    let (yes,st) := expand defs (1::path) (pos.child 1) st a
-    let (no,st) := expand defs (2::path) (pos.child 2) st b
+    let (yes,st) := expand defs (1::path) onTrue st a
+    let (no,st) := expand defs (2::path) onFalse st b
     (group pos [test,yes,no],st)
   | .apply name fs xs =>
     if (Outline.Packing.parse? (.apply name fs xs)).isSome then (pos,packed pos st)

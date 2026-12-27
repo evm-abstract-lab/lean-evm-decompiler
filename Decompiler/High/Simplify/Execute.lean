@@ -35,18 +35,23 @@ private theorem readName (live : s.isDone = false) (stack : Stacks d'.functions 
       rw [Scope.read,key]
       exact ⟨a.length,_,j+1,steps,.values stack,by omega⟩
 
+/-- One price at a time, both in value position and immediately under
+    a sequence frame. Each charge can independently halt the machine. -/
 private theorem metered {fees : List Fee} (live : s.isDone = false)
-    (stack : Stacks d'.functions q x y a b) (safe : fees.all q.keepFee = true) (body : Code q u v) :
+    (agree : q.agree x y) (safe : fees.all q.keepFee = true)
+    (body : Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)))
+    (tail : ∀ {t} {fs : List Fee}, fs.all q.keepFee = true →
+      Related d d' 1 (machine t x a (.eval (.meter fs u))) (machine t y b (.eval (.meter fs v)))) :
     Advances d d' k (machine s x a (.eval (.meter fees u))) (machine s y b (.eval (.meter fees v))) := by
   cases fees with
-  | nil => exact Advances.pair live rfl rfl (.eval stack body)
+  | nil => exact Advances.pair live rfl rfl body
   | cons f fs =>
     obtain ⟨keep,more⟩ := (Bool.and_eq_true _ _).mp safe
     intro z es actual
     rw [step_live live] at actual
     change (do let t ← charge x s f
                some (machine t x a (.eval (.meter fs u)),observeExit t)) = some (z,es) at actual
-    rw [stack.agree.fee s keep] at actual
+    rw [agree.fee s keep] at actual
     cases paid : charge y s f with
     | none => simp [paid] at actual
     | some t =>
@@ -58,7 +63,7 @@ private theorem metered {fees : List Fee} (live : s.isDone = false)
         change (do let p ← charge y s f
                    some (machine p y b (.eval (.meter fs v)),observeExit p)) = _
         rw [paid]; rfl
-      exact .one step (.eval stack (.meter more body))
+      exact .one step (tail more)
 
 /-- Replacing a pure application may change the number of local steps.
     A failed read still has a finite silent path to a stuck machine.
@@ -95,7 +100,7 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | extract h body => exact Advances.fragment live stack h body false
     | «omit» fresh bill term term' h body => exact Advances.omit live stack fresh bill term term' h body
     | assign safe h => exact Advances.pair live rfl rfl (.eval (.push stack (.assign safe)) h)
-    | seq first body => exact Advances.pair live rfl rfl (.eval (.push stack (.next body)) first)
+    | discard first body => exact Advances.pair live rfl rfl (.discard stack first body)
     | tuple h => exact Advances.pair live rfl rfl (.args stack .tuple h)
     | branch c t f => exact Advances.pair live rfl rfl (.eval (.push stack (.choose t f)) c)
     | andThen c t =>
@@ -107,15 +112,31 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | nextIter => exact Advances.pair live rfl rfl (.transfer stack)
     | apply h => exact Advances.pair live rfl rfl (.args stack .prim h)
     | reduce input output same => exact reduced live stack input output (same stack.agree)
-    | meter prices h => exact metered live stack prices h
+    | meter prices h =>
+      exact metered live stack.agree prices (.eval stack h) (fun rest => .eval stack (.meter rest h))
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
+
+/-- Both machines enter the condition exactly once. Its arbitrary effects,
+    prices and control transfers use the ordinary expression simulation. -/
+theorem Advances.discard {e e'} (stack : Stacks d'.functions q x y a b)
+    (first : Discard q e e') (body : Code q u v) :
+    Advances d d' 1 (machine s x (.next u::a) (.eval e)) (machine s y (.next v::b) (.eval e')) := by
+  cases live : s.isDone with
+  | true => apply Advances.inactive; exact live
+  | false =>
+    cases first with
+    | same h => exact Advances.eval (.push stack (.next body)) h
+    | meter prices h =>
+      exact metered live stack.agree prices (.discard stack h body) (fun rest => .discard stack (.meter rest h) body)
+    | orElse test arm => exact Advances.pair live rfl rfl (.eval (.guard true stack arm body) test)
+    | andThen test arm => exact Advances.pair live rfl rfl (.eval (.guard false stack arm body) test)
 
 theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u v) (pre : meterInOperand v = true) :
     Advances d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
   by_cases live : s.isDone = false
   · cases code <;> try contradiction
     case bind safe first body => exact Advances.idle live rfl (.eval (.push stack (.bind safe body)) first) (by decide)
-    case seq first body => exact Advances.idle live rfl (.eval (.push stack (.next body)) first) (by decide)
+    case discard first body => exact Advances.idle live rfl (.discard stack first body) (by decide)
     case «omit» => exact Advances.enteredOmit live stack (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) pre
     case extract =>
       apply Advances.fragment (pre := true) live stack <;> assumption

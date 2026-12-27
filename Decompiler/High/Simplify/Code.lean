@@ -50,7 +50,7 @@ inductive Code : Scope → Expr → Expr → Prop where
       Code q (.bind false [some n] (.meter (f::fs) e) a) (payFirst (f::fs) b)
   | assign {q : Scope} {n a b} : q.limit ≤ n → Code q a b →
       Code q (.assign n a) (.assign n b)
-  | seq {q a b u v} : Code q a b → Code q u v → Code q (.seq a u) (.seq b v)
+  | discard {q a b u v} : Discard q a b → Code q u v → Code q (.seq a u) (.seq b v)
   | tuple {q es es'} : Codes q es es' → Code q (.tuple es) (.tuple es')
   | branch {q e e' a b u v} : Code q e e' → Code q a b → Code q u v →
       Code q (.branch e a u) (.branch e' b v)
@@ -69,7 +69,20 @@ inductive Code : Scope → Expr → Expr → Prop where
 inductive Codes : Scope → List Expr → List Expr → Prop where
   | nil {q} : Codes q [] []
   | cons {q a b xs ys} : Code q a b → Codes q xs ys → Codes q (a::xs) (b::ys)
+/-- Only the first expression of a sequence discards its result. A meter
+    preserves this context. No other expression constructor inherits it. -/
+inductive Discard : Scope → Expr → Expr → Prop where
+  | same {q a b} : Code q a b → Discard q a b
+  | meter {q : Scope} {fs : List Fee} {a b} :
+      fs.all q.keepFee = true → Discard q a b → Discard q (.meter fs a) (.meter fs b)
+  | orElse {q c c' e e'} : Code q c c' → Code q e e' →
+      Discard q (.branch c (.literal .unit) e) (.orElse c' e')
+  | andThen {q c c' e e'} : Code q c c' → Code q e e' →
+      Discard q (.branch c e (.literal .unit)) (.andThen c' e')
 end
+
+theorem Code.seq {q a b u v} (first : Code q a b) (rest : Code q u v) :
+    Code q (.seq a u) (.seq b v) := .discard (.same first) rest
 
 mutual
 theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}

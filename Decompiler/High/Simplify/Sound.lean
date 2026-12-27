@@ -100,6 +100,7 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
   cases rel with
   | start stack body => exact initial stack body
   | eval stack code => exact Advances.eval stack code
+  | discard stack first body => exact Advances.discard stack first body
   | inside stack code pre => exact Advances.inside stack code pre
   | values stack => exact Advances.values stack
   | transfer stack => exact Advances.transfer stack

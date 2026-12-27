@@ -90,10 +90,20 @@ inductive Frame (q : Scope) : Kont → Kont → Prop where
   | loop {a b} : Code q a b →
       Frame q (.boundary (.repeatBody a)) (.boundary (.repeatBody b))
 
+/-- The passing arm of a short-circuit test returns a Boolean where the
+    original branch returned unit. Pair the choice with its consumer so
+    neither result can ever be used by a different continuation. -/
+def guardChoice (pass : Bool) (skip : Scalar) (exit : Expr) : Kont :=
+  if pass then .choose (.literal skip) exit else .choose exit (.literal skip)
+
 inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont → List Kont → Prop where
   | empty : Stacks decls {table := decls} [] [] [] []
   | push {q x y a b k l} : Stacks decls q x y a b → Frame q k l →
       Stacks decls q x y (k::a) (l::b)
+  | guard {q x y a b e e' u v} (pass : Bool) :
+      Stacks decls q x y a b → Code q e e' → Code q u v →
+      Stacks decls q x y (guardChoice pass .unit e:: .next u::a)
+        (guardChoice pass (.boolean pass) e':: .next v::b)
   | block {q x y a b} (xs : Locals) : Stacks decls q x y a b → (∀ n ∈ xs.map Prod.fst, q.limit ≤ n) →
       Stacks decls (q.extend (xs.map Prod.fst)) (xs++x) (xs++y) (.pop xs.length::a) (.pop xs.length::b)
   | remove {q : Scope} {x y a b n v e} :
@@ -109,14 +119,14 @@ variable {decls : List Func} {q : Scope} {x y : Locals} {a b : List Kont}
 theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
   induction stack with
   | empty => rfl
-  | push _ _ ih | remove _ _ _ _ ih => exact ih
+  | push _ _ ih | guard _ _ _ _ ih | remove _ _ _ _ ih => exact ih
   | block xs _ _ ih => exact (Scope.extend_table ..).trans ih
   | fragment _ valid ih => exact valid.table.trans ih
 
 theorem agree (stack : Stacks decls q x y a b) : q.agree x y := by
   induction stack with
   | empty => exact Scope.start _
-  | push _ _ ih => exact ih
+  | push _ _ ih | guard _ _ _ _ ih => exact ih
   | block xs _ safe ih => exact ih.push xs safe
   | remove _ safe simple read ih => exact ih.define safe simple read
   | fragment _ valid ih => exact valid.agrees _ _ ih
@@ -140,6 +150,9 @@ theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n
   | push _ pair ih =>
     obtain ⟨after,put,rest⟩ := ih safe write
     exact ⟨after,put,.push rest pair⟩
+  | guard pass _ arm body ih =>
+    obtain ⟨after,put,rest⟩ := ih safe write
+    exact ⟨after,put,.guard pass rest arm body⟩
   | block xs _ bound ih =>
     rw [Scope.extend_limit] at safe
     rcases writePrefix xs write with ⟨ys,same,rfl,put⟩|⟨rest,next,rfl,f⟩

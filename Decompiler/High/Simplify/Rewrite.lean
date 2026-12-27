@@ -62,10 +62,71 @@ structure Strategy where
   endpoint : Expr → Bool := fun _ => false
   replace : (q : Scope) → Nat → (e : Expr) → Option (Step q e) := fun _ _ _ => none
 
+/-- Only shorten an outlined failure. Empty reverts and compact error
+    frames already have dedicated syntax. Inspect through prices without
+    moving any of them out of the failing arm. -/
+private def revertsWithCall : Expr → Bool
+  | .meter _ body => revertsWithCall body
+  | .apply "revert" [] [.invoke ..] => true
+  | _ => false
+
+/-- The fixed codec can inline an unpriced conversion of a call flag
+    into a branch condition. A short-circuit operator would expose a
+    separate numeric temporary. Keep the branch for this direct use. -/
+private def keepFlag : Bool → List (Option Nat) → Expr → Expr → Bool
+  | false,[some n],.apply "bool.word" [] [.var _],.seq first _ => condition n first
+  | _,_,_,_ => false
+where
+  condition (n : Nat) : Expr → Bool
+    | .meter _ e => condition n e
+    | .branch c _ _ => operand n c
+    | _ => false
+  operand (n : Nat) : Expr → Bool
+    | .var i => i == n
+    | .apply _ _ args => operands n args
+    | _ => false
+  operands (n : Nat) : List Expr → Bool
+    | [] => false
+    | a::as => operand n a || operands n as
+
+private structure Statement (q : Scope) (source : Expr) where
+  value : Expr
+  edits : Edits
+  valid : Discard q source value
+
+/-- Only the head of a sequence may drop the passing unit. Outline the
+    condition and failure once, in source order. A literal unit consumes
+    no occurrence ordinal. Do not propagate this context into either arm. -/
+private def statement (q : Scope) (go : Edits → (e : Expr) → Option (Result q e)) (st : Edits) :
+    (e : Expr) → Option (Statement q e)
+  | .meter fees e => do
+    if paid : fees.all q.keepFee then
+      let t ← statement q go st e
+      return ⟨.meter fees t.value,t.edits,.meter paid t.valid⟩
+    else none
+  | .branch c (.literal .unit) exit => do
+    let test ← go st c
+    let arm ← go test.edits exit
+    if revertsWithCall arm.value then
+      return ⟨.orElse test.value arm.value,arm.edits,.orElse test.valid arm.valid⟩
+    return ⟨.branch test.value (.literal .unit) arm.value,arm.edits,
+      .same (.branch test.valid (.literal .unit) arm.valid)⟩
+  | .branch c exit (.literal .unit) => do
+    let test ← go st c
+    let arm ← go test.edits exit
+    if revertsWithCall arm.value then
+      return ⟨.andThen test.value arm.value,arm.edits,.andThen test.valid arm.valid⟩
+    return ⟨.branch test.value arm.value (.literal .unit),arm.edits,
+      .same (.branch test.valid arm.valid (.literal .unit))⟩
+  | e => do
+    let t ← go st e
+    return ⟨t.value,t.edits,.same t.valid⟩
+
 mutual
-private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : Expr) → Option (Result q e)
-  | 0,_,_,_ => none
-  | fuel+1,q,st,e => do
+private def rewrite (plan : Strategy) :
+    Nat → (q : Scope) → Edits → (e : Expr) → (keep : Bool := false) → Option (Result q e)
+  | 0,_,_,_,_ => none
+  | fuel+1,q,st,e,keep => do
     let last := plan.outlining && plan.endpoint e
     if plan.outlining && (Flow.meterInOperand e || last) then
       if let some edit := plan.replace q st.cursor e then
@@ -89,7 +150,8 @@ private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : E
         let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
         return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
       if ok : q.clear ns then
-        let t ← rewrite plan fuel (q.extend (ns.filterMap id)) v.edits body
+        let hold := plan.outlining && keepFlag w ns v.value body
+        let t ← rewrite plan fuel (q.extend (ns.filterMap id)) v.edits body hold
         return ⟨.bind w ns v.value t.value,t.edits,.bind ok v.valid t.valid⟩
       else none
     | .assign n rhs => do
@@ -114,6 +176,10 @@ private def rewrite (plan : Strategy) : Nat → (q : Scope) → Edits → (e : E
       return ⟨.tuple args.values,args.edits,.tuple args.valid⟩
     | .seq a b => do
       let st := if plan.outlining then {st with cursor := st.cursor+1} else st
+      if plan.outlining && !keep then
+        let x ← statement q (fun s e => rewrite plan fuel q s e) st a
+        let y ← rewrite plan fuel q x.edits b
+        return ⟨.seq x.value y.value,y.edits,.discard x.valid y.valid⟩
       let x ← rewrite plan fuel q st a
       let y ← rewrite plan fuel q x.edits b
       return ⟨.seq x.value y.value,y.edits,.seq x.valid y.valid⟩

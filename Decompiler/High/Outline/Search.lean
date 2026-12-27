@@ -1,3 +1,4 @@
+import EvmLang.Inline
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
 import Decompiler.High.Outline.Selection
@@ -40,6 +41,7 @@ structure Plan where
   saved : Nat := 0
 
 namespace Search
+open private EvmLang.High.Inline.weight from EvmLang.Inline
 
 private structure Group where
   starts : List Nat
@@ -118,7 +120,11 @@ private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Wi
   unless ordinary b do return table
   let key := mixHash p.term b.full
   let weight := p.weight + b.weight
-  let table := if p.line.name.isNone && b.line.name.isNone then note table key 2 weight i else table
+  -- Two pure bindings leave the caller's buffer intact. A call can
+  -- return both names in one statement, even for an immutable read.
+  let tandem := p.line.name.isSome && b.line.name.isSome && weight ≥ 9
+  let table := if tandem || (p.line.name.isNone && b.line.name.isNone) then
+      note table key 2 weight i else table
   unless b.next do return table
   let some c := log[i+2]?.join | return table
   unless ordinary c do return table
@@ -189,11 +195,15 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     let savings := if count ≤ 4 && starts.length ≤ 4 then score else 2*score
     if score ≥ 48 then result := result.push ⟨starts,count,weight,savings,.payload⟩
   let mut tiny := #[]
+  let mut pairs := #[]
   for ((_,count),(weight,starts)) in short do
     let n := starts.length
     if n ≥ minimumUses count then
-      tiny := tiny.push (Group.mk starts count weight (weight*(n-1)) .linear)
-  return result.qsort preferred ++ tiny.qsort preferred
+      let g := Group.mk starts count weight (weight*(n-1)) .linear
+      if count == 2 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
+        pairs := pairs.push g
+      else tiny := tiny.push g
+  return result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred
 where
   preferred (a b : Group) :=
     a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
@@ -317,6 +327,20 @@ private def number (table : Array Func) (sites : Std.HashMap Nat Use) (saved : N
   let calls := sites.map fun _ use => {use with function := ids[use.function]?.getD use.function}
   return ⟨functions.toList,calls,saved⟩
 
+/-- Estimate the number of visible statements saved by turning a pair
+    into a tuple. Immediate uses can already be inlined in the fixed
+    language. Also allow for an incoming value which would no longer
+    inline into the first member once there is a call. -/
+private def pairLines (log : Log) (p : Proposal) : Nat := Id.run do
+  let i := p.first
+  let some last := log[i+1]?.join | return 0
+  if last.last ≤ i+3 && EvmLang.High.Inline.weight last.line.value ≤ 9 then return 0
+  if i > 0 then
+    if let some before := log[i-1]?.join then
+      if before.next && before.last == i &&
+          before.line.name.any p.inputs.contains then return 0
+  return 1
+
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
@@ -374,7 +398,9 @@ def collect (log : Log) : Plan := Id.run do
       -- Allow for the declaration, result tuple and installation of
       -- the final image. A short wrapper used twice often takes more
       -- lines than the original program, especially after joining lets.
-      let cost := if p.form == .payload then 0 else if p.live.isEmpty then 1 else 2
+      let valuesOnly := p.count == 2 && p.live.length == 2
+      if valuesOnly && (occurs.foldl (fun total x => total+pairLines log x) 0) < 8 then continue
+      let cost := if p.form == .payload then 0 else if p.live.isEmpty || valuesOnly then 1 else 2
       let short := p.count < 4 && p.form != .payload
       if short && p.live.isEmpty then
         if n < minimumUses p.count || (p.count == 1 && lines < 4) then continue

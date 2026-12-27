@@ -1592,6 +1592,7 @@ def check_guarded_images(temp):
     for between, literal in [
         ("5f5450", True), ("60043550", True), ("33606052", True),
         ("33605f52", False), ("33602052", True), ("33602152", False),
+        ("33605f53", False), ("33606053", True), ("33603f53", True),
         ("3360043552", False), ("5f5f5f5f5f5f5af150", False),
     ]:
         src = guarded(init) + between + use
@@ -1616,6 +1617,42 @@ def check_guarded_images(temp):
     verify_text(temp / "known-words.evm", source, doc["text"])
     changed = doc["text"].replace("evm.sstore(0, 293)", "evm.sstore(0, 292)", 1)
     verify_text(temp / "wrong-word.evm", source, changed, code=1)
+
+    # The fixed verifier checks both the price and these exact native
+    # projections. Byte 95 is the low byte of the word at 64.
+    for change, value, fee in [
+        ("611234605f53", 52, "memory(3, 95, 1, 0)"),
+        ("6042603f52", 17024, "memory(3, 63, 32, 0)"),
+        ("6001605f605e5e", 32896, "ranges(3, 94, 95, 1, 3)"),
+    ]:
+        code = guarded(init) + change + use
+        data = artifact(code)
+        doc = data["formal"]
+        assert fee in doc["text"]
+        assert f"evm.sstore(0, {value})" in doc["reading"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(doc["certificate"]["rows"])))
+        verify_text(temp / "patched.evm", code, doc["text"])
+        changed = doc["text"].replace(f"evm.sstore(0, {value})", "evm.sstore(0, 128)", 1)
+        verify_text(temp / "stale.evm", code, changed, code=1)
+
+    # The source interval [32,128) overlaps the destination [64,160).
+    # Byte 96 receives the original word at 64. The word at 32 was
+    # unknown, so the new word at 64 must still be read at runtime.
+    code = guarded(init + "6081606052") + "6060602060405e6040515f5560605160015500"
+    doc = artifact(code)["formal"]
+    assert "evm.sstore(0, abi.cursor(buffer))" in doc["reading"]
+    assert "evm.sstore(1, 128)" in doc["reading"]
+    assert "ranges(3, 64, 32, 96, 3)" in doc["text"]
+    verify_text(temp / "overlapping-copy.evm", code, doc["text"])
+
+    # Preserve the observable operations even if the later load folds.
+    code = guarded(init) + "5a5f555f60015d333b50" + use
+    doc = artifact(code)["formal"]
+    for op in ("evm.gas(", "evm.tstore(", "evm.extcodesize("):
+        assert doc["reading"].count(op) == 1
+    assert doc["reading"].count("evm.sstore(") == 2
+    assert "evm.sstore(0, 128)" in doc["reading"]
+    verify_text(temp / "world-reads.evm", code, doc["text"])
 
 
 def check_scalar_helpers(temp):
@@ -1810,6 +1847,90 @@ def check_reply_functions(temp):
     for before, after in [("reply_range(3, 0, 0,", "reply_range(3, 1, 0,"),
                           ("evm.returndata()", "evm.calldata()"), ("slice(x1, 0,", "slice(x1, 1,")]:
         verify_text(temp / "replies.evm", source, formal["text"].replace(before, after, 1), 1)
+
+
+def check_paid_guards(temp):
+    # The first test masks a numeric call flag. Keep the conversion
+    # inline in that condition, without inhibiting later short guards.
+    code = bytearray.fromhex("345f52365f5f60205f60045afa161561")
+    failed = bytes.fromhex("5f503d5f803e3d5ffd")
+    code.extend((len(code) + 3 + len(failed)).to_bytes(2, "big") + b"\x57" + failed + b"\x5b")
+    # Even guards fall through to the revert. Odd guards jump to it,
+    # paying for an extra JUMPDEST only in that arm. Both use the same
+    # reply helper. Its invocation and its prefix prices are per occurrence.
+    targets = []
+    for i in range(20):
+        code.extend([0x60, i, 0x36, 0x14])
+        if i % 2 == 0:
+            code.append(0x15)
+        code.extend([0x61, 0, 0, 0x57])
+        if i % 2:
+            targets.append(len(code) - 3)
+        else:
+            code[-3:-1] = (len(code) + len(failed)).to_bytes(2, "big")
+            code.extend(failed + b"\x5b")
+    code.append(0)
+    for pos in targets:
+        code[pos:pos + 2] = len(code).to_bytes(2, "big")
+        code.extend(b"\x5b" + failed)
+
+    source = code.hex()
+    data = artifact(source)
+    formal = data["formal"]
+    rows = formal["certificate"]["rows"]
+    [helper] = formal["certificate"]["functions"]
+    by_step = {m["step"]: m for m in data["mapping"]}
+    assert set(by_step) == set(range(len(rows)))
+    mask, *tests = [by_step[i] for i, r in enumerate(rows) if r["opcode"] == 0x57]
+    failure, *exits = [by_step[i] for i, r in enumerate(rows) if r["opcode"] == 0xfd]
+    first_call, *calls = helper["calls"]
+    assert len(tests) == len(exits) == len(calls) == 20
+    assert formal["text"].count("evm.calldatasize()") == formal["reading"].count("evm.calldatasize()") == 21
+    flag = re.search(r"@inline (x\d+) = bool\.word\((x\d+)\);", formal["text"])
+    assert flag and mask["role"] == failure["role"] == "statement"
+    for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+        word = f"@use({flag[1]})" if view == "text" else f"bool.word({flag[2]})"
+        assert formal[view][mask[lo]-7:mask[lo]] == "unless "
+        assert re.fullmatch(rf"\(\({re.escape(word)} & x\d+\) == 0\)", formal[view][mask[lo]:mask[hi]])
+        assert first_call[lo] == failure[lo] + 7 and first_call[hi] == failure[hi]
+    prices = dict(groups(formal["text"]))
+
+    def check_prices(start, steps, visible):
+        # Match by ordinal within this attribute, even for equal charges.
+        for step, (span, price) in zip(steps, prices[start].items(), strict=True):
+            assert price == str(rows[step]["gas"])
+            if rows[step]["opcode"] == 0x57:
+                continue  # JUMPI itself links to the evaluated condition.
+            fee = by_step[step]
+            assert fee["role"] == "resource" and (fee["start"], fee["end"]) == span
+            assert (fee["readingStart"], fee["readingEnd"]) == visible
+
+    name = f'f{helper["id"]}('
+    for i, (test, exit_site, call) in enumerate(zip(tests, exits, calls)):
+        comparison, op = ("==", " && ") if i % 2 else ("!=", " || ")
+        assert test["role"] == exit_site["role"] == "statement"
+        prefix = "@gas(1, 2, 2) " if i % 2 else "@gas(2, 2) "
+        for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            text = formal[view]
+            assert re.fullmatch(rf"\(x\d+ {comparison} {i}\)", text[test[lo]:test[hi]])
+            assert text[test[hi]:exit_site[lo]] == op
+            assert text[exit_site[lo]:call[lo]] == "revert " and exit_site[hi] == call[hi]
+            size = (prefix if view == "text" else "") + "evm.returndatasize()"
+            assert text[call[lo]:call[hi]] == f"{name}{size}, evm.returndata())"
+        j = test["step"]
+        first = j - (2 if i % 2 else 3)
+        # EQ and optional ISZERO contribute to this condition. The target PUSH only pays.
+        assert [o["pc"] for o in test["origins"]] == [rows[j]["pc"]] + [r["pc"] for r in rows[first:j-1]]
+        head = "@gas(3, 3, 10) (" if i % 2 else "@gas(3, 3, 3, 10) ("
+        start = test["start"] - len(head)
+        assert formal["text"][start:test["start"]] == head
+        check_prices(start, range(first, j + 1), (test["readingStart"] - 1, exit_site["readingEnd"] + 1))
+        arg = call["readingStart"] + len(name)
+        check_prices(call["start"] + len(name), range(j + 1, j + (4 if i % 2 else 3)),
+                     (arg, arg + len("evm.returndatasize()")))
+    verify_text(temp / "paid-guards.evm", source, formal["text"])
+    for old, new in [(" || ", " && "), (" && ", " || "), ("@gas(1, 2, 2)", "@gas(2, 2)")]:
+        verify_text(temp / "paid-guards.evm", source, formal["text"].replace(old, new, 1), code=1)
 
 
 def check_interval_positions(temp):
@@ -2291,7 +2412,11 @@ def router_roundtrip(temp):
     assert re.search(r"let \(x\d+, x\d+\) = f" + str(sorter["id"]) + r"\(x\d+\);", formal["reading"])
     changed = order.replace("@gas(1, 3, 3)", "@gas(1, 3, 4)")
     verify_text(temp / "choice.evm", source, formal["text"].replace(order, changed, 1), code=1)
-    assert re.search(r"let \(x(\d+), _\) = evm\.call_into\([^\n]*\n\s*unless x\1 ", formal["reading"])
+    # The checked result of CALL is the left operand. Only failure reads
+    # the reply and reverts with the helper's bytes.
+    assert re.search(r"let \(x(\d+), _\) = evm\.call_into\([^\n]*\n\s*"
+                     r"\(x\1 \|\| revert f\d+\(evm\.returndatasize\(\), evm\.returndata\(\)\)\);",
+                     formal["reading"])
     assert "unless (bool.word((bool.word(" not in formal["reading"]
     assert re.search(r"revert f\d+\(evm\.returndatasize\(\), evm\.returndata\(\)\)", formal["reading"])
     assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
@@ -2347,6 +2472,7 @@ def main():
         check_guarded_images(path.parent)
         check_scalar_helpers(path.parent)
         check_reply_functions(path.parent)
+        check_paid_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)
