@@ -1,6 +1,7 @@
 import Decompiler.Analysis.ParallelAll
-import Decompiler.Memory.ValueSummary
+import Decompiler.Proof.ValueSummary
 import Decompiler.IR.MemorySources
+import Std.Data.HashSet.Lemmas
 
 namespace Decompiler.MemoryValue
 open EvmSemantics IR Flow
@@ -170,9 +171,161 @@ def validateWith (check : List Point → (Point → Bool) → Bool)
 
 def validates := validateWith List.all
 
-private theorem parallel_validates (b : Body) (rows : Array Rule) (states : Std.HashSet Point) :
-    validateWith Decompiler.Analysis.ParallelAll.all b rows states = validates b rows states := by
-  simp [validateWith,validates]
+/-- Replay directly into the existing row and successor checks. Holding the
+    entire span alive would retain each intermediate frame and reconstruct
+    its point list on every uncached validation. -/
+private def replay (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (entry : Point) (fuel : Nat) : Bool :=
+  (entry.1 < rows.size && permits (b.atPC (UInt256.ofNat entry.1)) entry.2
+    (rows[entry.1]?.getD {})) &&
+  match fuel with
+  | 0 => (outgoing b entry).all states.contains
+  | n+1 => match linearNext b entry with
+    | none => (outgoing b entry).all states.contains
+    | some d => replay b rows states d n
+
+private theorem replay_eq (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (entry : Point) (fuel : Nat) :
+    replay b rows states entry fuel =
+      let span := walk b entry fuel
+      (span.points.all fun q => q.1 < rows.size &&
+        permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})) &&
+      (outgoing b span.last).all states.contains := by
+  induction fuel generalizing entry with
+  | zero => simp only [replay,walk,Span.points,List.nil_append,List.all_cons,List.all_nil,Bool.and_true]
+  | succ n ih =>
+    cases found : linearNext b entry <;>
+      simp only [replay,walk,found,Span.points,List.nil_append,List.cons_append,List.all_cons,
+        List.all_nil,Bool.and_true,ih,Bool.and_assoc]
+
+private def rowsOK (b : Body) (rows : Array Rule) (span : Span) : Bool :=
+  span.points.all fun q => q.1 < rows.size &&
+    permits (b.atPC (UInt256.ofNat q.1)) q.2 (rows[q.1]?.getD {})
+
+private def entryOK (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (entry : Point) : Bool :=
+  let span := walk b entry spanFuel
+  rowsOK b rows span && (outgoing b span.last).all states.contains
+
+private theorem rowsOK_tail (b : Body) (rows : Array Rule) (q : Point) (tail : List Atom)
+    (independent : (walk b q spanFuel tail.length).independent b) :
+    rowsOK b rows (walk b (attach q tail) spanFuel) =
+      rowsOK b rows (walk b q spanFuel tail.length) := by
+  rw [Proof.ValueSummary.walk_tail b q tail spanFuel independent]
+  let span := walk b q spanFuel tail.length
+  have points :
+      (Span.mk (span.interior.map (attach · tail)) (attach span.last tail)).points =
+        span.points.map (attach · tail) := by simp [Span.points]
+  change rowsOK b rows ⟨span.interior.map (attach · tail),attach span.last tail⟩ = rowsOK b rows span
+  unfold rowsOK
+  rw [points,List.all_map,Bool.eq_iff_iff,List.all_eq_true,List.all_eq_true]
+  apply forall_congr'
+  intro p
+  apply forall_congr'
+  intro inside
+  have depth := of_decide_eq_true (List.all_eq_true.mp independent p inside)
+  have equal : (attach p tail).2.rule (b.atPC (UInt256.ofNat p.1)) =
+      p.2.rule (b.atPC (UInt256.ofNat p.1)) :=
+    Proof.ValueSummary.rule_tail _ p.2 tail depth
+  simp only [Function.comp_def,attach] at equal ⊢
+  simp only [permits,equal]
+
+/-- Validation owns its table. A proof about collection would not justify a
+    lookup here. The body, the published rules, the entire demanded prefix,
+    cells, entry PC and exact residual height index each checked result. -/
+private structure CheckedSpan (b : Body) (rows : Array Rule) (key : Point × Nat) where
+  accepted : Bool
+  terminal : Nat
+  exits : List Point
+  correct : ∀ tail : List Atom, tail.length = key.2 → ∀ states : Std.HashSet Point,
+    (accepted && exits.all fun dst =>
+      states.contains (attach dst (edgeTail b terminal dst.1 tail))) =
+        entryOK b rows states (attach key.1 tail)
+
+@[inline] private def checkSpan (b : Body) (rows : Array Rule) (q : Point) (n : Nat)
+    (ok : (walk b q spanFuel n).independent b) : CheckedSpan b rows (q,n) :=
+  let span := walk b q spanFuel n
+  ⟨rowsOK b rows span,span.last.1,outgoing b span.last n,by
+    intro tail len states
+    change tail.length = n at len
+    subst n
+    simp only [entryOK,rowsOK_tail b rows q tail ok,
+      Proof.ValueSummary.exits_exact b q tail spanFuel ok,List.all_map,Function.comp_def]
+    rfl⟩
+
+private structure ReplayMemo (b : Body) (rows : Array Rule) where
+  depths : Std.HashMap Nat Nat := {}
+  checked : Std.DHashMap (Point × Nat) (CheckedSpan b rows) := {}
+
+/-- Check every full incoming frame. The speculative prefix is reusable only
+    when every instruction reads within it. On a miss, verify the prefix
+    independently and fall back to full replay for an unsafe cut. Each hit
+    checks every successor with this caller's own words, including the
+    ordinary back-edge widening proved by ValueSummary.exits_exact. -/
+private def checkEntry (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (entry : Point) (memo : ReplayMemo b rows) :
+    {v : Bool // v = entryOK b rows states entry} × ReplayMemo b rows :=
+  let (depth,memo) := match memo.depths[entry.1]? with
+    | some d => (d,memo)
+    | none =>
+      let d := spanDemand b entry.1
+      (d,{memo with depths := memo.depths.insert entry.1 d})
+  let tail := entry.2.stack.drop depth
+  let full : Unit → {v : Bool // v = entryOK b rows states entry} × ReplayMemo b rows := fun _ =>
+    (⟨replay b rows states entry spanFuel,replay_eq b rows states entry spanFuel⟩,memo)
+  if tail.isEmpty then full () else
+  let q : Point := (entry.1,{entry.2 with stack := entry.2.stack.take depth})
+  let key := (q,tail.length)
+  let use := fun (summary : CheckedSpan b rows key) =>
+    (⟨summary.accepted && summary.exits.all fun dst =>
+        states.contains (attach dst (edgeTail b summary.terminal dst.1 tail)),by
+      have same : attach q tail = entry := by simp [q,tail,attach]
+      exact (summary.correct tail rfl states).trans (congrArg (entryOK b rows states) same)⟩ :
+      {v : Bool // v = entryOK b rows states entry})
+  match memo.checked.get? key with
+  | some summary => (use summary,memo)
+  | none =>
+    if ok : (walk b q spanFuel tail.length).independent b then
+      let summary := checkSpan b rows q tail.length ok
+      -- Large indirect fan-outs must still pass all checks. Retain at
+      -- most the two exits of an ordinary conditional per cached span.
+      if summary.exits matches _ :: _ :: _ :: _ then (use summary,memo) else
+        let checked := if memo.checked.size ≥ 16384 then {} else memo.checked
+        (use summary,{memo with checked := checked.insert key summary})
+    else full ()
+
+private def checkEntries (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (memo : ReplayMemo b rows) : List Point → Bool
+  | [] => true
+  | entry :: rest =>
+    let (answer,next) := checkEntry b rows states entry memo
+    answer.val && checkEntries b rows states next rest
+
+private theorem checkEntries_eq (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (memo : ReplayMemo b rows) (entries : List Point) :
+    checkEntries b rows states memo entries = entries.all (entryOK b rows states) := by
+  induction entries generalizing memo with
+  | nil => rfl
+  | cons entry rest ih =>
+    simp only [checkEntries,List.all_cons,ih,(checkEntry b rows states entry memo).1.property]
+
+/-- Collection supplies only a scheduling hint. With little prefix sharing,
+    use parallel, streaming checks. With heavy sharing, use a single local
+    validation table. Neither path trusts the collection cache. -/
+private def validateSelected (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (hits : Nat) : Bool :=
+  (rows.size == b.statements.size && validStoreUses b rows) && states.contains (0,{}) &&
+    if 2*hits ≤ states.size then
+      Analysis.ParallelAll.all states.toList (fun entry => replay b rows states entry spanFuel)
+    else checkEntries b rows states {} states.toList
+
+/-- Exact agreement with the independent validator, even for a wrong
+    scheduling hint and arbitrary candidate tables and incoming frames. -/
+theorem validateSelected_eq (b : Body) (rows : Array Rule) (states : Std.HashSet Point)
+    (hits : Nat) : validateSelected b rows states hits = validates b rows states := by
+  unfold validateSelected
+  split <;> simp only [validates,validateWith,Analysis.ParallelAll.all_eq,
+    checkEntries_eq,replay_eq] <;> rfl
 
 def Certified (b : Body) (rows : Array Rule) : Prop :=
   rows = #[] ∨ ∃ states, validates b rows states = true
@@ -212,6 +365,37 @@ private def canClaim (i : Instruction) : Bool :=
   i.action matches .expression _ | .state .memoryLoad | .state .memoryStore |
     .hash | .log _ | .system .RETURN | .system .REVERT | .system .CALL | .system .CALLCODE |
     .system .DELEGATECALL | .system .STATICCALL
+
+def defaultBudget (b : Body) := min 384000 (20*b.statements.size+128)
+
+/-- Delay the large allocation until boundary contexts outnumber physical
+    statement slots. The original budget remains the sole admission limit. -/
+private def reserveSeen (b : Body) (budget : Nat) (seen : Std.HashSet Point) : Std.HashSet Point :=
+  if seen.size == b.statements.size+1 && seen.size < min budget (defaultBudget b) then
+    (Std.HashSet.emptyWithCapacity (min budget (defaultBudget b))).insertMany seen.toList
+  else seen
+
+private theorem reserveSeen_equiv (b : Body) (budget : Nat) (seen : Std.HashSet Point) :
+    Std.HashSet.Equiv (reserveSeen b budget seen) seen := by
+  unfold reserveSeen
+  split
+  · apply Std.HashSet.equiv_iff_forall_mem_iff.mpr
+    intro q
+    simp [Std.HashSet.mem_insertMany_list]
+  · exact .refl _
+
+/-- Rehashing preserves every complete frame, the reported state count and
+    the independent validator, irrespective of hash bucket enumeration. -/
+theorem reserveSeen_exact (b : Body) (budget : Nat) (seen : Std.HashSet Point) (rows : Array Rule) :
+    (reserveSeen b budget seen).size = seen.size ∧
+    (∀ q, (reserveSeen b budget seen).contains q = seen.contains q) ∧
+    validates b rows (reserveSeen b budget seen) = validates b rows seen := by
+  have eq := reserveSeen_equiv b budget seen
+  refine ⟨eq.size_eq,fun _ => eq.contains_eq,?_⟩
+  have member := Std.HashSet.equiv_iff_forall_mem_iff.mp eq
+  rw [Bool.eq_iff_iff]
+  simp only [validates,validateWith,Bool.and_eq_true,List.all_eq_true,
+    Std.HashSet.mem_toList,Std.HashSet.contains_iff_mem,member]
 
 /-- Expand a linear run at a time. Every exact incoming stack and memory
     signature at a boundary is kept. Rules inside the span are collected too. -/
@@ -261,10 +445,15 @@ def analyze (b : Body) (budget : Nat) : Analysis b := Id.run do
       else if old.isNone then claims := claims.set! pc (some {})
     for dst in outgoing b batch.terminal do
       parents := addParent parents batch.terminal.1 dst.1
-      unless seen.contains dst do
-        if seen.size ≥ budget then
-          return noRules b ⟨.contextLimit batch.terminal.1,processed,seen.size,sites,budget,visits,hits⟩
-        seen := seen.insert dst
+      -- At the limit an existing edge is still valid. Never allocate
+      -- an additional context just to discover a budget refusal.
+      if seen.size ≥ budget then
+        if seen.contains dst then continue
+        return noRules b ⟨.contextLimit batch.terminal.1,processed,seen.size,sites,budget,visits,hits⟩
+      let (known,more) := seen.containsThenInsert dst
+      seen := more
+      unless known do
+        seen := reserveSeen b budget seen
         pending := dst :: pending
   if let (pc,_) :: _ := pending then
     return noRules b ⟨.contextLimit pc,budget,seen.size,sites,budget,visits,hits⟩
@@ -272,8 +461,8 @@ def analyze (b : Body) (budget : Nat) : Analysis b := Id.run do
   match presentation b parents claims with
   | .error remaining => return noRules b {report with status := .argumentLimit remaining}
   | .ok rows =>
-    if checked : validateWith Decompiler.Analysis.ParallelAll.all b rows seen then
-      return ⟨⟨rows,Or.inr ⟨seen,(parallel_validates b rows seen).symm.trans checked⟩⟩,report⟩
+    if checked : validateSelected b rows seen hits then
+      return ⟨⟨rows,Or.inr ⟨seen,(validateSelected_eq b rows seen hits).symm.trans checked⟩⟩,report⟩
     return noRules b {report with status := .certificateRejected}
 
 def compile (b : Body) (fuel : Nat) : {rows : Array Rule // Certified b rows} :=
@@ -289,8 +478,6 @@ structure Plan where
 
 instance : BEq Plan := ⟨fun a b => decide (a = b)⟩
 instance : Repr Plan where reprPrec p n := reprPrec p.rows n
-
-def defaultBudget (b : Body) := min 384000 (20*b.statements.size+128)
 
 def Plan.withReport (b : Body) (contextLimit : Option Nat := none) : Plan × Report :=
   let result := analyze ⟨Code.compile b.image.source,b.fork,b.statements⟩ (contextLimit.getD (defaultBudget b))
