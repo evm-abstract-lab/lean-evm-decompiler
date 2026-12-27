@@ -62,10 +62,10 @@ private def checkCode {src} (graph : SourceInfo src) (g : Group) (r : Route)
     let t ← compileAt graph {} (some window.port) [] (r.pc+1) (parameters r) fresh left
     unless t.sites.returns do throw {pc := r.pc.toNat, reason := "no visible successor"}
     let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
-    return (.dispatch window.window (window.exactPort ▸ t.region),info)
+    return (.dispatch window.window (window.exactPort ▸ t.region.frame _),info)
   | none =>
     let t ← compileAt graph {} none [] (r.pc+1) (parameters r) fresh left
-    return (.terminal t.region,t.sites)
+    return (.terminal (t.region.frame _),t.sites)
 
 /-- Retain the original expression once, plus a proposition for each
     separately checked calling context. Duplicate ASTs can be released. -/

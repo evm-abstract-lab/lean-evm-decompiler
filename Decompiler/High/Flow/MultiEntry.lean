@@ -24,7 +24,7 @@ def Menu.control (m : Menu src g) (s : State) (env : Locals) (ks : List Kont) (x
 private def Next (m : Menu src g) (d : Document) (env : Locals) (ks : List Kont)
     (x : State) (y : Machine) : Prop :=
   ∃ s r vs spare result, Ready src s ∧ r ∈ g.entries ∧ Port.accepts r.fixed vs ∧
-    (spare : List UInt256).length = r.padding ∧ x = raw s r.pc vs ∧
+    HoldsCells r.cells s.memory ∧ (spare : List UInt256).length = r.padding ∧ x = raw s r.pc vs ∧
     y.control = .values result ∧ Silent d y (m.control s env ks (incoming r vs spare))
 
 /-- Each arrival is checked at its actual destination. The only
@@ -35,18 +35,18 @@ private def boundary (m : Menu src g) (d : Document) (env base : Locals) (ks sta
     Scope src (some g.port) d where
   cut := Next m d env ks
   values _ _ atEnd := by
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,control,_⟩ := atEnd
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,control,_⟩ := atEnd
     exact ⟨_,control⟩
   valid := Locally base stack
   extend added _ _ inside _ := .extend added inside
   arrive p same ordinary := by cases same; exact (g.active ordinary).elim
   leave _ impossible := by contradiction
-  forward p same r hit s current stack' vs ready accepted _ inside := by
+  forward p same r hit s current stack' vs ready accepted cells _ inside := by
     cases same
     have path := (inside.dropValues ready (yielded (r.send vs))).then
       (send s ready (r.send vs) (Group.filled (g := g) hit accepted))
     exact Open.boundary ⟨0,_,.nil _,s,r,vs,List.replicate r.padding 0,_,
-      ready,hit,accepted,List.length_replicate,rfl,rfl,path⟩
+      ready,hit,accepted,cells,List.length_replicate,rfl,rfl,path⟩
 
 /-- Retained arguments must have the same value in the nested
     environment as on entry. Only the high, unused part of the bank
@@ -56,7 +56,7 @@ private def returning (m : Menu src g) (w : Window g) (d : Document) (env : Loca
     Scope src (some w.port) d where
   cut := Next m d env ks
   values _ _ atEnd := by
-    obtain ⟨_,_,_,_,_,_,_,_,_,_,control,_⟩ := atEnd
+    obtain ⟨_,_,_,_,_,_,_,_,_,_,_,control,_⟩ := atEnd
     exact ⟨_,control⟩
   valid current stack := Locally (locals g.layout.names old++env)
     (w.latch::.next .nextIter::.boundary (.repeatBody m.program)::outerStack g.layout ks) current stack ∧
@@ -64,7 +64,7 @@ private def returning (m : Menu src g) (w : Window g) (d : Document) (env : Loca
   extend added _ _ inside safe := ⟨.extend added inside.1,inside.2.extend added safe⟩
   arrive p same regular := by cases same; exact (w.active regular).elim
   leave _ impossible := by contradiction
-  forward p same r hit s current stack vs ready accepted kept inside := by
+  forward p same r hit s current stack vs ready accepted cells kept inside := by
     cases same
     obtain ⟨enough,width,member⟩ := w.covered r hit
     have stable := inside.2 w.port.saved (Port.own w.port)
@@ -96,11 +96,12 @@ private def returning (m : Menu src g) (w : Window g) (d : Document) (env : Loca
     have path := (inside.1.dropValues ready (yielded (r.send vs w.keep))).then link
     change Silent _ _ (m.control s env ks (r.tag::(bank.take w.keep ++ (next ++ tail)))) at path
     rw [eq] at path
-    exact Open.boundary ⟨0,_,.nil _,s,dest,vs,extra,_,ready,member,accepted,padSize,rfl,rfl,path⟩
+    exact Open.boundary ⟨0,_,.nil _,s,dest,vs,extra,_,ready,member,accepted,cells,padSize,rfl,rfl,path⟩
 
 private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
     (d : Document) (env : Locals) (ks : List Kont) {s : State} {vs old : List UInt256}
     (size : g.layout.names.length = old.length) (live : Ready src s)
+    (cells : HoldsCells r.cells s.memory)
     (inputs : arguments (locals g.layout.names old++env) (parameters r) = some vs) :
     Open d (Next m d env ks) (raw s (r.pc+1) vs)
       (machine s (locals g.layout.names old++env)
@@ -108,7 +109,7 @@ private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
   cases body with
   | terminal t =>
     exact Open.weaken (fun _ _ no => False.elim no)
-      (t.closes d s _ _ vs live inputs (rootScope src d) True.intro)
+      (t.closes d s _ _ vs live inputs cells (rootScope src d) True.intro)
   | dispatch w t =>
     let sc := returning m w d env ks old size
     let a := locals g.layout.names old++env
@@ -118,12 +119,12 @@ private theorem runCode {r : Route} (m : Menu src g) (body : Code src g r)
       apply liveStep live
       unfold Window.wrap Window.latch
       split <;> rfl
-    exact Open.before (live.raw _ _).live bind (t.closes d s a _ vs live inputs sc ⟨.root,.refl⟩)
+    exact Open.before (live.raw _ _).live bind (t.closes d s a _ vs live inputs cells sc ⟨.root,.refl⟩)
 
 private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
     (d : Document) (env : Locals) (ks : List Kont)
     (ready : Ready src s) (mem : r ∈ g.entries) (accepted : Port.accepts r.fixed vs)
-    {spare : List UInt256} (arity : spare.length = r.padding) :
+    (cells : HoldsCells r.cells s.memory) {spare : List UInt256} (arity : spare.length = r.padding) :
     ∃ es x y, Segment reference (raw s r.pc vs) es x ∧
       Segment (language d) (m.control s env ks (incoming r vs spare)) es y ∧ Open d (Next m d env ks) x y := by
   let layout := g.layout
@@ -160,7 +161,7 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
     change reference.step lo = some (raw next (r.pc+1) vs,[] ++ observeExit (raw next (r.pc+1) vs)) at low
     rw [observeLive (live.raw (r.pc+1) vs)] at low
     rw [if_pos affordable,observeLive live] at paid
-    have suffix := runCode m body d env ks size live inputs
+    have suffix := runCode m body d env ks size live cells inputs
     have rest := (resumeFirst (d := d) (env := current) (ks := latch) live expr).then pick
     obtain ⟨n,path⟩ := rest
     exact ⟨[],_,_,⟨0,Steps.one low⟩,scopes enter (scopes begin ⟨n,.cons paid path⟩),suffix⟩
@@ -206,8 +207,8 @@ def connect {pc slots} (m : Menu src g) (init : Region src pc slots (some g.port
     apply Open.before (ready.raw pc vs).live enter
     apply Open.ofClosed
     refine ⟨Open d (Next m d env ks),Open.discharge ?_,init.closes d s env _ vs ready vals first .root⟩
-    rintro _ _ ⟨t,r,ws,rest,_,ok,hit,accepted,size,rfl,_,path⟩
-    obtain ⟨es,x,y,low,high,rest⟩ := iteration m d env ks ok hit accepted size
+    rintro _ _ ⟨t,r,ws,rest,_,ok,hit,accepted,cells,size,rfl,_,path⟩
+    obtain ⟨es,x,y,low,high,rest⟩ := iteration m d env ks ok hit accepted cells size
     exact ⟨es,x,y,low,path.finish high,rest⟩
 
 end Decompiler.High.Flow.Routes

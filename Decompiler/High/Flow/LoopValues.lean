@@ -281,16 +281,16 @@ private theorem divideInputs {env args xs} (vals : arguments env args = some xs)
     Require the prefix match at every arrival, after removing the
     destination's own fixed constants. Retained range facts do not
     license replacing a word with another word of the same width. -/
-def forward? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+def forwardCells? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
     (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
-    Option (Region src r.pc slots (some h)) :=
+    Option (Framed src r.pc slots (some h) r.cells) :=
   let words := r.ordered slots
   let n := h.saved.args.length
   if keep : (words.take n).map input = h.saved.args then
     some {
       body := yieldExpr (.literal r.tag::(words.drop n ++ List.replicate r.padding (.literal 0)))
       closes := by
-        intro d s env ks xs ready vals sc inside
+        intro d s env ks xs ready vals cells sc inside
         have zeros (m : Nat) : arguments env (List.replicate m (.literal 0)) =
             some (List.replicate m 0) := by
           induction m with
@@ -304,8 +304,18 @@ def forward? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
             some (r.send xs n) := by
           rw [arguments_cons,arguments_append,after,zeros]; rfl
         exact prepend (ready.raw r.pc xs).live (yieldWords ready Locally.root _ _ send)
-          (sc.forward h rfl r chosen s env ks xs ready ok same inside) }
+          (sc.forward h rfl r chosen s env ks xs ready ok cells same inside) }
   else none
+
+/-- The stack-only builder cannot transfer into a region with
+    undischarged memory requirements. -/
+def forward? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+    (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
+    Option (Region src r.pc slots (some h)) := do
+  if empty : r.cells = [] then
+    let result ← forwardCells? (src := src) h r chosen slots matchOK
+    return Framed.region (empty ▸ result)
+  none
 
 def leaveLoop {src} {h : Port} {q} (known : h.exit = some q) (slots : List Arg)
     (matchOK : fitsLayout q.fixed slots = true) :

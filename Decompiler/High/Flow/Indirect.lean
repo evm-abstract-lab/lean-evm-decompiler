@@ -100,6 +100,35 @@ def jump {src pc a rest port} (g : SourceInfo src) (site : Valid src pc .JUMP no
       exact (Faults.badJump (addr := v) (rest := rest) site cap bad).closes d _ _ _ _ r
         (by rw [arguments_cons,rv]; rfl) sc inside
 
+/-- A finite label operand has no bad-jump alternative when every
+    allowed address has a checked successor. Membership discharges the
+    final equality test, while the final JUMP still pays at its own site.
+    Each arm already carries its physical JUMPDEST proof. -/
+def covered {src pc id labels rest port} (site : Valid src pc .JUMP none)
+    (cap : (.choices id labels::rest : List Arg).length ≤ 1024+1)
+    (arms : List (Arm src rest port)) (last : Arm src rest port)
+    (all : ∀ n ∈ labels, UInt256.ofNat n ∈ arms.map Arm.addr ∨ UInt256.ofNat n = last.addr) :
+    Region src pc (.choices id labels::rest) port where
+  body := choices (.choices id labels) 8 (meterFirst (.fixed 8) last.region.body) arms
+  closes := by
+    intro d s env ks vs r vals sc inside
+    rw [arguments_cons] at vals
+    cases av : Arg.word env (.choices id labels) <;> simp [av] at vals
+    cases rv : arguments env rest <;> simp [rv] at vals
+    rename_i v ws
+    subst vs
+    have take (arm : Arm src rest port) (eq : v = arm.addr) :
+        Open d sc.cut (raw s pc (v::ws))
+          (machine s env ks (.eval (meterFirst (.fixed 8) arm.region.body))) := by
+      subst v
+      exact (Flow.jump site cap arm.valid arm.region).closes d _ _ _ _ r
+        (by rw [arguments_cons,rv]; rfl) sc inside
+    refine select r (r.raw pc _).live av 8 _ arms (fun arm _ => take arm) ?_
+    intro miss
+    have known := all _ (Arg.choices_word.mp av).2
+    rw [show UInt256.ofNat v.toNat = v by unfold UInt256.ofNat UInt256.toNat; simp] at known
+    exact take last (known.resolve_left miss)
+
 private def taken {src rest port} (a : Arg) (arms : List (Arm src rest port)) :=
   choices a 10 (.apply "evm.bad_branch" [] []) arms
 

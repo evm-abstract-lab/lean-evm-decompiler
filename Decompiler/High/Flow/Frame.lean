@@ -363,6 +363,15 @@ structure Outlet where
   saved : Saved := .empty
   deriving Repr, DecidableEq
 
+/-- Absolute memory words required on arrival at a shared region. A
+    requirement applies to the entire word in the actual EVM buffer. -/
+abbrev Cells := List (UInt256 × UInt256)
+
+def HoldsCells (cells : Cells) (mem : ByteArray) : Prop :=
+  ∀ p v, (p,v) ∈ cells → MachineState.readWord mem p.toNat = v
+
+theorem emptyCells (mem : ByteArray) : HoldsCells [] mem := by simp [HoldsCells]
+
 /-- A named region of a multi-entry loop. Its tag only selects a
     syntactic arm. The actual incoming values still have to satisfy
     the parameter constraints at the physical destination. -/
@@ -371,6 +380,7 @@ structure Route where
   tag : UInt256
   fixed : List Parameter
   padding : Nat
+  cells : Cells := []
   deriving Repr, DecidableEq
 
 namespace Route
@@ -451,7 +461,7 @@ structure Scope (src : ByteArray) (port : Option Port) (d : Document) where
     Ready src s → Port.accepts p.fixed xs → arguments env p.saved.args = some kept → valid env ks →
     Open d cut (raw s p.pc (xs++kept)) ⟨s,.values (yielded (Route.project p.fixed xs)),env,ks⟩
   forward : ∀ (p : Port), port = some p → ∀ r ∈ p.routes, ∀ s env ks xs,
-    Ready src s → Port.accepts r.fixed xs →
+    Ready src s → Port.accepts r.fixed xs → HoldsCells r.cells s.memory →
     arguments env p.saved.args = some ((r.ordered xs).take p.saved.args.length) →
     valid env ks →
     Open d cut (raw s r.pc xs) ⟨s,.values (yielded (r.send xs p.saved.args.length)),env,ks⟩
@@ -484,6 +494,23 @@ def Closes (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Po
 structure Region (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   body : Expr
   closes : Closes src pc slots port body
+
+/-- A region conditional on word facts. Such a region is admissible
+    only after each incoming transfer establishes the requested words. -/
+structure Framed (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port)
+    (cells : Cells) where
+  body : Expr
+  closes : ∀ d s env ks vs, Ready src s → arguments env slots = some vs → HoldsCells cells s.memory →
+    ∀ sc : Scope src port d, sc.valid env ks →
+      Open d sc.cut (raw s pc vs) ⟨s,.eval body,env,ks⟩
+
+def Region.frame {src pc slots port} (r : Region src pc slots port) (cells : Cells) :
+    Framed src pc slots port cells :=
+  ⟨r.body,fun d s env ks vs ready vals _ => r.closes d s env ks vs ready vals⟩
+
+def Framed.region {src pc slots port} (r : Framed src pc slots port []) :
+    Region src pc slots port :=
+  ⟨r.body,fun d s env ks vs ready vals => r.closes d s env ks vs ready vals (emptyCells _)⟩
 
 theorem scopes {d : Document} {a b z : Machine} {es : List Event}
     (step : d.step a = some (b,[])) (tail : Segment (language d) b es z) :

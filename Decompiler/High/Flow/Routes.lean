@@ -176,8 +176,8 @@ def latch (w : Window g) : Kont :=
 end Window
 
 inductive Code (src : ByteArray) (g : Group) (r : Route) where
-  | terminal (t : Region src (r.pc+1) (parameters r) none)
-  | dispatch (w : Window g) (t : Region src (r.pc+1) (parameters r) (some w.port))
+  | terminal (t : Framed src (r.pc+1) (parameters r) none r.cells)
+  | dispatch (w : Window g) (t : Framed src (r.pc+1) (parameters r) (some w.port) r.cells)
 
 def Code.body {src g r} : Code src g r → Expr
   | .terminal t => t.body

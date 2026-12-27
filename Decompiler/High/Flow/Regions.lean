@@ -72,7 +72,7 @@ private def branch {src} (graph : SourceInfo src) (g : Group) (r : Route)
     -- The expression supplying the local tuple is the first child
     -- of the transfer. The following parallel copy has no source row.
     let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
-    return some (.dispatch w t.region,info)
+    return some (.dispatch w (t.region.frame _),info)
   -- A new group may choose a more specific matching route during the
   -- checked walk. On disagreement try the full local transfer.
   if keep > 0 then
@@ -81,7 +81,7 @@ private def branch {src} (graph : SourceInfo src) (g : Group) (r : Route)
   if let some w := Window.select targets then
     if let some arm ← via w then return arm
   let t ← compileAt graph {} none [] (r.pc+1) (parameters r) fresh left
-  return (.terminal t.region,t.sites)
+  return (.terminal (t.region.frame _),t.sites)
 
 /-- Check the whole family, including entry payments, before using it.
     Every arm incurs work and output cost, also on an exceptional path. -/

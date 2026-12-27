@@ -238,16 +238,27 @@ structure Divisions where
   tests : Std.HashSet Nat := {}
   branches : Std.HashMap Nat Reciprocal := {}
 
-def divisions (src : ByteArray) : Divisions := Id.run do
+/-- Share the existing instruction walk with a cheap return-slot
+    scheduling hint. Two direct word reloads may justify trying a
+    memory-sensitive plan before constructing a stack-only graph. -/
+def hints (src : ByteArray) : Divisions × Option Nat := Id.run do
   let mut hints : Divisions := {}
+  let mut first := none
+  let mut multiple := false
+  let mut previous : UInt8 := 0
   let mut pc := 0
   for _ in [:src.size] do
     let some byte := src[pc]? | break
     if byte == 0x12 then
       if let some plan := reciprocal? src pc then
         hints := ⟨hints.tests.insert pc,hints.branches.insert plan.jump plan⟩
+    if byte == 0x51 && 0x5f ≤ previous && previous ≤ 0x7f && src[pc+1]? == some 0x56 then
+      if first.isSome then multiple := true else first := some (pc+1)
+    previous := byte
     pc := pc + 1 + pushWidth byte
-  return hints
+  return (hints,if multiple then first else none)
+
+def divisions (src : ByteArray) : Divisions := (hints src).1
 
 private def zeroLoad? (src : ByteArray) (push : Nat) : Option Nat := do
   let (.Push p,imm) ← Fetch.decode src push | none

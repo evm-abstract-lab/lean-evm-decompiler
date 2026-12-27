@@ -1,5 +1,6 @@
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.PackedRead
+import Decompiler.High.Flow.MemoryTable
 import Decompiler.High.Flow.Overwrite
 import Decompiler.High.Flow.PackedEffects
 import Decompiler.High.Flow.ImmutableCompile
@@ -65,7 +66,8 @@ private structure Edge (src : ByteArray) where
   addr : UInt256
   legal : Decode.isValidJumpDest src addr.toNat = true
 
-private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Option Port) (rowAt : ByteArray → UInt256 → Operation → Row)
+private def compileAt? {src : ByteArray} (table : Option (SourceInfo src))
+    (edge : Option (Edge src)) (port : Option Port) (rowAt : ByteArray → UInt256 → Operation → Row)
     (stepCost : Nat → Nat → Nat) (fs : List Field) (writers : List Nat)
     (pc : UInt256) (slots : List Arg) (fresh : Nat) (i : Image) :
     Nat → Option (Plan src pc slots i port)
@@ -79,12 +81,12 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
       if let some ⟨site⟩ := checkedSite? src pc (op := op) (imm := imm) rd then
         let row := rowAt src pc op
         let work := stepCost pc.toNat slots.length
-        let next := fun stack id => compileAt? (src := src) edge port rowAt stepCost fs writers (pc+1) stack id i fuel
+        let next := fun stack id => compileAt? (src := src) table edge port rowAt stepCost fs writers (pc+1) stack id i fuel
         let go : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Option (Plan src pc slots i port) := fun
         | .Push p,arg,checked,room => do
           let ⟨(v,w),rule⟩ ← pushInput? p arg
-          let t ← compileAt? edge port rowAt stepCost fs writers (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
+          let t ← compileAt? table edge port rowAt stepCost fs writers (pc+UInt256.ofNat w) (.literal v::slots) fresh i fuel
           return before (.charge false row none) work t fun tail =>
             wire checked room (fun _ _ => rfl) (fun s env vs _ vals h => by
               refine ⟨v::vs,?_,paidPush p arg v w rule s pc vs h⟩
@@ -113,7 +115,7 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
           match hs : slots with
           | .literal addr::rest =>
             if exactAddr : addr = hop.addr then
-              let t ← compileAt? edge port rowAt stepCost fs writers addr rest fresh i fuel
+              let t ← compileAt? table edge port rowAt stepCost fs writers addr rest fresh i fuel
               return before (.charge false row none) work t (by
                 subst slots
                 exact wire checked room (fun _ _ => rfl) (jumpStep (addr := addr) (exactAddr ▸ hop.legal)))
@@ -130,6 +132,18 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
           match hs : slots with
           | p::rest =>
             if writers.tail.isEmpty then
+              if let some g := table then
+                let selected ← MemoryTable.select? g i p
+                if ok : Fresh fresh rest ∧ floor port ≤ fresh ∧ rest.length+1 ≤ 1024 then
+                  let commit ← commitThen? (src := src) (pc := pc) (slots := p::rest) i fs
+                  let stack := Arg.choices fresh selected.pcs::rest
+                  -- The committed image precedes the real load. Its row is
+                  -- attached by the caller, outside the group of stores.
+                  return ⟨pc+1,stack,fresh+1,1,work+selected.pcs.length,[],by
+                    subst slots
+                    exact fun tail => commit (MemoryTable.load selected checked rest
+                      ok.2.2 fresh ok.1 ok.2.1 tail)⟩
+                else return ← none
               let known ← Immutable.forward? p i
               let stack := known.value::rest
               let finish : ∀ {q}, Region src (pc+1) stack q → Suffix src (pc+1) stack i (.resume q) ←
@@ -143,7 +157,7 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
                 exact Immutable.forwardLoad p rest checked room known (finish tail)
               return ⟨pc+1,stack,fresh,1,work,[.charge false row none],lift⟩
             if ok : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-              let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1)
+              let t ← compileAt? table edge port rowAt stepCost fs writers.tail (pc+1)
                 (.local fresh::rest) (fresh+1) (.read i p (.local fresh)) fuel
               return before (.value row) work t (by
                 subst slots
@@ -154,7 +168,7 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
           guard (writers.head? == some pc.toNat)
           match hs : slots with
           | p::v::rest =>
-            let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1) rest fresh (.store i p v) fuel
+            let t ← compileAt? table edge port rowAt stepCost fs writers.tail (pc+1) rest fresh (.store i p v) fuel
             return before (.charge true row none) work t (by subst slots; exact store p v rest checked room)
           | _ => none
         | .Keccak .KECCAK256,none,checked,room => do
@@ -169,7 +183,7 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
                 subst slots
                 exact cut.restore (Immutable.hashWith off len rest checked room fresh ok.1 ok.2.1 ok.2.2 display tail)
               if !writers.tail.isEmpty then
-                let t ← compileAt? edge port rowAt stepCost fs writers.tail (pc+1)
+                let t ← compileAt? table edge port rowAt stepCost fs writers.tail (pc+1)
                   (.local fresh::rest) (fresh+1) cut.image fuel
                 return before (.intermediate row) work t emit
               let commit ← commit? (src := src) (pc := pc+1) (slots := .local fresh::rest) cut.image fs
@@ -181,12 +195,13 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
             if fs.isEmpty && writers.isEmpty && !addressRead a then return ← none
             if eq : a.op = operation then
               if free : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-                let t ← compileAt? edge port rowAt stepCost fs writers (pc+1) (readArg a fresh::slots)
+                let t ← compileAt? table edge port rowAt stepCost fs writers (pc+1) (readArg a fresh::slots)
                   (fresh+1) i fuel
                 return before (.sample row) work t
                   (sample a (eq ▸ checked) slots (by rw [eq]; exact room) fresh free.1 free.2.1 free.2.2)
           if !writers.isEmpty then
             if let some a := Effect.ofOp operation then
+              guard (a != .calldataload || table.isSome)
               if eligible : independent a = true ∧ a.op = operation then
                 let args := slots.take a.op.popArity
                 let rest := slots.drop a.op.popArity
@@ -224,7 +239,7 @@ private def compileAt? {src : ByteArray} (edge : Option (Edge src)) (port : Opti
                     exact Immutable.reuseBinary op checked a b rest room hit.val
                       (fun h x y => hit.property h x y))
                 if free : Fresh fresh slots ∧ Fresh fresh i.live ∧ floor port ≤ fresh then
-                  let t ← compileAt? edge port rowAt stepCost fs writers (pc+1) (.local fresh::rest) (fresh+1)
+                  let t ← compileAt? table edge port rowAt stepCost fs writers (pc+1) (.local fresh::rest) (fresh+1)
                     (.arithmetic i op a b (.local fresh)) fuel
                   return before (.value row) work t (by
                     subst slots; subst operation
@@ -294,6 +309,30 @@ private def shuffle (op : UInt8) : Bool :=
 private def reserved (pc : Nat) (p : Port) :=
   p.pc.toNat == pc || p.exit.any (·.pc.toNat == pc) || p.index.contains pc
 
+/-- An optional control-flow recovery pass. Begin at a stored label,
+    account for each effect through the selected load, and keep the
+    actual source MLOAD outside the ordered buffer commit. -/
+def table? {src} (g : SourceInfo src) (barriers : List Port) (stepCost : Nat → Nat → Nat)
+    (pc : UInt256) (slots : List Arg) (fresh budget : Nat) (port : Option Port) :
+    Option (Plan src pc slots .initial port × Row) := do
+  let hint ← g.tableWindows[pc.toNat]?
+  match slots with
+  | _::.literal v::_ => guard (g.targets.accepts v.toNat)
+  | _::.choices _ labels::_ => guard (!labels.isEmpty && labels.all g.targets.accepts)
+  | _ => return ← none
+  let edge ← match hint.via with
+    | none => pure none
+    | some (jump,dest) => do
+      guard (!port.any (reserved dest) && !barriers.any (reserved dest))
+      let addr := UInt256.ofNat dest
+      if ok : g.targets.accepts addr.toNat then pure (some (Edge.mk jump addr (g.target ok)))
+      else none
+  let fields := List.replicate hint.stores (Field.uint 256)
+  let plan ← compileAt? (some g) edge port sourceRow stepCost fields hint.sites
+    pc slots fresh .initial (min budget 256)
+  guard (plan.next.toNat == hint.load+1 && plan.sites.length+1 == plan.count)
+  return (plan,sourceRow src (.ofNat hint.load) .MLOAD)
+
 /-- A sum and its inverse often straddle a statically called decoder.
     Bound the total search by the same prefix length as the scalar walk.
     Respect enclosing loop boundaries, return joins and menu entries.
@@ -338,7 +377,7 @@ def simplify? {src} (g : SourceInfo src) (barriers : List Port)
     Option (Plan src pc slots .initial port) := do
   let edge ← if candidate src pc.toNat op slots then some none
     else (crossing? g port barriers pc.toNat op slots).map some
-  compileAt? edge port rowAt stepCost [] [] pc slots fresh .initial (min budget 16)
+  compileAt? none edge port rowAt stepCost [] [] pc slots fresh .initial (min budget 16)
 
 /-- The same SSA analysis used for HIR proposes outgoing call frames.
     Parent edges only order candidates. No path completeness, byte
@@ -406,7 +445,7 @@ def reload? {src : ByteArray} (graph : SourceInfo src) (rowAt : ByteArray → UI
   let (sites,stores) ← reloadAt graph pc.toNat p write
   guard (stores == 0 || !Immutable.terminalAhead src pc.toNat (min budget 48))
   let fields := List.replicate stores (Field.uint 256)
-  compileAt? none port rowAt stepCost fields sites pc slots fresh .initial (min budget 21)
+  compileAt? none none port rowAt stepCost fields sites pc slots fresh .initial (min budget 21)
 
 /-- Look for the next complete mapping write in the same straight-line
     prefix. This scan is only a hint. The checked walk must reach its
@@ -439,14 +478,14 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
     let fs := Field.fixed 4 :: frame.fields.tail.map (fun _ => Field.uint 256)
     let writers := frame.fields.map (·.site)
     guard (writers.head? == some pc.toNat)
-    return ← compileAt? none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
+    return ← compileAt? none none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
   if let some hint := keys[pc.toNat]? then
     let stores := pc.toNat :: hint.secondStore.toList
     let fields := stores.map fun _ => Field.uint 256
     if let some next := following src keys (hint.digest+1) then
-      if let some plan := compileAt? none port rowAt stepCost [.uint 256,.uint 256]
+      if let some plan := compileAt? none none port rowAt stepCost [.uint 256,.uint 256]
           (stores ++ hint.digest::next) pc slots fresh .initial (min budget 128) then return plan
-    if let some plan := compileAt? none port rowAt stepCost fields (stores ++ [hint.digest])
+    if let some plan := compileAt? none none port rowAt stepCost fields (stores ++ [hint.digest])
         pc slots fresh .initial (min budget 96) then return plan
   let (packet,role) ← proposals.atSite pc.toNat
   let (fs,writers) ← match role with
@@ -454,6 +493,6 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
     | .header => some ([Field.uint 256,Field.uint 256],[packet.headerStore,packet.cursorStore])
     | _ => none
   guard (writers.head? == some pc.toNat && writers.length ≥ 2)
-  compileAt? none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
+  compileAt? none none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
 
 end Decompiler.High.Flow.Packed

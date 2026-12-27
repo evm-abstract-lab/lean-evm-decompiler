@@ -50,6 +50,7 @@ private theorem childStep {d : Document} {s env ks name result}
 theorem Message.child {cut} (k : Message) (d : Document) (f : Frame) (loPC hiPC : UInt256)
     (rest : List UInt256) (env : Locals) (ks : List Kont) (call : f.createAddr = none)
     (resume : ∀ s : State, s.executionEnv = f.executionEnv → s.halt = .Running → s.callStack = [] →
+      (∃ out, s.memory = State.writeReturn f.memory out f.retOffset f.retSize) →
       ∀ v : UInt256, (v = 0 ∨ v = 1) →
         Open d cut (raw s loPC (v::rest)) (machine s env ks (.values (resultValues s v))))
     (initial : State) :
@@ -100,7 +101,8 @@ theorem Message.child {cut} (k : Message) (d : Document) (f : Frame) (loPC hiPC 
       change afterNative _ _ (collect k.op t (observe hi t)) = _
       rw [event,collectFlag k t v ev words top running]
       simp [afterNative,res,show t.callStack = [] from top,resultValues]
-    have linked := resume res environment running top v flag
+    have returned := returned_memory c right finished.1 finished.2 call
+    have linked := resume res environment running top returned v flag
     refine .inr ⟨ev,_,_,⟨0,Steps.one low⟩,⟨0,Steps.one upper⟩,.inl ?_⟩
     change Open d cut (Osaka.next (appendFrames c [parent f loPC rest])) _
     rw [l]

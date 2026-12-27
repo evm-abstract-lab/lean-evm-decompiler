@@ -286,7 +286,7 @@ def propose (src : ByteArray) (targets : IR.Targets) : Option Plan := do
     height := max height k.2
     edges := edges.insert id (keep,← dests.mapM (fun dest => ids[dest]?))
     for fixed in layouts v.inputs sent do
-      shapes := ⟨.ofNat k.1,.ofNat id,fixed,0⟩::shapes
+      shapes := ⟨.ofNat k.1,.ofNat id,fixed,0,[]⟩::shapes
   return ⟨shapes,calls,edges,height⟩
 
 end Decompiler.High.Flow.ReturnPlan

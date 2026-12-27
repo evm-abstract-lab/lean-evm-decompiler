@@ -1,5 +1,6 @@
 import Decompiler.High.Flow.Calls
 import Decompiler.Proof.System
+import Decompiler.Proof.Segments
 
 namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
@@ -71,11 +72,18 @@ private theorem Message.stage (k : Message) {src s} (r : Ready src s) (xs : List
   dsimp only at nativeEq
   rw [same] at nativeEq; exact nativeEq
 
-private def Allowed (env : ExecutionEnv) : IR.SystemResult → Prop
+/-- Last two explicitly evaluated CALL-family operands in stack order. -/
+def Message.output (xs : List UInt256) : Nat × Nat :=
+  ((xs.reverse[1]?.getD 0).toNat,(xs.reverse[0]?.getD 0).toNat)
+
+private def outputOf (window : Nat × Nat) : IR.CallRequest → Prop
+  | .call _ _ _ _ _ _ o n | .borrowed _ _ _ _ _ _ o n => (o,n) = window
+  | .create .. => False
+
+private def Allowed (env : ExecutionEnv) (memory : ByteArray) (window : Nat × Nat) : IR.SystemResult → Prop
   | .halt .. => False
-  | .bind w v => w.executionEnv = env ∧ v = 0
-  | .invoke w req => w.executionEnv = env ∧ match req with
-      | .create .. => False | _ => True
+  | .bind w v => w.executionEnv = env ∧ v = 0 ∧ w.memory = memory
+  | .invoke w req => w.executionEnv = env ∧ w.memory = memory ∧ outputOf window req
 
 private theorem bind_ok {α β : Type} {r : Except ExecutionException α} {f : α → Except ExecutionException β} {out}
     (got : (r >>= f) = .ok out) : ∃ x, r = .ok x ∧ f x = .ok out := by
@@ -84,10 +92,11 @@ private theorem bind_ok {α β : Type} {r : Except ExecutionException α} {f : �
   | ok x => exact ⟨x,rfl,got⟩
 
 private theorem chargeEnv (w : IR.World) (c : Nat) {z} (ok : w.charge c = .ok z) :
-    z.executionEnv = w.executionEnv := by unfold IR.World.charge at ok; split at ok <;> cases ok; rfl
+    z.executionEnv = w.executionEnv ∧ z.memory = w.memory := by
+  unfold IR.World.charge at ok; split at ok <;> cases ok; exact ⟨rfl,rfl⟩
 
 private theorem touchEnv (w : IR.World) (a n b m : UInt256) {z} (ok : w.touchTwo a n b m = .ok z) :
-    z.executionEnv = w.executionEnv := by
+    z.executionEnv = w.executionEnv ∧ z.memory = w.memory := by
   obtain ⟨paid,charged,out⟩ := bind_ok ok
   cases out
   exact chargeEnv w _ (z := paid) charged
@@ -97,7 +106,7 @@ private abbrev pricedCall : CallKind → Bool | .Call | .CallCode => true | _ =>
 
 private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas dest val i n o m : UInt256)
     (read : Nat → Nat → ByteArray) {out} (ok : IR.invokeCall kind before paid gas dest val i n o m read = .ok out) :
-    Allowed paid.executionEnv out := by
+    Allowed paid.executionEnv paid.memory (o.toNat,m.toNat) out := by
   unfold IR.invokeCall at ok
   extract_lets env proceed at ok
   change (if plainCall kind = true ∧ ¬env.permitStateMutation ∧ val.toNat ≠ 0 then _ else _) = _ at ok
@@ -110,8 +119,11 @@ private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas de
   obtain ⟨w,priced,ok⟩ := bind_ok (r := IR.World.charge mem _) ok
   obtain ⟨budget,forwarded,ok⟩ := bind_ok (r := IR.World.charge w _) ok
   have mw := touchEnv paid _ _ _ _ touch
-  have ww := (chargeEnv mem _ priced).trans mw
-  have bw := (chargeEnv w _ forwarded).trans ww
+  have first := chargeEnv mem _ priced
+  have second := chargeEnv w _ forwarded
+  have ww := first.1.trans mw.1
+  have bw := second.1.trans ww
+  have bytes := first.2.trans mw.2
   try dsimp only at ok
   change (if before.executionEnv.depth ≥ 1024 ∨
       (pricedCall kind = true ∧ (w.accountMap before.executionEnv.address).balance < val)
@@ -119,11 +131,12 @@ private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas de
   by_cases declined : before.executionEnv.depth ≥ 1024 ∨
       (pricedCall kind = true ∧
         (w.accountMap before.executionEnv.address).balance < val)
-  · rw [if_pos declined] at ok; cases ok; exact ⟨ww,rfl⟩
-  · rw [if_neg declined] at ok; cases kind <;> cases ok <;> exact ⟨bw,True.intro⟩
+  · rw [if_pos declined] at ok; cases ok; exact ⟨ww,rfl,bytes⟩
+  · rw [if_neg declined] at ok; cases kind <;> cases ok <;> exact ⟨bw,second.2.trans bytes,rfl⟩
 
 private theorem Message.allowed {k : Message} {s : State} {xs out}
-    (len : xs.length = k.op.popArity) (ok : kernel k s xs = .ok out) : Allowed s.executionEnv out := by
+    (len : xs.length = k.op.popArity) (ok : kernel k s xs = .ok out) :
+    Allowed s.executionEnv s.memory (Message.output xs) out := by
   unfold kernel at ok; dsimp only at ok
   split at ok <;> try contradiction
   rename_i paid
@@ -173,15 +186,16 @@ private def callerState (s : State) (w : IR.World) (pc : UInt256) (xs : List UIn
     suspended caller differs only in the PC and its live operand binding. -/
 private theorem launchPair (s : State) (w : IR.World) (pc : UInt256) (xs rest : List UInt256)
     (empty : s.callStack = []) (req : IR.CallRequest)
-    (message : match req with | .create .. => False | _ => True) :
+    (window : Nat × Nat) (message : outputOf window req) :
     let hi := req.launch (callerState s w s.pc xs) []
     let lo := req.launch (callerState s w pc (xs++rest)) rest
     let f := hi.callStack.head!
     let child := {hi with callStack := []}
-    f.executionEnv = w.executionEnv ∧ f.createAddr = none ∧
+    f.executionEnv = w.executionEnv ∧ f.createAddr = none ∧ f.memory = w.memory ∧
+      (f.retOffset,f.retSize) = window ∧
       lo = appendFrames child [parent f (pc+1) rest] ∧ hi = appendFrames child [parent f (s.pc+1) []] := by
   cases s; simp only at empty; subst_vars
-  cases req <;> first | contradiction | exact ⟨rfl,rfl,rfl,rfl⟩
+  cases req <;> first | contradiction | exact ⟨rfl,rfl,rfl,message,rfl,rfl⟩
 
 private def flagExpr (id : Nat) : Expr := .apply "bool.word" [] [.var id]
 
@@ -307,13 +321,44 @@ def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
       (enterValues r sc site (Nat.succ_le_succ size) (fun _ _ => rfl) (pc+1) ws
         (fun _ _ => rfl) (tail.closes d _ env ks ws (r.deduct 2) read sc inside))
 
+/-- Protected cells are checked against the requested output interval.
+    The child can return fewer bytes, including none. -/
+def Outside (cells : Cells) (window : Nat × Nat) : Prop :=
+  ∀ p v, (p,v) ∈ cells →
+    p.toNat+32 ≤ window.1 ∨ window.1+window.2 ≤ p.toNat ∨ window.2 = 0
+
+theorem Outside.returned {cells mem off size} (away : Outside cells (off,size))
+    (known : HoldsCells cells mem) (out : ByteArray) :
+    HoldsCells cells (State.writeReturn mem out off size) := by
+  intro p v hit
+  have gap := away p v hit
+  dsimp only at gap
+  unfold State.writeReturn
+  dsimp only
+  split
+  · exact known p v hit
+  · rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _
+      (by rw [ByteArray.size_extract]; omega)]
+    exact known p v hit
+
+structure FrameReply (src : ByteArray) (pc : UInt256) (rest : List Arg)
+    (port : Option Port) (cells : Cells) where
+  id : Option Nat
+  body : Expr
+  resume : ∀ d s env ks remaining, Ready src s → arguments env rest = some remaining →
+    HoldsCells cells s.memory → ∀ v : UInt256, (v = 0 ∨ v = 1) →
+      ∀ sc : Scope src port d, sc.valid env ks →
+      Open d sc.cut (raw s pc (v::remaining))
+        (machine s env (replyKont id body::ks) (.values (resultValues s v)))
+
 /-- The call starts with explicit values. The preparation may be an
     ordinary operand list or the continuation of an immediately preceding
     word-producing instruction. Child execution and both kinds of reply
     share this one proof. -/
-theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {xs remaining : List UInt256}
+theorem preparedFrame {src pc port rest cells} {d : Document} {s : State} {env ks} {xs remaining : List UInt256}
     (k : Message) (site : Dispatcher.Valid src pc k.op none)
-    (reply : Reply src (pc+1) rest port)
+    (reply : FrameReply src (pc+1) rest port cells)
+    (known : HoldsCells cells s.memory) (away : Outside cells (Message.output xs))
     (r : Ready src s) (restOK : arguments env rest = some remaining)
     (sc : Scope src port d) (inside : sc.valid env ks)
     (len : xs.length = k.op.popArity)
@@ -346,8 +391,9 @@ theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {
   have same (world : x.toSharedState = y.toSharedState) (halt : x.halt = y.halt)
       (depth : x.callStack.length = y.callStack.length) : reference.step lo = some (x,ev) := by
     rw [low,k.events s pc xs remaining len x y world halt depth,sameExit x y world halt depth]
-  have resume (st : State) (valid : Ready src st) (v : UInt256) (flag : v = 0 ∨ v = 1) :=
-    reply.resume d st env ks remaining valid restOK v flag sc inside
+  have resume (st : State) (valid : Ready src st) (facts : HoldsCells cells st.memory)
+      (v : UInt256) (flag : v = 0 ∨ v = 1) :=
+    reply.resume d st env ks remaining valid restOK facts v flag sc inside
   cases out : kernel k s xs with
   | error e =>
     have lx : x = {lo with halt := .Exception e} := by simp [x,res,out,resultState,lo]
@@ -367,7 +413,7 @@ theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {
     cases result with
     | halt => contradiction
     | bind w v =>
-      obtain ⟨envOK,rfl⟩ := allowed
+      obtain ⟨envOK,rfl,sameMemory⟩ := allowed
       have lx : x = callerState s w (pc+1) (0::remaining) := by simp [x,res,out,resultState]
       have hy : y = callerState s w (s.pc+1) [0] := by simp [y,res,out,resultState]
       have low' := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl)
@@ -386,10 +432,14 @@ theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {
         simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
       apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
       have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
-      rw [eq]; exact resume st ready 0 (.inl rfl)
+      rw [eq]
+      have preserved : st.memory = s.memory := by
+        change y.memory = _
+        rw [hy]; exact sameMemory
+      exact resume st ready (preserved ▸ known) 0 (.inl rfl)
     | invoke w req =>
-      obtain ⟨envOK,call⟩ := allowed
-      obtain ⟨envF,kind,l,h⟩ := launchPair s w pc xs remaining r.top req call
+      obtain ⟨envOK,sameMemory,call⟩ := allowed
+      obtain ⟨envF,kind,saved,window,l,h⟩ := launchPair s w pc xs remaining r.top req _ call
       let entered := req.launch (callerState s w s.pc xs) []
       let f := entered.callStack.head!
       let c : State := {entered with callStack := []}
@@ -407,19 +457,44 @@ theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {
       apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
       rw [lx,hy]
       apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c
-      intro st caller running top v flag
+      intro st caller running top returned v flag
+      obtain ⟨out,written⟩ := returned
+      have preserved : HoldsCells cells st.memory := by
+        rw [written]
+        have reqWindow : (f.retOffset,f.retSize) = Message.output xs := window
+        have reqMemory : f.memory = s.memory := saved.trans sameMemory
+        exact Outside.returned (reqWindow ▸ away) (reqMemory ▸ known) out
       have restored : st.executionEnv = s.executionEnv := caller.trans (envF.trans envOK)
       exact resume st ⟨running,top,(congrArg ExecutionEnv.code restored).trans r.code,by rw [restored,r.osaka],
-        by change Precompile.isPrecompileWithConfig st.executionEnv.precompileConfig st.executionEnv.fork st.executionEnv.codeAddr = false; rw [restored]; exact r.inactive⟩ v flag
+        by change Precompile.isPrecompileWithConfig st.executionEnv.precompileConfig st.executionEnv.fork st.executionEnv.codeAddr = false; rw [restored]; exact r.inactive⟩ preserved v flag
 
-def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
+theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {xs remaining : List UInt256}
+    (k : Message) (site : Dispatcher.Valid src pc k.op none)
+    (reply : Reply src (pc+1) rest port)
+    (r : Ready src s) (restOK : arguments env rest = some remaining)
+    (sc : Scope src port d) (inside : sc.valid env ks)
+    (len : xs.length = k.op.popArity)
+    (cap : (xs++remaining).length+k.op.pushArity ≤ 1024+k.op.popArity)
+    {start : Machine} (prepare : Silent d start
+      (machine s env (replyKont reply.id reply.body::ks)
+        (.args (.prim k.name []) ((inputShape k.op).values xs).reverse []))) :
+    Open d sc.cut (raw s pc (xs++remaining)) start := by
+  let plain : FrameReply src (pc+1) rest port [] :=
+    ⟨reply.id,reply.body,fun doc t locals stack ws ready read _ =>
+      reply.resume doc t locals stack ws ready read⟩
+  exact preparedFrame k site plain (emptyCells _) (by simp [Outside]) r restOK sc inside len cap prepare
+
+/-- Only cells proved disjoint from the actual output operands are
+    available after this interaction. -/
+def messageFramed {src pc port cells} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
-    (reply : Reply src (pc+1) rest port) : Region src pc (args++rest) port where
+    (away : ∀ {env xs}, arguments env args = some xs → Outside cells (Message.output xs))
+    (reply : FrameReply src (pc+1) rest port cells) : Framed src pc (args++rest) port cells where
   body := replyExpr reply.id (.apply k.name [] ((inputShape k.op).exprs args))
     reply.body
   closes := by
-    intro d s env ks vs r vals sc inside
+    intro d s env ks vs r vals facts sc inside
     have original := vals
     rw [arguments_append] at vals
     cases inputsOK : arguments env args <;> simp [inputsOK] at vals
@@ -435,6 +510,15 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
       unfold save
       cases reply.id <;> rfl
     have prepare := (Silent.one head).then ((inputShape k.op).prepare (d := d) (ks := save::ks) r k.name inputsOK)
-    exact preparedMessage k site reply r restOK sc inside len (argLength original ▸ cap) prepare
+    exact preparedFrame k site reply facts (away inputsOK) r restOK sc inside len (argLength original ▸ cap) prepare
+
+def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op none) (args rest : List Arg)
+    (arity : args.length = k.op.popArity)
+    (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
+    (reply : Reply src (pc+1) rest port) : Region src pc (args++rest) port :=
+  let plain : FrameReply src (pc+1) rest port [] :=
+    ⟨reply.id,reply.body,fun doc t locals stack ws ready read _ =>
+      reply.resume doc t locals stack ws ready read⟩
+  (messageFramed k site args rest arity cap (fun _ => by simp [Outside]) plain).region
 
 end Decompiler.High.Flow

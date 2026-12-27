@@ -232,6 +232,22 @@ private theorem halted_next (s : State) (f : Frame) (ended : s.isRunning = false
       (simp only [State.resumeSuccess,State.resumeRevert,State.resumeException,State.resumeCreateSuccess,
         State.resumeCreateRevert,State.resumeCreateException,t,appendFrames] <;> repeat' split <;> rfl)
 
+/-- A halted child writes only the returned prefix of the suspended
+    parent's actual requested output window. -/
+theorem returned_memory (s : State) (f : Frame) (ended : s.isRunning = false)
+    (empty : s.callStack = []) (call : f.createAddr = none) :
+    ∃ out, (Osaka.next (appendFrames s [f])).memory =
+      State.writeReturn f.memory out f.retOffset f.retSize := by
+  rw [halted_next _ _ ended empty]
+  cases halt : s.halt with
+  | Running => simp [State.isRunning,halt] at ended
+  | Success | Returned | Reverted =>
+    simp only [State.resumeByHalt,call,halt,State.resumeSuccess,State.resumeRevert,State.resumeWith]
+    exact ⟨s.hReturn,rfl⟩
+  | Exception =>
+    simp only [State.resumeByHalt,call,halt,State.resumeException,State.resumeWith]
+    exact ⟨ByteArray.empty,rfl⟩
+
 /-- Resuming a CALL-family parent always returns a 0/1 flag ahead of its
     original live words. The raw child status and pending frame remain visible
     in the event history even when the caller later reverts. -/

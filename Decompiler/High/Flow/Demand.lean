@@ -85,7 +85,7 @@ private def record (targets : IR.Targets) (state : Requests) (pc : Nat)
     if entry.fixed == fixed then return state
     return enqueue {state with entries := state.entries.set! id {entry with fixed}} id
   let id := state.entries.size
-  let entry : Route := ⟨.ofNat pc,.ofNat id,facts,0⟩
+  let entry : Route := ⟨.ofNat pc,.ofNat id,facts,0,[]⟩
   return enqueue {state with
     keys := state.keys.insert key id
     entries := state.entries.push entry
@@ -235,7 +235,7 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   guard (!cuts.isEmpty)
   guard (incumbent.all (fun size => cuts.length * maxHeight ≤ size))
   -- Allocate the operand lists only for a menu we can actually try.
-  let initial := cuts.reverse.map fun (pc,size) => Route.mk (.ofNat pc) 0 (List.replicate size .any) 0
+  let initial := cuts.reverse.map fun (pc,size) => Route.mk (.ofNat pc) 0 (List.replicate size .any) 0 []
   let budget := incumbent.elim cap (fun size => min cap (2*size/3 + 512))
   let effort := incumbent.elim work (fun size => min work (3*size + 4096))
   -- On small graphs an early guard can keep the successful path flat.

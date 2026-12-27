@@ -2,6 +2,7 @@ import Decompiler.High.Emission
 import Decompiler.High.Flow.Engine
 import Decompiler.High.Flow.Demand
 import Decompiler.High.Flow.SharedReturns
+import Decompiler.High.Flow.FrameCompile
 import Decompiler.High.Layouts
 
 namespace Decompiler.High.Flow
@@ -129,7 +130,14 @@ private def preferCalls (returns : Std.HashSet Context.Key) (joins exits : Conte
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   let targets := IR.Targets.compile src
-  let ratios := Context.divisions src
+  let (ratios,reloads) := Context.hints src
+  -- On a large image the ordinary unrestricted destination set already
+  -- exceeds the sparse-switch limit. The same pass and checks apply
+  -- when a single reload is reached in the normal failure path below.
+  let early := reloads.filter (fun _ => targets.index.size > 32)
+  if let some pc := early then
+    let plain : SourceInfo src := {targets,compiled := rfl,contexts := {}}
+    if let some block := FrameCompile.recover plain pc then return .ok block
   let (contexts,exits,guards,continuations,parents,points) := Context.regions src targets ratios
   let graph := withFrames {targets,compiled := rfl,contexts,exits,guards,ratios} parents
   let budget := min 262144 (max 4096 (32 * src.size))
@@ -185,6 +193,13 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
     if e.lost.isSome || e.reason == "unresolved conditional destination" then
       if let .ok block _ := refineJoins {graph with allowIndirect := true}
           (min budget 65536) 2 (min work 196608) then return .ok block
+      if e.lost.isSome then
+        let windows := MemoryTable.windows graph e.pc
+        unless windows.isEmpty do
+          if let .ok block _ := refineJoins {graph with allowIndirect := true,tableWindows := windows}
+              (min budget 65536) 2 (min work 196608) then return .ok block
+        if early.isNone then
+          if let some block := FrameCompile.recover graph e.pc then return .ok block
     else if !staged && !continuations.isEmpty && e.reason == "structured instruction budget exhausted" then
       if let some block := compact work then return .ok block
     if e.reason == "structured instruction budget exhausted" ||

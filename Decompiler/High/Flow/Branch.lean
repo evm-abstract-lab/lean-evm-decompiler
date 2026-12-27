@@ -69,10 +69,10 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     (target : Decode.isValidJumpDest src addr.toNat = true)
     {d s env ks vs cut} (r : Ready src s) (vals : arguments env (.literal addr::c::rest) = some vs)
     (yes no : Expr)
-    (taken : ∀ t ws, Ready src t → arguments env rest = some ws →
+    (taken : ∀ t ws, Ready src t → t.memory = s.memory → arguments env rest = some ws →
       ∀ v, c.word env = some v → v.toNat ≠ 0 →
       Open d cut (raw t addr ws) (machine t env ks (.eval yes)))
-    (notTaken : ∀ t ws, Ready src t → arguments env rest = some ws → c.word env = some 0 →
+    (notTaken : ∀ t ws, Ready src t → t.memory = s.memory → arguments env rest = some ws → c.word env = some 0 →
       Open d cut (raw t (pc+1) ws) (machine t env ks (.eval no))) :
     Open d cut (raw s pc vs) (machine s env ks (.eval (.meter [.fixed 10] (.branch (test c) yes no)))) := by
   have fits : vs.length + Operation.JUMPI.pushArity ≤ 1024+Operation.JUMPI.popArity := argLength vals ▸ cap
@@ -110,9 +110,9 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     by_cases z : cond.toNat = 0
     · rw [if_pos z] at first segment
       exact Open.join ⟨0,Steps.one first⟩ segment
-        (notTaken _ _ live rv (by rw [val,show cond = 0 by cases cond; exact congrArg UInt256.mk (Fin.ext z)]))
+        (notTaken _ _ live rfl rv (by rw [val,show cond = 0 by cases cond; exact congrArg UInt256.mk (Fin.ext z)]))
     · rw [if_neg z] at first segment
-      exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rv cond val z)
+      exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rfl rv cond val z)
   · have low : Osaka.next lo = fault lo := by
       apply srcStep.trans
       change runOp .JUMPI lo none = _
@@ -123,6 +123,19 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
     rw [instructionEvents r site] at first
     rw [if_neg paid] at high
     exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
+
+/-- JUMPI modifies neither the buffer nor its established words. Both
+    successors retain the same memory requirement. -/
+def branchFramed {src pc addr c rest port cells} (site : Valid src pc .JUMPI none)
+    (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
+    (target : Decode.isValidJumpDest src addr.toNat = true)
+    (yes : Framed src addr rest port cells) (no : Framed src (pc+1) rest port cells) :
+    Framed src pc (.literal addr::c::rest) port cells where
+  body := .meter [.fixed 10] (.branch (test c) yes.body no.body)
+  closes := fun d _ env ks _ r vals facts sc inside =>
+    jumpIfOpen site cap target r vals yes.body no.body
+      (fun t ws live same kept _ _ _ => yes.closes d t env ks ws live kept (same ▸ facts) sc inside)
+      (fun t ws live same kept _ => no.closes d t env ks ws live kept (same ▸ facts) sc inside)
 
 /-- A conditional transfer may include the comparison and its use. The
     proof relates both successor states under any enclosing continuation,
@@ -156,8 +169,8 @@ def Decision.ofWordWith {src pc addr c rest} (site : Valid src pc .JUMPI none)
   noArgs := fallArgs
   header yes no := .meter [.fixed 10] (.branch (test c) yes no)
   opens := fun live vals yes no taken fall => jumpIfOpen site cap target live vals yes no
-    (fun t ws r keep _ val nz => taken t ws r (preserve keep val nz))
-    (fun t ws r keep val => fall t ws r (zero keep val))
+    (fun t ws r _ keep _ val nz => taken t ws r (preserve keep val nz))
+    (fun t ws r _ keep val => fall t ws r (zero keep val))
 
 def Decision.ofWord {src pc addr c rest} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)

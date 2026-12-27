@@ -255,13 +255,13 @@ private theorem choose {d : Document} {src s env ks c v} (r : Ready src s) (read
 
 /-- Only a taken JUMPI checks the destination. Testing a named condition is
     silent, so both arms retain the gas at the start of the instruction. -/
-def badIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
+def badIfFramed {src pc addr c rest port cells} (site : Valid src pc .JUMPI none)
     (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
     (target : Decode.isValidJumpDest src addr.toNat = false)
-    (no : Region src (pc+1) rest port) : Region src pc (.literal addr::c::rest) port where
+    (no : Framed src (pc+1) rest port cells) : Framed src pc (.literal addr::c::rest) port cells where
   body := .branch (test c) Ending.badBranch.body (.meter [.fixed 10] no.body)
   closes := by
-    intro d s env ks vs r vals sc inside
+    intro d s env ks vs r vals known sc inside
     have fits : vs.length ≤ 1024+2 := argLength vals ▸ cap
     rw [arguments_cons,arguments_cons] at vals
     simp only [show (Arg.literal addr).word env = some addr from rfl] at vals
@@ -288,7 +288,7 @@ def badIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
         rw [instructionEvents r site,quiet,observeLive (live.raw (pc+1) ws)] at step
         rw [if_pos paid,observeLive live] at high
         exact Open.join ⟨0,Steps.one step⟩ (pick.finish (scopes high ⟨0,Steps.one (afterFee live)⟩))
-          (no.closes d _ _ _ ws live rv sc inside)
+          (no.closes d _ _ _ ws live rv known sc inside)
       · have low : Osaka.next lo = fault lo := by
           apply base.trans
           unfold runOp; dsimp only
@@ -302,6 +302,12 @@ def badIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
     · rw [if_neg zero] at pick
       exact Ending.badBranch.close r (takenStep r ws site fits target zero)
         (fun t => (instructionEvents r site t).trans rfl) pick
+
+def badIf {src pc addr c rest port} (site : Valid src pc .JUMPI none)
+    (cap : (.literal addr::c::rest : List Arg).length ≤ 1024+2)
+    (target : Decode.isValidJumpDest src addr.toNat = false)
+    (no : Region src (pc+1) rest port) : Region src pc (.literal addr::c::rest) port :=
+  (badIfFramed site cap target (no.frame [])).region
 
 private theorem padded {src s pc vs byte} (r : Ready src s)
     (physical : src[pc.toNat]? = some byte) (short : src.size - (pc.toNat+1) < pushWidth byte)

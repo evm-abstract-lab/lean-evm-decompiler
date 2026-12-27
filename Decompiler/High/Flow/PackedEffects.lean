@@ -12,7 +12,7 @@ open Immutable (Image Holds Suffix)
 open Dispatcher (Valid)
 
 def independent : Effect → Bool
-  | .sload | .tload | .sstore | .tstore => true
+  | .sload | .tload | .sstore | .tstore | .calldataload => true
   | _ => false
 
 private theorem observed (a : Effect) (ok : independent a = true) (s t : State) (mem : ByteArray) :
@@ -36,6 +36,7 @@ private theorem replaceMemory (a : Effect) (ok : independent a = true) (base : S
       | cons k rest =>
         simp only [Effect.op,callOperation,stepF.stackMemFlow,Gas.sloadTotal,Gas.sloadColdSurcharge]
         split <;> split <;> rfl
+    case calldataload => cases vs <;> rfl
     case tload =>
       cases vs <;> rfl
     case sstore =>

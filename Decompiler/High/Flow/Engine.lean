@@ -680,7 +680,7 @@ private def compileDestination {src pc} {slots : List Arg} (graph : SourceInfo s
 private structure Alternatives {src} (g : SourceInfo src) (a : Arg) (args : List Arg) (port : Option Port) where
   arms : List (Indirect.Arm src args port)
   complete : arms.map Indirect.Arm.addr = Indirect.destinations g a
-  sites : Sites
+  branches : List Sites
 
 /-- Charge the label scan before exploring alternatives and share the
     remaining output budget across all arms. The failure leaf performs
@@ -705,8 +705,24 @@ private def alternatives {src} (g : SourceInfo src) (pc : UInt256) (a : Arg) (ar
   let entries := choices.reverse
   let arms := entries.map Prod.fst
   if ok : arms.map Indirect.Arm.addr = targets then
-    return ⟨arms,ok,Sites.choices (entries.map Prod.snd ++ [.terminal row])⟩
+    return ⟨arms,ok,entries.map Prod.snd⟩
   else reject pc "incomplete computed jump destinations"
+
+/-- Only a finite operand whose every label has survived physical
+    validation can drop its failure leaf. The ordinary rule handles
+    unknown or invalid destinations, including their fault priority. -/
+private def indirectJump {src pc a rest port} (graph : SourceInfo src)
+    (site : Valid src pc .JUMP none) (cap : (a::rest : List Arg).length ≤ 1024+1)
+    (row : Row) (alt : Alternatives graph a rest port) : Block src pc (a::rest) port := Id.run do
+  match eq : a with
+  | .choices id labels =>
+    if let some last := alt.arms.getLast? then
+      let arms := alt.arms.dropLast
+      let addresses := arms.map Indirect.Arm.addr
+      if ok : ∀ n ∈ labels, UInt256.ofNat n ∈ addresses ∨ UInt256.ofNat n = last.addr then
+        return ⟨by rw [eq]; exact Indirect.covered site cap arms last ok,Sites.choices alt.branches⟩
+  | _ => pure ()
+  return ⟨Indirect.jump graph site cap alt.arms alt.complete,Sites.choices (alt.branches ++ [.terminal row])⟩
 
 /-- On a shared menu, keep the same code and provenance for disjoint
     caller refinements. The direct form only applies to a proved singleton. -/
@@ -746,18 +762,19 @@ private def indirectIf {src pc slots port} (graph : SourceInfo src)
   match h : slots with
   | a::c::rest =>
     let alt ← alternatives graph pc a rest port row budget (fun dest => recur dest rest)
+    let sites := Sites.choices (alt.branches ++ [.terminal row])
     match k : c with
     | .literal cond =>
       if ne : cond.toNat ≠ 0 then
         return ⟨by
             subst slots; subst c
-            exact Indirect.always graph site cap ne alt.arms alt.complete,alt.sites⟩
+            exact Indirect.always graph site cap ne alt.arms alt.complete,sites⟩
       else reject pc "inconsistent literal branch"
     | _ =>
-      let no ← recur (pc+1) rest (budget-alt.sites.weight)
+      let no ← recur (pc+1) rest (budget-sites.weight)
       let skip := Sites.wire (meterInOperand no.region.body) row no.sites
       return ⟨by subst slots; exact Indirect.conditional graph site cap alt.arms alt.complete no.region,
-        Sites.choices [skip,alt.sites]⟩
+        Sites.choices [skip,sites]⟩
   | _ => reject pc "operand stack underflow"
 
 @[inline] private def checkScope (pc : UInt256) (port : Option Port) (fresh : Nat) :
@@ -938,7 +955,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
                 return hs ▸ plan
             let alt ← alternatives graph pc a rest port row fuel
               (fun addr left => compileAt graph path port barriers addr rest fresh (min left fuel))
-            return ⟨by subst slots; exact Indirect.jump graph checked cap alt.arms alt.complete,alt.sites⟩
+            return hs ▸ indirectJump graph checked (by subst slots; exact cap) row alt
           | [] => reject pc "operand stack underflow"
         | .StackMemFlow .JUMPI,none,checked,cap => do
           match hs : slots with
@@ -1023,6 +1040,14 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             else reject pc "invalid stack or live binding"
           | _ => reject pc "operand stack underflow"
         | .StackMemFlow .MSTORE,none,checked,_ => do
+          if !graph.tableWindows.isEmpty then
+            if let some (packet,load) := Packed.table? graph barriers (visitCost src) pc slots fresh (fuel+1) port then
+              spend pc (packet.work-stepCost slots.length)
+              let t ← compileAt graph path port barriers packet.next packet.args packet.fresh
+                (fuel - (packet.count - 1))
+              let suffix := Sites.calculate load t.sites
+              return ⟨Packed.resume (packet.lift t.region),
+                ⟨.packed packet.sites suffix.tree,packet.count+t.sites.count,t.sites.returns,t.sites.breaks,t.sites.grouped⟩⟩
           if let some packet := Packed.recognize src graph.packed graph.frames graph.keys sourceRow
               (visitCost src) pc slots fresh (fuel+1) port <|>
               Packed.reload? graph sourceRow (visitCost src) pc slots fresh (fuel+1) port true then

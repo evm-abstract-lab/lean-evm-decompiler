@@ -164,9 +164,24 @@ private theorem store_eval {src s d env i mem args fs} (r : Ready src s)
   rw [← width,← argLength ok,List.map_map]
   exact List.map_const'
 
+/-- Facts established by the ordered commit can refine its immediate
+    consumer. The base image is existential from the consumer's point
+    of view: no assumption about the incoming buffer is available. -/
+structure Committed (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port)
+    (i : Image) where
+  body : EvmLang.High.Expr
+  closes : ∀ d s env ks vs, Ready src s → arguments env slots = some vs →
+    ∀ base, Holds src base env i s.memory →
+      ∀ sc : Scope src port d, sc.valid env ks →
+        Open d sc.cut (raw s pc vs) (machine s env ks (.eval body))
+
+private def ordinary {src pc slots port} (i : Image) (tail : Region src pc slots port) :
+    Committed src pc slots port i :=
+  ⟨tail.body,fun d s env ks vs r vals _ _ => tail.closes d s env ks vs r vals⟩
+
 private def install {src pc slots port} (i : Image) (operation : EvmLang.High.Expr)
     (materialize : ∀ {d s env mem}, Ready src s → Holds src s.memory env i mem →
-      Bytes.Eval d s env operation (Bytes.snapshot mem)) (tail : Region src pc slots port) :
+      Bytes.Eval d s env operation (Bytes.snapshot mem)) (tail : Committed src pc slots port i) :
     Suffix src pc slots i (.resume port) where
   body := .seq (.setBuffer operation) tail.body
   closes := by
@@ -190,22 +205,27 @@ private def install {src pc slots port} (i : Image) (operation : EvmLang.High.Ex
     exact Loops.prepend (after.raw pc vs).live
       ((Silent.one enter).then ((Silent.one begin).then (eval.then
         ((Silent.one write).then (Silent.one resume)))))
-      (tail.closes d next env ks vs after vals sc ready)
+      (tail.closes d next env ks vs after vals s.memory h sc ready)
 
 /-- A resumed computation sees the exact image, including writes
     outside the forwarded window and zero padding on growth. -/
 def commitRaw {src pc slots} (i : Image) :
     ∀ {port}, Region src pc slots port → Suffix src pc slots i (.resume port) :=
-  fun {_} => install i i.expr (fun r h => h.eval r)
+  fun {_} tail => install i i.expr (fun r h => h.eval r) (ordinary i tail)
 
 /-- Commit immediately after the last word, before the first possible
     consumer of the bytes. It is valid to return into a loop or a join. -/
-def commit? {src pc slots} (i : Image) (fs : List Field) :
-    Option (∀ {port}, Region src pc slots port → Suffix src pc slots i (.resume port)) := do
+def commitThen? {src pc slots} (i : Image) (fs : List Field) :
+    Option (∀ {port}, Committed src pc slots port i → Suffix src pc slots i (.resume port)) := do
   let some args := wordArgs i | none
   if ok : wordArgs i = some args ∧ PackedWindow.valid fs = true ∧ args.length = 2*fs.length then
     return fun {_} => install i (storeExpr fs args) (fun r h => store_eval r h ok.1 ok.2.1 ok.2.2)
   else none
+
+def commit? {src pc slots} (i : Image) (fs : List Field) :
+    Option (∀ {port}, Region src pc slots port → Suffix src pc slots i (.resume port)) := do
+  let commit ← commitThen? (src := src) (pc := pc) (slots := slots) i fs
+  return fun {_} tail => commit (ordinary i tail)
 
 def resume {src pc slots port} (s : Suffix src pc slots .initial (.resume port)) :
     Region src pc slots port where

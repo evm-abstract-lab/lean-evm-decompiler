@@ -147,14 +147,19 @@ theorem nativeStep {d : Document} {src s env ks name args hi vals es} (ready : R
   rw [enters,List.reverse_reverse,evaluation]
   simp [afterNative,top,machine]
 
-def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
+/-- A live word fact can cross a native action only when the effect of
+    that exact action on the buffer has also been checked. -/
+def applyFramed {src pc shape port cells} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
     (arity : args.length = op.op.popArity)
     (cap : (args++rest).length+op.op.pushArity ≤ 1024+op.op.popArity)
-    (n : Nat) (free : Fresh n rest) (safe : floor port ≤ n) (tail : Region src (pc+1) (shape.slots n rest) port) :
-    Region src pc (args++rest) port where
+    (n : Nat) (free : Fresh n rest) (safe : floor port ≤ n)
+    (preserved : ∀ (s : State) (vs : List UInt256), HoldsCells cells s.memory →
+      HoldsCells cells (runOp op.op (raw s pc vs) none).memory)
+    (tail : Framed src (pc+1) (shape.slots n rest) port cells) :
+    Framed src pc (args++rest) port cells where
   body := shape.bind n (.apply op.name [] ((inputShape op.op).exprs args)) tail.body
   closes := by
-    intro d s env ks vs r vals sc inside
+    intro d s env ks vs r vals cellsOK sc inside
     have original := vals
     rw [arguments_append] at vals
     cases av : arguments env args with
@@ -188,9 +193,16 @@ def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op n
             cases shape with
             | word => exact sc.push (.uint v) inside safe
             | unit => exact inside
-          rw [arrived] at low
+          have retained := preserved s (inputs++remainder) cellsOK
+          rw [arrived] at low retained
           exact Open.join ⟨0,Steps.one low⟩ (scopes enter start)
-            (Open.before (r'.raw (pc+1) _).live bind (tail.closes d hi _ (shape.saved ks) _ r' keep sc extended))
+            (Open.before (r'.raw (pc+1) _).live bind (tail.closes d hi _ (shape.saved ks) _ r' keep retained sc extended))
 
+def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
+    (arity : args.length = op.op.popArity)
+    (cap : (args++rest).length+op.op.pushArity ≤ 1024+op.op.popArity)
+    (n : Nat) (free : Fresh n rest) (safe : floor port ≤ n) (tail : Region src (pc+1) (shape.slots n rest) port) :
+    Region src pc (args++rest) port :=
+  (applyFramed op site args rest arity cap n free safe (fun _ _ _ => emptyCells _) (tail.frame [])).region
 
 end Decompiler.High.Flow

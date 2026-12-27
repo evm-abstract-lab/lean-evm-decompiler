@@ -15,6 +15,14 @@ def sourceRow (src : ByteArray) (pc : UInt256) (op : Operation) : DecompilerBase
   let b := src[pc.toNat]?.getD 0
   ⟨pc.toNat,1+pushWidth b,b.toNat,Gas.baseCost .Osaka op⟩
 
+/-- A proposed straight-line sequence of memory instructions, ending
+    at one indexed read. Every site is decoded again by the builder. -/
+structure TableWindow where
+  sites : List Nat
+  stores : Nat
+  load : Nat
+  via : Option (Nat × Nat) := none
+
 structure SourceInfo (src : ByteArray) where
   targets : IR.Targets
   compiled : targets = IR.Targets.compile src
@@ -30,6 +38,7 @@ structure SourceInfo (src : ByteArray) where
   keys : StorageKeys.Schedule := {}
   nameWords : Std.HashSet Nat := {}
   allowIndirect : Bool := false
+  tableWindows : Std.HashMap Nat TableWindow := {}
   sharedReturns : Std.HashMap (Nat × Nat) (List Nat) := {}
   continuations : Std.HashSet Context.Key := {}
   joinAtBranch : Bool := false
