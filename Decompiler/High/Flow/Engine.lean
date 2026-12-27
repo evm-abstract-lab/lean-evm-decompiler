@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.Dispatch
 import Decompiler.High.Flow.Recurrence
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.Join
@@ -172,7 +173,7 @@ private def visitCost (src : ByteArray) (pc height : Nat) : Nat :=
   if byte == 0x50 || (0x5f ≤ byte && byte ≤ 0x9f) then 1 + height / 64
   else stepCost height
 
-private def spend (pc : UInt256) (cost : Nat) : Attempt Unit := fun state =>
+@[inline] private def spend (pc : UInt256) (cost : Nat) : Attempt Unit := fun state =>
   if cost > state then .error {pc := pc.toNat,reason := "structured search work limit"} 0
   else .ok () (state-cost)
 
@@ -330,7 +331,7 @@ private def arrival (q : Outlet) (slots : List Arg) : Attempt (Option (Arrival q
       throw {pc := q.pc.toNat,reason := "changed captured operand",changed := some q}
   return none
 
-private def atPort (src : ByteArray) (pc : UInt256) (slots : List Arg) (h : Port) :
+@[inline] private def atPort (src : ByteArray) (pc : UInt256) (slots : List Arg) (h : Port) :
     Attempt (Option (Block src pc slots (some h))) := do
   if ordinary : h.routes = [] then
     if e : pc = h.pc then
@@ -728,7 +729,7 @@ private def indirectIf {src pc slots port} (graph : SourceInfo src)
         Sites.choices [skip,alt.sites]⟩
   | _ => reject pc "operand stack underflow"
 
-private def checkScope (pc : UInt256) (port : Option Port) (fresh : Nat) :
+@[inline] private def checkScope (pc : UInt256) (port : Option Port) (fresh : Nat) :
     Attempt (PLift (floor port ≤ fresh)) :=
   if ok : floor port ≤ fresh then pure ⟨ok⟩ else reject pc "conflicting captured binding"
 
@@ -751,7 +752,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
         return ⟨Faults.unknown slots missing,.terminal ⟨pc.toNat,1,(src[pc.toNat]?.getD 0).toNat,0⟩⟩
       else reject pc "inconsistent instruction metadata"
     let mut path := visited
-    if op == .JUMPDEST then
+    if let .StackMemFlow .JUMPDEST := op then
       let (again, next) := Recurrence.record graph.targets path pc.toNat slots
       if again then
         throw {
@@ -767,11 +768,12 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
           else return ← reject pc "operand stack underflow in effectful instruction"
         let compileBranch := compileDecision (pc := pc) (slots := slots) graph port barriers fresh fuel safe
           (fun p bs point args id amount => compileAt graph path p bs point args id (min amount fuel))
-        if h : imm = none then
-          if let some step := Bounds.fixedComparison? (port := port) (op := op) slots (h ▸ checked) then
-            return ← boundedStep row fresh
-              (fun stack id => compileAt graph path port barriers (pc+1) stack id fuel) step
-        if op == .EQ then
+        if comparisonCandidate op then
+          if h : imm = none then
+            if let some step := Bounds.fixedComparison? (port := port) (op := op) slots (h ▸ checked) then
+              return ← boundedStep row fresh
+                (fun stack id => compileAt graph path port barriers (pc+1) stack id fuel) step
+        if let .CompBit .EQ := op then
           if let some gate := SelectorGuard.recognize graph pc slots fresh safe then
             let extra := gate.leading.length+3
             spend pc (extra * stepCost (slots.length+1))
@@ -782,18 +784,20 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             let read := Sites.bind (sourceRow src (pc+1+2) .CALLDATASIZE) branch
             let push := sourceRow src (pc+1) (.Push ⟨1⟩)
             return ⟨gate.build yes.region no.region,.wire true row (.wire true push read)⟩
-        if let some d := Predicate.recognize graph pc op slots then
-          -- Do not swallow a cut that belongs to an enclosing region.
-          let reserved := d.leading.any fun r => r.opcode == 0x5b &&
-            (port.toList++barriers).any fun h => h.pc.toNat == r.pc || h.exit.any (·.pc.toNat == r.pc)
-          unless reserved do return ← compileBranch d
-        if let some plan := Calldata.recognize src pc op slots fresh then
-          let n := plan.arithmetic.length
-          for j in [:n] do spend pc (stepCost (plan.rest.length + n - j))
-          let t ← compileAt graph path port barriers (plan.atLoad+1) (.local fresh::plan.rest)
-            (fresh+1) (fuel-n)
-          let sites := Sites.bind (sourceRow src plan.atLoad .CALLDATALOAD) t.sites
-          return ⟨plan.lift safe t.region,plan.arithmetic.foldr (Sites.wire true) sites⟩
+        if branchCandidate op then
+          if let some d := Predicate.recognize graph pc op slots then
+            -- Do not swallow a cut that belongs to an enclosing region.
+            let reserved := d.leading.any fun r => r.opcode == 0x5b &&
+              (port.toList++barriers).any fun h => h.pc.toNat == r.pc || h.exit.any (·.pc.toNat == r.pc)
+            unless reserved do return ← compileBranch d
+        if loadCandidate op then
+          if let some plan := Calldata.recognize src pc op slots fresh then
+            let n := plan.arithmetic.length
+            for j in [:n] do spend pc (stepCost (plan.rest.length + n - j))
+            let t ← compileAt graph path port barriers (plan.atLoad+1) (.local fresh::plan.rest)
+              (fresh+1) (fuel-n)
+            let sites := Sites.bind (sourceRow src plan.atLoad .CALLDATALOAD) t.sites
+            return ⟨plan.lift safe t.region,plan.arithmetic.foldr (Sites.wire true) sites⟩
         let build : (o : Operation) → (arg : Imm) → Valid src pc o arg →
             slots.length+o.pushArity ≤ 1024+o.popArity → Attempt (Block src pc slots port) := fun
         | .StopArith .STOP,none,checked,cap => do
