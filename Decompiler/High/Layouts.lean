@@ -1,4 +1,5 @@
 import Decompiler.High.WordGuard
+import Decompiler.High.Layouts.Copies
 import Lean.Data.Json
 import Std.Data.HashMap
 
@@ -135,10 +136,40 @@ private theorem route_binding (env : Env Route) (p : Path) (fees : List Fee)
   · subst use; simp [route]
   · simp [route,Std.HashMap.getElem?_insert,h]
 
+/-- Follow only the actual lexical path into the selected arm. A
+    cursor literal has to be written explicitly, and the prefix must
+    not replace the buffer or hand it to a call with an output view. -/
+private def outputView : String → Bool
+  | "evm.call_into" | "evm.callcode_into" | "evm.delegatecall_into" | "evm.staticcall_into" => true
+  | _ => false
+
+mutual
+private def untouched : Expr → Bool
+  | .literal _ | .var _ | .buffer => true
+  | .meter _ e => untouched e
+  | .apply name _ args => !outputView name && untouchedArgs args
+  | .branch c a b => untouched c && (ends a || untouched a) && (ends b || untouched b)
+  | _ => false
+termination_by structural e => e
+private def untouchedArgs : List Expr → Bool
+  | [] => true
+  | a::as => untouched a && untouchedArgs as
+termination_by structural es => es
+end
+
+private def initializes (e : Expr) : Bool := Id.run do
+  let .setBuffer (.apply "overlay" [] [.buffer,.literal (.uint pos),
+      .apply "pack_bytes" [.uint 256] [.literal (.uint base)]]) := bare e | return false
+  return pos == 64 && 96 ≤ base.toNat && base.toNat ≤ 2^64
+
+private def readyAfter (ready : Bool) (e : Expr) : Bool :=
+  initializes e || (ready && untouched e)
+
 private structure Arm where
   body : Expr
   path : Path
   shared : Bool := false
+  ready : Bool := false
 
 private structure Entry extends Arm where
   key : Nat
@@ -158,42 +189,46 @@ private def exclusive (env : Env Route) (p : Path) : Expr → Bool
     Carry it through nested guards, including two distinct selectors
     leading to the very same body. A binding initializer has its own
     result, so the continuation does not cross into that expression. -/
-private def selected (body : Expr) (path : Path) (after : Option Arm) : Arm :=
+private def selected (body : Expr) (path : Path) (after : Option Arm) (ready : Bool) : Arm :=
   match bare body, after with
   | .literal .unit, some a => a
-  | _, _ => {body,path}
+  | _, _ => {body,path,ready}
 
 private def chooser : Expr → Bool
   | .meter _ e | .bind _ _ _ e | .seq _ e => chooser e
   | .branch _ a b => !((literal? a).isSome && (literal? b).isSome)
   | _ => false
 
-private def dispatch (env : Env Route) (p : Path) (after : Option Arm) : Expr → List Entry
-  | .meter _ e => dispatch env (0::p) after e
+/-- Compute the cursor state on the same walk that finds each selector.
+    A shared continuation keeps its own lexical entry state. -/
+private def dispatch (env : Env Route) (p : Path) (after : Option Arm) (ready : Bool) : Expr → List Entry
+  | .meter _ e => dispatch env (0::p) after ready e
   | .bind writable ns v body =>
     let next := match ns, writable with
       | [some id], false => env.insert id (route env (0::p) v)
       | _, _ => (ns.filterMap id).foldl (·.erase ·) env
     -- A shared return tail can put the entire dispatcher on the RHS
     -- of a binding. Do not count a materialized comparison twice.
-    let inner := if chooser v then dispatch env (0::p) none v else []
-    inner ++ dispatch next (1::p) after body
+    let inner := if chooser v then dispatch env (0::p) none ready v else []
+    inner ++ dispatch next (1::p) after (readyAfter ready v) body
   | .seq g body =>
     let only := exclusive env (0::p) g
-    let tail := selected body (1::p) after
+    let nextReady := readyAfter ready g
+    let tail := selected body (1::p) after nextReady
     let tail := if only then tail else {tail with shared := true}
     -- A continuation which dispatches again can contain reads for a
     -- different selector. Do not classify it as a shared implementation.
-    let later := if only then [] else dispatch env (1::p) after body
+    let later := if only then [] else dispatch env (1::p) after nextReady body
     let next := if later.isEmpty then some tail else none
     -- A terminating alternative can have selectors of its own even
     -- though none of them reach the following statement.
-    dispatch env (0::p) next g ++ later
+    dispatch env (0::p) next ready g ++ later
   | .branch c yes no =>
+    let inside := ready && untouched c
     match route env (0::p) c with
-    | .test k true loc => ⟨selected yes (1::p) after,k,loc⟩ :: dispatch env (2::p) after no
-    | .test k false loc => ⟨selected no (2::p) after,k,loc⟩ :: dispatch env (1::p) after yes
-    | _ => dispatch env (1::p) after yes ++ dispatch env (2::p) after no
+    | .test k true loc => ⟨selected yes (1::p) after inside,k,loc⟩ :: dispatch env (2::p) after inside no
+    | .test k false loc => ⟨selected no (2::p) after inside,k,loc⟩ :: dispatch env (1::p) after inside yes
+    | _ => dispatch env (1::p) after inside yes ++ dispatch env (2::p) after inside no
   | _ => []
 
 private inductive Source where
@@ -331,6 +366,7 @@ private structure Param where
   limitConflict : Bool := false
   packedWord : Bool := false
   nonzeroUse : Bool := false
+  ifLengthsFit64 : Option (List Nat × String) := none
 
 private def Param.witness (a : Param) (stride : Nat) : Param :=
   {a with stride := some stride, conflict := a.conflict || a.stride.any (· != stride)}
@@ -349,6 +385,7 @@ private inductive Value where
   | zeroTest (src : Source)
   | nonzeroTest (src : Source)
   | truncated (src : Source) (width : Nat) (encoding : Encoding)
+  | decided (holds : Bool)
   | compared (word : Nat) (bound : CheckedBound)
   | highPart (src : Source) (width : Nat)
   | signTest
@@ -364,9 +401,15 @@ private inductive Value where
   | payload (word stride : Nat)
   | mem (id delta : Nat)
   | memAt (id delta stride : Nat) (root : Option Nat)
-  | overwritten (id : Nat)
-  | overlay
-  | copyTo (id delta word stride : Nat)
+  | edit (change : Copies.Edit)
+  | edits (writes : List Copies.Edit)
+  | output (change : Option Copies.Edit)
+  | paddedBytes (word : Nat)
+  | byteEnd (id word : Nat)
+  | packed (data : Copies.Stored)
+  | cursorSlot
+  | copiedSize (word : Nat) (following : Bool)
+  | boundary (word : Nat) (ok : Bool)
   | memSlice (id delta stride : Nat)
   | shared
   deriving BEq, Inhabited
@@ -376,21 +419,84 @@ private inductive Value where
     The extra evidence is optional when scanning a standalone document. -/
 abbrev Masks := Std.HashMap Path (List (Nat × Nat))
 
-/-- For a split that returns different tags, track direct aliases on
-    each outgoing tuple. Do not pass a memory identity or a computed
-    value across such a split. -/
+/-- Preserve direct head aliases and exact integer arguments in the same
+    order as the outgoing tuple. Two callers may have the same input
+    slots but different saved return labels. No local memory identity
+    or inferred width is part of the next arm's evidence. -/
+private inductive Saved where
+  | head (word : Nat)
+  | constant (n : Nat)
+  | other
+  deriving BEq, Hashable
+
+private def save : Value → Saved
+  | .raw (.head i) => .head i
+  | .num n => .constant n
+  | _ => .other
+
+private def Saved.value : Saved → Value
+  | .head i => .raw (.head i)
+  | .constant n => .num n
+  | .other => .unknown
+
+private def bindSlots {α : Type} (read : α → Value) (start : Nat) (env : Env Value) :
+    List α → Env Value
+  | [] => env
+  | v::rest => bindSlots read (start+1) (env.insert start (read v)) rest
+
+private theorem slots_before {α : Type} (read : α → Value) (xs : List α)
+    (env : Env Value) (first i : Nat) (lt : i < first) :
+    (bindSlots read first env xs)[i]? = env[i]? := by
+  induction xs generalizing first env with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [bindSlots,ih _ _ (by omega)]
+    simp [Std.HashMap.getElem?_insert,show first ≠ i by omega]
+
+private theorem slots_at {α : Type} (read : α → Value) (env : Env Value) (first : Nat)
+    {xs : List α} {i : Nat} {v : α} (atSlot : xs[i]? = some v) :
+    (bindSlots read first env xs)[first+i]? = some (read v) := by
+  induction xs generalizing first env i with
+  | nil => simp at atSlot
+  | cons x xs ih =>
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero,Option.some.injEq] at atSlot
+      subst v
+      rw [Nat.add_zero,bindSlots,slots_before _ _ _ _ _ (by omega)]
+      simp
+    | succ i =>
+      rw [List.getElem?_cons_succ] at atSlot
+      rw [bindSlots,show first+i.succ = first+1+i by omega]
+      exact ih _ _ atSlot
+
 private structure Link where
   tag : Nat
-  slots : List (Nat × Nat)
+  slots : List Saved
+  deriving BEq, Hashable
 
 private def link : List Value → Option Link
   | .num tag::args =>
-    let slots := args.zipIdx.filterMap fun (v,k) =>
-      match v with
-      | .raw (.head i) => some (k+1,i)
-      | _ => none
-    if slots.isEmpty then none else some ⟨tag,slots⟩
+    if args.any (· matches .raw (.head _)) then some ⟨tag,args.map save⟩ else none
   | _ => none
+
+private def Link.environment (jump : Link) : Env Value :=
+  bindSlots Saved.value 1 (({} : Env Value).insert 0 (.num jump.tag)) jump.slots
+
+/-- A retained operand goes back in its original register even when
+    interleaved with unknowns. This applies directly to the full tuple
+    rebuilt by `carried`, including the saved prefix. -/
+private theorem link_slot {tag args jump i v}
+    (ok : link (.num tag::args) = some jump) (seen : args[i]? = some v) :
+    jump.environment[i+1]? = some (save v).value := by
+  simp only [link] at ok
+  split at ok
+  · cases ok
+    unfold Link.environment
+    rw [Nat.add_comm i 1]
+    apply slots_at
+    simp [seen]
+  · contradiction
 
 /-- A shortened transfer supplies the tag and changed register interval.
     Reinsert only the preserved inputs of the *current* arm, in the same
@@ -399,15 +505,64 @@ private def carried (preserved : List Value) : List Value → List Value
   | [] => []
   | tag::args => tag::(preserved ++ args)
 
+/-- Check every iteration independently of initial register values.
+    The permitted destinations are literal scratch ranges and a fresh
+    read of the unchanged cursor. A store via the induction variable
+    fails this test even if its initial value is small. -/
+private def cursorLoad (e : Expr) : Bool := Id.run do
+  let .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
+      [.buffer,.literal (.uint pos),.literal (.uint width)]] := bare e | return false
+  return pos == 64 && width == 32
+
+private def permittedAddress (cursors : List Nat) (size : Nat) (e : Expr) : Bool :=
+  match bare e with
+  | .literal (.uint pos) => pos.toNat+size ≤ 64
+  | .var id => cursors.contains id
+  | _ => false
+
+private def permittedPairs (cursors : List Nat) : List Expr → Bool
+  | [] => true
+  | p :: _ :: more => permittedAddress cursors 32 p && permittedPairs cursors more
+  | _ => false
+
+private def permittedWrite (cursors : List Nat) : Expr → Bool
+  | .apply "overlay" [] [.buffer,pos,.apply "pack_bytes" [.uint w] [_]] =>
+    (w == 8 || w == 256) && permittedAddress cursors (w/8) pos
+  | .apply "abi.packed_store" _ (.buffer::writes) => permittedPairs cursors writes
+  | _ => false
+
+mutual
+private def preservesArrays (cursors : List Nat) : Expr → Bool
+  | .literal _ | .var _ | .buffer | .nextIter => true
+  | .meter _ e | .exitLoop e | .loop _ e => preservesArrays cursors e
+  | .assign i e => !cursors.contains i && preservesArrays cursors e
+  | .setBuffer e => permittedWrite cursors e && preservesArrays cursors e
+  | .bind writable ns a b =>
+    let remaining := cursors.filter fun i => !ns.contains (some i)
+    let next := match writable,ns with
+      | false,[some i] => if cursorLoad a then i::remaining else remaining
+      | _,_ => remaining
+    preservesArrays cursors a && preservesArrays next b
+  | .seq a b | .andThen a b | .orElse a b => preservesArrays cursors a && preservesArrays cursors b
+  | .branch c a b => preservesArrays cursors c &&
+      (ends a || preservesArrays cursors a) && (ends b || preservesArrays cursors b)
+  | .apply op _ args => !outputView op && stableArgs cursors args
+  | .tuple args => stableArgs cursors args
+  | _ => false
+termination_by structural e => e
+private def stableArgs (cursors : List Nat) : List Expr → Bool
+  | [] => true
+  | x::xs => preservesArrays cursors x && stableArgs cursors xs
+termination_by structural es => es
+end
+
 private structure Facts where
   links : List Link := []
   preserved : List Value := []
   masks : Masks := {}
   params : Std.HashMap Nat Param := {}
   conditional : Std.HashMap Nat Param := {}
-  -- The same pointer can denote several arrays at different offsets.
-  -- Keep the most recent payload start, input head and byte stride.
-  copies : Std.HashMap Nat (Nat × Nat × Nat) := {}
+  memory : Copies.Inventory := {}
   fresh : Nat := 0
   guarded : Bool := false
   redirected : Bool := false
@@ -417,6 +572,56 @@ private structure Facts where
   signBranch : Bool := false
 
 private abbrev Scan := StateM Facts
+
+private def resetMemory (s : Facts) : Facts :=
+  {s with memory := s.memory.clear}
+
+-- The header itself can be the result of loading a previous length.
+private def stored : Value → Copies.Stored
+  | .memAt id 32 32 (some i) => .cursor id i 32
+  | .byteEnd id i => .cursor id i 1
+  | .mem id off => .fixed id off
+  | .raw (.field i 0) => .header i false
+  | .copiedSize i _ => .header i true
+  | _ => .other
+
+private def edit : Value → Value → Copies.Edit
+  | .num 64,.packed (.cursor id i k) => .reserve id i k
+  | .num 64,.packed (.fixed id n) => .fixed id n
+  | .num off,.packed _ => if off + 32 ≤ 64 then .scratch else .unknown
+  | .mem id off,.payload i k => .payload id off i k
+  | .mem id off,.packed (.header i borrowed) => .constant id off (some (i,borrowed))
+  | .mem id off,_ => .constant id off none
+  | .memAt id off k (some i),v => .scaled id off i k (v matches .packed _)
+  | _,_ => .unknown
+
+/-- Packed stores always write a whole word for each address/value
+    pair, even when a field has a shorter logical width. -/
+private def scratch : List Value → Bool
+  | [] => true
+  | .num pos :: _ :: rest => pos+32 ≤ 64 && scratch rest
+  | _ => false
+
+private def packedEdits : List Value → List Copies.Edit
+  | p::v::rest => edit p (.packed (stored v)) :: packedEdits rest
+  | [] => []
+  | _ => [.unknown]
+
+private def install (s : Facts) (e : Expr) (v : Value) : Facts :=
+  match bare e,v with
+  | .apply "abi.packed_store" _ (.buffer::_),.edits changes =>
+    {s with memory := changes.foldl Copies.Inventory.apply s.memory}
+  | .apply "overlay" [] [.buffer,_,_],.edit change
+  | .apply "abi.packed_store" _ (.buffer::_),.edit change =>
+    {s with memory := s.memory.apply change}
+  | _,_ => resetMemory s
+
+private def cursorRead : Scan Value := do
+  let s ← get
+  if let some id := s.memory.current then return .mem id 0
+  let id := s.fresh
+  set {s with memory := s.memory.sample id,fresh := id+1}
+  return .mem id 0
 
 private def quotient (op : String) : Bool := op == "/" || op == "%"
 
@@ -587,7 +792,8 @@ private def scale (v : Value) (k : Nat) : Value :=
   else if k == 0 || k ≥ 2^53 || (k != 1 && k%32 != 0) then .unknown
   else
     match v with
-    | .raw (.field i 0) => .scaled (some i) k 0
+    | .raw (.field i 0) | .copiedSize i _ => .scaled (some i) k 0
+    | .scaled (some i) 1 off => .scaled (some i) k ((off*k)%EvmSemantics.UInt256.size)
     | .count i off 1 => .count i off k
     | _ => .scaled none k 0
 
@@ -611,6 +817,9 @@ private def plus (a b : Value) : Value :=
     if root == some i then addToEnd i k 32 n
     else if root.isNone && n ≥ 32 && n - 32 < k && n%32 == 0 then .indexed i k (n-32)
     else .unknown
+  | .mem id off, .raw (.field i 0) | .raw (.field i 0), .mem id off =>
+    .memAt id off 1 (some i)
+  | .mem id 0, .paddedBytes i | .paddedBytes i, .mem id 0 => .byteEnd id i
   | .mem id off, .scaled root k delta | .scaled root k delta, .mem id off =>
     .memAt id ((off + delta) % EvmSemantics.UInt256.size) k root
   | _,_ => .unknown
@@ -622,6 +831,11 @@ private def extent (v : Value) (i : Nat) : Option Nat :=
   | _ => none
 
 private def window (xs pos count : Value) : Scan Value := do
+  let xs ← match xs with
+    | .edit .scratch => do
+      let s ← get
+      pure (if s.memory.positioned then Value.shared else .unknown)
+    | _ => pure xs
   match xs,pos,count with
   | .data,.base i 32,n =>
     let some k := extent n i | return .unknown
@@ -630,6 +844,7 @@ private def window (xs pos count : Value) : Scan Value := do
   | .data,.member i off 32,.count j p k =>
     if i == j && off == p then memberShape i off k
     return .unknown
+  | .shared,.num 64,.num 32 => return .cursorSlot
   | .shared,.memAt id off k none,.num 32 => return .memSlice id off k
   | .shared,.mem id off,.num 32 => return .memSlice id off 32
   | _,_,_ => return .unknown
@@ -687,12 +902,25 @@ private def binary (name : String) (a b : Value) : Scan Value := do
     numericUse b
   | _ => pure ()
   match name,a,b with
+  | "==",.num x,.num y => return .decided (x == y)
+  | "!=", .num x,.num y => return .decided (x != y)
   | "+",x,y =>
     let result := plus x y
     if let .endAt i _ := result then update i fun a => {a with lengthUse := true}
     return result
+  | ">",.raw (.field i 0),.num n | "<",.num n,.raw (.field i 0) =>
+    return if n ≤ 2^64 then .boundary i false else .unknown
+  | "<=",.raw (.field i 0),.num n | ">=",.num n,.raw (.field i 0) =>
+    return if n ≤ 2^64 then .boundary i true else .unknown
+  | "|",.boundary i false,_ | "|",_,.boundary i false => return .boundary i false
+  | "==",.boundary i success,.num 0 | "==",.num 0,.boundary i success => return .boundary i (!success)
+  | "!=", .boundary i success,.num 0 | "!=", .num 0,.boundary i success => return .boundary i success
+  | "-",.copiedSize i true,.num 1 => return .scaled (some i) 1 (EvmSemantics.UInt256.size-1)
   | "-",.size 0,.num n => return .size n
   | "-",.num x,.num y => return .num ((x + EvmSemantics.UInt256.size - y) % EvmSemantics.UInt256.size)
+  | "-",.mem id off,.num n => return addN (.mem id off) (EvmSemantics.UInt256.size - n)
+  | "-",.memAt id off k root,.num n =>
+    return addN (.memAt id off k root) (EvmSemantics.UInt256.size - n)
   | "*",.num k,x | "*",x,.num k => return scale x k
   | "<<",x,.num n => if n < 256 then return scale x (2^n) else return .num 0
   | "&",.highPart src k,.num m | "&",.num m,.highPart src k =>
@@ -731,6 +959,19 @@ private def binary (name : String) (a b : Value) : Scan Value := do
     return .unknown
   | _,_,_ => return .unknown
 
+/-- Saved equality tests agree with the exact word comparison of
+    the fixed language. Neither comparison operates on a printed name. -/
+private theorem return_test (s : Facts) (a b : EvmSemantics.UInt256) :
+    (binary "==" (.num a.toNat) (.num b.toNat)).run s = (.decided (a == b),s) ∧
+    pureValues "==" [] [.uint a,.uint b] = some [.boolean (a == b)] := by
+  have same : (a.toNat == b.toNat) = (a == b) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq]
+    exact ⟨fun h => congrArg EvmSemantics.UInt256.mk (Fin.ext h),fun h => h ▸ rfl⟩
+  constructor
+  · rw [← same]; rfl
+  · rfl
+
 /-- Keep the original comparison as witness. A raw value dispatched
     through a small interval often indexes an enum or jump table even
     when it subsequently participates in full-width arithmetic. -/
@@ -765,7 +1006,8 @@ private def operation (op : String) (fs : List Field) (args : List Value)
   | "evm.iszero",[],[v] => binary "==" v (.num 0)
   | "pack_bytes",[.uint 256],[.raw (.head i)] =>
     if (← get).branchUses then update i fun a => {a with packedWord := true}
-    return .unknown
+    return .packed .other
+  | "pack_bytes",[.uint 256],[x] => return .packed (stored x)
   | "cast",[_],[.highPart src k] =>
     revise src fun h => {h with highSlice := max h.highSlice k}
     return .unknown
@@ -776,29 +1018,26 @@ private def operation (op : String) (fs : List Field) (args : List Value)
       return .truncated src w .low
     return .unknown
   | "slice_zero_padded",[],[xs,p,k] | "slice",[],[xs,p,k] => window xs p k
-  | "abi.packed_store",_,.shared::writes =>
-    -- Keep the same evidence as for the individual scratch overlays.
-    -- Never transfer it across a write through a copied array pointer.
-    if writes.zipIdx.all (fun (v,k) => k%2 == 1 || match v with
-      | .num off => off == 0 || off == 32
-      | _ => false) then return .overlay
-    return .unknown
   -- Forwarding the free-memory cursor can turn a fresh base into
   -- a nonzero displacement of an earlier one. Keep that displacement
   -- on the copy, its length-scaled sentinel and every later load.
-  | "overlay",[],[.shared,.mem id off,.payload i k] => return .copyTo id off i k
-  | "overlay",[],[.shared,.memAt id off k (some i),_] =>
-    -- The usual zero sentinel is placed exactly after the copied data.
-    if (← get).copies[id]? == some (off,i,k) then return .overlay else return .overwritten id
-  | "overlay",[],[.shared,.mem id _,_] | "overlay",[],[.shared,.memAt id _ _ _,_] =>
-    return .overwritten id
-  | "overlay",[],[.shared,_,_] => return .overlay
+  | "overlay",[],[.shared,p,v] => return .edit (edit p v)
+  | "abi.packed_store",_,.shared::writes =>
+    return if scratch writes then .edit .scratch else .edits (packedEdits writes)
+  | "abi.dynamic_size",[],[.raw (.field i 0)] => return .paddedBytes i
+  | "buffer.view",[],[_,.num 0] => return .output none
+  | "buffer.view",[],[.num p,.num n] =>
+    return .output (some (if p+n ≤ 64 then .scratch else .unknown))
+  | "buffer.view",[],[p,_] => return .output (some (edit p .unknown))
   | "unpack_bytes",[.uint 256],[v] =>
+    if let .cursorSlot := v then return ← cursorRead
     if let .memSlice id off k := v then
-      if let some (start,i,stride) := (← get).copies[id]? then
-        if start == off && stride == k then
-          update i fun a => {a with indexed := true}
-          return ← indexedRead i k 0
+      let s ← get
+      if off == 0 && k == 32 then
+        if let some (i,borrowed) := s.memory.header id then return .copiedSize i borrowed
+      if let some i := s.memory.copiedWord id off k then
+        update i fun a => {a with indexed := true}
+        return ← indexedRead i k 0
     let id := (← get).fresh
     modify fun s => {s with fresh := id+1}
     return .mem id 0
@@ -809,14 +1048,21 @@ private def operation (op : String) (fs : List Field) (args : List Value)
   | n,[],[a,b] => binary n a b
   | _,_,_ => return .unknown
 
+/-- A local holding a buffer, a pending edit or a slice captures an
+    older image. Only direct reads from the active buffer can consult
+    the current copy witnesses. Already loaded scalar values survive. -/
+private def captured : Value → Value
+  | .shared | .edit .. | .edits .. | .cursorSlot | .memSlice .. => .unknown
+  | v => v
+
 private def assign (env : Env Value) (ns : List (Option Nat)) (vs : List Value) : Env Value :=
   match ns,vs with
   | [some k],[.unknown] | [some k],[] => env.erase k
-  | [some k],[v] => env.insert k v
+  | [some k],[v] => env.insert k (captured v)
   | [none],_ | [],_ => env
   | _,_ =>
     let clean := (ns.filterMap id).foldl (·.erase ·) env
-    (ns.zip vs).foldl (fun m (k,v) => k.elim m (fun i => m.insert i v)) clean
+    (ns.zip vs).foldl (fun m (k,v) => k.elim m (fun i => m.insert i (captured v))) clean
 
 private def forget (env : Env Value) (e : Expr) : Env Value :=
   if let .assign i _ := bare e then env.erase i else env
@@ -927,6 +1173,9 @@ private def elementUses (before after : Facts) : Facts :=
     declarations inferred by examining just one arm. -/
 private def retainUses (p q : Param) : Param :=
   {p with
+    -- A second extraction can invalidate a width seen before the
+    -- branch. Do not import a branch-local positive width constraint.
+    hint := {p.hint with highSlice := max p.hint.highSlice q.hint.highSlice}
     uses := q.uses, smallComparison := p.smallComparison <|> q.smallComparison,
     limitConflict := p.limitConflict || q.limitConflict,
     packedWord := p.packedWord || q.packedWord,
@@ -1019,6 +1268,9 @@ termination_by structural es
 end
 
 private def guardEvidence (cond : Value) (yes no : Expr) : Scan Unit := do
+  if let .boundary i holds := cond then
+    if aborts (if holds then no else yes) && !aborts (if holds then yes else no) then
+      modify fun s => {s with memory := s.memory.cap i}
   if let .compared i check := cond then
     let failure := if check.test.below then no else yes
     let success := if check.test.below then yes else no
@@ -1053,10 +1305,15 @@ private def optionalArm (path : Path) (e : Expr) (cond : Value) (act : Scan (Lis
     Scan Unit := do
   inventory path e
   let s ← get
-  if !s.branchUses || (s.params.isEmpty && s.conditional.isEmpty) || aborts e then return
+  if aborts e then return
+  if !s.branchUses || (s.params.isEmpty && s.conditional.isEmpty) then
+    if !ends e && !untouched e then set (resetMemory s)
+    return
   set (enterArm path cond s)
   let _ ← act
-  modify fun after => localUses s after (some s)
+  modify fun after =>
+    {localUses s after (some s) with
+      memory := if ends e then s.memory else s.memory.join s.memory after.memory}
 
 mutual
 private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr) (handoff := false) :
@@ -1104,6 +1361,12 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     return []
   | .branch c yes no =>
     let cond := single (← scan env (0::path) none c)
+    -- IndexCases.test compares a saved label against a literal. Visit
+    -- its selected arm at the original path, including literal handoffs.
+    if let .decided taken := cond then
+      if (← get).redirected then
+        if taken then return ← scan env (1::path) target yes handoff
+        else return ← scan env (2::path) target no handoff
     guardEvidence cond yes no
     if literal? yes == some 1 && literal? no == some 0 then return [cond]
     if let .literal .unit := bare yes then
@@ -1128,14 +1391,14 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
       modify fun s => {s with guarded := true}
       let result ← if left > right then do
           inventory (1::path) yes
-          unless (← get).copies.isEmpty do
+          if (← get).memory.hasCopies then
             let old ← get
             let _ ← scan env (1::path) none yes
             modify (elementUses old)
           scan env (2::path) target no handoff
         else do
           inventory (2::path) no
-          unless (← get).copies.isEmpty do
+          if (← get).memory.hasCopies then
             let old ← get
             let _ ← scan env (2::path) none no
             modify (elementUses old)
@@ -1152,11 +1415,13 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
       let old ← get
       modify (enter 1)
       let _ ← scan env (1::path) none yes handoff
+      let leftMemory := (← get).memory
       modify fun after => {transferredUses old after with links := after.links}
       let other ← get
       modify (enter 2)
       let _ ← scan env (2::path) none no handoff
-      modify fun after => {transferredUses other after with links := after.links}
+      modify fun after => {transferredUses other after with
+        links := after.links, memory := old.memory.join leftMemory after.memory}
     else
       -- Only publication asks for additional, branch-local uses.
       -- Never reinterpret these as constraints at the join.
@@ -1169,8 +1434,9 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
         let other := localUses old leftFacts
         set (enter 2 other)
         let _ ← scan env (2::path) none no
-        modify fun after => localUses other after (some leftFacts)
-      else if !old.copies.isEmpty then
+        modify fun after => {localUses other after (some leftFacts) with
+          memory := old.memory.join leftFacts.memory after.memory}
+      else if old.memory.hasCopies then
         if ends yes then
           modify (enter 1)
           let _ ← scan env (1::path) none yes
@@ -1180,26 +1446,38 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
           modify (enter 2)
           let _ ← scan env (2::path) none no
           modify (elementUses other)
+        modify resetMemory
+      else if old.memory.positioned && !untouched e then modify resetMemory
     let a := aliases env yes
     let b := aliases env no
     return List.zipWith (fun x y => if x == y then x else .unknown) a b
   | .loop _ body =>
     -- Examine uses of the initial tuple, never propagate a loop-carried
     -- alias past an assignment or export it into the continuation.
+    let before := (← get).memory
     let _ ← scan env (0::path) none body
+    if before.positioned && preservesArrays [] body then
+      modify fun s => {s with memory := before.afterLoop}
+    else modify resetMemory
     return []
   | .setBuffer v =>
     let val := single (← scan env (0::path) none v)
-    if let .copyTo id off i k := val then
-      modify fun s => {s with copies := s.copies.insert id (off,i,k)}
-    else if let .overwritten id := val then
-      modify fun s => {s with copies := s.copies.erase id}
-    else if val == .overlay then pure ()
-    else modify fun s => {s with copies := {}}
+    -- An unknown address can denote the very same bytes, including
+    -- scratch writes at constant offsets and one-byte writes.
+    modify fun s => install s v val
     return []
   | .apply op fs args =>
     let vs ← arguments env path 0 args
-    return [← operation op fs vs target path]
+    let value ← operation op fs vs target path
+    if outputView op then
+      -- A call can return fewer bytes than requested. A zero-size
+      -- view cannot overwrite any byte. Otherwise account for a
+      -- possible write beginning at the actual output address.
+      match vs.getLast? with
+      | some (.output none) => pure ()
+      | some (.output (some change)) => modify fun s => {s with memory := s.memory.apply change}
+      | _ => modify resetMemory
+    return [value]
   | _ => return []
 termination_by structural e
 
@@ -1375,6 +1653,11 @@ private def describe (loc : Resolve) (a : Param) : Option Lean.Json := do
   let uses := located.map fun (u,witness) => Lean.Json.mkObj (witness ++
       [("role",Lean.toJson u.role), ("operation",Lean.toJson u.operation)])
   let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
+  let extra := match a.ifLengthsFit64 with
+    | none => extra
+    | some (words,alternative) =>
+      ("ifLengthsFit64",Lean.Json.mkObj [
+        ("words",Lean.toJson words),("candidate",Lean.toJson alternative)]) :: extra
   let evidence := [("head",true),("conditional",a.conditional),("byUse",byUse),("base",!a.fields.isEmpty),
     ("length",isArray),("bounds",a.bounds),("copy",a.copied),
     ("index",a.indexed || (isArray && a.fields.any (·.offset ≥ 32))),
@@ -1451,7 +1734,7 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     if seen.contains tag then break
     let some t := table[tag]? | break
     seen := seen.insert tag
-    let env := values.zipIdx.foldl (fun (env : Env Value) pair => env.insert pair.2 pair.1) {}
+    let env := bindSlots captured 0 {} values
     let preserved := values.tail.take (t.kept.getD 0)
     let (out,more) := (scan env t.path none t.term (state.branchUses && t.kept.isSome)).run
       {state with preserved,scope := t.path}
@@ -1473,17 +1756,18 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     the compiler. No inferred types, pointer facts or stores escape. -/
 private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
   if start.links.isEmpty then return start
-  let mut seen : Std.HashSet (Nat × List (Nat × Nat)) := {}
+  let mut seen : Std.HashSet Link := {}
   let mut todo := start.links.reverse
   let mut known := start.params
-  for _ in [:128] do
+  -- Bound repeated edges separately from distinct caller contexts.
+  for _ in [:512] do
+    if seen.size ≥ 128 then break
     let jump::later := todo | break
     todo := later
-    let key := (jump.tag,jump.slots)
-    if seen.contains key then continue
-    seen := seen.insert key
+    if seen.contains jump then continue
+    seen := seen.insert jump
     let some dest := table[jump.tag]? | continue
-    let env := jump.slots.foldl (fun (e : Env Value) (slot,i) => e.insert slot (.raw (.head i))) {}
+    let env := jump.environment
     let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
     let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
       {params := known,redirected := true,guarded := true,preserved,
@@ -1495,13 +1779,55 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
     if dest.kept.isSome then todo := more.links.reverse ++ todo
   return {start with params := known,links := []}
 
+/-- Some older decoders allocate several arrays without first
+    constraining all lengths. Keep a separate hypothesis for that case.
+    It cannot supply a kind, a primary candidate, a use, or a guard. -/
+private def conditionalElement (words : List Nat) (strict guess : Param) : Param := Id.run do
+  if strict.path != guess.path || strict.word != guess.word ||
+      strict.stride != some 32 || guess.stride != some 32 ||
+      !strict.copied || !guess.copied || !guess.indexed ||
+      strict.lengthRead.map (·.path) != guess.lengthRead.map (·.path) then return strict
+  let original := classify strict
+  if original.candidate != "unknown[]" || original.hint.conflict then return strict
+  let result := classify guess
+  if result.kind != "array" || result.candidate == "unknown[]" || result.hint.conflict then return strict
+  return {strict with ifLengthsFit64 := some (words,result.candidate)}
+
+/-- Additional hypotheses do not participate in primary classification.
+    In particular, no uncertain width is turned into a validation. -/
+private theorem classify_conditional (words : List Nat) (strict guess : Param) :
+    classify (conditionalElement words strict guess) = classify strict := by
+  unfold conditionalElement
+  simp only [Id.run]
+  split
+  · rfl
+  · split
+    · rfl
+    · split <;> rfl
+
 private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool) :
-    List Param × Option Path :=
-  let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run {masks,branchUses}
-  let (first,decoder) := propagate table xs initial
-  let s := followUses table first
-  let params := s.conditional.fold (fun m i a => m.insertIfNew i a) s.params
-  (params.values.mergeSort (·.word ≤ ·.word),decoder)
+    List Param × Option Path := Id.run do
+  let arena : Copies.Arena := if e.ready then .initial else .lost
+  let read : List Nat → Std.HashMap Nat Param × Option Path := fun capped =>
+    let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run {masks,branchUses,memory := {arena,capped}}
+    let (first,decoder) := propagate table xs initial
+    let s := followUses table first
+    (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
+  let (actual,decoder) := read []
+  let params := actual.values.mergeSort (·.word ≤ ·.word)
+  if !branchUses || arena == Copies.Arena.lost then return (params,decoder)
+  let copied := params.filter fun p => p.copied && (p.stride == some 32 || p.stride == some 1) &&
+    p.lengthRead.isSome && !p.conflict
+  if copied.isEmpty || copied.length > 16 ||
+      !copied.any (fun p => (classify p).candidate == "unknown[]") then return (params,decoder)
+  let words := copied.map (·.word)
+  let (alternate,path) := read words
+  if path != decoder then return (params,decoder)
+  let hints := params.map fun p =>
+    match alternate[p.word]? with
+    | none => p
+    | some guess => conditionalElement words p guess
+  return (hints,decoder)
 
 /-- Analyze a shared continuation once, using its actual syntax path
     as the key. The selector comparisons keep their own positions. -/
@@ -1509,7 +1835,7 @@ private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses :
     List FunctionLayout := Id.run do
   let mut cached : Std.HashMap Path (List Param × Option Path) := {}
   let mut out := []
-  for entry in dispatch {} [0] none body do
+  for entry in dispatch {} [0] none false body do
     let previous := if entry.shared then cached[entry.path]? else none
     let found := match previous with
       | some seen => seen

@@ -1,0 +1,302 @@
+import EvmLang.Values
+
+/-!
+Array evidence on the input layout tree. Keep each copy local to the
+known bytes and distinguish writes to the active region from writes in
+later allocations. Arithmetic lemmas below are conditional on the
+recorded origins and bounds. No buffer edit changes the executable IR.
+-/
+namespace Decompiler.High.Layouts.Copies
+
+/-- A scalar read needs a live copy at the same pointer and displacement.
+    Different local names alone never prove disjointness. -/
+structure CopyOrigin where
+  pointer : Nat
+  offset : Nat
+  word : Nat
+  stride : Nat
+  deriving DecidableEq
+
+/-- Keep only witnesses already available at the fork and unchanged
+    on both paths. This operation cannot export a branch-local name. -/
+private def common (before after : Option CopyOrigin) : Option CopyOrigin :=
+  if before = after then before else none
+
+private theorem common_iff {before after : Option CopyOrigin} {c : CopyOrigin} :
+    common before after = some c ↔ before = some c ∧ after = some c := by
+  unfold common
+  split
+  · subst after; simp
+  · rename_i different
+    exact iff_of_false (by simp) (fun h => different (h.1.trans h.2.symm))
+
+/-- A cursor read identifies an address. Freshness needs separate evidence.
+    Advance the cursor only by the byte extent of a checked length.
+    A second allocation may use a completely different length. -/
+structure Allocation where
+  origin : CopyOrigin
+  earlier : List CopyOrigin := []
+  generation : Nat := 1
+  header : Bool := false
+  borrowed : Bool := false
+  later : Option Nat := none
+  pending : Option (Nat × Bool) := none
+  block : Option Nat := none
+  deriving BEq
+
+inductive Arena where
+  | lost
+  | initial
+  | sampled (pointer : Nat)
+  | advanced (state : Allocation)
+  deriving BEq, Inhabited
+
+private def allowed (capped : List Nat) (word generation : Nat) : Bool :=
+  capped.contains word && generation < 1024
+
+private def ceiling (generation : Nat) := 2^64 + generation * (32 + 32 * 2^64)
+
+/-- Arithmetic behind an accepted advancement. A successful guard
+    supplies each word bound. Keep the invariant for the next cursor
+    and leave room for any permitted displacement past the payload. -/
+private theorem allowed_end {capped word generation base} (lengths : Nat → Nat)
+    (ok : allowed capped word generation = true)
+    (bounds : ∀ i ∈ capped, lengths i ≤ 2^64)
+    (room : base ≤ ceiling generation) :
+    let finish := (base + 32 + 32 * lengths word) % EvmSemantics.UInt256.size
+    finish = base + 32 + 32 * lengths word ∧ finish ≤ ceiling (generation+1) ∧
+    finish + 2^64 + 32 * 2^64 < EvmSemantics.UInt256.size := by
+  simp only [allowed,Bool.and_eq_true,List.contains_iff_mem,decide_eq_true_eq] at ok
+  have bound := bounds word ok.1
+  have next := ok.2
+  unfold ceiling at *
+  dsimp only [EvmSemantics.UInt256.size]
+  rw [Nat.mod_eq_of_lt (by omega)]
+  omega
+
+/-- A fixed increment fits the same budget as a guarded array. -/
+private theorem fixed_end {base n generation : Nat} (amount : n ≤ 2^64) (steps : generation < 1024)
+    (room : base ≤ ceiling generation) :
+    let dst := (base+n) % EvmSemantics.UInt256.size
+    base ≤ dst ∧ dst ≤ ceiling (generation+1) := by
+  unfold ceiling at *
+  dsimp only [EvmSemantics.UInt256.size]
+  rw [Nat.mod_eq_of_lt (by omega)]
+  omega
+
+/-- A checked byte count can use the actual language operation
+    for a length word followed by a right-padded byte array. -/
+private theorem padded_end {v : EvmSemantics.UInt256} {base generation : Nat}
+    (amount : v.toNat ≤ 2^64) (steps : generation < 1024)
+    (room : base ≤ ceiling generation) :
+    let dst := (base+(EvmLang.High.dynamicByteSize v).toNat) % EvmSemantics.UInt256.size
+    base+32+v.toNat ≤ dst ∧ dst ≤ ceiling (generation+1) := by
+  have eq : (EvmLang.High.dynamicByteSize v).toNat =
+      (32 + (((31+v.toNat) % 2^256 / 32) * 32) % 2^256) % 2^256 := rfl
+  unfold ceiling at *
+  dsimp only [EvmSemantics.UInt256.size]
+  rw [eq]
+  omega
+
+/-- A word immediately after a word-aligned payload cannot touch it.
+    If the end calculation wraps, the entire marker precedes the start.
+    This also covers unbounded lengths and a zero-byte copy. -/
+private theorem disjoint_end (base count : Nat) (fits : base < EvmSemantics.UInt256.size) :
+    let n := (count * 32) % EvmSemantics.UInt256.size
+    let dst := (base + n) % EvmSemantics.UInt256.size
+    base + n ≤ dst ∨ dst + 32 ≤ base := by
+  let n := (count * 32) % EvmSemantics.UInt256.size
+  have bound : n < EvmSemantics.UInt256.size := Nat.mod_lt _ (by decide)
+  have aligned : n % 32 = 0 := by
+    unfold n
+    rw [Nat.mod_mod_of_dvd _ (by decide : 32 ∣ EvmSemantics.UInt256.size),Nat.mul_mod_left]
+  dsimp only
+  change base + n ≤ (base+n)%_ ∨ (base+n)%_ + 32 ≤ base
+  by_cases wraps : EvmSemantics.UInt256.size ≤ base + n
+  · right
+    rw [Nat.mod_eq_sub_mod wraps,Nat.mod_eq_of_lt (by omega)]
+    unfold EvmSemantics.UInt256.size at *
+    omega
+  · left
+    rw [Nat.mod_eq_of_lt (by omega)]
+    exact Nat.le_refl _
+
+/-- The position and size of each operation have already been
+    identified in the checked buffer expression. Only a complete
+    stored word can be a length header or publish a new cursor. -/
+inductive Stored where
+  | cursor (pointer word stride : Nat)
+  | fixed (pointer bytes : Nat)
+  | header (word : Nat) (borrowed : Bool)
+  | other
+  deriving BEq
+
+inductive Edit where
+  | reserve (pointer word stride : Nat)
+  | fixed (pointer bytes : Nat)
+  | constant (pointer offset : Nat) (header : Option (Nat × Bool))
+  | scaled (pointer offset word stride : Nat) (oneWord : Bool)
+  | payload (pointer offset word stride : Nat)
+  | scratch
+  | unknown
+  deriving BEq
+
+structure Inventory where
+  copy : Option CopyOrigin := none
+  arena : Arena := .lost
+  capped : List Nat := []
+
+namespace Inventory
+
+def clear (s : Inventory) : Inventory :=
+  if s.arena == .lost && s.copy.isNone then s else {s with arena := .lost, copy := none}
+
+def cap (s : Inventory) (i : Nat) : Inventory :=
+  if s.capped.contains i then s else {s with capped := i :: s.capped}
+
+def positioned (s : Inventory) : Bool := s.arena != .lost
+
+private def original : Arena → Bool
+  | .initial | .sampled _ => true
+  | _ => false
+
+/-- Keep only allocations shared at entry and both exits. If the
+    branches disagree on a later cursor name, discard that name. -/
+private def commonArena (s a b : Arena) : Arena := Id.run do
+  if a == s && b == s then return s
+  if original s && original a && original b then return .initial
+  let (.advanced o,.advanced l,.advanced r) := (s,a,b) | return .lost
+  if o.origin != l.origin || o.origin != r.origin ||
+      o.earlier != l.earlier || o.earlier != r.earlier then return .lost
+  return .advanced {
+    origin := o.origin, earlier := o.earlier,
+    header := o.header && l.header && r.header,
+    borrowed := o.borrowed && l.borrowed && r.borrowed,
+    generation := max o.generation (max l.generation r.generation)}
+
+def join (s left right : Inventory) : Inventory :=
+  {s with copy := common s.copy (common left.copy right.copy)
+          arena := commonArena s.arena left.arena right.arena}
+
+theorem join_copy {s a b : Inventory} {c : CopyOrigin} :
+    (join s a b).copy = some c ↔ s.copy = some c ∧ a.copy = some c ∧ b.copy = some c := by
+  simp only [join,common_iff]
+
+def current (s : Inventory) : Option Nat :=
+  match s.arena with
+  | .sampled id => some id
+  | .advanced a => a.later
+  | _ => none
+
+def sample (s : Inventory) (id : Nat) : Inventory :=
+  let arena := match s.arena with
+    | .initial | .sampled _ => Arena.sampled id
+    | .advanced a => .advanced {a with later := some id,pending := none}
+    | _ => .lost
+  {s with arena}
+
+private def advanced (s : Inventory) (a : Allocation) := {s with arena := .advanced a}
+
+/-- The next cursor must be based on a new read of the previous
+    cursor. Publish an older copy only after matching its header. -/
+private def advance (s : Inventory) (id i stride : Nat) : Inventory :=
+  match s.arena with
+  | .sampled base =>
+    if id == base && allowed s.capped i 0 then
+      advanced {s with copy := none} {origin := ⟨id,32,i,stride⟩}
+    else s.clear
+  | .advanced a =>
+    if a.later == some id && allowed s.capped i a.generation then
+      let earlier := if a.header && s.copy == some a.origin then a.origin :: a.earlier else a.earlier
+      advanced {s with copy := none} {
+        origin := ⟨id,32,i,stride⟩, earlier, generation := a.generation + 1,
+        header := a.pending.any (·.1 == i), borrowed := a.pending == some (i,true)}
+    else s.clear
+  | _ => s.clear
+
+/-- Starts in the next extent cannot hit an earlier payload.
+    Headers may appear before or after publishing the cursor. -/
+def apply (s : Inventory) : Edit → Inventory
+  | .reserve id i stride => s.advance id i stride
+  | .fixed id n => Id.run do
+    let .advanced a := s.arena | return s.clear
+    if a.later != some id || n > 2^64 || a.generation ≥ 1024 then return s.clear
+    return s.advanced {a with generation := a.generation+1,block := some id,later := none,pending := none}
+  | .scratch => if s.copy.isNone || s.positioned then s else s.clear
+  | .unknown => s.clear
+  | .payload id off i k =>
+    let origin : CopyOrigin := ⟨id,off,i,k⟩
+    let arena := match s.arena with
+      | .advanced a =>
+        if a.origin == origin && a.header then .advanced a else .lost
+      | _ => Arena.lost
+    {s with copy := some origin, arena}
+  | .constant id off data => Id.run do
+    if off > 2^64 then return s.clear
+    if s.arena == .sampled id && s.copy.isNone then return s
+    let .advanced a := s.arena | return s.clear
+    let header := if off == 0 then data else none
+    if a.later == some id then
+      return if off ≥ 32 then s else s.advanced {a with pending := header}
+    if a.block == some id then return s.advanced {a with pending := none}
+    if id != a.origin.pointer then return s.clear
+    if header.any (·.1 == a.origin.word) then
+      return s.advanced {a with header := true,borrowed := header == some (a.origin.word,true)}
+    let keep := off ≥ 32 && a.header
+    return advanced {s with copy := none} {a with header := keep,pending := none}
+  | .scaled id off i k oneWord => Id.run do
+    if k != 1 && k != 32 then return s.clear
+    if s.arena == .lost && k == 32 && oneWord && s.copy == some ⟨id,off,i,32⟩ then return s
+    let .advanced a := s.arena | return s.clear
+    if off > 2^64 || !s.capped.contains i then return s.clear
+    if a.later == some id then
+      return if off ≥ 32 then s else s.advanced {a with pending := none}
+    if a.block == some id then return s.advanced {a with pending := none}
+    if id != a.origin.pointer then return s.clear
+    -- The end marker may touch the next header, but no element.
+    if a.origin.stride == k && i == a.origin.word && off ≥ 32 then
+      return if off ≥ 64 then s else s.advanced {a with pending := none}
+    return advanced {s with copy := none} {a with header := off ≥ 32 && a.header,pending := none}
+
+def copiedWord (s : Inventory) (id off k : Nat) : Option Nat :=
+  let atRead := fun o : CopyOrigin => id == o.pointer && off == o.offset && k == o.stride
+  match s.copy with
+  | some c => if atRead c then some c.word else older
+  | none => older
+where
+  older :=
+    match s.arena with
+    | .advanced a =>
+      (a.earlier.find? fun o => id == o.pointer && off == o.offset && k == o.stride).map (·.word)
+    | _ => none
+
+def header (s : Inventory) (id : Nat) : Option (Nat × Bool) := do
+  let .advanced a := s.arena | none
+  if id == a.origin.pointer && a.header then return (a.origin.word,a.borrowed)
+  return ((← a.earlier.find? (·.pointer == id)).word,false)
+
+/-- A loop may have used the current cursor as scratch memory.
+    Invalidate an incomplete next header even when all earlier
+    allocations and the cursor word itself are still intact. -/
+def afterLoop (s : Inventory) : Inventory :=
+  match s.arena with
+  | .advanced a => s.advanced {a with pending := none}
+  | _ => s
+
+def hasCopies (s : Inventory) : Bool :=
+  s.copy.isSome || match s.arena with
+    | .advanced a => !a.earlier.isEmpty
+    | _ => false
+
+theorem unknown_clears (s : Inventory) (id off k : Nat) :
+    (s.apply .unknown).copiedWord id off k = none := by
+  simp only [apply,clear]
+  split
+  · rename_i h
+    cases s with
+    | mk copy arena capped =>
+      cases arena <;> cases copy <;> first | rfl | contradiction
+  · rfl
+
+end Inventory
+end Decompiler.High.Layouts.Copies

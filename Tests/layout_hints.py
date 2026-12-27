@@ -58,6 +58,8 @@ def check_padding():
     assert params(HEAD + mask + RETURN)[0]["candidate"] == "uint64"
     [p] = params(HEAD + "8060401c" + mask + "90" + mask + "01" + RETURN)
     assert p["candidate"] == "unknown" and {"conflict", "mask"} <= set(p["evidence"])
+    [separate] = params(branch(HEAD + "80" + mask + "5f5234", "00", "60401c" + mask + RETURN))
+    assert separate["candidate"] == "unknown" and "conflict" in separate["evidence"]
 
 
 def check_product(path):
@@ -129,6 +131,133 @@ def check_arms():
         assert all(t.startswith("evm.calldataload(") for t in excerpts(doc, p["lengthRead"]))
 
 
+def check_copy_origins(path):
+    # The cursor is read from initially empty memory. CALLER overwrites
+    # the first element through equivalent addresses or a byte write.
+    copied = ENTRY + "6040516004356004018035602002906020018260200137"
+    read = "60200151" + push(2**160 - 1) + "16"
+    use = "80" + read + "5f55"
+    write = "33816021016001900352"
+    stores = ("338160200152", "33602052", write, "3381602001191952", "338160200153")
+    for store in stores:
+        [p] = params(branch(copied + store + "34", use, "00"))
+        assert p["candidate"] == "unknown[]" and p["stride"] == 32
+        assert p["evidence"] == ["head", "base", "length", "copy"]
+    [clean] = params(branch(copied + "34", use, "00"))
+    assert clean["candidate"] == "address[]" and "index" in clean["evidence"]
+    for effect, expected in ((write, "unknown[]"), (write + "00", "address[]")):
+        [p] = params(branch(copied + "34", effect, "") + read + RETURN)
+        assert p["candidate"] == expected
+
+    # Each cursor is loaded separately and advanced by a different
+    # parameter's length. Check each guard separately and a later alias.
+    def array(code, index, capped):
+        code += push(4 + index * 32) + "356004018035"
+        if capped:
+            code = branch(code + "80" + push(256) + "1015", "5f5ffd", "")
+        return code + "6040518160200260200181016040528181529160200190602002908260200137"
+
+    start = branch("60806040525f3560e01c631234567814", "5f5ffd", "")
+    for first, second, effect, expected in (
+        (True, True, "", "address[]"), (False, True, "", "unknown[]"),
+        (True, False, "", "unknown[]"), (True, True, write, "unknown[]"),
+        (False, False, "", "unknown[]"), (False, False, write, "unknown[]"),
+        # STATICCALL output at scratch, at a fresh cursor, or on the
+        # first payload. Even a shorter reply could overwrite it.
+        (True, True, "602060205f5f5f5afa50", "address[]"),
+        (True, True, "60206040515f5f5f5afa50", "address[]"),
+        (True, True, "6020816020015f5f5f5afa50", "unknown[]"),
+    ):
+        data = array(array(start, 0, first), 1, second)
+        src = data + "50" + effect + read + RETURN
+        doc = artifact(src)
+        a, b = doc["layouts"][0]["params"]
+        assert a["candidate"] == expected and b["candidate"] == "unknown[]"
+        assert all("copy" in arg["evidence"] and arg["stride"] == 32 for arg in (a, b))
+        assert "ifLengthsFit64" not in b
+        if effect or first and second:
+            assert "ifLengthsFit64" not in a
+        else:
+            assert a["ifLengthsFit64"] == {"candidate": "address[]", "words": [0, 1]}
+            assert a["bits"] is None and "mask" not in a["evidence"]
+            if not first and not second:
+                assert verify(path, doc, source=src)["layouts"] == "replayed"
+                a["ifLengthsFit64"]["words"].pop()
+                assert verify(path, doc, 1, src)["mismatches"] == ["layouts"]
+
+
+def check_caller_uses():
+    # Two callers preserve the same slots through seven nested calls.
+    # Only one return site compares and multiplies the carried word.
+    # Swap the return labels to distinguish the input from the literal.
+    def program(matched):
+        code = bytearray()
+        labels, refs = {}, []
+
+        def emit(text):
+            code.extend(bytes.fromhex(text))
+
+        def label(key):
+            labels[key] = len(code)
+            code.append(0x5B)
+
+        def target(key):
+            refs.append((len(code) + 1, key))
+            emit("610000")
+
+        def jump(key):
+            target(key)
+            emit("56")
+
+        emit("5f3560e01c63a101beef14")
+        target("head")
+        emit("576020")
+        target("pop" if matched else "use")
+        jump(0)
+        label("head")
+        emit("600435")
+        target("use" if matched else "pop")
+        jump(0)
+        label("pop")
+        emit("5000")
+        label("use")
+        emit("8036109060070201" + RETURN)
+        for level in range(7):
+            label(level)
+            emit(f"61{36 + level * 32:04x}35")
+            target(("alt", level))
+            emit("57")
+            for side in (0, 1):
+                if side:
+                    label(("alt", level))
+                target((level, side))
+                jump(level + 1)
+                label((level, side))
+                emit("56")
+        label(7)
+        emit("345f18")
+        for i in range(19):
+            emit(f"61{384 + i * 32:04x}3518")
+        emit("5f5256")
+        for offset, key in refs:
+            code[offset:offset + 2] = labels[key].to_bytes(2, "big")
+        return code.hex()
+
+    for matched in (False, True):
+        doc = artifact(program(matched))
+        assert doc["formal"]["status"] == "certified"
+        [p] = doc["layouts"][0]["params"]
+        assert all(t == "abi.head(0)" for t in excerpts(doc, p))
+        if matched:
+            assert p["candidate"] == "uint256" and "byUse" in p["evidence"]
+            assert {(u["operation"], u["role"]) for u in p["uses"]} == {
+                ("<", "unsigned"), ("*", "arithmetic")}
+            for u in p["uses"]:
+                assert all(u["operation"] in t for t in excerpts(doc, u))
+        else:
+            assert p["candidate"] == "unknown" and not p.get("uses")
+
+
 def check_witnesses():
     # The zero test returns a flag while SSTORE receives the raw word.
     doc = artifact(HEAD + "8015155f52805f5560205ff3")
@@ -158,6 +287,8 @@ if __name__ == "__main__":
     check_padding()
     with tempfile.TemporaryDirectory() as folder:
         check_product(Path(folder) / "product.json")
+        check_copy_origins(Path(folder) / "copies.json")
     check_arms()
+    check_caller_uses()
     check_witnesses()
-    print("ABI padding, product, branch uses, array evidence and replay passed.")
+    print("ABI padding, products, copy origins, caller-specific uses and replay passed.")
