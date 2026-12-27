@@ -26,6 +26,8 @@ import Decompiler.Reading.LayoutCache
 import Decompiler.Reading.InvariantCopies
 import Decompiler.Reading.SnapshotScope
 import Decompiler.Reading.SnapshotTargets
+import Decompiler.Reading.ImplicitDepths
+import Decompiler.Reading.PinHistory
 import Decompiler.Reading.SnapshotControl
 import Decompiler.Reading.SampleBarriers
 import Decompiler.IndexedMembership
@@ -103,6 +105,10 @@ structure View where
       layout. These uses survive cleanup, so a name required by an occurrence
       cannot be re-inlined immediately before `sourceExpr` reads it. -/
   pinnedWords : Std.HashSet Nat := {}
+  /-- A layout pass on this view has already seen conflicting decisions
+      twice. Preserve these named expressions when resolving a later
+      request against the same underlying rows. -/
+  keepDefinitions : Std.HashSet Nat := {}
   /-- A stack-height-changing recurrence cannot be given one context-free
       caller/return wiring. Slots at or beyond this frontier remain explicit
       parameters of their actual source-block visit, rather than growing an
@@ -152,8 +158,8 @@ structure View where
       No partially collapsed byte plan is printed on this path. -/
   readingFallback : Bool := false
   dischargedTargets : Std.HashSet Nat := {}
-  /-- Complete successor queries for the unchanged source relation. The
-      table caches neither a lifetime decision nor a dependency set. -/
+  /-- Source successors and optional checked lifetime answers for that
+      exact relation. No entry survives a change of graph without proof. -/
   snapshotControl : Option (Reading.SnapshotControl.Cache rows dischargedTargets
     (incomingSources incoming)) := none
   /-- Nullary samples whose sole printed use is at a checked source position.
@@ -1093,6 +1099,28 @@ private def byteTextWith (v : View) (showScalar : Expr → String) (value : Memo
 def byteText (v : View) (value : MemoryBytes.Value) : String :=
   byteTextWith v (byteScalarText v) value
 
+private def View.snapshotQuery (v : View) (q : Reading.SnapshotControl.Request) : Bool :=
+  match v.snapshotControl with
+  | some control => control.query q
+  | none => q.check v.snapshotSuccessors
+
+theorem View.snapshotQuery_eq (v : View) (q : Reading.SnapshotControl.Request) :
+    v.snapshotQuery q = Reading.SnapshotScope.check v.snapshotSuccessors
+      q.producer q.consumer q.dependencies q.budget := by
+  cases found : v.snapshotControl with
+  | none => simp only [snapshotQuery,found,Reading.SnapshotControl.Request.check]
+  | some control =>
+    have eq : v.snapshotSuccessors = fun pc => control.entries.getD pc none := by
+      funext pc
+      simp only [snapshotSuccessors,found]
+    simp only [snapshotQuery,found,Reading.SnapshotControl.Cache.query_eq,
+      Reading.SnapshotControl.Request.check,eq]
+
+private def captureDependencies (value : MemoryBytes.Value) : List Nat :=
+  value.savedSites ++ value.sourceSites ++ value.exprs.flatMap (fun expression =>
+    (Reading.Finalize.refs expression).filterMap fun
+      | .word pc | .entry pc _ => some pc)
+
 /-- A dynamic snapshot cannot be forwarded through a possible redefinition
     of one of its dependencies. Stop at the next capture (which establishes
     a fresh equation) or at this consumer. Unresolved transfers and an
@@ -1105,12 +1133,23 @@ private def captureUnchanged (v : View) (producer consumer : Nat)
   -- rebinding. Keep the saved bytes until an explicit region lifetime
   -- certificate is available; a currently bound region name is insufficient.
   if !value.regionRefs.isEmpty then return false
-  let dependencies := value.savedSites ++ value.sourceSites ++ value.exprs.flatMap (fun expression =>
-    (Reading.Finalize.refs expression).filterMap fun
-      | .word pc | .entry pc _ => some pc)
+  let dependencies := captureDependencies value
   if dependencies.isEmpty then return true
-  return Reading.SnapshotScope.check v.snapshotSuccessors producer consumer dependencies
-    (min 512 (v.rows.size+1))
+  return v.snapshotQuery ⟨producer,consumer,dependencies,min 512 (v.rows.size+1)⟩
+
+/-- The production callback retains the region refusal, exact references,
+    budget, and the original independently checked traversal on all inputs. -/
+theorem captureUnchanged_eq_original (v : View) (producer consumer : Nat)
+    (value : MemoryBytes.Value) :
+    captureUnchanged v producer consumer value = (Id.run do
+      if !value.regionRefs.isEmpty then return false
+      let dependencies := value.savedSites ++ value.sourceSites ++ value.exprs.flatMap (fun expression =>
+        (Reading.Finalize.refs expression).filterMap fun
+          | .word pc | .entry pc _ => some pc)
+      if dependencies.isEmpty then return true
+      return Reading.SnapshotScope.check v.snapshotSuccessors producer consumer dependencies
+        (min 512 (v.rows.size+1))) := by
+  simp only [captureUnchanged,captureDependencies,View.snapshotQuery_eq]
 
 /-- A loop-invariant copy is initialized by every real outside edge. Its
     backedges preserve the parameter, and the checked macro neither updates
@@ -1182,9 +1221,15 @@ private def byteAliasExpr (v : View) : Nat → Nat → Expr → Expr
   | _+1,_,.sampledHash site | _+1,_,.sampledUnary site _ _ => .ref (.word site)
   | _+1,_,e => e
 
+private def byteAliasFuel := 256
+
 private def byteAlias (v : View) (consumer : Nat) (ref : Ref) : Option Expr :=
-  let result := byteAliasExpr v 256 consumer (.ref ref)
+  let result := byteAliasExpr v byteAliasFuel consumer (.ref ref)
   if result == .ref ref then none else some result
+
+private def byteNameSites (v : View) (pc : Nat) : List Nat :=
+  (v.memoryDisplay.content.availableSamples.getD pc []).filter fun site =>
+    v.locals.contains site && !v.values.contains site && !v.readingDead.contains site
 
 /-- Canonical byte algebra and its dependency graph share the same table of
     scalar names. Only available locals which still have a real declaration
@@ -1193,9 +1238,7 @@ private def byteAlias (v : View) (consumer : Nat) (ref : Ref) : Option Expr :=
 private def freshByteNames (v : View) (pc : Nat) : MemoryBytes.ScalarNames.Names :=
   let names := Reading.ByteCanonical.Names.extend
     (v.memoryDisplay.content.scalarNames.getD pc [])
-  let sites := (v.memoryDisplay.content.availableSamples.getD pc []).filter fun site =>
-    v.locals.contains site && !v.values.contains site && !v.readingDead.contains site
-  Reading.ByteCanonical.Names.withAliases names sites (byteAlias v pc)
+  Reading.ByteCanonical.Names.withAliases names (byteNameSites v pc) (byteAlias v pc)
 
 def byteNames (v : View) (pc : Nat) : MemoryBytes.ScalarNames.Names :=
   match v.readingScalarNames[pc]? with
@@ -1441,11 +1484,50 @@ theorem canonicalBytePlan_preserves_selection (v : View) (pc : Nat)
     Reading.CapturePaths.rewriteReport,Reading.CapturePaths.input]
   rfl
 
+/-- Predict requests once, after scalar rewrites. Only the question is
+    predicted. Later rounds always reconstruct their own dependencies and
+    run the original checker on a miss. The limit bounds speculation alone. -/
+private def prepareScopeQueries (v : View) : Option (Reading.SnapshotControl.Cache
+    v.rows v.dischargedTargets (incomingSources v.incoming)) := do
+  let control ← v.snapshotControl
+  if control.queries.isSome then return control
+  let mut queries : Reading.SnapshotControl.Queries (fun pc => control.entries.getD pc none) := {}
+  let mut remaining := Reading.SnapshotControl.queryLimit
+  for pc in v.memoryDisplay.layouts.keys ++ v.memoryDisplay.content.captures.keys do
+    if remaining == 0 then break
+    for producer in byteNameSites v pc do
+      if remaining == 0 then break
+      let some expr := v.locals[producer]? | continue
+      if !(v.rows[producer]?).any (fun row => pureWord row.instruction.opcode) then continue
+      let expr := Reading.CaptureValues.captureSamples expr
+      if expr == .ref (.word producer) then continue
+      remaining := remaining - 1
+      let value := MemoryBytes.Value.word (byteAliasExpr v (byteAliasFuel-1) producer expr)
+      if !value.regionRefs.isEmpty then continue
+      let dependencies := captureDependencies value
+      if dependencies.isEmpty then continue
+      queries := Reading.SnapshotControl.suggest queries
+        ⟨producer,pc,dependencies,min 512 (v.rows.size+1)⟩
+  return {control with queries := some queries}
+
+theorem prepareScopeQueries_preserves_successors (v : View) (pc : Nat) :
+    ({v with snapshotControl := prepareScopeQueries v} : View).snapshotSuccessors pc =
+      v.snapshotSuccessors pc := by
+  let w : View := {v with snapshotControl := prepareScopeQueries v}
+  change w.snapshotSuccessors pc = v.snapshotSuccessors pc
+  rw [w.snapshotSuccessors_eq,v.snapshotSuccessors_eq]
+  have same : w.snapshotDestinations = v.snapshotDestinations := by
+    funext source
+    rw [w.snapshotDestinations_eq,v.snapshotDestinations_eq]
+    <;> rfl
+  exact congrArg (fun destinations => Reading.SnapshotControl.next v.rows
+    v.dischargedTargets destinations pc) same
+
 /-- Scalar rewrites, capture forwarding and byte algebra cooperate with the
     final use graph. Each round rebuilds from source snapshots; newly dead
     fallbacks cannot retain their old dependencies through a stale plan. -/
 private def refreshBytePlans (v : View) : View := Id.run do
-  let mut result := {v with readingScalarNames := {}}
+  let mut result := {v with readingScalarNames := {},snapshotControl := prepareScopeQueries v}
   let mut limited := false
   for (pc,value) in v.memoryDisplay.content.captures.toList do
     if value matches .word (.lit _) | .byte (.lit _) | .empty | .zero (.lit _) then
@@ -2805,7 +2887,9 @@ private def finalGraph (v : View) (budget : Nat) :
       opaqueOwners := v.owners.getD row.pc row.pc :: opaqueOwners
       if let some stack := v.jumpStacks[row.pc]? then
         let owner := v.owners.getD row.pc row.pc
-        let tail := (v.depths.getD owner []).filter (stack.skipped ≤ ·)
+        -- Preserve the explicit operand order. Only the implicit tail
+        -- has no discovery order to retain across closure rounds.
+        let tail := Reading.stackDepths ((v.depths.getD owner []).filter (stack.skipped ≤ ·))
         let inputs := stack.words ++ tail.map (Ref.entry owner)
         graph := {graph with roots := (row.pc,inputs.flatMap fun ref =>
           referenceDependencies v ref) :: graph.roots}
@@ -2819,7 +2903,7 @@ private def finalGraph (v : View) (budget : Nat) :
     owners := rest
     if retainedOwners.contains owner then continue
     retainedOwners := retainedOwners.insert owner
-    let inputs := (v.depths.getD owner []).map fun depth => Reading.Finalize.Dependency.scalar (.entry owner depth)
+    let inputs := (Reading.stackDepths (v.depths.getD owner [])).map fun depth => Reading.Finalize.Dependency.scalar (.entry owner depth)
     graph := {graph with roots := (owner,inputs) :: graph.roots}
     for edge in v.incoming.getD owner #[] do
       let some predecessor := v.owners[edge.source]? |
@@ -2955,7 +3039,7 @@ def View.sameFinalRelations (a b : View) : Bool :=
     sameSet a.readingDeadCaptures b.readingDeadCaptures && sameSet a.inlineSamples b.inlineSamples &&
     sameSet a.emptyBranches b.emptyBranches &&
     sameSet a.live b.live &&
-    sameSet a.pinnedWords b.pinnedWords &&
+    sameSet a.pinnedWords b.pinnedWords && sameSet a.keepDefinitions b.keepDefinitions &&
     (match a.readingSlots,b.readingSlots with
       | none,none => true
       | some left,some right => sameSet left right
@@ -3083,6 +3167,7 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
   let declarations := initial.locals.fold (fun table pc e => table.insert pc e) initial.definitions
   let mut v := {initial with locals := declarations,readingDead := {},readingDeadCaptures := {}}
   let mut pinnedTotal := 0
+  let mut history : Reading.PinHistory := {retained := initial.keepDefinitions}
   for round in [:rounds] do
     let before := v
     -- Source definitions are ordered inside each block. Install a rewritten
@@ -3139,6 +3224,11 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
           (v.rows[pc]?).any (fun row => pureWord row.instruction.opcode) then
         purePins := purePins.insert pc value
     if !purePins.isEmpty then
+      -- Inlining can change which byte expressions consume this word.
+      -- Remember a second demand for its definition in this run. A
+      -- named value still has its original evaluation site and all
+      -- subsequent dependency checks apply to the rebuilt graph.
+      history := history.observe purePins.keys
       v := {v with
         values := v.values.filter (fun pc _ => !purePins.contains pc)
         locals := purePins.fold (fun locals pc e => locals.insert pc e) v.locals}
@@ -3174,7 +3264,8 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
       if row.output.isSome && definitionOnly v row &&
           !live.contains (.scalar (.word row.pc)) then dead := dead.insert row.pc
     for (pc,e) in v.locals.toList do
-      if v.pinnedWords.contains pc || regionWords.contains pc || v.values.contains pc || !scalarOnly v e then continue
+      if history.retained.contains pc || v.pinnedWords.contains pc || regionWords.contains pc ||
+          v.values.contains pc || !scalarOnly v e then continue
       if uses.count.getD (.scalar (.word pc)) 0 != 1 || v.flow.liveOut.contains pc then continue
       let some consumer := uses.consumer[Reading.Finalize.Dependency.scalar (.word pc)]? | continue
       if consumer == pc || v.owners[pc]?.isNone || v.owners[pc]? != v.owners[consumer]? then continue
@@ -3220,6 +3311,7 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
         | (.word pc,e) => some (pc,e) | _ => none)
       return {v with
         definitions := v.locals
+        keepDefinitions := history.retained
         locals := locals
         live := Std.HashSet.ofList scalarLive
         uses := Std.HashMap.ofList (uses.count.toList.filterMap fun
