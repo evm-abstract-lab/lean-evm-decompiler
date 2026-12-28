@@ -397,6 +397,7 @@ private structure Param where
   lengthUse : Bool := false
   conflict : Bool := false
   uses : List Anchor := []
+  initialUses : List (Path × Use) := []
   bound : Option CheckedBound := none
   smallComparison : Option CheckedBound := none
   limitConflict : Bool := false
@@ -1367,6 +1368,94 @@ private def loopAliases (env : Env Value) (body : Expr) : Option (Env Value) := 
   guard (ns.length == values.length)
   stableSlots (assign {} ns values) env tail
 
+/-- A changed slot can still explain a numerical operand on the first
+    visit. It has to be a raw input at the loop header. Never propagate
+    this observation as a stable alias, a width check or a pointer. -/
+private def entryWord (before after : Env Value) (n : Nat) : Option Nat := do
+  let some (.raw (.head i)) := before[n]? | none
+  if after[n]? == some (.raw (.head i)) then none else some i
+
+private theorem entryWord_source {before after : Env Value} {n i : Nat}
+    (hit : entryWord before after n = some i) :
+    before[n]? = some (.raw (.head i)) := by
+  unfold entryWord at hit
+  split at hit
+  · rename_i w eq
+    split at hit <;> simp_all
+  · contradiction
+
+private def initialRole (slots : List (Nat × Nat × Path)) (path : Path)
+    (role op : String) (arg : Expr) : Scan Unit := do
+  let .var n := bare arg | return
+  let some (i,origin) := slots.lookup n | return
+  let signBranch := (← get).signBranch
+  update i fun p =>
+    if p.initialUses.any (fun e => e.2.role == role && quotient e.2.operation == quotient op) then p
+    else {p with initialUses := (origin,{role,operation := op,path,signBranch}) :: p.initialUses}
+
+/-- Inspect only the assignment-free expression that computes a fresh
+    iteration tuple. Drop shadowed slots. A branch may expose arithmetic
+    behind its terminating loop test. A later update never reaches here. -/
+private def initialOperands (slots : List (Nat × Nat × Path)) (path : Path) :
+    Nat → Expr → Scan Unit
+  | 0,_ => pure ()
+  | fuel+1,e => do
+    if slots.isEmpty then return
+    match e with
+    | .meter _ body => initialOperands slots (0::path) fuel body
+    | .bind false ns v body =>
+      initialOperands slots (0::path) fuel v
+      let live := slots.filter fun p => !ns.contains (some p.1)
+      initialOperands live (1::path) fuel body
+    | .seq a b =>
+      initialOperands slots (0::path) fuel a
+      initialOperands slots (1::path) fuel b
+    | .branch test left right =>
+      initialOperands slots (0::path) fuel test
+      if bare left matches .exitLoop _ then initialOperands slots (2::path) fuel right
+      if bare right matches .exitLoop _ then initialOperands slots (1::path) fuel left
+    | .tuple xs =>
+      for x in xs, i in [:xs.length] do initialOperands slots (i::path) fuel x
+    | .apply op [] [a,b] =>
+      if (op == "/" || op == "%") && (literal? b).any (· > 1) then
+        initialRole slots path "unsigned" op a
+      else if (op == "+" || op == "-" || op == "*") then
+        if (literal? b).any (· > 0) then initialRole slots path "arithmetic" op a
+        if (literal? a).any (· > 0) then initialRole slots path "arithmetic" op b
+      else if ["<",">","<=",">="].contains op then
+        if let .var _ := bare a then
+          if let .var _ := bare b then
+            initialRole slots path "unsigned" op a
+            initialRole slots path "unsigned" op b
+    | _ => pure ()
+
+/-- A first-iteration hint carries the actual initializer as well as
+    the use. They can be in different scopes after helper extraction. -/
+private def initialPaths (path : Path) : Expr → List Path
+  | .meter _ value => initialPaths (0::path) value
+  | .tuple values => (List.range values.length).map (·::path)
+  | _ => [path]
+
+private def initialValue (slots : List (Option Nat × Path)) (env stable : Env Value)
+    (path : Path) : Expr → Scan Unit
+  | .meter _ body => initialValue slots env stable (0::path) body
+  | .bind false _ value _ => do
+    let words := slots.filterMap fun (name,origin) => do
+      let n ← name
+      let i ← entryWord env stable n
+      return (n,i,origin)
+    if !words.isEmpty && noAssignment value then initialOperands words (0::path) 32 value
+  | _ => pure ()
+
+/-- Only the immediately enclosing tuple initializes these slots.
+    A statement, call or assignment before the loop cancels the hint. -/
+private def initialLoop (slots : List (Option Nat × Path)) (env : Env Value)
+    (path : Path) : Expr → Scan Unit
+  | .meter _ e => initialLoop slots env (0::path) e
+  | .loop _ body =>
+    initialValue slots env ((loopAliases env body).getD {}) (0::path) body
+  | _ => pure ()
+
 private def single : List Value → Value
   | [v] => v
   | _ => .unknown
@@ -1459,7 +1548,7 @@ private def retainUses (p q : Param) : Param :=
     -- A second extraction can invalidate a width seen before the
     -- branch. Do not import a branch-local positive width constraint.
     hint := {p.hint with highSlice := max p.hint.highSlice q.hint.highSlice}
-    uses := q.uses, smallComparison := p.smallComparison <|> q.smallComparison,
+    uses := q.uses, initialUses := q.initialUses, smallComparison := p.smallComparison <|> q.smallComparison,
     limitConflict := p.limitConflict || q.limitConflict,
     packedWord := p.packedWord || q.packedWord,
     nonzeroUse := p.nonzeroUse || q.nonzeroUse}
@@ -1685,10 +1774,16 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
       update i fun a => {a with base := a.base <|> some id}
     let next := assign env ns vs
     if !writable then return ← scan next (1::path) target body handoff
-    let outer := (← get).writable
-    modify fun s => {s with writable := ns.filterMap id ++ outer}
+    let prior ← get
+    let outer := prior.writable
+    let slots := ns.filterMap id
+    modify fun s => {s with writable := slots ++ outer}
     let out ← scan next (1::path) target body handoff
     modify fun s => {s with writable := outer}
+    if !prior.inLoop && prior.branchUses &&
+        slots.any (fun n => next[n]? matches some (.raw (.head _))) then
+      let positions := initialPaths (0::path) v
+      if ns.length == positions.length then initialLoop (ns.zip positions) next (1::path) body
     return out
   | .seq first body =>
     let _ ← scan env (0::path) none first
@@ -1993,6 +2088,41 @@ private def inferredWord (a : Param) (uses : List Use) : Option String := do
     (!a.packedWord || !u.signBranch || !v.signBranch) && supportsUnsigned u v)
   return "uint256"
 
+/-- Supplement an existing operand with at most one use from the first
+    iteration. A second site must support the hint in both projections. -/
+private def corroborates (first other : LocatedUse) : Bool :=
+  let apart := fun (s t : Span) => s.first != t.first || s.past != t.past
+  apart first.2.1 other.2.1 && apart first.2.2 other.2.2 &&
+    (supportsUnsigned first.1 other.1 || supportsUnsigned other.1 first.1)
+
+private def supplemental (a : Param) (loc : Resolve) (found : List LocatedUse) :
+    Option ((Span × Span) × LocatedUse) :=
+  a.initialUses.findSome? fun (path,u) => do
+    let origin ← visibleSpans loc path
+    let site ← u.locate loc
+    if found.any (corroborates site) && inferredWord a (u :: found.map Prod.fst) == some "uint256"
+      then some (origin,site)
+      else none
+
+private theorem supplemental_supported {a : Param} {loc : Resolve} {found : List LocatedUse}
+    {origin : Span × Span} {site : LocatedUse} (hit : supplemental a loc found = some (origin,site)) :
+    (∃ path, (path,site.1) ∈ a.initialUses ∧ visibleSpans loc path = some origin) ∧
+    site.1.locate loc = some site ∧ ∃ other ∈ found, corroborates site other = true := by
+  obtain ⟨⟨p,u⟩,mem,ok⟩ := List.exists_of_findSome?_eq_some hit
+  change (visibleSpans loc p).bind (fun init => (u.locate loc).bind (fun s =>
+    if found.any (corroborates s) && inferredWord a (u :: found.map Prod.fst) == some "uint256"
+      then some (init,s) else none)) = _ at ok
+  obtain ⟨init,source,read⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨v,x,y⟩,whereAt,h⟩ := Option.bind_eq_some_iff.mp read
+  split at h
+  · rename_i cond
+    obtain ⟨rfl,rfl⟩ := Prod.mk.inj (Option.some.inj h)
+    have same := (Use.locate_iff _ _ _ _ _).mp whereAt
+    rw [same.1] at mem whereAt
+    simp only [Bool.and_eq_true] at cond
+    exact ⟨⟨p,mem,source⟩,whereAt,List.any_eq_true.mp cond.1⟩
+  · contradiction
+
 /-- Offset contraction can change the sign of a displayed displacement.
     The arithmetic role and the two checked coordinates still belong to
     the same use. Read its operator from the surviving expression. -/
@@ -2019,12 +2149,20 @@ private def describe (loc : Resolve) (finalOp : Span → Option String) (a : Par
           ("below",Lean.toJson bound.test.below)]))::extra
     | none => extra
   let located := a.uses.reverse.filterMap (·.locate loc)
-  let numeric := if kind == "word" && candidate == "unknown" then
-      inferredWord a (located.map Prod.fst) else none
+  let word := kind == "word" && candidate == "unknown"
+  let hintFromUse := if word then inferredWord a (located.map Prod.fst) else none
+  let first := if word && hintFromUse.isNone then supplemental a loc located else none
+  let numeric := hintFromUse <|> first.map (fun _ => "uint256")
   let byUse := numeric.isSome
   let candidate := numeric.getD candidate
-  let uses := located.map fun (u,site) => Lean.Json.mkObj (range site ++
+  let link := fun (entry : List (String × Lean.Json)) (use : LocatedUse) =>
+    let (u,site) := use
+    Lean.Json.mkObj (range site ++ entry ++
       [("role",Lean.toJson u.role), ("operation",Lean.toJson (displayOp finalOp u site))])
+  let uses := located.map (link [])
+  let uses := match first with
+    | some (origin,site) => uses ++ [link [("loopInput",Lean.Json.mkObj (range origin))] site]
+    | none => uses
   let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
   let extra := match a.ifLengthsFit64 with
     | none => extra
@@ -2567,7 +2705,8 @@ def analyzeWithSpans (doc : Document) (formal reading : List Span)
   let requests := layouts.flatMap fun f =>
     f.path :: f.arm :: f.params.flatMap fun a =>
       a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path) ++
-        a.uses.map (·.path) ++ a.bound.toList.map (·.path))
+        a.uses.map (·.path) ++ a.bound.toList.map (·.path) ++
+        a.initialUses.flatMap (fun (path,u) => [path,u.path]))
   let loc := positions requests formal reading
   Lean.toJson (layouts.filterMap (render (loc[·]?) (fun _ => none)))
 

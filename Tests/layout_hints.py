@@ -40,6 +40,37 @@ def excerpts(doc, record):
         yield data[record[lo]:record[hi]].decode()
 
 
+def check_loop_inputs(target):
+    # Keep the comparison outside the loop and the quotient on entry.
+    # They have distinct paired ranges despite sharing an unsigned role.
+    lookup = "805f52600260205260405f205450"
+    source = HEAD + lookup + "80341061002d575f80fd5b5b600a90048061002e57" + RETURN
+    for profile in ("evm64", "unrestricted"):
+        doc = artifact(source, profile)
+        [p] = doc["layouts"][0]["params"]
+        assert p["candidate"] == "uint256" and p["bits"] is None and "byUse" in p["evidence"]
+        key, earlier, first = p["uses"]
+        assert key["role"] == "mappingKey"
+        assert earlier["role"] == first["role"] == "unsigned"
+        assert earlier["operation"] == "<" and "loopInput" not in earlier
+        assert list(excerpts(doc, first["loopInput"])) == ["x2"] * 2
+        assert list(excerpts(doc, first)) == ["(x7 / 10)"] * 2
+        assert verify(target, doc, source=source)["behavior"] == "certified"
+        first["loopInput"]["readingStart"] += 1
+        verify(target, doc, code=1, source=source)
+
+    # An order comparison plus a decrement supports an unsigned guess.
+    # An unrelated initial value, a replaced operand or a second order
+    # observation with no independent role must leave the type open.
+    prefix = HEAD + "80341061001f575f80fd5b"
+    [arg] = params(prefix + "5b600190038061002057" + RETURN)
+    assert arg["candidate"] == "uint256" and "loopInput" in arg["uses"][-1]
+    for loop in ("50345b600190038061002257", "5b5034600190038061002057", "5b600a90048061002057"):
+        [arg] = params(prefix + loop + RETURN)
+        assert arg["candidate"] == "unknown"
+        assert all("loopInput" not in u for u in arg.get("uses", []))
+
+
 def check_removed_writes():
     # The AND can occur before or after a dead MSTORE8. On deletion,
     # its price and its width evidence must move to the same use.
@@ -581,6 +612,7 @@ if __name__ == "__main__":
     check_zero_tests()
     check_padding()
     with tempfile.TemporaryDirectory() as folder:
+        check_loop_inputs(Path(folder) / "loop.json")
         check_masked_operands(Path(folder) / "masked.json")
         check_shared_elements(Path(folder) / "shared.json")
         check_product(Path(folder) / "product.json")
