@@ -111,6 +111,45 @@ private theorem deliver {l r} (live : s.isDone = false) (stack : Stacks d'.funct
     all_goals cases v <;> try (apply Advances.stuck; rw [step_live live]; rfl)
     exact Advances.pair live rfl rfl (.values stack)
 
+/-- The source pops its hidden tuple in one silent step while the target waits. -/
+private theorem popHidden {xs : Locals} {c : Control} (live : s.isDone = false)
+    (resume : Related d d' a.length (machine s x a c) (machine s y b c))
+    (pop : transition d (machine s (xs++x) (.pop xs.length::a) c) =
+      some (machine s ((xs++x).drop xs.length) a c,[])) :
+    Advances d d' (a.length + 1) (machine s (xs++x) (.pop xs.length::a) c) (machine s y b c) := by
+  rw [List.drop_left] at pop
+  exact Advances.idle live pop resume (Nat.lt_succ_self _)
+
+/-- Each machine pops its own tuple in one silent step. The outer
+    environments are restored for both values and loop transfers. -/
+private theorem popTuple {xs ys : Locals} {c : Control} {rank}
+    (live : s.isDone = false)
+    (resume : Related d d' rank (machine s x a c) (machine s y b c))
+    (pop : ∀ doc env ks n, transition doc (machine s env (.pop n::ks) c) =
+      some (machine s (env.drop n) ks c,[])) :
+    Advances d d' k (machine s (xs++x) (.pop xs.length::a) c)
+      (machine s (ys++y) (.pop ys.length::b) c) := by
+  refine Advances.pair (es' := []) live ?_ ?_ resume <;> rw [pop,List.drop_left]
+
+/-- The first source pop consumes one unit of rank while the target waits.
+    The second pop and the tuple pop restore the two outer environments. -/
+private theorem popTwoBlocks {xs ys : Locals} {n m : Nat} {c : Control}
+    (live : s.isDone = false) (len : xs.length = n + m)
+    (resume : Related d d' a.length (machine s x a c) (machine s y b c))
+    (pop : ∀ doc env ks count, transition doc (machine s env (.pop count::ks) c) =
+      some (machine s (env.drop count) ks c,[])) :
+    Advances d d' (a.length + 2) (machine s (xs++x) (.pop n:: .pop m::a) c)
+      (machine s (ys++y) (.pop ys.length::b) c) := by
+  refine Advances.silent (n := 1) (m := 1) ?_ ?_ ?_ resume
+  · exact live
+  · have first := (step_live live).trans (pop d (xs++x) (.pop m::a) n)
+    have second := (step_live live).trans (pop d ((xs++x).drop n) a m)
+    rw [List.drop_drop,← len,List.drop_left] at second
+    exact Steps.cons (a := []) first (Steps.one second)
+  · have packed := (step_live live).trans (pop d' (ys++y) b ys.length)
+    rw [List.drop_left] at packed
+    exact Steps.one packed
+
 /-- A nested sequence of single binders unwinds one entry at a time.
     The outlined call releases its whole tuple together. Respect this
     difference for both normal results and nonlocal loop transfers. -/
@@ -196,14 +235,10 @@ theorem Advances.values (stack : Stacks d'.functions q x y a b) :
     | push prev frame => exact deliver live prev frame
     | guard pass prev arm body => exact chooseGuard live pass prev arm body
     | remove prev _ _ _ => exact Advances.idle live rfl (.values prev) (Nat.lt_succ_self _)
+    | hidden prev _ => exact popHidden live (.values prev) rfl
     | fragment prev ext => exact unwind live ext.nonempty (.values prev) rfl (fun _ _ _ _ => rfl)
-    | block xs prev _ =>
-      have pop (doc : Document) env ks : transition doc
-          (machine s (xs++env) (.pop xs.length::ks) (.values vs)) =
-          some (machine s env ks (.values vs),[]) := by
-        change some (machine s ((xs++env).drop xs.length) ks (.values vs),[]) = _
-        simp
-      exact Advances.pair live (pop ..) (pop ..) (.values prev)
+    | block _ prev _ | grouped prev _ => exact popTuple live (.values prev) (fun _ _ _ _ => rfl)
+    | twoBlocks _ _ prev _ len => exact popTwoBlocks live len (.values prev) (fun _ _ _ _ => rfl)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
 theorem Advances.transfer {result} (stack : Stacks d'.functions q x y a b) :
@@ -220,14 +255,10 @@ theorem Advances.transfer {result} (stack : Stacks d'.functions q x y a b) :
     | guard pass prev _ body =>
       cases pass <;> exact Advances.pair live rfl rfl (.transfer (.push prev (.next body)))
     | remove prev _ _ _ => exact Advances.idle live rfl (.transfer prev) (Nat.lt_succ_self _)
+    | hidden prev _ => exact popHidden live (.transfer prev) rfl
     | fragment prev ext => exact unwind live ext.nonempty (.transfer prev) rfl (fun _ _ _ _ => rfl)
-    | block xs prev _ =>
-      have pop (doc : Document) env ks : transition doc
-          (machine s (xs++env) (.pop xs.length::ks) (.transfer result)) =
-          some (machine s env ks (.transfer result),[]) := by
-        change some (machine s ((xs++env).drop xs.length) ks (.transfer result),[]) = _
-        simp
-      exact Advances.pair live (pop ..) (pop ..) (.transfer prev)
+    | block _ prev _ | grouped prev _ => exact popTuple live (.transfer prev) (fun _ _ _ _ => rfl)
+    | twoBlocks _ _ prev _ len => exact popTwoBlocks live len (.transfer prev) (fun _ _ _ _ => rfl)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
 end Decompiler.High.Simplify

@@ -101,7 +101,7 @@ theorem capture (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
   | nil => exact ⟨[],rfl,rfl⟩
   | cons i rest ih =>
     obtain ⟨here,keep⟩ := List.forall_mem_cons.mp known
-    obtain ⟨val,a,b⟩ := captured active clean h here
+    obtain ⟨val,a,b⟩ := captured (Scope.tracks_table active) clean h here
     obtain ⟨vs,left,right⟩ := ih keep
     exact ⟨val::vs,by rw [select_cons,a,left]; rfl,by rw [select_cons,b,right]; rfl⟩
 

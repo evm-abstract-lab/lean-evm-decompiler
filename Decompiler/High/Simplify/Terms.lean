@@ -16,16 +16,39 @@ private def fromSignature (op : String) (fs : List Field) : Bool :=
 
 /-- The frequent closed signatures reduce in the kernel. This saves the
     allocation of names, input lists and primitive closures on each pass.
-    Unlisted cases (including user layouts) consult the language directly. -/
+    Packed operations share the language's layout check. All other
+    unlisted name and field combinations consult the language directly. -/
 private def specialize : (op : String) → (fs : List Field) → {v : Bool // v = fromSignature op fs}
-  | "+", [] | "-", [] | "*", [] | "/", [] | "%", [] | "&", [] | "|", [] | "^", []
-  | "<<", [] | ">>", [] | "==", [] | "!=", [] | "<", [] | ">", [] | "<=", [] | ">=", []
-  | "bool.word", [] | "evm.iszero", [] | "evm.not", [] | "evm.exp", []
-  | "overlay", [] | "slice_zero_padded", [] | "slice", [] | "evm.keccak256", []
-  | "slot.mapping", [] | "slot.array", []
-  | "pack_bytes", [.uint 256] | "unpack_bytes", [.uint 256] => ⟨true,rfl⟩
-  | "evm.sload", [] | "evm.calldataload", [] | "evm.callvalue", [] | "evm.caller", []
-  | "evm.calldatasize", [] | "evm.gas", [] | "evm.returndatasize", [] => ⟨false,rfl⟩
+  | "+", [] | "unpack_bytes", [.uint 256] | "unpack_bytes", [.uint 8]
+  | "slice_zero_padded", [] | "-", []
+  | "overlay", [] | "pack_bytes", [.uint 256] | "pack_bytes", [.uint 8]
+  | "cast", [.address] | "cast", [.uint 160] | "cast", [.uint 112] | "cast", [.uint 224]
+  | "abi.error_words_window", [] | "abi.error_copy_window", [] | "buffer.view", []
+  | "!=", [] | "==", [] | "<", [] | ">=", [] | ">", [] | "<=", []
+  | "<<", [] | ">>", [] | "*", [] | "/", [] | "%", [] | "&", [] | "|", [] | "^", []
+  | "evm.keccak256", [] | "slice", [] | "bool.word", [] | "!", [] => ⟨true,rfl⟩
+  | "abi.packed_store", fs | "abi.packed_window", fs =>
+    if valid : PackedWindow.valid fs then
+      ⟨true,by
+        conv => rhs; unfold fromSignature pureTypes valueSignature; enter [1,2,2]; whnf
+        rw [valid]; rfl⟩
+    else ⟨fromSignature _ fs,rfl⟩
+  | "evm.iszero", [] | "evm.not", [] | "evm.exp", [] | "evm.byte", []
+  | "slot.mapping", [] | "slot.array", [] | "storage.bytes_length", []
+  | "abi.dynamic_size", [] | "abi.ceil32", []
+  | "bytes.zeros", [] | "byte_at", [] | "with_byte", [] => ⟨true,rfl⟩
+  -- Even a single-result native read has no pure signature.
+  | "revert", [] | "invalid", [] | "return", [] | "stop", []
+  | "evm.returndatasize", [] | "evm.returndata", [] | "evm.gas", []
+  | "abi.head", [] | "abi.element", [] | "abi.field", []
+  | "evm.calldata", [] | "evm.calldatasize", [] | "evm.calldataload", [] | "evm.code", []
+  | "evm.extcodesize", [] | "evm.extcodehash", [] | "evm.balance", []
+  | "evm.callvalue", [] | "evm.caller", [] | "evm.timestamp", [] | "evm.address", []
+  | "evm.sload", [] | "evm.sstore", [] | "evm.tload", [] | "evm.tstore", []
+  | "evm.call_into", [] | "evm.staticcall_into", [] | "evm.delegatecall_into", [] | "evm.callcode_into", []
+  | "evm.call", [] | "evm.staticcall", [] | "evm.delegatecall", [] | "evm.callcode", []
+  | "evm.emit0", [] | "evm.emit1", [] | "evm.emit2", [] | "evm.emit3", [] | "evm.emit4", []
+  | "resource.paid_words", [] => ⟨false,rfl⟩
   | op,fs => ⟨fromSignature op fs,rfl⟩
 
 def unaryOutput (op : String) (fs : List Field) : Bool := (specialize op fs).val

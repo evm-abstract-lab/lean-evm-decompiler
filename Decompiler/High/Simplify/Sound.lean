@@ -96,22 +96,39 @@ private theorem initial (stack : Stacks d'.functions q x y a b) (body : Code q u
         exact .one run (.values stack)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
+/-- Matching the exact step count preserves the rank obligation for empty paths. -/
+private theorem lockstep_steps {R : Machine → Machine → Prop} {n x y z es}
+    (stable : Track.Run.Lockstep d R) (path : Steps (language d) n x es y) (current : R x z) :
+    ∃ w, Steps (language d) n z es w ∧ R y w := by
+  induction path generalizing z with
+  | nil => exact ⟨_,.nil _,current⟩
+  | cons first _ ih =>
+    obtain ⟨_,step,next⟩ := (stable _ _ current).2 _ _ first
+    obtain ⟨_,rest,last⟩ := ih next
+    exact ⟨_,.cons step rest,last⟩
+
 theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
-  cases rel with
+  induction rel with
   | start stack body => exact initial stack body
   | eval stack code => exact Advances.eval stack code
   | discard stack first body => exact Advances.discard stack first body
-  | inside stack code pre => exact Advances.inside stack code pre
+  | inside stack code pre prior => exact Advances.inside stack code pre prior
   | values stack => exact Advances.values stack
   | transfer stack => exact Advances.transfer stack
   | charging stack safe after => exact Advances.charging stack safe after
   | silent live path steps next => exact Advances.silent live path steps next
+  | followed _ stable current ih =>
+    intro z es first
+    obtain ⟨j,_,n,path,more,decrease⟩ := ih first
+    obtain ⟨w,steps,last⟩ := lockstep_steps stable path current
+    exact ⟨j,w,n,steps,.followed more stable last,decrease⟩
   | exit _ _ lo hi left right =>
     intro z es step
     cases Option.some.inj (lo.symm.trans step)
     exact .one hi (.closed (left.trans right.symm) (Document.halted left))
   | closed _ bad => exact Advances.stuck bad
   | args stack direct code => exact args stack direct code
+  | repeats stack body _ _ loop => exact Advances.repeats stack body loop
   | @run _ s _ _ _ _ _ _ stack body =>
     by_cases live : s.isDone = false
     · exact Advances.pair live rfl rfl (.eval (.push stack (.loop body)) body)
@@ -126,8 +143,8 @@ theorem simulation (d d' : Document) : Simulation (language d) (language d') (Re
 
 /-- Transport the base's certificate for every invocation of the actual
     source. This is independent of parsing, rendering and the entry cap. -/
-def preserve {src} (original : Certificate src d) {body functions}
-    (change : Code {table := functions} d.body body) :
+def preserve {src} (original : Certificate src d) {body functions checkNames}
+    (change : Code {table := functions,checkNames} d.body body) :
     Certificate src {d with body, functions} :=
   transport original (simulation _ _) fun _ => ⟨0,.start .empty change⟩
 

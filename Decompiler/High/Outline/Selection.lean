@@ -9,7 +9,7 @@ A scalar-only invocation never samples the buffer, even speculatively.
 namespace Decompiler.High.Outline.Selection
 open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured Simplify
 
-private structure Available (image : Bool) (ρ : Names) (x y : Locals) (m : ByteArray) : Prop where
+structure Available (image : Bool) (ρ : Names) (x y : Locals) (m : ByteArray) : Prop where
   reads : Reads ρ x y
   buffer : image = true → y.lookup ρ.current = some (contents m)
   bound : image = true → ρ.current < ρ.next
@@ -59,7 +59,7 @@ private theorem sameValues (ns ms : List (Option Nat)) (same : ms.length = ns.le
   split <;> try rfl
   split <;> simp_all
 
-private theorem bindBoth {ns : List (Option Nat)} {d d' : Document} {s : State}
+theorem bindBoth {ns : List (Option Nat)} {d d' : Document} {s : State}
     {a b : List Kont} {rel : Machine → Machine → Prop} {u v : Expr} (p : Binding ρ ns)
     (live : s.isDone = false) (ok : Available image ρ x z s.memory) (vs : List Scalar)
     (done : ∀ xs ys : Locals, Available image p.out (xs++x) (ys++z) s.memory →
@@ -82,7 +82,7 @@ private theorem bindBoth {ns : List (Option Nat)} {d d' : Document} {s : State}
     rw [step_live live,bindStep]
     simp [guard,show ns.length ≠ (valuesFor ns vs).length from fits]
 
-private theorem pop {d : Document} {s : State} (live : s.isDone = false)
+theorem pop {d : Document} {s : State} (live : s.isDone = false)
     (env xs : Locals) (ks : List Kont) (vs : List Scalar) :
     d.step (machine s (xs++env) (.pop xs.length::ks) (.values vs)) =
       some (machine s env ks (.values vs),[]) := by
@@ -105,7 +105,7 @@ inductive Selects (image : Bool) (ρ : Names) : Expr → Expr → Prop where
   | choose {c a b x y} (test : Term image ρ c) : Leaf image ρ a x → Leaf image ρ b y →
       Selects image ρ (.branch c a b) (.branch test.term x y)
 
-private def leaf (image : Bool) (ρ : Names) : (e : Expr) → Option {v : Expr // Leaf image ρ e v}
+def leaf (image : Bool) (ρ : Names) : (e : Expr) → Option {v : Expr // Leaf image ρ e v}
   | .meter (f::fs) e => do
     let ⟨gs,paid⟩ ← liftPrices ρ (f::fs)
     let ⟨v,vals⟩ ← leaf image ρ e
@@ -152,7 +152,7 @@ private theorem tupleStep (d : Document) (live : s.isDone = false)
   simp only [transition,List.reverse_reverse]
   rfl
 
-private theorem Leaf.run {rel : Machine → Machine → Prop} (ok : Leaf image ρ src dst)
+theorem Leaf.run {rel : Machine → Machine → Prop} (ok : Leaf image ρ src dst)
     (inputs : Available image ρ x z s.memory) (live : s.isDone = false)
     (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ vs, Pair d d' rel
       (machine t x a (.values vs)) (machine t z b (.values vs))) :
@@ -246,7 +246,7 @@ def actuals (image : Bool) (ns : List Nat) : List Expr :=
 def indices (image : Bool) (ns : List Nat) : List Nat :=
   if image then 0::List.range' 1 ns.length else List.range' 0 ns.length
 
-private theorem start {ns vs} {f : Func} (live : s.isDone = false)
+theorem start {ns vs} {f : Func} (live : s.isDone = false)
     (read : select y ns = some vs) (original : select x ns = some vs)
     (params : f.params.map Prod.fst = indices image ns)
     (found : d.functions.find? (·.name == f.name) = some f) :
@@ -273,7 +273,7 @@ theorem share {ns : List Nat} {f : Func} (code : Selects image (root image ns) s
     Fragment q q src (.invoke f.name (actuals image ns)) u v where
   statement := by generalize h : f.body = body at code; cases code; rfl
   runs := by
-    intro d d' table s live x y agree a b pre
+    intro d d' table s live x y agree a b pre _
     obtain ⟨values,original,actual⟩ := capture active clean agree known
     let callee := Kont.restore y::b
     have begin : d'.step (Prepared s y b (.invoke f.name (actuals image ns)) pre) =

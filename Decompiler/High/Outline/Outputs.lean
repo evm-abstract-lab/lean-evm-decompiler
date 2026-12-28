@@ -111,7 +111,7 @@ theorem results (r : Results q ls ρ) {xs : Locals} (bound : xs.map Prod.fst = b
     rw [List.zip_append width,suffix seen,ok]
     obtain ⟨v,read⟩ := Option.ne_none_iff_exists'.mp yes
     exact ⟨_,read,read⟩
-  refine ⟨result,?_,sizes,restored r.active r.clean bound (by rw [zip_keys _ _ sizes]; exact r.available)
+  refine ⟨result,?_,sizes,restored (Scope.tracks_table r.active) r.clean bound (by rw [zip_keys _ _ sizes]; exact r.available)
     agree r.nonempty,writes⟩
   unfold Results.selected result bs
   cases step : r.update with

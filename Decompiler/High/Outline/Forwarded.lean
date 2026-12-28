@@ -344,7 +344,7 @@ theorem share (p : Site) (id : Nat) (active : q.table ≠ []) (clean : q.subst.i
     Fragment q (next q p) (source p) (replacement p id) u v where
   statement := rfl
   runs := by
-    intro d d' table s live x y agree a b pre
+    intro d d' table s live x y agree a b pre _
     let first := Meters p.front size
     let left := machine s x (.bind [some p.n] (exit p)::a) (.eval first)
     let right := machine s y (waiting id::pending p::b) (.eval first)

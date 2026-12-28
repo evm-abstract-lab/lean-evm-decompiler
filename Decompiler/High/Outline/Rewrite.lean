@@ -119,7 +119,7 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
       (.extract (share r checked suffix out) h)⟩
 
 def Plan.apply? (plan : Plan) (body : Expr) :
-    Option (Simplify.Result {table := plan.functions} body) :=
+    Option (Simplify.Result {table := plan.functions,checkNames := true} body) :=
   Simplify.applyPlan {
     outlining := true
     endpoint := fun e => (Packing.parse? e).isSome

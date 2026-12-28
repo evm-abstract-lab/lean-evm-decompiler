@@ -1,4 +1,5 @@
 import Decompiler.High.Simplify.Fragment
+import Decompiler.High.Simplify.Bill
 
 /-!
 Checked rewrites of a lexical expression. Removing one immutable binding
@@ -55,11 +56,11 @@ inductive Code : Scope → Expr → Expr → Prop where
   | bind {q : Scope} {w ns a b u v} : q.clear ns = true → Code q a b → Code (q.extend (ns.filterMap id)) u v →
       Code q (.bind w ns a u) (.bind w ns b v)
   | extract {q next src dst a b} : Fragment q next src dst a b → Code next a b → Code q src dst
-  | omit {q : Scope} {n f fs e e' a b} :
-      q.limit ≤ n → (f::fs).all q.keepFee = true →
+  | omit {q : Scope} {n f fs g gs e e' a b} :
+      q.limit ≤ n → Bill q (f::fs) (g::gs) →
       simple n e = true → simple n e' = true → Code q e e' →
       Code (q.define n e') a b →
-      Code q (.bind false [some n] (.meter (f::fs) e) a) (payFirst (f::fs) b)
+      Code q (.bind false [some n] (.meter (f::fs) e) a) (payFirst (g::gs) b)
   | inlineLocal {q : Scope} {n f fs e u v} :
       (f::fs).all q.keepFee = true → LocalEvaluation q n e u v →
       Code q (.bind false [some n] (.meter (f::fs) e) u) (appendPrices (f::fs) v)
@@ -79,8 +80,11 @@ inductive Code : Scope → Expr → Expr → Prop where
       simple limit (.apply name fs es) = true → simple limit (.apply op gs args) = true →
       (∀ {x y}, q.agree x y → compute x (.apply name fs es) = compute y (.apply op gs args)) →
       Code q (.apply name fs es) (.apply op gs args)
-  | meter {q : Scope} {fs : List Fee} {a b} :
-      fs.all q.keepFee = true → Code q a b → Code q (.meter fs a) (.meter fs b)
+  | constant {q : Scope} {name fs es value limit} :
+      simple limit (.apply name fs es) = true →
+      (∀ {x y}, q.agree x y → compute x (.apply name fs es) = some value) →
+      Code q (.apply name fs es) (.literal value)
+  | priced {q fs gs a b} : Bill q fs gs → Code q a b → Code q (.meter fs a) (.meter gs b)
 inductive Codes : Scope → List Expr → List Expr → Prop where
   | nil {q} : Codes q [] []
   | cons {q a b xs ys} : Code q a b → Codes q xs ys → Codes q (a::xs) (b::ys)
@@ -88,13 +92,15 @@ inductive Codes : Scope → List Expr → List Expr → Prop where
     preserves this context. No other expression constructor inherits it. -/
 inductive Discard : Scope → Expr → Expr → Prop where
   | same {q a b} : Code q a b → Discard q a b
-  | meter {q : Scope} {fs : List Fee} {a b} :
-      fs.all q.keepFee = true → Discard q a b → Discard q (.meter fs a) (.meter fs b)
+  | priced {q fs gs a b} : Bill q fs gs → Discard q a b → Discard q (.meter fs a) (.meter gs b)
   | orElse {q c c' e e'} : Code q c c' → Code q e e' →
       Discard q (.branch c (.literal .unit) e) (.orElse c' e')
   | andThen {q c c' e e'} : Code q c c' → Code q e e' →
       Discard q (.branch c e (.literal .unit)) (.andThen c' e')
 end
+
+theorem Code.meter {q : Scope} {fs : List Fee} {a b} (paid : fs.all q.keepFee = true) (v : Code q a b) :
+    Code q (.meter fs a) (.meter fs b) := .priced (.keep paid) v
 
 theorem Code.seq {q a b u v} (first : Code q a b) (rest : Code q u v) :
     Code q (.seq a u) (.seq b v) := .discard (.same first) rest
@@ -118,6 +124,7 @@ theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
     | apply h =>
       rw [readTerm,readTerm,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
     | reduce _ _ same => exact same ok
+    | constant _ known => exact known ok
 termination_by structural a
 
 theorem Codes.compute_eq {q : Scope} {old new : Locals} {limit xs ys}

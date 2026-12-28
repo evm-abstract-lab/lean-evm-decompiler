@@ -66,7 +66,7 @@ theorem share {q : Scope} (p : Packing) (id : Nat) (endAt : unaryOutput p.name [
     Fragment q q p.source (p.replacement id) u v where
   statement := by simp [source,boundary,endAt]
   runs := by
-    intro d d' table s live x y _ a b pre
+    intro d d' table s live x y _ a b pre _
     let t := Target.prim p.name []
     let k := Kont.collect t [] []
     let word := Scalar.uint p.word

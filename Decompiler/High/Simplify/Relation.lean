@@ -1,4 +1,5 @@
 import Decompiler.High.Simplify.Stack
+import Decompiler.High.Track.Registers
 
 /-!
 The correspondence includes both the point before entering the next
@@ -12,7 +13,7 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 
 /-- A normal omission may join the next price list and resume with
     a lexical substitution. A terminal join finishes inside the binding
-    with no outstanding substitution. Both preserve each individual fee. -/
+    with no outstanding substitution. Both preserve each individual charge. -/
 inductive AfterFees (q : Scope) (n : Nat) (e u : Expr) (b : List Kont) :
     List Kont → List Fee → Expr → Prop where
   | move {e' v more inner} : q.limit ≤ n → simple n e = true → simple n e' = true →
@@ -30,7 +31,7 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v))
   | discard {q s x y a b e e' u v} : Stacks d'.functions q x y a b → Discard q e e' → Code q u v →
       Related d d' 1 (machine s x (.next u::a) (.eval e)) (machine s y (.next v::b) (.eval e'))
-  | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true →
+  | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true → 0 < q.limit →
       Related d d' 2 (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v)))
   | values {q s x y a b vs} : Stacks d'.functions q x y a b →
       Related d d' a.length (machine s x a (.values vs)) (machine s y b (.values vs))
@@ -38,23 +39,40 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' a.length (machine s x a (.transfer vs)) (machine s y b (.transfer vs))
   | run {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 0 (machine s x a (.runLoop (.repeatBody u))) (machine s y b (.runLoop (.repeatBody v)))
+  | repeats {q next x y a b u v} {l r : Machine} : Stacks d'.functions q x y a b → Code next u v →
+      l.done = false → r.done = false → Repeats (LoopExit q next x y a b u v) l r → Related d d' 0 l r
   | args {q s x y a b t vs us us'} : Stacks d'.functions q x y a b → Direct t → Codes q us us' →
       Related d d' 0 (machine s x a (.args t vs us)) (machine s y b (.args t vs us'))
   | child {q s x y a b name} : Stacks d'.functions q x y a b →
       Related d d' 0 (machine s x a (.child name)) (machine s y b (.child name))
-  | charging {q : Scope} {s x y a b n f fs u e more inner ks} :
-      Stacks d'.functions q x y a b → (f::fs).all q.keepFee = true →
+  | charging {q : Scope} {s x y a b n f fs g gs u e more inner ks} :
+      Stacks d'.functions q x y a b → Bill q (f::fs) (g::gs) →
       AfterFees q n e u b ks more inner →
       Related d d' 0 (machine s x (.bind [some n] u::a) (.eval (.meter (f::fs) e)))
-        (machine s y ks (.eval (.meter (f::(fs++more)) inner)))
+        (machine s y ks (.eval (.meter (g::(gs++more)) inner)))
   | silent {k m n x y x' y'} : y.done = false →
       Steps (language d) (n+1) x [] x' → Steps (language d') m y [] y' →
       Related d d' k x' y' → Related d d' (k+n+1) x y
   | exit {x y a b events} : x.done = false → y.done = false → d.step x = some (a,events) →
       d'.step y = some (b,events) → a.done = true → b.done = true → Related d d' 0 x y
   | closed {x y} : x.done = y.done → d.step x = none → Related d d' 0 x y
+  /-- A lockstep change to the target preserves the silent rank. -/
+  | followed {k x y z} {R : Machine → Machine → Prop} :
+      Related d d' k x y → Track.Run.Lockstep d' R → R y z → Related d d' k x z
 
 variable {d d' : Document} {k : Nat} {x y z : Machine} {es : List Event}
+
+open private Decompiler.High.Track.Registers.Related Decompiler.High.Track.Registers.Related.here
+  Decompiler.High.Track.Registers.Related.done Decompiler.High.Track.Registers.Related.move
+  from Decompiler.High.Track.Registers in
+/-- Replace the target's scratch PC and stack at top level. The register
+    simulation carries the saved caller's PC difference through child calls. -/
+theorem Related.changeScratch {s env ks c} (r : Related d d' k x (machine s env ks c))
+    (pc : UInt256) (vs : List UInt256) (top : s.callStack = []) :
+    Related d d' k x (machine (Flow.raw s pc vs) env ks c) :=
+  r.followed (R := Decompiler.High.Track.Registers.Related)
+    (fun _ _ h => ⟨h.done,fun _ _ => h.move d'⟩)
+    (Decompiler.High.Track.Registers.Related.here pc vs top)
 
 def Follows (d d' : Document) (k : Nat) (y z : Machine) (es : List Event) : Prop :=
   ∃ j w n, Steps (language d') n y es w ∧ Related d d' j z w ∧ (n = 0 → j < k)
@@ -63,11 +81,12 @@ def Advances (d d' : Document) (k : Nat) (x y : Machine) : Prop :=
   ∀ {z es}, d.step x = some (z,es) → Follows d d' k y z es
 
 theorem Related.done (ok : Related d d' k x y) : x.done = y.done := by
-  cases ok <;> try rfl
-  case exit => exact Eq.trans (by assumption : x.done = false) (Eq.symm (by assumption : y.done = false))
+  induction ok <;> try rfl
+  case repeats _ _ left right _ => exact left.trans right.symm
+  case exit left right _ _ _ _ => exact left.trans right.symm
   case closed => assumption
-  case silent =>
-    rename_i path notDone moved
+  case followed _ stable current ih => exact ih.trans (stable _ _ current).1
+  case silent notDone path _ _ _ =>
     rw [notDone]
     apply Bool.eq_false_iff.mpr
     intro halt
@@ -153,28 +172,57 @@ theorem Advances.segments {x' y' : Machine} {j} (target : y'.done = false)
   | succ n =>
     exact ⟨_,_,_,moved,.silent target left (.nil y') last,by omega⟩
 
-theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
-    {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
-    (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) :
-    Advances d d' k (machine s x a (.eval src)) (Prepared s y b dst pre) := by
-  obtain ⟨p,r,path,moved,active,open',out⟩ :=
-    h.runs d d' stack.library s live x y stack.agree a b pre
+private theorem Advances.both {resume : Machine → Machine → Prop} (run : Both d d' resume x y)
+    (success : ∀ {p r : Machine}, p.done = false → r.done = false → resume p r →
+      ∃ j, Related d d' j p r) : Advances d d' k x y := by
+  obtain ⟨p,r,path,moved,active,open',out⟩ := run
   have nextStep : ∃ j, Related d d' j p r := by
     cases out with
     | stuck bad => exact ⟨_,.closed (active.trans open'.symm) bad⟩
     | exit l t lo hi => exact ⟨_,.exit active open' l t lo hi⟩
-    | success ok =>
-      cases ok with
-      | returned => exact ⟨_,.values stack⟩
-      | nextExpr ext =>
-        cases ext with
-        | same => exact ⟨_,.eval stack body⟩
-        | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
-      | operand ext =>
-        cases ext with
-        | same => exact ⟨_,.values (.push stack (.collect .prim .nil))⟩
-        | frame ext => exact ⟨_,.values (.push (.fragment stack ext) (.collect .prim .nil))⟩
+    | success ok => exact success active open' ok
   obtain ⟨j,nextStep⟩ := nextStep
   exact fun {_ _} step => Advances.segments open' path moved nextStep step
+
+/-- Consume one pair of nonempty segments. The same invariant can then
+    justify another visit at rank zero, however many visits occur. -/
+theorem Advances.repeats {q next : Scope} {x y : Locals} {a b : List Kont} {l r : Machine} {u v}
+    (stack : Stacks d'.functions q x y a b) (body : Code next u v)
+    (h : Repeats (LoopExit q next x y a b u v) l r) :
+    Advances d d' k l r := by
+  obtain ⟨R,here,run⟩ := h
+  refine Advances.both (run d d' l r here) ?_
+  intro p t active ready ok
+  rcases ok with again | complete
+  · exact ⟨_,.repeats stack body active ready ⟨R,again,run⟩⟩
+  · cases complete with
+    | returned => exact ⟨_,.values stack⟩
+    | commit ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+    | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
+
+theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
+    {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
+    Advances d d' k (machine s x a (.eval src)) (Prepared s y b dst pre) := by
+  refine Advances.both (h.runs d d' stack.library s live x y stack.agree a b pre prior) ?_
+  intro p r active ready ok
+  cases ok with
+  | repeats loop => exact ⟨_,.repeats stack body active ready loop⟩
+  | returned => exact ⟨_,.values stack⟩
+  | retainBlocks clean target frames =>
+    subst q next
+    exact ⟨_,.eval (stack.retainBlocks frames) body⟩
+  | nextExpr ext =>
+    cases ext with
+    | same => exact ⟨_,.eval stack body⟩
+    | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+  | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
+  | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
+  | assembled n m pc ext len top =>
+    exact ⟨_,(Related.eval (.twoBlocks n m stack ext len) body).changeScratch pc [] top⟩
+  | operand ext =>
+    cases ext with
+    | same => exact ⟨_,.values (.push stack (.collect .prim .nil))⟩
+    | frame ext => exact ⟨_,.values (.push (.fragment stack ext) (.collect .prim .nil))⟩
 
 end Decompiler.High.Simplify

@@ -37,14 +37,24 @@ structure Scope where
   subst : Std.HashMap Nat Expr := {}
   table : List Func := []
   names : Std.HashSet Nat := {}
+  /-- Outlining can hide a word from the successor while a private
+      result still occupies that name in the emitted caller. -/
+  reserved : Std.HashSet Nat := {}
+  /-- A fragment can hide a binding without introducing a helper. -/
+  checkNames : Bool := false
 
-def Scope.visible (q : Scope) (n : Nat) : Bool := q.table.isEmpty || q.names.contains n
+def Scope.tracks (q : Scope) : Bool := q.checkNames || !q.table.isEmpty
+
+theorem Scope.tracks_table {q : Scope} (active : q.table ≠ []) : q.tracks = true := by
+  simp [tracks,active]
+
+def Scope.visible (q : Scope) (n : Nat) : Bool := !q.tracks || q.names.contains n
 
 /-- Outlining needs definite availability, including a captured word
     used only after the first charge. Substitution without declarations
     does not need to record every retained name. -/
 def Scope.extend (q : Scope) (ids : List Nat) : Scope :=
-  if q.table.isEmpty then q else {q with names := q.names.insertMany ids}
+  if q.tracks then {q with names := q.names.insertMany ids} else q
 
 theorem Scope.extend_table (q : Scope) (ids : List Nat) : (q.extend ids).table = q.table := by
   unfold extend; split <;> rfl
@@ -52,10 +62,14 @@ theorem Scope.extend_table (q : Scope) (ids : List Nat) : (q.extend ids).table =
 theorem Scope.extend_limit (q : Scope) (ids : List Nat) : (q.extend ids).limit = q.limit := by
   unfold extend; split <;> rfl
 
+theorem Scope.extend_tracks (q : Scope) (ids : List Nat) : (q.extend ids).tracks = q.tracks := by
+  unfold extend; split <;> rfl
+
 theorem Scope.extend_visible (q : Scope) (ids : List Nat) (n : Nat) :
     (q.extend ids).visible n = true ↔ q.visible n = true ∨ n ∈ ids := by
+  simp only [visible,extend_tracks]
   unfold extend
-  split <;> simp_all [visible]
+  split <;> simp_all
 
 
 def Scope.define (q : Scope) (n : Nat) (e : Expr) : Scope :=
@@ -72,15 +86,15 @@ def Scope.agree (q : Scope) (old new : Locals) : Prop :=
   ∀ n, match q.subst[n]? with
   | some e => n < q.limit ∧ simple n e = true ∧ old.lookup n = compute new e
   | none => q.visible n = true →
-      old.lookup n = new.lookup n ∧ (q.table ≠ [] → old.lookup n ≠ none)
+      old.lookup n = new.lookup n ∧ (q.tracks = true → old.lookup n ≠ none)
 
 namespace Scope
 
 variable {q : Scope} {old new : Locals}
 
-theorem start (table : List Func) : agree {table} [] [] := by
+theorem start (table : List Func) (checkNames : Bool) : agree {table,checkNames} [] [] := by
   intro n
-  simp [visible]
+  simp [visible,tracks]
 
 theorem agree.present (ok : q.agree old new) {n} (yes : q.retains n = true) :
     old.lookup n = new.lookup n := by
@@ -110,7 +124,7 @@ theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
   · subst i; simp [List.lookup,pure,value]
   · have h := ok i
     cases key : q.subst[i]? with
-    | none => simpa [visible,List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
+    | none => simpa [visible,tracks,List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
     | some rhs =>
       rw [key] at h
       simpa [List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq)] using
@@ -121,7 +135,7 @@ theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.m
   intro i
   have read := ok i
   have same : (q.extend (add.map Prod.fst)).subst = q.subst := by unfold extend; split <;> rfl
-  rw [same,extend_limit,extend_table]
+  rw [same,extend_limit,extend_tracks]
   cases key : q.subst[i]? with
   | none =>
     rw [key] at read

@@ -97,7 +97,7 @@ def guardChoice (pass : Bool) (skip : Scalar) (exit : Expr) : Kont :=
   if pass then .choose (.literal skip) exit else .choose exit (.literal skip)
 
 inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont → List Kont → Prop where
-  | empty : Stacks decls {table := decls} [] [] [] []
+  | empty {checkNames} : Stacks decls {table := decls,checkNames} [] [] [] []
   | push {q x y a b k l} : Stacks decls q x y a b → Frame q k l →
       Stacks decls q x y (k::a) (l::b)
   | guard {q x y a b e e' u v} (pass : Bool) :
@@ -110,26 +110,43 @@ inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont
       Stacks decls q x y a b → q.limit ≤ n → simple n e = true → compute y e = some v →
       Stacks decls (q.define n e) ((n,v)::x) y (.pop 1::a) b
 
+  /-- A tuple hidden by fusion still has a single source pop. -/
+  | hidden {q next x y a b xs} : Stacks decls q x y a b → Extension q next xs [] →
+      Stacks decls next (xs++x) y (.pop xs.length::a) b
   | fragment {q next x y a b xs ys} : Stacks decls q x y a b → Extension q next xs ys →
       Stacks decls next (xs++x) (ys++y) (popMany xs a) (popBlock ys b)
+  | grouped {q next x y a b xs ys} : Stacks decls q x y a b → Extension q next xs ys →
+      Stacks decls next (xs++x) (ys++y) (.pop xs.length::a) (.pop ys.length::b)
+  /-- Two nested immutable blocks share a single target tuple binding. -/
+  | twoBlocks {q next x y a b xs ys} (n m : Nat) :
+      Stacks decls q x y a b → Extension q next xs ys → xs.length = n + m →
+      Stacks decls next (xs++x) (ys++y) (.pop n:: .pop m::a) (.pop ys.length::b)
 
 namespace Stacks
 variable {decls : List Func} {q : Scope} {x y : Locals} {a b : List Kont}
+
+theorem retainBlocks {xs ys left right} (stack : Stacks decls {} x y a b)
+    (path : LocalScopes x y a b xs ys left right) : Stacks decls {} xs ys left right := by
+  induction path with
+  | base => exact stack
+  | push vs _ ih => exact .block vs ih (fun _ _ => Nat.zero_le _)
 
 theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
   induction stack with
   | empty => rfl
   | push _ _ ih | guard _ _ _ _ ih | remove _ _ _ _ ih => exact ih
   | block xs _ _ ih => exact (Scope.extend_table ..).trans ih
-  | fragment _ valid ih => exact valid.table.trans ih
+  | hidden _ valid ih | fragment _ valid ih | grouped _ valid ih | twoBlocks _ _ _ valid _ ih =>
+    exact valid.table.trans ih
 
 theorem agree (stack : Stacks decls q x y a b) : q.agree x y := by
   induction stack with
-  | empty => exact Scope.start _
+  | empty => exact Scope.start _ _
   | push _ _ ih | guard _ _ _ _ ih => exact ih
   | block xs _ safe ih => exact ih.push xs safe
   | remove _ safe simple read ih => exact ih.define safe simple read
-  | fragment _ valid ih => exact valid.agrees _ _ ih
+  | hidden _ valid ih | fragment _ valid ih | grouped _ valid ih | twoBlocks _ _ _ valid _ ih =>
+    exact valid.agrees _ _ ih
 
 private theorem untouched (n : Nat) (v : Scalar) (xs env : Locals)
     (absent : n ∉ xs.map Prod.fst) : update.run n v (xs ++ env) =
@@ -175,14 +192,23 @@ theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n
         otherNames put (show k ≠ n by omega)) _ pure
       exact ⟨after,put,.remove rel fresh pure (keep.symm.trans read)⟩
 
-  | @fragment prev current old new ks ls xs ys _ ext ih =>
+  | @hidden prev current old new ks ls xs _ ext ih
+  | @fragment prev current old new ks ls xs ys _ ext ih
+  | @grouped prev current old new ks ls xs ys _ ext ih
+  | @twoBlocks prev current old new ks ls xs ys i j _ ext len ih =>
     have absent (zs : Locals) (low : ∀ z ∈ zs.map Prod.fst, z < current.limit) :
         n ∉ zs.map Prod.fst := fun hit => Nat.not_lt.mpr safe (low n hit)
     rw [untouched n v xs old (absent xs ext.left)] at write
     obtain ⟨rest,put,rfl⟩ := Option.map_eq_some_iff.mp write
     obtain ⟨after,changed,stack⟩ := ih (Nat.le_trans ext.grows safe) put
-    refine ⟨ys ++ after,?_,.fragment stack ext⟩
-    rw [untouched n v ys new (absent ys ext.right),changed]; rfl
+    first
+    | exact ⟨after,changed,.hidden stack ext⟩
+    | refine ⟨ys ++ after,?_,?_⟩
+      · rw [untouched n v ys new (absent ys ext.right),changed]; rfl
+      · first
+        | exact .fragment stack ext
+        | exact .grouped stack ext
+        | exact .twoBlocks i j stack ext len
 
 end Stacks
 end Decompiler.High.Simplify

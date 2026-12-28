@@ -59,16 +59,25 @@ private theorem returned {ns vs} (live : s.isDone = false) (read : select y ns =
     rw [hit]; rfl
   · exact tuple
 
+theorem returnFromWith (live : s.isDone = false) (vs : List Scalar) (count : Nat) (blocks : List Nat) :
+    Silent d (machine s x (List.replicate count (.pop 1) ++ (blocks.map Kont.pop ++ .restore y::a)) (.values vs))
+      (machine s y a (.values vs)) := by
+  have unwind (widths : List Nat) :
+      Silent d (machine s x (widths.map Kont.pop ++ .restore y::a) (.values vs))
+        (machine s y a (.values vs)) := by
+    induction widths generalizing x with
+    | nil => apply Silent.one; rw [step_live live]; rfl
+    | cons n ns ih =>
+      refine (Silent.one (b := machine s (x.drop n) (ns.map Kont.pop ++ .restore y::a) (.values vs)) ?_).then ih
+      rw [step_live live]; rfl
+  have path := unwind (List.replicate count 1 ++ blocks)
+  rw [List.map_append,List.map_replicate,List.append_assoc] at path
+  exact path
+
 theorem returnFrom (live : s.isDone = false) (vs : List Scalar) (count : Nat) :
     Silent d (machine s x (List.replicate count (.pop 1) ++ .restore y::a) (.values vs))
-      (machine s y a (.values vs)) := by
-  induction count generalizing x with
-  | zero => apply Silent.one; rw [step_live live]; rfl
-  | succ n ih =>
-    have one : d.step (machine s x (List.replicate (n+1) (.pop 1) ++ .restore y::a) (.values vs)) =
-        some (machine s (x.drop 1) (List.replicate n (.pop 1) ++ .restore y::a) (.values vs),[]) := by
-      rw [step_live live,List.replicate_succ]; rfl
-    exact (Silent.one one).then ih
+      (machine s y a (.values vs)) :=
+  returnFromWith live vs count []
 
 private theorem bindResult {ids : List Nat} {vs : List Scalar} (live : s.isDone = false)
     (same : ids.length = vs.length) (produced : ids ≠ []) :
@@ -125,12 +134,15 @@ private theorem storeImage {name : Nat} (live : s.isDone = false)
 def continuation (r : Results q ls ρ) (v : Expr) : Kont :=
   .bind (r.locals.map some) (r.finish v)
 
-theorem finish {xs z : Locals} (r : Results q ls ρ) (live : s.isDone = false)
+theorem finishWith {xs z : Locals} {R : Machine → Machine → Prop} (r : Results q ls ρ) (live : s.isDone = false)
     (bound : xs.map Prod.fst = boundNames ls) (unchanged : writes ls = false → m = s.memory)
-    (reached : Matches ρ (xs++x) z m) (count : Nat) :
-    Pair d d' (Resume q r.next x y a b u v)
+    (reached : Matches ρ (xs++x) z m) (count : Nat) (blocks : List Nat)
+    (done : ∀ ys, Extension q r.next xs ys →
+      R (machine (withMemory s m) (xs++x) (popMany xs a) (.eval u))
+        (machine (withMemory s m) (ys++y) (popBlock ys b) (.eval v))) :
+    Pair d d' R
       (machine (withMemory s m) (xs++x) (popMany xs a) (.eval u))
-      (machine s z (List.replicate count (.pop 1) ++ .restore y::continuation r v::b)
+      (machine s z (List.replicate count (.pop 1) ++ (blocks.map Kont.pop ++ .restore y::continuation r v::b))
         (.eval (yieldValues r.selected))) := by
   obtain ⟨out⟩ := results r bound reached
   let add := r.locals.zip out.values
@@ -148,10 +160,19 @@ theorem finish {xs z : Locals} (r : Results q ls ρ) (live : s.isDone = false)
         rw [List.lookup_append]; simp [add,out.updated n h]
       exact storeImage live present
   refine ⟨_,machine (withMemory s m) (add++y) ks (.eval v),⟨0,.nil _⟩,?_,live,live,
-    .success (.nextExpr (.frame out.restored))⟩
+    .success (done add out.restored)⟩
   apply (returned live out.selected).then
-  apply (returnFrom live out.values count).then
+  apply (returnFromWith live out.values count blocks).then
   exact (Silent.one (bindResult live out.shape r.produced)).then commit
+
+theorem finish {xs z : Locals} (r : Results q ls ρ) (live : s.isDone = false)
+    (bound : xs.map Prod.fst = boundNames ls) (unchanged : writes ls = false → m = s.memory)
+    (reached : Matches ρ (xs++x) z m) (count : Nat) :
+    Pair d d' (Resume q r.next x y a b u v)
+      (machine (withMemory s m) (xs++x) (popMany xs a) (.eval u))
+      (machine s z (List.replicate count (.pop 1) ++ .restore y::continuation r v::b)
+        (.eval (yieldValues r.selected))) :=
+  finishWith r live bound unchanged reached count [] (fun _ ext => Resume.nextExpr (.frame ext))
 
 /-- If a shared computation returns only the new buffer, its caller
     installs the byte value directly. Source temporaries disappear from
@@ -170,7 +191,7 @@ theorem imageCompletion {xs : Locals} (active : q.table ≠ []) (clean : q.subst
     subst xs
     exact .same _
   · rename_i nonempty
-    exact .frame (restored active clean bound (by simp) (by simp)
+    exact .frame (restored (Scope.tracks_table active) clean bound (by simp) (by simp)
       (fun eq => nonempty (by simp [eq])))
 
 theorem returnImage {xs z : Locals} (ready : ρ.image = true) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)

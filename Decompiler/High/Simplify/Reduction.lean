@@ -1,5 +1,6 @@
 import Decompiler.High.Simplify.Code
 import Decompiler.High.Simplify.Alignment
+import Decompiler.High.Simplify.Offsets
 
 /-!
 Reduce pure scalar operations only after substitution. Distinguish an
@@ -151,6 +152,7 @@ inductive Projection where
   | predicate
   | negation
   | aligned (sumFirst inputFirst : Bool)
+  | offset (outerFirst innerFirst resultFirst : Bool)
 
 abbrev Sites := Std.HashMap (Nat × Nat) Projection
 
@@ -188,11 +190,49 @@ structure Result (q : Scope) (e : Expr) where
   shape : Projection
   valid : Code q e value
 
+/-- Substituting a cursor often closes its address arithmetic. Only
+    evaluate a fixed-width operation on two literal integers. A name
+    must have disappeared from one of the operands. -/
+def constant? {q : Scope} {fs : List Field} {es xs : List Expr}
+    (name : String) (args : Codes q es xs) : Option {v : Expr // Code q (.apply name fs es) v} := do
+  guard (name == "+" || name == "-" || name == "*")
+  let moved : Bool := match es with | [.var _,_] | [_,.var _] => true | _ => false
+  guard (moved && fs.isEmpty)
+  let limit := 1048576
+  match changed : xs with
+  | [.literal (.uint l),.literal (.uint r)] =>
+    if safe : simple limit (.apply name fs es) then
+      match folded : oneValue name fs [.uint l,.uint r] with
+      | some (.uint n) => do
+        guard (n.toNat < 65536)
+        return ⟨.literal (.uint n),.constant safe (by
+          intro x y agree
+          apply ((Code.apply (name := name) (fs := fs) args).compute_eq agree safe).trans
+          rw [changed]
+          exact folded)⟩
+      | _ => none
+    else none
+  | _ => none
+
 /-- Restrict the edit to a consumed local. The origin map can then
     recover the original word, its determining predicate and the zero
     test from one replacement occurrence. -/
 def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
     (args : Codes q es xs) : Option (Result q (.apply name fs es)) := do
+  if name == "+" || name == "-" then
+    let [a,b] := es | none
+    let t ← Offsets.form? name xs
+    let (.var i,.literal _) := if t.outerFirst then (b,a) else (a,b) | none
+    let limit := 1048576
+    if safe : fs = [] ∧ simple limit (.apply name fs es) = true ∧
+        simple limit (.apply t.name [] t.args) = true then
+      return ⟨.apply t.name [] t.args,i,.offset t.outerFirst t.innerFirst t.resultFirst,
+        .reduce safe.2.1 safe.2.2 (by
+          intro x y h
+          apply ((Code.apply (name := name) (fs := fs) args).compute_eq h safe.2.1).trans
+          rw [safe.1]
+          exact t.law y)⟩
+    return ← none
   if op : name = "&" ∧ fs = [] then
     let [a,b] := es | none
     let t ← Alignment.form? xs

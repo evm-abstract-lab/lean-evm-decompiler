@@ -144,6 +144,19 @@ private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
     (name : String) (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
   if st.reductions.isEmpty then return pos
   let [a,b] := args | return pos
+  if name == "+" || name == "-" then
+    -- A folded offset is shared by both former literals. The inner
+    -- arithmetic owns the result, and its input keeps its old path.
+    let some (i,left) := (match a,b with
+      | .literal _, .var i => some (i,true)
+      | .var i, .literal _ => some (i,false)
+      | _,_ => none) | return pos
+    let some (.offset outer inner result) := st.reductions[(cursor,i)]? | return pos
+    if outer != left then return pos
+    let k := pos.child (if result then 0 else 1)
+    let x := pos.child (if result then 1 else 0)
+    let sub := group pos (if inner then [k,x] else [x,k])
+    return group pos (if outer then [k,sub] else [sub,k])
   if name == "&" then
     for (operand,left) in [(a,true),(b,false)] do
       let .var i := operand | continue
@@ -158,7 +171,7 @@ private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
   match edit with
   | .predicate => return group pos [group pos [pos],.missing]
   | .negation => return group pos [group pos [pos.child 0],.missing]
-  | .aligned .. => return pos
+  | .aligned .. | .offset .. => return pos
 
 /-- Pure right sides have no bindings. Once the user's span is known,
     propagate its children backwards through earlier substitutions. -/

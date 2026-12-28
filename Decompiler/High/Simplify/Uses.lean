@@ -3,8 +3,9 @@ import Std.Data.HashMap.Basic
 
 /-!
 A lexical use census. Siblings see the same enclosing dictionary,
-not each other's declarations. Dynamic charges, writes and positions
-in compact ranges forbid expression substitution. These hints affect
+not each other's declarations. A dynamic price can receive a name or
+a short literal. Branch charges, writes and positions in compact
+ranges still forbid expression substitution. These hints affect
 profitability only; the checked rewriter separately enforces all
 semantic conditions, even for an arbitrary census.
 -/
@@ -14,6 +15,7 @@ open EvmLang EvmLang.High
 structure Usage where
   reads : Nat := 0
   budget : Nat := 0
+  priced : Bool := false
   deriving Inhabited
 
 namespace Usage
@@ -21,15 +23,19 @@ namespace Usage
 abbrev Census := Array Usage
 private abbrev Env := Std.HashMap Nat Nat
 
-private def used (env : Env) (out : Census) (n budget : Nat) : Census :=
+private def used (env : Env) (out : Census) (n budget : Nat) (price := false) : Census :=
   match env[n]? with
   | some i => out.modify i fun prev =>
-    if prev.reads < 2 then ⟨prev.reads+1,budget⟩ else prev
+    -- Mark a branch price, write or compact tuple even on a later
+    -- use. Only replay a literal when every use can receive a value.
+    if prev.reads == 0 then {prev with reads := 1,budget,priced := price}
+    else if prev.reads < 8 then ⟨prev.reads+1,min prev.budget budget,price || prev.priced⟩
+    else if budget == 0 then {reads := 8} else if price then {prev with priced := true} else prev
   | none => out
 
 private def feeArg (env : Env) (out : Census) : Operand → Census
   | .const _ => out
-  | .var n => used env out n 0
+  | .var n => used env out n 1 true
 
 private def fee (env : Env) (out : Census) : Fee → Census
   | .fixed _ => out
@@ -45,7 +51,7 @@ private def possible : Expr → Bool
   | .meter (_::_) (.apply _ _ args) => !args.any (fun a => match a with
       | .buffer | .apply "slice_zero_padded" .. => true
       | _ => false)
-  | .meter (_::_) (.literal _) => true
+  | .meter (_::_) (.literal _) | .meter (_::_) (.var _) => true
   | _ => false
 
 /-- A short tuple can absorb a small expression. Longer tuples get
@@ -79,15 +85,19 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
         | none => none
       else none
     match frame with
-    | some n => out ++ Array.replicate n (⟨2,0⟩ : Usage)
+    | some n => out ++ Array.replicate n ({reads := 2} : Usage)
     | none =>
       let candidate := match w,ns with
         | false,[some n] => if possible v then some n else none
         | _,_ => none
+      let index := out.size
+      let next := out.push (if candidate.isSome then {} else {reads := 2})
+      -- The RHS sees the old scope. Finish visiting it before updating
+      -- the dictionary so a linear chain can reuse the same buckets.
+      let seen := scan env next 12 v
       let locals := match candidate with
-        | some n => env.insert n out.size
+        | some n => env.insert n index
         | none => ns.foldl (fun (acc : Env) (x : Option Nat) => x.elim acc acc.erase) env
-      let next := out.push (if candidate.isSome then {} else ⟨2,0⟩)
       -- A direct return has the entire line to itself. Keeping a
       -- large, single-use word solely to return its name adds one
       -- declaration without shortening the result expression.
@@ -99,7 +109,7 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
         | _,.apply "bool.word" [] [.apply "==" [] _]
         | _,.apply "bool.word" [] [.apply "!=" [] _] => 14
         | _,_ => 12
-      scan locals (scan env next 12 v) room body
+      scan locals seen room body
   | .branch c a b => scan env (scan env (scan env out 10 c) budget a) budget b
   | .andThen a b | .orElse a b | .seq a b | .whileDo a b =>
     scan env (scan env out budget a) budget b
@@ -109,10 +119,11 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .apply op fs xs =>
     let left := budget - (fs.length + xs.length)
     -- One event topic can already take 66 columns. Preserve its
-    -- surrounding names, and avoid joining a second wide byte window.
+    -- surrounding expressions small. A register alias or a short
+    -- constant can replace its name without adding another operation.
     let remaining := match op with
       | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" | "evm.delegatecall_into"
-      | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 0
+      | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 1
       -- Retain the identity of a decoded base even when the value
       -- is only sampled once. The ABI evidence can then name it.
       | "evm.calldataload" | "abi.element" | "abi.field" => 0
@@ -151,10 +162,24 @@ private def sizes : List Expr → Nat
 termination_by structural es => es
 end
 
-def allows (uses : Census) (i : Nat) (value : Expr) : Bool :=
+def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) : Bool :=
   match uses[i]? with
-  | some ⟨0,_⟩ => true
-  | some ⟨1,budget⟩ => budget > 0 && size value ≤ budget
+  | some ⟨0,_,_⟩ => true
+  -- A family of separately priced bases often feeds a shared procedure.
+  -- On long programs, specializing the offsets can split that family.
+  -- Prefer the common parameter there, but still remove register copies.
+  | some ⟨reads,budget,true⟩ => budget > 0 && match value with
+    | .var _ => true
+    | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
+    | _ => false
+  | some ⟨1,budget,_⟩ => budget > 0 && size value ≤ budget
+  | some ⟨reads,budget,_⟩ =>
+    match value with
+    -- Keep a heavily shared word base as one name. Substituting the
+    -- address at every use can hide a repeated field or copy sequence.
+    | .literal (.uint v) => budget > 0 && v.toNat ≤ 255 && (reads < 8 || v.toNat < 32)
+    | .var _ => budget > 0
+    | _ => false
   | _ => false
 
 end Usage

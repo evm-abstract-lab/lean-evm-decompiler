@@ -165,6 +165,50 @@ private theorem popCons (n : Nat) (v : Scalar) (xs : Locals) (ks : List Kont) :
     popMany xs (.pop 1::ks) = popMany (xs++[(n,v)]) ks := by
   simp [popMany,popStep]
 
+/-- Returning to a loop also requires the previous local environment.
+    Each translated line contributes exactly one slot, including a
+    line that replaced the byte image and bound no source name. -/
+theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
+    (live : s.isDone = false) (h : Matches ρ x y m)
+    (pre : Bool) (canEnter : pre = true → ls ≠ [])
+    (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
+      z.drop rs.length = y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
+        (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
+      (machine s y b (.eval (block rs v))) := by
+  induction code generalizing s x y m a b pre with
+  | nil =>
+    cases pre with
+    | true => exact (canEnter rfl rfl).elim
+    | false => exact done s live rfl [] y m (by simp) rfl (fun _ => rfl) h
+  | @cons names finalNames line ls rs t _ ih =>
+    obtain ⟨name,fees,e⟩ := line
+    cases name with
+    | some n =>
+      apply save t live h pre
+      intro z active preserved val
+      apply ih active (h.save n val) false (by simp)
+      intro w active' kept xs zs mem restore bound same matched
+      have add : (xs++[(n,val)]).map Prod.fst = boundNames (⟨some n,fees,e⟩::ls) := by
+        simp [boundNames,show xs.map Prod.fst = (ls.filterMap Line.name).reverse from bound]
+      have unchanged : writes (⟨some n,fees,e⟩::ls) = false → mem = m := fun eq =>
+        same (by simpa [writes] using eq)
+      have next := done w active' (kept.trans preserved) (xs++[(n,val)]) zs mem
+        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add unchanged (by simpa using matched)
+      rw [popCons n val,popStep]
+      simpa using next
+    | none =>
+      apply store t live h pre
+      intro z active preserved bytes
+      apply ih active (h.write bytes) false (by simp)
+      intro w active' kept xs zs mem restore bound same matched
+      have add : xs.map Prod.fst = boundNames (⟨none,fees,e⟩::ls) := bound
+      have next := done w active' (kept.trans preserved) xs zs mem
+        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add (by simp [writes]) matched
+      rw [popStep]
+      exact next
+
 /-- The caller's continuation receives just the results that were
     bound, in reverse execution order. All function-local bindings are
     released on return. A read-only region leaves the buffer unchanged. -/
@@ -177,34 +221,6 @@ theorem Lowers.run {ls rs out} (code : Lowers ρ ls out rs)
         (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
     Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
       (machine s y b (.eval (block rs v))) := by
-  induction code generalizing s x y m a b pre with
-  | nil =>
-    cases pre with
-    | true => exact (canEnter rfl rfl).elim
-    | false => exact done s live rfl [] y m rfl (fun _ => rfl) h
-  | @cons names finalNames line ls rs t _ ih =>
-    obtain ⟨name,fees,e⟩ := line
-    cases name with
-    | some n =>
-      apply save t live h pre
-      intro z active preserved val
-      apply ih active (h.save n val) false (by simp)
-      intro w active' kept xs zs mem bound same matched
-      have add : (xs++[(n,val)]).map Prod.fst = boundNames (⟨some n,fees,e⟩::ls) := by
-        simp [boundNames,show xs.map Prod.fst = (ls.filterMap Line.name).reverse from bound]
-      have unchanged : writes (⟨some n,fees,e⟩::ls) = false → mem = m := fun eq =>
-        same (by simpa [writes] using eq)
-      have next := done w active' (kept.trans preserved) (xs++[(n,val)]) zs mem add unchanged (by simpa using matched)
-      rw [popCons n val,popStep]
-      simpa using next
-    | none =>
-      apply store t live h pre
-      intro z active preserved bytes
-      apply ih active (h.write bytes) false (by simp)
-      intro w active' kept xs zs mem bound same matched
-      have add : xs.map Prod.fst = boundNames (⟨none,fees,e⟩::ls) := bound
-      have next := done w active' (kept.trans preserved) xs zs mem add (by simp [writes]) matched
-      rw [popStep]
-      exact next
+  exact code.frames live h pre canEnter fun t active mem xs z buf _ => done t active mem xs z buf
 
 end Decompiler.High.Outline

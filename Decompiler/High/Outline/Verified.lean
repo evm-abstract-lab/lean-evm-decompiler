@@ -130,7 +130,7 @@ theorem share (r : Recipe q first tail) (ok : Declared r f) (u v : Expr) :
     obtain ⟨kind,_,_⟩ := first
     cases kind <;> rfl
   runs := by
-    intro d d' available s live x y agree a b pre
+    intro d d' available s live x y agree a b pre _
     let entry := block (stripped first tail) (r.outputs.source u)
     let ret := r.outputs.stack v b
     obtain ⟨values,left,right⟩ := capture r.outputs.context.1 r.outputs.context.2 agree r.known

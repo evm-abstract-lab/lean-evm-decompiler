@@ -2,6 +2,7 @@ import Decompiler.High.Simplify.Sound
 import Decompiler.High.Simplify.Reduction
 import Decompiler.High.Simplify.Uses
 import Decompiler.High.Simplify.Tuple
+import Decompiler.High.Simplify.Reprice
 
 /-!
 Join pure expressions across intervening statements. Each successful
@@ -17,6 +18,7 @@ structure Edits where
   cursor : Nat := 0
   removed : List Nat := []
   reductions : Reduction.Sites := {}
+  specialized : Bool := false
 
 structure Result (q : Scope) (source : Expr) where
   value : Expr
@@ -33,18 +35,18 @@ private structure Move (q : Scope) (w : Bool) (ns : List (Option Nat)) (rhs : Ex
   fees : List Fee
   valid : ∀ {a b}, Code env a b → Code q (.bind w ns rhs a) (payFirst fees b)
 
-private def move? (uses : Usage.Census) (i : Nat) (q : Scope) (w : Bool)
+private def move? (uses : Usage.Census) (specialize : Bool) (i : Nat) (q : Scope) (w : Bool)
     (ns : List (Option Nat)) (rhs : Expr) (v : Expr) (checked : Code q rhs v) :
     Option (Move q w ns rhs) :=
   match (generalizing := true) w,ns,rhs,v with
   | false,[some n],.meter (f::fs) e,.meter (g::gs) e' => do
-    guard (Usage.allows uses i e')
+    guard (Usage.allows uses specialize i e')
     if ok : q.limit ≤ n ∧ simple n e = true ∧ simple n e' = true then
-      return ⟨q.define n e',f::fs,by
+      return ⟨q.define n e',g::gs,by
         intro a b h
         cases checked with
         | extract h _ => have invalid := h.statement; contradiction
-        | meter paid term => exact .omit ok.1 paid ok.2.1 ok.2.2 term h⟩
+        | priced paid term => exact .omit ok.1 paid ok.2.1 ok.2.2 term h⟩
     else none
   | _,_,_,_ => none
 
@@ -59,6 +61,7 @@ structure Step (q : Scope) (src : Expr) where
 
 structure Strategy where
   uses : Usage.Census := #[]
+  specialize : Bool := false
   outlining : Bool := false
   endpoint : Expr → Bool := fun _ => false
   replace : (q : Scope) → Nat → (e : Expr) → Option (Step q e) := fun _ _ _ => none
@@ -101,10 +104,9 @@ private structure Statement (q : Scope) (source : Expr) where
 private def statement (q : Scope) (go : Edits → (e : Expr) → Option (Result q e)) (st : Edits) :
     (e : Expr) → Option (Statement q e)
   | .meter fees e => do
-    if paid : fees.all q.keepFee then
-      let t ← statement q go st e
-      return ⟨.meter fees t.value,t.edits,.meter paid t.valid⟩
-    else none
+    let ⟨bill,paid⟩ ← q.reprice? fees
+    let t ← statement q go st e
+    return ⟨.meter bill t.value,t.edits,.priced paid t.valid⟩
   | .branch c (.literal .unit) exit => do
     let test ← go st c
     let arm ← go test.edits exit
@@ -140,10 +142,9 @@ private def rewrite (plan : Strategy) :
     | .buffer => some ⟨.buffer,st,.buffer⟩
     | .nextIter => some ⟨.nextIter,st,.nextIter⟩
     | .meter fees e => do
-      if yes : fees.all q.keepFee then
-        let a ← rewrite plan fuel q st e
-        return ⟨.meter fees a.value,a.edits,.meter yes a.valid⟩
-      else none
+      let ⟨bill,paid⟩ ← q.reprice? fees
+      let a ← rewrite plan fuel q st e
+      return ⟨.meter bill a.value,a.edits,.priced paid a.valid⟩
     | .bind w ns rhs body => do
       let i := st.cursor
       -- The accepted right side and tuple contain no further binders.
@@ -152,8 +153,12 @@ private def rewrite (plan : Strategy) :
         if let some ⟨joined,proof⟩ := Tuple.combine? q w ns rhs body then
           return ⟨joined,{st with cursor := i+1, removed := i::st.removed},proof⟩
       let v ← rewrite plan fuel q {st with cursor := i+1} rhs
-      if let some move := move? plan.uses i q w ns rhs v.value v.valid then
-        let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
+      if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid then
+        let literal := plan.specialize && (v.value matches .meter _ (.literal (.uint _))) &&
+          plan.uses[i]?.any (·.priced)
+        let edits := {v.edits with
+          removed := i::v.edits.removed, specialized := literal || v.edits.specialized}
+        let t ← rewrite plan fuel move.env edits body
         return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
       if ok : q.clear ns then
         let hold := plan.outlining && keepFlag w ns v.value body
@@ -171,7 +176,11 @@ private def rewrite (plan : Strategy) :
     | .apply name fs es => do
       let st := if last then {st with cursor := st.cursor+1} else st
       let args ← rewriteList plan fuel q st es
-      if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&") then
+      if !plan.outlining && q.limit > 0 then
+        if let some ⟨v,ok⟩ := Reduction.constant? (fs := fs) name args.valid then
+          return ⟨v,args.edits,ok⟩
+      if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&" ||
+            name == "+" || name == "-") then
         if let some r := Reduction.apply? (name := name) (fs := fs) args.valid then
           let edits := {args.edits with
             reductions := args.edits.reductions.insert (st.cursor,r.source) r.shape}
@@ -225,19 +234,21 @@ end
 /-- The depth cap is a refusal criterion. Running out of this bound
     never becomes a language transition or a change in EVM behavior. -/
 def applyPlan (plan : Strategy) (table : List Func) (body : Expr) :
-    Option (Result {table} body) :=
-  rewrite plan 1048576 {table} {} body
+    Option (Result {table,checkNames := plan.outlining} body) :=
+  rewrite plan 1048576 {table,checkNames := plan.outlining} {} body
 
-def optimize? (body : Expr) : Option (Result {} body) := do
+def optimize? (body : Expr) (specialize := true) : Option (Result {} body) := do
   let uses := Usage.count body
-  let out ← applyPlan {uses} [] body
+  let out ← applyPlan {uses,specialize := specialize && uses.size ≤ 512} [] body
   guard (!out.edits.removed.isEmpty && out.edits.cursor == uses.size)
   return out
 
-def publish (e : Evidence) {table : List Func} (r : Result {table} e.document.body) : Evidence :=
+def publish (e : Evidence) {table : List Func} {checkNames : Bool}
+    (r : Result {table,checkNames} e.document.body) : Evidence :=
   ⟨e.source,{e.document with body := r.value, functions := table},preserve e.proof r.valid⟩
 
-theorem published_program (e : Evidence) {table : List Func} (r : Result {table} e.document.body) :
+theorem published_program (e : Evidence) {table : List Func} {checkNames : Bool}
+    (r : Result {table,checkNames} e.document.body) :
     (publish e r).source = e.source ∧ (publish e r).document.body = r.value ∧
     (publish e r).document.entryGas = e.document.entryGas ∧ (publish e r).document.code = e.document.code :=
   ⟨rfl,rfl,rfl,rfl⟩
