@@ -19,8 +19,15 @@ def available (q : Table) : Pre := fun _ env =>
 def keep (q : Table) (ns : List (Option Nat)) :=
   q.filter (fun p => ns.all (fun n => n.all (fun i => p.1 < i)))
 
+/-- Bound the linear lookup while leaving room for transient stride
+    and address computations between mapping-slot references. -/
 def save (q : Table) (n : Nat) (e : EvmLang.High.Expr) :=
-  (n,e)::(keep q [some n]).take 7
+  (n,e)::(keep q [some n]).take 11
+
+theorem save_length (q : Table) (n : Nat) (e : EvmLang.High.Expr) :
+    (save q n e).length ≤ 12 := by
+  simp only [save,List.length_cons,List.length_take]
+  omega
 
 abbrev Safe (q : Table) := Tail false (available q)
 

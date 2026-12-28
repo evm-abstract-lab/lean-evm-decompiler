@@ -2565,6 +2565,50 @@ def check_frame_continuations(temp):
         verify_text(temp / "frame.evm", code, doc["text"])
 
 
+def check_shared_computations(temp):
+    # A cast may be shared. Both EXTCODESIZE operations, their physical
+    # PCs, the old mask price and the two live uses must survive.
+    mask = "73" + "ff" * 20 + "16"
+    account = "803b5f55600155"
+    same = "3480" + mask + account + mask + account + "00"
+    packet = artifact(same)
+    doc = packet["formal"]
+    assert doc["reading"].count("cast<address>(") == 1
+    assert doc["reading"].count("evm.extcodesize(x1)") == 2
+    rows = doc["certificate"]["rows"]
+    hits = [m for m in packet["mapping"] if rows[m["step"]]["opcode"] == 0x3b]
+    assert [(rows[m["step"]]["pc"], doc["reading"][m["readingStart"]:m["readingEnd"]])
+            for m in hits] == [(25, "evm.extcodesize(x1)"), (54, "evm.extcodesize(x1)")]
+    [fee] = [m for m in packet["mapping"] if m["role"] == "resource" and rows[m["step"]]["pc"] == 52]
+    assert doc["text"][fee["start"]:fee["end"]] == "3"
+    verify_text(temp / "addresses.evm", same, doc["text"])
+    other = "34" + mask + account + "600435" + mask + account + "00"
+    assert artifact(other)["formal"]["reading"].count("cast<address>(") == 2
+
+    # A word-aligned size shared with a priced copy. Check both operand
+    # orders and a separately evaluated source offset. The eliminated
+    # multiply still owns a 5-gas checkpoint before the dynamic charge.
+    start = "3480602002602001600255"
+    for order in ("602002", "60209002"):
+        for offset, copy in ((0, "5f5f3760205fa000"), (68, "3660443760206044a000")):
+            src = start + order + copy
+            packet = artifact(src)
+            doc = packet["formal"]
+            assert doc["reading"].count(" * ") == 1
+            assert "evm.sstore(2, (32 + x1))" in doc["reading"]
+            assert f"memory(3, {offset}, x1, 3)" in doc["text"]
+            rows = doc["certificate"]["rows"]
+            [charge] = [m for m in packet["mapping"]
+                        if rows[m["step"]]["opcode"] == 2 and m["role"] == "resource"]
+            text = doc["text"]
+            lo, hi = charge["start"], charge["end"]
+            assert text[lo:hi] == "5" and hi < text.index(f"memory(3, {offset}, x1, 3)")
+            verify_text(temp / "product.evm", src, text)
+            verify_text(temp / "underpaid-product.evm", src, text[:lo] + "4" + text[hi:], 1)
+    different = artifact(start + "601f90025f5f3760205fa000")["formal"]
+    assert different["reading"].count(" * ") == 2 and "* 31)" in different["reading"]
+
+
 def check_reload_sites(temp):
     # The update in a block with reloads denotes the full storage
     # operation, including its value, even when both loads disappear.
@@ -3746,6 +3790,7 @@ def main():
         check_word_loops(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)
+        check_shared_computations(path.parent)
         check_reload_sites(path.parent)
         check_recovered_words(path.parent)
         check_guarded_images(path.parent)

@@ -1,10 +1,11 @@
 import Decompiler.High.Track.CommonValue
 
 /-!
-Reuse a slot calculation before inlining its first result. The two
-native operations still execute in order, including their effects on
-access warmth, charges, values and events. Compare only pure expressions
-with the same live inputs. No value escapes its defining branch.
+Reuse a slot calculation, word-array length or checked address before
+inlining its first result. Every native operation still executes in
+order, including its effects on access warmth, charges and events.
+Compare only pure expressions with the same live inputs. No value
+escapes its defining branch.
 -/
 namespace Decompiler.High.Track.Common
 open EvmLang EvmLang.High EvmSemantics EVM Flow Simplify DecompilerBase.Structured
@@ -21,18 +22,52 @@ private structure Step (q : Table) (ns : List (Option Nat)) (e : EvmLang.High.Ex
   checked : ∀ {inner u v}, Claim inner next u v →
     Claim inner q (.bind false ns e u) (.bind false ns value v)
 
+/-- A reused amount already occupies a local if the next copy takes
+    its price from it. The copy may first sample the calldata size.
+    Reusing two otherwise inline expressions can introduce a binder.
+    These are scheduling hints only. Reuse checks the live operands. -/
+private def billedLength (id : Nat) : EvmLang.High.Expr → Bool
+  | .bind false _ (.meter _ (.apply "evm.calldatasize" [] [])) tail
+  | .bind false _ (.apply "evm.calldatasize" [] []) tail => billedLength id tail
+  | .seq (.meter fees _) _ | .bind _ _ (.meter fees _) _ =>
+    fees.any fun f => match f with
+      | .memory _ _ (.var n) _ | .returnRange _ _ _ (.var n) _
+      | .ranges _ _ _ (.var n) _ | .accountRange _ _ _ (.var n) _ => n == id
+      | _ => false
+  | _ => false
+
+/-- A length followed by an extra header word often belongs to a
+    repeated array allocation. Do not promote a comparison operand
+    to a new top-level binding just because a later copy needs it. -/
+private def withHeader (id : Nat) : EvmLang.High.Expr → Bool
+  | .bind false _ (.meter _ (.apply "+" [] [.var i,.literal (.uint k)])) _
+  | .bind false _ (.meter _ (.apply "+" [] [.literal (.uint k),.var i])) _ =>
+    id == i && k == 32
+  | _ => false
+
+/-- Preserve a cast used by an upcoming account check. Bound the
+    lookahead independently of the size of the continuation. -/
+private def account (id : Nat) : Nat → EvmLang.High.Expr → Bool
+  | _+1, .bind false _ (.meter _ (.apply "evm.extcodesize" [] [.var i])) _
+  | _+1, .bind false _ (.apply "evm.extcodesize" [] [.var i]) _ => id == i
+  | k+1, .bind false _ _ tail | k+1, .seq _ tail => account id k tail
+  | _,_ => false
+
 /-- Store aliases only while tracking at least one calculation. Never
     substitute a value just to shorten a chain of variable names. -/
-private def compute? (q : Table) :
+private def compute? (q : Table) (tail : EvmLang.High.Expr) :
     (ns : List (Option Nat)) → (e : EvmLang.High.Expr) → Option (Step q ns e)
   | [some n],.meter fs e => do
     let key := match e with
       | .apply "slot.mapping" [] _ | .apply "slot.array" [] _ => true
+      | .apply "cast" [.address] [.var _] => account n 12 tail
+      | .apply "*" [] [.literal (.uint k),.var _]
+      | .apply "*" [] [.var _,.literal (.uint k)] => k == 32 && (withHeader n tail || billedLength n tail)
       | _ => false
     guard (key || (!q.isEmpty && (e matches .var _)))
     if simpleTerm : simple n e then
       let term := normalize q e
-      if key then
+      if key && (!(e matches .apply "*" ..) || billedLength n tail) then
         match found : q.find? (fun item => item.2 == term) with
         | some (k,value) =>
           if ok : value = term ∧ k < n then
@@ -98,7 +133,7 @@ private def walk : Nat → (inner : Bool) → (q : Table) → (e : EvmLang.High.
     let change ← walk fuel inner q e
     return ⟨.meter fs change.body,billed change.valid⟩
   | fuel+1,inner,q,.bind false ns a b => do
-    if let some step := compute? q ns a then
+    if let some step := compute? q b ns a then
       let result := walk fuel inner step.next b
       guard (step.changed || result.isSome)
       let t ← result <|> original inner step.next b

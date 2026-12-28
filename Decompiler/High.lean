@@ -171,7 +171,7 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let exits := src.data.contains 0xf3 || src.data.contains 0xfd
   let branches := block.sites.count ≤ 65536 && src.data.contains 0x57
   let first := propagated block (src.data.contains 0x51 || exits || branches) branches
-  let initial := if block.sites.count ≤ 65536 && src.data.contains 0x20 then
+  let initial := if block.sites.count ≤ 65536 && (src.data.contains 0x20 || src.data.contains 0x3b) then
       match Track.Common.optimize? first.evidence with
       | some fresh =>
         {first with
