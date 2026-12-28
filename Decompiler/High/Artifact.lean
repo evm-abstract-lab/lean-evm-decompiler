@@ -140,9 +140,8 @@ open Positions
 
 private def mappedNode (index : SpanIndex) (step : Nat) (role precision : String)
     (origins : List Origin) : Option Json := do
-  match index with
-  | .node a b _ | .price a b .. => return location step role precision a.first a.past b.first b.past origins
-  | .missing | .retired | .moved _ | .selected .. => none
+  let (a,b) ← firstSpan index
+  return location step role precision a.first a.past b.first b.past origins
 
 private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
   if let .price _ reading first past _ := index then
@@ -156,9 +155,7 @@ private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json
 private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
   if let .price .. := index then return ← fixedCharge index step r
   let .node formal reading _ := index | none
-  let inner ← match index.child 0 with
-    | .node a .. | .price a .. => some a
-    | .missing | .retired | .moved _ | .selected .. => none
+  let (inner,_) ← firstSpan (index.child 0)
   return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
@@ -405,9 +402,7 @@ private def checkRange (p : Reading.Profile) (pos : SpanIndex) (i : Nat)
   let .const x := off | return out
   let .const n := len | return out
   if !Entry.excluded p x n then return out
-  let (formal,reading) ← match pos with
-    | .node a b _ | .price a b .. => pure (a,b)
-    | .missing | .retired | .moved _ | .selected .. => return out
+  let some (formal,reading) := firstSpan pos | return out
   return out.push <| Json.mkObj [
     ("offset",toJson x.repr),("size",toJson n.repr),("charge",toJson i),
     ("start",toJson formal.first),("readingStart",toJson reading.first)]

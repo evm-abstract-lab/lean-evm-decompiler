@@ -36,13 +36,25 @@ private def freeWords (args : Inputs) (pos : SpanIndex) : EvmLang.High.Expr → 
   | .branch c a b =>
     group pos [freeWords args (pos.child 0) c,freeWords args (pos.child 1) a,
       freeWords args (pos.child 2) b]
-  | .apply _ _ es | .tuple es => group pos (children 0 es)
+  | .apply op _ es => group pos (children (op == "abi.packed_store") 0 es)
+  | .tuple es => group pos (children false 0 es)
   | .assign _ a | .loop _ a | .exitLoop a => group pos [freeWords args (pos.child 0) a]
   | _ => pos
 where
-  children (i : Nat) : List EvmLang.High.Expr → List SpanIndex
+  children (packed : Bool) (i : Nat) : List EvmLang.High.Expr → List SpanIndex
     | [] => []
-    | e::es => freeWords args (pos.child i) e :: children (i+1) es
+    | e::es =>
+      let here := pos.child i
+      let actual := freeWords args here e
+      -- The first argument is the old image, followed by offset/value
+      -- pairs. Two separate stores may take the very same argument.
+      let site := if packed && i > 0 && i % 2 == 0 then
+          match e,firstSpan here with
+          | .var n,some (f,r) =>
+            if (args.lookup n).isSome then .field f r actual else actual
+          | _,_ => actual
+        else actual
+      site :: children packed (i+1) es
 
 def Helper.atCall (defn : Helper) (call : SpanIndex) : SpanIndex := Id.run do
   let .node _ _ xs := call | return defn.root

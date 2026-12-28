@@ -18,6 +18,7 @@ inductive History where
   | meter (fees : List Fee) (operand : History)
   | drop (fees : List Fee) (body : History)
   | forward (before after : List Fee)
+  | initial (prior : History)
   deriving Inhabited
 
 def History.changed : History → Bool
@@ -29,7 +30,7 @@ def History.count : History → Nat
   | .same => 0
   | .forward .. => 1
   | .drop _ body => body.count + 1
-  | .meter _ body => body.count
+  | .meter _ body | .initial body => body.count
   | .pair a b => a.count + b.count
   | .branch c a b => c.count + a.count + b.count
 

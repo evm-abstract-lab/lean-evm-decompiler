@@ -10,6 +10,9 @@ inductive SpanIndex where
   /-- A checked earlier exit prevents entry into this continuation. -/
   | retired
   | moved (use : SpanIndex)
+  /-- Preserve each packed field in the declaration. A removed binding
+      that supplies the field still owns its actual caller argument. -/
+  | field (formal reading : EvmLang.High.Span) (argument : SpanIndex)
   | selected (taken : Bool) (arm : SpanIndex)
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
   | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
@@ -110,7 +113,7 @@ private abbrev Aliases := Std.HashMap Nat Nat
     inside its new use when tracing an earlier operand, but keep the
     move at the root so the operation still owns its gas checkpoint. -/
 private def usePosition : SpanIndex → SpanIndex
-  | .moved use => use
+  | .moved use | .field _ _ use => use
   | pos => pos
 
 private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes) : Changes :=
@@ -155,7 +158,7 @@ private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex)
 
 def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
-  | .node f r _ | .price f r .. => some (f,r)
+  | .node f r _ | .price f r .. | .field f r _ => some (f,r)
   | _ => none
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
@@ -244,12 +247,23 @@ def beforeDecisions (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Decisio
     group pos [check,beforeDecisions (1::path) rest next]
   | .selected flag arm => .selected flag (beforeDecisions path pos arm)
 
+/-- A closed byte literal (or zero prefix followed by a literal) takes
+    the place of an entire initial overlay. The old offset and data
+    operands have no individual spans inside that new expression. -/
+private def initialStore : SpanIndex → SpanIndex
+  | .price f r a b rest => .price f r a b (initialStore rest)
+  | .node f r [image] => .node f r [group image []]
+  | other => other
+
 /-- Unwind memory rewrites before restoring lexical substitutions. A
     deleted store can retain its individual prices without claiming a
     surviving assignment. A forwarded value belongs to the payload of
     the old image, now the direct argument of the exit primitive. -/
 def beforeMemory (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Erase.History → SpanIndex
   | .same => pos
+  | .initial prior =>
+    let original := group pos [initialStore (pos.child 0),pos.child 1]
+    beforeMemory path original prior
   | .meter fees edit =>
     replaceAfter path pos (beforeMemory (0::path) (pos.afterMeter fees) edit) fees.length
   | .pair a b =>
@@ -306,6 +320,9 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
     let (yes,st) := restore names (1::path) (pos.child 1) st a
     let (no,st) := restore names (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
+  -- A forwarded nullary sample owns a separate price and a moved
+  -- value. With no arguments to restore, keep both locations.
+  | .apply _ _ [] => (pos,st)
   | .apply name _ xs =>
     let actual := usePosition pos
     let node := beforeReduction st st.cursor actual name xs

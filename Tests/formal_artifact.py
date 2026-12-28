@@ -2236,6 +2236,46 @@ def check_buffer_rewrites(temp):
     verify_text(temp / "constant.evm", source, doc["text"])
     verify_text(temp / "underpaid.evm", source, doc["text"].replace(word, "3", 1), 1)
 
+    # Reading zero from pristine memory supplies the *address*, not
+    # the surviving data word. The folded literal has no address child.
+    code = "60805f515260205fa000"
+    packet = artifact(code)
+    assert 'buffer = (bytes.zeros(31) ++ hex"80");' in packet["formal"]["reading"]
+    assert len(sites(packet, 3)) == 1
+    price(packet, 3, "memory(3, 0, 32, 0)")
+    [writer] = sites(packet, 4)
+    assert writer["role"] == "statement"
+    assert 'hex"80"' in packet["formal"]["reading"][writer["readingStart"]:writer["readingEnd"]]
+    assert verify(temp / "address.json", packet, source=code)["mapping"] == "replayed"
+
+    # The paired stores use the same captured word twice. Sharing the
+    # argument still leaves two field tokens in the declaration and
+    # two independent memory prices in every caller. The first group
+    # shares the longer nested overlay before the one-line pair.
+    for first, second in (("5f", "6020"), ("6020", "5f")):
+        body = first + "52" + second + "52"
+        code = ("3480" + body + "60405fa0") * 20
+        code += ("60043580" + body + first + "515060405fa0") * 22 + "00"
+        packet = artifact(code)
+        doc = packet["formal"]
+        [pair] = [f for f in doc["certificate"]["functions"]
+                  if "abi.packed_store" in doc["reading"][f["body"]["readingStart"]:f["body"]["readingEnd"]]]
+        assert len(pair["calls"]) == 22
+        fields = [m for m in packet["mapping"] if m["origins"][0]["kind"] == "byte-writer"
+                  and pair["body"]["start"] <= m["start"] < pair["body"]["end"]]
+        assert len(fields) == len(pair["calls"]) * 2
+        by_step = {m["step"]: m for m in packet["mapping"] if m["role"] == "resource"}
+        order = (0, 32) if first == "5f" else (32, 0)
+        for i, (left, right) in enumerate(zip(fields[::2], fields[1::2], strict=True)):
+            for name, start, end in (("reading", "readingStart", "readingEnd"), ("text", "start", "end")):
+                assert doc[name][left[start]:right[end]] == f"x1, {order[1]}, x1"
+            for field, offset in zip((left, right), order, strict=True):
+                fee = by_step[field["step"]]
+                assert doc["text"][fee["start"]:fee["end"]] == f"memory(3, {offset}, 32, 0)"
+                call = pair["calls"][i]
+                assert call["start"] <= fee["start"] < fee["end"] <= call["end"]
+        assert verify(temp / "fields.json", packet, source=code)["mapping"] == "replayed"
+
     # A padded copy ending exactly at 64 leaves the word intact.
     # Moving it by one byte makes the surviving input necessary.
     for at in (32, 33, 95, 96):
@@ -3545,9 +3585,14 @@ def router_roundtrip(temp):
                                 (0x52, "statement", 2), (0x3e, "statement", 1)]:
         links = reply_steps(opcode, role)
         assert len(links) == len({m["step"] for m in links}) == count * len(reply["calls"])
+    fees = {m["step"]: m for m in reply_steps(0x3d, "resource")}
+    assert len(fees) == 3 * len(reply["calls"])
     for m in reply_steps(0x3d, "value"):
-        assert source_code[m["start"]:m["end"]].endswith("2) x0")
+        cost = fees[m["step"]]
+        assert source_code[cost["start"]:cost["end"]] == "2"
+        assert cost["end"] < m["start"] and source_code[m["start"]:m["end"]] == "x0"
         assert formal["reading"][m["readingStart"]:m["readingEnd"]] == "x0"
+        assert (cost["readingStart"], cost["readingEnd"]) == (m["readingStart"], m["readingEnd"])
     for m in reply_steps(0x3e, "statement"):
         assert "slice(x2, 0, x8)" in source_code[m["start"]:m["end"]]
     by_site = reply_steps(0x3d, "value", data["mapping"])

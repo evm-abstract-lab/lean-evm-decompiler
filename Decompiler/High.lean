@@ -76,6 +76,7 @@ private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
   | some edit =>
     {reduced with
       evidence := Track.Initial.publish reduced.evidence edit
+      memory := .initial reduced.memory
       typed := none
       layoutInput := some original}
 
