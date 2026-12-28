@@ -405,22 +405,85 @@ private def sharedLabels (src : ByteArray) (targets : IR.Targets) : List Nat := 
     pc := pc + 1 + width
   return targets.pcs.filter (shared.contains ·)
 
+/-- This test concerns proposed transfers, not concrete reachability.
+    A single increase might be the caller's return address. Look for a
+    second move to the same PC with exactly the same positive increment. -/
+def risingReturns (r next : Route) (edges : Array Route) : Bool :=
+  next.pc == r.pc && r.fixed.length < next.fixed.length &&
+    edges.any (fun last => last.pc == r.pc &&
+      last.fixed.length + r.fixed.length == 2*next.fixed.length)
+
+theorem risingReturns_iff (r next : Route) (edges : Array Route) :
+    risingReturns r next edges = true ↔
+      ∃ last ∈ edges, ∃ d : Nat, d > 0 ∧ next.pc = r.pc ∧ last.pc = r.pc ∧
+        next.fixed.length = r.fixed.length + d ∧ last.fixed.length = next.fixed.length + d := by
+  simp only [risingReturns,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq,Array.any_eq_true']
+  constructor
+  · rintro ⟨⟨pc,lt⟩,last,mem,atPC,eq⟩
+    exact ⟨last,mem,next.fixed.length - r.fixed.length,by omega,pc,atPC,by omega,by omega⟩
+  · rintro ⟨last,mem,d,lt,pc,atPC,step,again⟩
+    exact ⟨⟨pc,by omega⟩,last,mem,atPC,by omega⟩
+
+private def entriesAt (pcs : List Nat) (depths : Nat) :=
+  (List.range depths).flatMap fun n =>
+    let params := List.replicate n Parameter.any
+    pcs.map fun pc => Route.mk (.ofNat pc) 0 params 0 []
+
+/-- A byte-indexed switch can jump back into its own decoder with an
+    increasing number of suspended words. Use a separate shallow menu
+    to follow actual transfers produced by the ordinary region builder.
+    Neither the probe nor its inferred stack heights can admit a program. -/
+private def risingSwitch {src} (g : SourceInfo src) : Attempt Bool := do
+  let labels := g.targets.pcs.filter (· < 256)
+  if labels.isEmpty || labels.length > 32 then return false
+  let query := Port.many ⟨0,[],.empty⟩ (entriesAt labels 8)
+  let first ← compileAt g {} (some query) [] 0 [] 0 4096
+  let mut pending := (collect g.targets {} first.sites.tree).entries
+  let mut seen : Std.HashSet (Nat × Nat) := {}
+  for i in [:128] do
+    let some r := pending[i]? | break
+    let key := (r.pc.toNat,r.fixed.length)
+    if seen.contains key then continue
+    seen := seen.insert key
+    let .ok block ← tried (ordinary g (some query) (r.pc+1)
+      (parameters r) (2*(maxHeight+1)) 2048) | continue
+    let candidates := (collect g.targets {} block.sites.tree).entries
+    pending := pending ++ candidates
+    let some next := candidates.find? (fun q => q.pc == r.pc && q.fixed.length > r.fixed.length)
+      | continue
+    let .ok body ← tried (ordinary g (some query) (next.pc+1)
+      (parameters next) (2*(maxHeight+1)) 2048) | continue
+    if risingReturns r next (collect g.targets {} body.sites.tree).entries then return true
+  return false
+
 /-- When a computed transfer crosses a proposed continuation the
     context graph may be missing its incoming edges. Try the shared
     labels at several heights, within the same 4096-interface bound as
     the normal search. Every proposed layout is checked again with
     its actual predecessors before the result can be used. -/
-def tupleEntries {src} (graph : SourceInfo src) (points : Context.Points) : Option (Block src 0 []) := do
+def tupleEntries {src} (graph : SourceInfo src) (points : Context.Points)
+    (checkGrowth : Bool := false) : Option (Block src 0 []) := do
   guard (points.within maxHeight)
   let labels := sharedLabels src graph.targets
   let depths := min 32 (4096 / max 1 labels.length)
   guard (!labels.isEmpty && depths > 0)
-  let initial := (List.range depths).flatMap fun n =>
-    let params := List.replicate n Parameter.any
-    labels.map fun pc => Route.mk (.ofNat pc) 0 params 0 []
   let g := {graph with allowIndirect := true,contexts := {},guards := {},exits := {}}
+  -- On inconclusive evidence, including failure or exhaustion of the
+  -- probe, keep the original retry and its entire work allowance.
+  guard (!(checkGrowth && (risingSwitch g 8192 matches .ok true _)))
+  let initial := entriesAt labels depths
   let .ok (group,successors,_) _ := discover g initial.reverse cap false (ordinary g) work | none
   let .ok block _ := build g group successors cap work | none
   return block
+
+/-- The scheduler cannot supply code, a branch, or a source position.
+    Every result is the exact result of the original unfiltered search. -/
+theorem tupleEntries_replay {src} (graph : SourceInfo src) (points : Context.Points)
+    {block : Block src 0 []} (ok : tupleEntries graph points true = some block) :
+    tupleEntries graph points false = some block := by
+  unfold tupleEntries at ok ⊢
+  simp only [bind,Option.bind_eq_some_iff] at ok ⊢
+  obtain ⟨x,hx,y,hy,_,_,rest⟩ := ok
+  exact ⟨x,hx,y,hy,(),by simp [guard],rest⟩
 
 end Decompiler.High.Flow.Routes

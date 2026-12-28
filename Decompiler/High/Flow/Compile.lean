@@ -288,7 +288,10 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
         -- The sparse pass itself may reveal many distinct targets
         -- sharing a large successor. Split that successor only once.
         if needsSharing issue then
-          if let some block := Routes.tupleEntries graph points then return .ok block
+          -- A byte immediately before a computed jump is a scheduling
+          -- hint only. Never bypass a concrete continuation conflict.
+          let byteSwitch := issue.blocked.isNone && e.pc > 0 && src[e.pc-1]? == some 0x1a
+          if let some block := Routes.tupleEntries graph points byteSwitch then return .ok block
     else if !staged && !continuations.isEmpty && e.reason == "structured instruction budget exhausted" then
       if let some block := compact work then return .ok block
     if needsSharing e then
