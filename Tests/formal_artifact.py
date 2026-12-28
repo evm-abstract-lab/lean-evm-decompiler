@@ -2034,6 +2034,38 @@ def check_repeated_checks(temp):
             assert list(payment_spans(doc["text"]).values()) == ["2", "3", "3", "10", "2", "2"]
         verify_text(temp / "guard-exit.evm", source, doc["text"])
 
+    # The implication proof is independent of bytecode layout. Check
+    # that native projection preserves the second JUMPI as a separate
+    # price and drops only the unreachable exit or continuation.
+    for first, second, outcome in [
+        ("10", "1415", True), ("10", "1115", True), ("14", "1015", True),
+        ("10", "14", False), ("10", "11", False),
+        ("10", "12", None), ("12", "1015", None),
+    ]:
+        prefix = "34368181" + first + "61000c575f5ffd5b8181" + second
+        target = len(prefix) // 2 + 7
+        source = prefix + f"61{target:04x}575f5ffd5b015f5500"
+        data = artifact(source)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        jumps = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x57]
+        [before, after] = sorted(jumps, key=lambda m: m["step"])
+        assert rows[before["step"]]["pc"] == 8 and before["role"] == "statement"
+        assert rows[after["step"]]["pc"] == target - 4
+        assert after["role"] == ("statement" if outcome is None else "resource")
+        assert ("evm.sstore(" in doc["reading"]) == (outcome is not False)
+        assert any(r["opcode"] == 0x55 for r in rows) == (outcome is not False)
+        assert {r["pc"] for r in rows if r["opcode"] == 0xfd} == (
+            {11} if outcome is True else {11, target - 1})
+        assert not any(line.strip() == "();" for line in doc["reading"].splitlines())
+        if outcome is not None:
+            start, end = after["start"], after["end"]
+            assert payment_spans(doc["text"])[start, end] == "10"
+            verify_text(temp / "guard-order.evm", source,
+                        doc["text"][:start] + "9" + doc["text"][end:], 1)
+        verify_text(temp / "guard-order.evm", source, doc["text"])
+
     # Same predicate, same pure computation under fresh names, and
     # the same unmodified memory word. A different mask or an intervening
     # write invalidates the inference, even when the read uses the same address.

@@ -119,6 +119,38 @@ theorem Tests.accept (simple : admissible true n c = true) (known : Predicts P c
   apply passGuard simple known live pre
   exact before ⟨0,.nil _⟩ (now live rfl) (next live pre)
 
+/-- An earlier passing test can exclude the only continuation of
+    a later guard. The target may halt on its very first charge.
+    Establish progress with the preceding interval, so that no dummy
+    statement is needed before that charge. -/
+def Rejects (P : Pre) (src dst : EvmLang.High.Expr) : Prop :=
+  ∀ {d d' : Document} {s : State} {x y : Locals} {a b : List Kont} {R : Machine → Machine → Prop},
+    s.isDone = false → Scope.agree {} x y → P s.memory x →
+    Pair d d' R (machine s x a (.eval src)) (machine s y b (.eval dst))
+
+theorem Leads.stop (one : Leads P Q e f u v) (last : Rejects Q u v) :
+    Leads P Q e f h c := by
+  intro d d' s x y a b R live eq pre _
+  apply one live eq pre
+  intro t l r left right active same _ valid
+  exact last active same valid
+
+theorem Rejects.guard (simple : admissible true n c = true)
+    (known : ∀ {m x}, P m x → fetch m x c = some (.boolean (!flag))) (closed : Closes e) :
+    Rejects P (.seq (.meter fs (guardArm c flag e)) u) (.meter fs e) := by
+  intro d d' s x y a b R live eq pre
+  let left := Kont.next u::a
+  have step : d.step (machine s x a (.eval (.seq (.meter fs (guardArm c flag e)) u))) =
+      some (machine s x left (.eval (.meter fs (guardArm c flag e))),[]) := (step_live live).trans rfl
+  apply before (.one step) ⟨0,.nil _⟩
+  apply priced live eq
+  intro t active same
+  have read : readTerm (image t true) x c = some (.boolean (!flag)) :=
+    known (same.symm ▸ pre)
+  have path := evaluateWith (d := d) true x (passFrame e flag::left) active c simple
+  rw [read] at path
+  exact before ((beginTest active).then (path.then (reject active))) ⟨0,.nil _⟩ (closed active eq)
+
 open private install from Decompiler.High.Track.RepeatSteps
 
 /-- If the verified check is immediately followed by another binding,

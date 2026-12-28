@@ -2,7 +2,7 @@ import Decompiler.High.Track.RepeatAlias
 import Decompiler.High.Track.RepeatField
 import Decompiler.High.Track.RepeatExits
 import Decompiler.High.Track.RepeatValues
-import Decompiler.High.Track.RepeatCompare
+import Decompiler.High.Track.RepeatRange
 import Decompiler.High.Track.Decisions
 
 /-! Check local value numbers and successful guards before the scalar pass.
@@ -58,26 +58,39 @@ private def following (q : Facts.Context) (fs : List Fee) (c : EvmLang.High.Expr
     else none
   | _ => none
 
+private inductive Step (q : Facts.Context) (e : EvmLang.High.Expr) where
+  | advance (part : Span q e)
+  | close (term : EvmLang.High.Expr) (history : History) (proof : Rejects (Facts.Holds q) e term)
+
+private def Span.finish {q e} (part : Span q e) (term : EvmLang.High.Expr) (history : History)
+    (proof : Rejects (Facts.Holds part.next) part.tail term) : Span q e :=
+  ⟨part.next,.literal .unit,true,fun _ => part.wrap term,fun _ => part.history history,part.point,
+    Leads.stop part.run proof⟩
+
 /-- The rejecting arm may have private binding scopes of its own.
     Do not learn from an arm capable of reaching the continuation. -/
 private def test? (q : Facts.Context) (fees : List Fee) (c : EvmLang.High.Expr) (flag : Bool)
-    (exit tail : EvmLang.High.Expr) : Option (Span q (.seq (.meter fees (guardArm c flag exit)) tail)) := do
+    (exit tail : EvmLang.High.Expr) : Option (Step q (.seq (.meter fees (guardArm c flag exit)) tail)) := do
   guard (Decisions.jump fees)
   if ok : admissible true limit c then
-    if let some choice := Facts.known? q c flag <|> Facts.knownComparison? q c flag then
+    if let some choice := Facts.known? q c flag <|> Facts.knownComparison? q c flag <|>
+        Facts.knownRange? q c flag then
       have known : Predicts (Facts.Holds q) c flag := Predicts.ofKnown choice.down
-      if let some fused := following q fees c flag exit ok known tail then return fused
+      if let some fused := following q fees c flag exit ok known tail then return .advance fused
       let path := History.meter fees (.selected flag .same)
-      return ⟨q,tail,true,.seq (.meter fees (.literal .unit)),.pair path,rfl,
+      return .advance ⟨q,tail,true,.seq (.meter fees (.literal .unit)),.pair path,rfl,
         Tests.seq (paid (Tests.accept ok known))⟩
     -- Avoid a standalone unit for a first comparison. If fusion fails,
     -- the original test can still teach a later guard on this path.
     if let some choice := Facts.aliasComparison? q c flag then
-      if let some fused := following q fees c flag exit ok choice.down tail then return fused
+      if let some fused := following q fees c flag exit ok choice.down tail then return .advance fused
     let closed ← closes? recognize priced exit
+    if let some bad := Facts.known? q c (!flag) <|> Facts.knownRange? q c (!flag) then
+      return .close (.meter fees exit) (.closed (.meter fees (.selected (!flag) .same)))
+        (Rejects.guard ok bad.down closed.down)
     let test ← recognize c 1
     let r := Facts.learn q c flag
-    return ⟨r,tail,false,.seq (.meter fees (guardArm c flag exit)),(·.after 1),rfl,
+    return .advance ⟨r,tail,false,.seq (.meter fees (guardArm c flag exit)),(·.after 1),rfl,
       Tests.seq (paid (Tests.learn (P := Facts.Holds q) (Q := Facts.Holds r)
         ok test.down closed.down Facts.learned))⟩
   else none
@@ -89,36 +102,47 @@ private def value? (q : Facts.Context) (ns : List Nat) (e tail : EvmLang.High.Ex
   return ⟨next,tail,false,.bind false (ns.map some) e,(·.after 1),rfl,
     Leads.bind deliver⟩
 
-private def step? (q : Facts.Context) : (e : EvmLang.High.Expr) → Option (Span q e)
+private def step? (q : Facts.Context) : (e : EvmLang.High.Expr) → Option (Step q e)
   | .seq (.meter fs (.branch c (.literal .unit) exit)) tail => test? q fs c true exit tail
   | .seq (.meter fs (.branch c exit (.literal .unit))) tail => test? q fs c false exit tail
   | .bind false ns e tail =>
     let ids := ns.filterMap id
-    if eq : ns = ids.map some then eq.symm ▸ value? q ids e tail else none
+    if eq : ns = ids.map some then eq.symm ▸ (value? q ids e tail).map Step.advance else none
   | _ => none
 
-private def gather : Nat → (q : Facts.Context) → (e : EvmLang.High.Expr) → Option (Span q e)
+private def gather : Nat → (q : Facts.Context) → (e : EvmLang.High.Expr) → Option (Step q e)
   | 0,_,_ => none
   | fuel+1,q,e => do
-    let one ← step? q e
-    if let some more := gather fuel one.next one.tail then
-      if more.changed then return one.then more
-    if one.changed then return one
-    none
+    match ← step? q e with
+    | .close term history proof => return .close term history proof
+    | .advance one =>
+      match gather fuel one.next one.tail with
+      | some (.close term history proof) => return .advance (one.finish term history proof)
+      | some (.advance more) => return .advance (one.then more)
+      | none => if one.changed then return .advance one else none
+
+private def start? (fuel : Nat) (e : EvmLang.High.Expr) : Option (Span Facts.initial e) := do
+  let .advance part ← gather fuel Facts.initial e | none
+  return part
 
 private def budget := 20
 
-/-- Schedule repeated comparisons using a bit mask. The scan still
-    checks the operands and the outcome of each candidate. -/
+/-- Equality and order can imply one another. Consider them together,
+    looking through Boolean negation without assuming a guard passes. -/
+private def family : EvmLang.High.Expr → Nat
+  | .apply "!" [] [test] => family test
+  | .apply op [] [_,_] =>
+    match op with
+    | "==" | "!=" | "<" | "<=" | ">" | ">=" => 1
+    | _ => 2
+  | _ => 0
+
 private def similar : Nat → Nat → EvmLang.High.Expr → Bool
   | 0,_,_ => false
   | fuel+1,seen,.bind false _ _ u => similar fuel seen u
-  | fuel+1,seen,.seq (.meter _ (.branch (.apply op [] [_,_]) _ _)) u =>
-    let bit := match op with
-      | "==" | "!=" => 1
-      | "<" | "<=" | ">" | ">=" => 2
-      | _ => 4
-    (seen &&& bit) != 0 || similar fuel (seen ||| bit) u
+  | fuel+1,seen,.seq (.meter _ (.branch c _ _)) u =>
+    let bit := family c
+    bit != 0 && ((seen &&& bit) != 0 || similar fuel (seen ||| bit) u)
   | _,_,_ => false
 
 def scan? (e : EvmLang.High.Expr) : Option (Span Facts.initial e) := do
@@ -127,12 +151,12 @@ def scan? (e : EvmLang.High.Expr) : Option (Span Facts.initial e) := do
       (.seq (.meter _ (.branch (.apply _ [] [.var l,.var r]) ..)) (.bind false _ (.meter ..) _)) =>
     -- The copy itself can justify this guard without a previous test.
     guard ((n == l && i == r) || (n == r && i == l))
-    gather (2 * budget) Facts.initial e
+    start? (2 * budget) e
   | .bind false [some _] (.meter _ (.apply "cast" ..)) _
   | .bind false [some _] (.meter _ (.apply "&" ..)) _
   | .seq (.meter _ (.branch ..)) _ =>
     guard (similar budget 0 e)
-    gather (2 * budget) Facts.initial e
+    start? (2 * budget) e
   | _ => none
 
 theorem Span.verified {e} (edit : Span Facts.initial e) (v : EvmLang.High.Expr) :
