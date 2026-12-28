@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Candidates
+import Decompiler.High.Flow.BranchSeries
 
 /-!
 A second view of a saturated context graph for large, finite call families.
@@ -123,7 +123,8 @@ private def terminal (blocks : Std.HashMap Nat Summary) (block : Summary) : Bool
 /-- The context limit counts distinct vectors entering a JUMPDEST. A
     separate counter charges all requests, including duplicates and
     fallthrough blocks. Exhaustion rejects the entire proposal. -/
-private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool) : Option Graph := do
+private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
+    (series : Option BranchSeries.Hint) : Option Graph := do
   let maxHeight := if expanded then 128 else 96
   let vectors := (if expanded then 2 else 1) * Context.graphLimit src
   let mut blocks : Std.HashMap Nat Summary := {}
@@ -178,7 +179,9 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool) : O
       dests := [n]
     | .branch target fall =>
       let n+1 := target.read req.stack | none
-      dests := [n,fall]
+      dests := match series with
+        | some hint => BranchSeries.successors hint src next n fall
+        | none => [n,fall]
     for n in dests do
       let dest := (n,next.length)
       if !v.successors.contains dest then
@@ -309,11 +312,18 @@ private def combine (inputs : List (List Nat)) : List (List Parameter) := Id.run
     the normal region builder's instruction and work limits. Small menus
     can afford separate witnesses for forwarded labels. In a large menu,
     try to compress such witnesses along one common column at a time. -/
-def propose (src : ByteArray) (targets : IR.Targets) (expanded := false) : Option Plan := do
-  let g ← graph src targets expanded
-  let (stops,calls) ← cuts g (if expanded then 6144 else 4096)
+private def plan? (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
+    (series : Option BranchSeries.Hint) : Option (Plan × Context.Plans) := do
+  let g ← graph src targets expanded series
+  let (original,calls) ← cuts g (if expanded then 6144 else 4096)
+  let mut stops := original
+  if let some hint := series then
+    stops := stops.filter fun k => !hint.keepInline.contains k.1
+    for k in g.labels do
+      if k.1 == hint.start then stops := stops.insert k
+    guard (stops.size ≤ 6144)
   let masked := g.blocks.any (fun _ b => b.last matches .jump _ _ true)
-  let merge := if expanded then stops.size > 4096 else masked
+  let merge := series.isSome || (if expanded then stops.size > 4096 else masked)
   -- Dense tags follow traversal order. The route and every actual jump test
   -- retain the absolute source address.
   let mut ids : Std.HashMap Key Nat := {}
@@ -332,6 +342,16 @@ def propose (src : ByteArray) (targets : IR.Targets) (expanded := false) : Optio
     let alternatives := if merge then combine v.inputs else layouts v.inputs sent
     for fixed in alternatives do
       shapes := ⟨.ofNat k.1,.ofNat id,fixed,0,[]⟩::shapes
-  return ⟨shapes,calls,edges,height,masked || expanded⟩
+  let localPlans := match series with
+    | none => {}
+    | some hint => BranchSeries.localPlans hint.spans (fun pc h => g.nodes.contains (pc,h))
+  return (⟨shapes,calls,edges,height,masked || expanded⟩,localPlans)
+
+def propose (src : ByteArray) (targets : IR.Targets) (expanded := false) : Option Plan :=
+  (plan? src targets expanded none).map Prod.fst
+
+def proposeSeries (src : ByteArray) (targets : IR.Targets) (hint : BranchSeries.Hint) :
+    Option (Plan × Context.Plans) :=
+  plan? src targets true (some hint)
 
 end Decompiler.High.Flow.ReturnPlan

@@ -281,6 +281,7 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
         else regions () <|> shared ()
       if let some block := candidate then return .ok block
       if let some block := Routes.SharedReturns.extended graph points budget work then return .ok block
+      if let some block := Routes.SharedReturns.series graph points budget work then return .ok block
     return .error e
 
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption

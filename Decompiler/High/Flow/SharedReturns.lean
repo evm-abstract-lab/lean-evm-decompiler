@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Regions
+import Decompiler.High.Flow.Series
 import Decompiler.High.Flow.ReturnPlan
 
 /-!
@@ -54,12 +54,14 @@ private structure Cached (g : Group) where
 
 private def cached {g} (w : Window g) : Cached g := ⟨w,w.port,rfl⟩
 
-private def checkCode {src} (graph : SourceInfo src) (g : Group) (r : Route)
+private def checkCode {src} (memo : Std.HashMap Nat (Series.Entry src)) (graph : SourceInfo src) (g : Group) (r : Route)
     (w : Option (Cached g)) (left : Nat) : Attempt (Code src g r × Sites) := do
   let fresh := 2*(g.width+1)
   match w with
   | some window =>
-    let t ← compileAt graph {} (some window.port) [] (r.pc+1) (parameters r) fresh left
+    let t ← if memo.isEmpty then
+        compileAt graph {} (some window.port) [] (r.pc+1) (parameters r) fresh left
+      else Series.compile graph memo window.port (r.pc+1) (parameters r) fresh left
     unless t.sites.returns do throw {pc := r.pc.toNat, reason := "no visible successor"}
     let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
     return (.dispatch window.window (window.exactPort ▸ t.region.frame _),info)
@@ -74,8 +76,11 @@ private structure Checked (src : ByteArray) (g : Group) where
   expr : Expr
   correct : ∃ code : Code src g entry, expr = code.body
 
-private def check {src} (graph : SourceInfo src) (g : Group) (p : Plan) (budget : Nat) :
-    Attempt (Block src 0 []) := do
+private def check {src} (graph : SourceInfo src) (g : Group) (p : Plan) (budget : Nat)
+    (series : Option BranchSeries.Hint) : Attempt (Block src 0 []) := do
+  let memo ← match series with
+    | none => pure {}
+    | some hint => Series.prepare hint.start hint.finish graph g budget
   let first ← compileAt graph {} (some g.port) [] 0 [] 0 budget
   unless first.sites.returns do throw {pc := 0,reason := "no entry"}
   let mut left := budget-first.sites.weight
@@ -93,7 +98,7 @@ private def check {src} (graph : SourceInfo src) (g : Group) (p : Plan) (budget 
       let neighbors := dests.flatMap (fun t => index.getD t [])
       window := (Window.select neighbors k).map cached
       limit := left
-    let (code,sites) ← checkCode graph g r window limit
+    let (code,sites) ← checkCode memo graph g r window limit
     let body := code.body
     if same then
       let some prev := evidence.head? | throw {pc := r.pc.toNat,reason := "no checked body"}
@@ -148,7 +153,7 @@ private def attempt {src} (graph : SourceInfo src) (plan : Plan) (budget : Nat) 
   let input : SourceInfo src := {
     targets := graph.targets, compiled := graph.compiled, contexts := {},
     allowIndirect := true, sharedReturns := plan.calls, uniformReturns := plan.uniform}
-  check input g plan budget
+  check input g plan budget none
 
 def recover {src} (graph : SourceInfo src) (points : Context.Points) : Option (Block src 0 []) := do
   guard (points.within 96)
@@ -164,6 +169,23 @@ def extended {src} (graph : SourceInfo src) (points : Context.Points)
   guard (budget > 131072 && points.within 128)
   let plan ← ReturnPlan.propose src graph.targets true
   let .ok block _ := attempt graph plan budget work | none
+  return block
+
+/-- A signed normalization can return through a long run of balanced
+    arithmetic branches. Keep their local joins separate from the
+    outer return menu. Check all callers under the same extended limits. -/
+def series {src} (graph : SourceInfo src) (points : Context.Points)
+    (budget work : Nat) : Option (Block src 0 []) := do
+  guard (budget > 131072 && points.within 128)
+  let hint ← BranchSeries.recognize src graph.targets
+  let (plan,contexts) ← ReturnPlan.proposeSeries src graph.targets hint
+  let g ← group? plan
+  let joins := hint.spans.foldl (fun (s : Std.HashSet Nat) a => s.insert a.2.1) {}
+  let input : SourceInfo src := {
+    targets := graph.targets,compiled := graph.compiled,contexts,allowIndirect := true
+    sharedReturns := plan.calls,uniformReturns := true
+    excluded := ({} : Std.HashSet Nat).insertMany (graph.targets.pcs.filter (!joins.contains ·))}
+  let .ok block _ := check input g plan budget (some hint) work | none
   return block
 
 end Decompiler.High.Flow.Routes.SharedReturns
