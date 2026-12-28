@@ -2,6 +2,7 @@ import Decompiler
 import Regression.HighDispatcher
 import Regression.HighFrames
 import Regression.HighSelector
+import Regression.ChoiceSchedule
 import Regression.Analysis
 import Regression.Stackless
 import Regression.MemoryDomains
