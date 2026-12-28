@@ -1,4 +1,4 @@
-import Decompiler.SSA
+import Decompiler.Graph.IndexedSSA
 import Decompiler.IR.Memory
 import Decompiler.Graph.Alias
 import Decompiler.Dispatch
@@ -26,7 +26,8 @@ structure Image where
   labels : Std.HashSet Nat
   sortedLabels : Array Nat
 
-def indexAt (start : Nat) (code : ByteArray) (ops : List Instr) : Image := Id.run do
+@[inline] private def indexUsing (row : Nat → Stack → Instr → Line × Stack) (stop : Instr → Bool)
+    (start : Nat) (code : ByteArray) (ops : List Instr) : Image := Id.run do
   let mut heads : Std.HashMap Nat Nat := {}
   let mut all := #[]
   let mut head := start
@@ -49,11 +50,11 @@ def indexAt (start : Nat) (code : ByteArray) (ops : List Instr) : Image := Id.ru
         head := pc
         names := ⟨pc,0,[]⟩
         lines := #[]
-    let (line, next) := bind pc names i
+    let (line, next) := row pc names i
     lines := lines.push line
     names := next
     pc := pc+i.size
-    if boundaryAfter i then
+    if stop i then
       heads := heads.insert head all.size
       all := all.push ⟨head,pc,lines,names⟩
       head := pc
@@ -63,6 +64,16 @@ def indexAt (start : Nat) (code : ByteArray) (ops : List Instr) : Image := Id.ru
     heads := heads.insert head all.size
     all := all.push ⟨head,pc,lines,names⟩
   return ⟨code,ops.toArray,offsets.push pc,positions.insert pc offsets.size,all,heads,labels,sortedLabels⟩
+
+def indexAt (start : Nat) (code : ByteArray) (ops : List Instr) : Image :=
+  indexUsing IndexedSSA.bind IndexedSSA.boundaryAfter start code ops
+
+/-- The optimized graph contains the same physical instruction rows,
+    stack aliases and boundaries as the reference walk. -/
+theorem indexAt_eq (start : Nat) (code : ByteArray) (ops : List Instr) :
+    indexAt start code ops = indexUsing SSA.bind SSA.boundaryAfter start code ops := by
+  have rows : IndexedSSA.bind = SSA.bind := by funext pc s i; exact IndexedSSA.bind_eq pc s i
+  rw [indexAt,rows,funext IndexedSSA.boundaryAfter_eq]
 
 def index (code : ByteArray) (ops : List Instr) : Image := indexAt 0 code ops
 

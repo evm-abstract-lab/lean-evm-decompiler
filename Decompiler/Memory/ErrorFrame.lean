@@ -362,7 +362,7 @@ private def sharedSuffix (img : Graph.Image) (head : Graph.Block) : Option Frame
     guard (tail.lines.size ≤ 192 && lines.size + tail.lines.size ≤ head.lines.size + 192)
     for row in tail.lines do
       if row.instruction.opcode == 0x5b then continue
-      let (bound,after) := SSA.bind row.pc stack row.instruction
+      let (bound,after) := IndexedSSA.bind row.pc stack row.instruction
       stack := after
       if row.instruction.opcode == 0x56 then jump := bound
       else lines := lines.push bound

@@ -53,7 +53,7 @@ def corridorRows (blocks : Array Graph.Block) : Array Line := Id.run do
   let mut rows := #[]
   for b in blocks do
     for row in b.lines do
-      let (l,s) := SSA.bind row.pc stack row.instruction
+      let (l,s) := IndexedSSA.bind row.pc stack row.instruction
       rows := rows.push l
       stack := s
   return rows

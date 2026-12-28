@@ -396,6 +396,31 @@ def callFrames (img : Graph.Image) (parents : Std.HashMap Nat (List Nat))
     frames := frames.insert first.site f
   return frames
 
+/-- Hints are sparse. Skip indexing an empty map, which also avoids
+    evaluating the platform word size in closed kernel replays. -/
+@[inline] def lookup {α : Type} (hints : Std.HashMap Nat α) (pc : Nat) : Option α :=
+  if hints.isEmpty then none else hints[pc]?
+
+theorem lookup_eq {α : Type} (hints : Std.HashMap Nat α) (pc : Nat) :
+    lookup hints pc = hints[pc]? := by
+  unfold lookup
+  split
+  · rename_i empty
+    exact (Std.HashMap.getElem?_eq_none (Std.HashMap.not_mem_of_isEmpty empty)).symm
+  · rfl
+
+@[inline] private def missing {α : Type} (hints : Std.HashMap Nat α) (pc : Nat) : Bool :=
+  hints.isEmpty || !hints.contains pc
+
+theorem missing_eq {α : Type} (hints : Std.HashMap Nat α) (pc : Nat) :
+    missing hints pc = !hints.contains pc := by
+  unfold missing
+  by_cases empty : hints.isEmpty
+  · have absent := Std.HashMap.not_mem_of_isEmpty (a := pc) empty
+    have no : hints.contains pc = false := by simpa using absent
+    simp [no]
+  · simp [empty]
+
 /-- The low byte test rejects obvious mismatches before constructing a
     checked plan. Further writes and reads can be crossed only when the
     final load has an independent proof for its complete address. Do not
@@ -409,7 +434,7 @@ private def reloadAt {src : ByteArray} (g : SourceInfo src) (start : Nat) (p : A
   for _ in [:20] do
     let op ← src[pc]?
     if op == 0x51 then
-      guard (!g.errors.contains pc)
+      guard (missing g.errors pc)
       let different := match p,low with
         | .literal addr,some b => addr.toNat % 256 != b
         | _,_ => false
@@ -420,7 +445,7 @@ private def reloadAt {src : ByteArray} (g : SourceInfo src) (start : Nat) (p : A
       sites := pc::sites
     else if op == 0x52 then
       guard (stores < 3 && sites.length < 5)
-      guard (!g.frames.contains pc && !g.keys.contains pc && !g.packed.sites.contains pc)
+      guard (missing g.frames pc && missing g.keys pc && missing g.packed.sites pc)
       stores := stores+1
       sites := pc::sites
     else
@@ -474,12 +499,12 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
     (rowAt : ByteArray → UInt256 → Operation → Row) (stepCost : Nat → Nat → Nat)
     (pc : UInt256) (slots : List Arg) (fresh budget : Nat) (port : Option Port) :
     Option (Plan src pc slots .initial port) := do
-  if let some frame := frames[pc.toNat]? then
+  if let some frame := lookup frames pc.toNat then
     let fs := Field.fixed 4 :: frame.fields.tail.map (fun _ => Field.uint 256)
     let writers := frame.fields.map (·.site)
     guard (writers.head? == some pc.toNat)
     return ← compileAt? none none port rowAt stepCost fs writers pc slots fresh .initial (min budget 512 + 1)
-  if let some hint := keys[pc.toNat]? then
+  if let some hint := lookup keys pc.toNat then
     let stores := pc.toNat :: hint.secondStore.toList
     let fields := stores.map fun _ => Field.uint 256
     if let some next := following src keys (hint.digest+1) then
@@ -487,6 +512,7 @@ def recognize (src : ByteArray) (proposals : MemoryPresentation.PackedHash.Plan)
           (stores ++ hint.digest::next) pc slots fresh .initial (min budget 128) then return plan
     if let some plan := compileAt? none none port rowAt stepCost fields (stores ++ [hint.digest])
         pc slots fresh .initial (min budget 96) then return plan
+  guard (!proposals.sites.isEmpty)
   let (packet,role) ← proposals.atSite pc.toNat
   let (fs,writers) ← match role with
     | .field => some (layout packet,packet.fields.map (·.site))

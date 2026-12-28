@@ -26,9 +26,9 @@ private def feedsStorage (img : Graph.Image) (pc : Nat) : Bool := Id.run do
   for j in [i+1:min (i+17) img.ops.size] do
     let some op := img.ops[j]? | return false
     let some here := img.offsets[j]? | return false
-    let (row,after) := SSA.bind here stack op
+    let (row,after) := IndexedSSA.bind here stack op
     if storage op.opcode && row.inputs.head?.any refs.contains then return true
-    if SSA.boundaryAfter op then return false
+    if IndexedSSA.boundaryAfter op then return false
     if op.opcode == 0x01 && row.inputs.any refs.contains then
       refs := .word here::refs
     if !after.words.any refs.contains then return false

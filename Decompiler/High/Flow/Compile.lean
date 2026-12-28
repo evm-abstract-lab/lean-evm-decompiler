@@ -47,26 +47,30 @@ private def errorExits (img : Graph.Image)
       if target != frame.entry then exits := exits.insert frame.entry target
   return exits
 
-/-- A code image without MSTORE cannot contain a word frame. Test
-    decoded instructions so an opcode in a PUSH literal does not start a
-    scan. Each scanner remains a source of proposals only. -/
+/-- Check decoded instructions, including the possibility of a second
+    cursor load in another block. A named wide word needs repeated uses
+    of its SSA definition in arithmetic, and every frame needs both a
+    cursor sample and a reload. No byte inside a PUSH triggers a scan. -/
 private def withFrames {src} (base : SourceInfo src) (parents : Std.HashMap Nat (List Nat)) :
     SourceInfo src := Id.run do
   let ops := decode src.data.toList
   let hasStores := ops.any (·.opcode == 0x52)
-  let wide := ops.any (fun i => 0x70 ≤ i.opcode && i.opcode ≤ 0x7f)
+  let wide := ops.any (fun i => 0x70 ≤ i.opcode && i.opcode ≤ 0x7f) &&
+    ops.any (fun i => 1 ≤ i.opcode && i.opcode ≤ 9) &&
+    ops.any (fun i => 0x80 ≤ i.opcode && i.opcode ≤ 0x8f)
   unless hasStores || wide do return base
+  let keyed := hasStores && ops.any (·.opcode == 0x20)
+  let twoLoads := hasStores && ((ops.dropWhile (·.opcode != 0x51)).drop 1).any (·.opcode == 0x51)
+  let calls := twoLoads && ops.any (fun i => (Graph.callOutputIndex? i.opcode).isSome)
+  let reverts := twoLoads && ops.any (·.opcode == 0xfd)
+  unless wide || keyed || calls || reverts do return base
   let img := Graph.index src ops
-  let base := if wide then {base with nameWords := WordNames.analyze img} else base
-  unless hasStores do return base
-  let loads := img.ops.any (·.opcode == 0x51)
-  let hashes := img.ops.any (·.opcode == 0x20)
-  let errors := if loads && img.ops.any (·.opcode == 0xfd) then MemoryPresentation.ErrorFrame.structured img else {}
-  let packed := if loads && hashes then MemoryPresentation.PackedHash.analyze img else {}
-  let frames := if loads && img.ops.any (fun op => (Graph.callOutputIndex? op.opcode).isSome) then
-    Packed.callFrames img parents errors packed else {}
-  let keys := if hashes then StorageKeys.analyze img else {}
-  return {base with errors,errorExits := errorExits img errors,packed,frames,keys}
+  let nameWords := if wide then WordNames.analyze img else {}
+  let errors := if reverts then MemoryPresentation.ErrorFrame.structured img else {}
+  let packed := if twoLoads && keyed then MemoryPresentation.PackedHash.analyze img else {}
+  let frames := if calls then Packed.callFrames img parents errors packed else {}
+  let keys := if keyed then StorageKeys.analyze img else {}
+  return {base with nameWords,errors,errorExits := errorExits img errors,packed,frames,keys}
 
 def Block.evidence {src} (a : Block src 0 []) : Evidence :=
   ⟨src,⟨[],a.region.body,src.data.toList,.evm64⟩,startRegion a.region⟩

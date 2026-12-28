@@ -1019,7 +1019,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             return ⟨Bytes.paidSize slots checked cap fresh free safe t.region,.calculate row t.sites⟩
           else reject pc "conflicting live binding"
         | .StackMemFlow .MLOAD,none,checked,_ => do
-          if let some frame := graph.errors[pc.toNat]? then
+          if let some frame := Packed.lookup graph.errors pc.toNat then
             if let some plan := Immutable.errorFrame? graph frame sourceRow (visitCost src) pc slots fresh (fuel+1) then
               spend pc (plan.work-stepCost slots.length)
               return ⟨plan.suffix.region,⟨.immutable plan.sites,plan.count,false,false,0⟩⟩
