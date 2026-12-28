@@ -62,12 +62,21 @@ private def common {g : Group} (index : Std.HashMap Nat {r : Route // r ∈ g.en
     count := same
   return count
 
-private def branch {src} (graph : SourceInfo src) (g : Group) (r : Route)
+/-- A route builder may specialize a local proof. It must still return
+    the actual checked block at the requested PC, operands and port. -/
+abbrev Walk (src : ByteArray) :=
+  (p : Option Port) → (pc : UInt256) → (slots : List Arg) → Nat → Nat →
+    Attempt (Block src pc slots p)
+
+def ordinary {src} (graph : SourceInfo src) : Walk src :=
+  fun p pc slots fresh left => compileAt graph {} p [] pc slots fresh left
+
+private def branch {src} (walk : Walk src) (g : Group) (r : Route)
     (targets : List {t : Route // t ∈ g.entries}) (keep left : Nat) :
     Attempt (Code src g r × Sites) := do
   let fresh := 2*(g.width+1)
   let via (w : Window g) : Attempt (Option (Code src g r × Sites)) := do
-    let t ← compileAt graph {} (some w.port) [] (r.pc+1) (parameters r) fresh left
+    let t ← walk (some w.port) (r.pc+1) (parameters r) fresh left
     unless t.sites.returns do return none
     -- The expression supplying the local tuple is the first child
     -- of the transfer. The following parallel copy has no source row.
@@ -80,15 +89,15 @@ private def branch {src} (graph : SourceInfo src) (g : Group) (r : Route)
       if let .ok (some arm) ← tried (via w) then return arm
   if let some w := Window.select targets then
     if let some arm ← via w then return arm
-  let t ← compileAt graph {} none [] (r.pc+1) (parameters r) fresh left
+  let t ← walk none (r.pc+1) (parameters r) fresh left
   return (.terminal (t.region.frame _),t.sites)
 
 /-- Check the whole family, including entry payments, before using it.
     Every arm incurs work and output cost, also on an exceptional path. -/
-def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (budget : Nat) :
+def buildWith {src} (walk : Walk src) (g : Group) (neighbors : Array Sends) (budget : Nat) :
     Attempt (Block src 0 []) := do
   let p := some g.port
-  let first ← compileAt graph {} p [] 0 [] 0 budget
+  let first ← walk p 0 [] 0 budget
   unless first.sites.returns do throw {pc := 0,reason := "no route from entry"}
   let mut left := budget-first.sites.weight
   let mut rev : List (Arm src g × Sites) := []
@@ -99,12 +108,13 @@ def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (
       let sends := neighbors[r.tag.toNat]?.getD {}
       let proposed := sends.targets.reverse.filterMap (fun i => index[i]?)
       let keep := common index (Route.arity r.fixed) sends
-      let (code,sites) ← branch graph g r proposed keep left
+      let (code,sites) ← branch walk g r proposed keep left
       let row := sourceRow src r.pc .JUMPDEST
       let kept := match code with | .dispatch w _ => some w.keep | .terminal _ => none
       let info := {sites with
         tree := .routed row r.tag.toNat kept sites.tree
         count := sites.count+1}
+      if info.weight > left then throw {pc := r.pc.toNat,reason := "checked region size limit"}
       left := left - info.weight
       rev := (⟨r,site,code⟩,info)::rev
     else throw {pc := r.pc.toNat,reason := "invalid route label"}
@@ -117,5 +127,9 @@ def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (
     let all := first.sites.shared second
     return ⟨program,{all with tree := .multiEntry first.sites.tree second.tree,returns := false}⟩
   else throw {pc := 0,reason := "incomplete set of regions"}
+
+def build {src} (graph : SourceInfo src) (g : Group) (neighbors : Array Sends) (budget : Nat) :
+    Attempt (Block src 0 []) :=
+  buildWith (ordinary graph) g neighbors budget
 
 end Decompiler.High.Flow.Routes

@@ -1,7 +1,7 @@
 import Decompiler.High.Emission
 import Decompiler.High.Flow.Engine
 import Decompiler.High.Flow.Demand
-import Decompiler.High.Flow.SharedReturns
+import Decompiler.High.Flow.Scaled
 import Decompiler.High.Flow.FrameCompile
 import Decompiler.High.Layouts
 
@@ -282,6 +282,9 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
       if let some block := candidate then return .ok block
       if let some block := Routes.SharedReturns.extended graph points budget work then return .ok block
       if let some block := Routes.SharedReturns.series graph points budget work then return .ok block
+    -- A signed re-entry can grow the tentative stack without bound
+    -- when an intervening rounded quotient has lost its sign.
+    if let some block := Routes.Scaled.recover graph withFrames then return .ok block
     return .error e
 
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption

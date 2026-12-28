@@ -286,7 +286,7 @@ private def finalize (state : Requests) : Option Group := do
     an outdated estimate refunds its size, never the search work already
     spent. An overlarge optional plan need not be rebuilt for publication. -/
 private def discover {src} (g : SourceInfo src) (initial : List Route) (budget : Nat)
-    (allowSplit : Bool) : Attempt (Group × Array Sends × Bool) := do
+    (allowSplit : Bool) (walk : Walk src) : Attempt (Group × Array Sends × Bool) := do
   let query := Port.many ⟨0,[],.empty⟩ initial
   let first := (← compileAt g {} (some query) [] 0 [] 0 budget).sites
   let mut left := budget-first.weight
@@ -296,7 +296,7 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
     state := {rest with marked := rest.marked.erase i,current := {}}
     let some r := state.entries[i]? | throw {pc := 0,reason := "invalid region index"}
     let available := left + state.weights[i]?.getD 0
-    match ← tried (compileAt g {} (some query) [] (r.pc+1) (parameters r) (2*(maxHeight+1)) available) with
+    match ← tried (walk (some query) (r.pc+1) (parameters r) (2*(maxHeight+1)) available) with
     | .error issue =>
       unless allowSplit && !state.splitCallers && issue.reason == "too many computed jump destinations" do
         throw issue
@@ -349,10 +349,33 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
       exits := if incumbent.isSome then graph.exits else {}}
   let retry := incumbent.isNone && points.states.size == Context.graphLimit src &&
     points.states.any (fun c => c.stack.any (fun v => v.any wide))
-  let .ok (g,successors,splitCallers) left := discover graph initial budget retry effort | none
+  let .ok (g,successors,splitCallers) left := discover graph initial budget retry (ordinary graph) effort | none
   -- The more specific fallback pays for discovery and rebuilding
   -- out of a single work allowance.
   let .ok block _ := build graph g successors budget (if splitCallers then left else effort) | none
+  return block
+
+/-- Special arithmetic entries need cuts before the local operands
+    would be widened. Add only observed heights, then run the same
+    compiler for discovery and the final, verified transfer menu. -/
+def specialize {src} (graph : SourceInfo src) (points : Context.Points)
+    (required : List Nat) (walk : Walk src) : Option (Block src 0 []) := do
+  guard (points.within maxHeight)
+  let mut seen : Std.HashSet (Nat × Nat) := {}
+  let mut seeds := []
+  for c in points.states, i in [:points.states.size] do
+    unless required.contains c.pc do continue
+    let key := (c.pc,points.height i)
+    unless seen.contains key do
+      seen := seen.insert key
+      seeds := key::seeds
+  guard (required.all fun pc => seeds.any (·.1 == pc))
+  let known := seen
+  let cuts := seeds.reverse ++ (stops graph points false).filter (!known.contains ·)
+  guard (cuts.length ≤ 4096)
+  let initial := cuts.reverse.map fun (pc,n) => Route.mk (.ofNat pc) 0 (List.replicate n .any) 0 []
+  let .ok (group,edges,_) left := discover graph initial cap false walk work | none
+  let .ok block _ := buildWith walk group edges cap left | none
   return block
 
 /-- A computed transfer can enter blocks absent from the context
@@ -396,7 +419,7 @@ def tupleEntries {src} (graph : SourceInfo src) (points : Context.Points) : Opti
     let params := List.replicate n Parameter.any
     labels.map fun pc => Route.mk (.ofNat pc) 0 params 0 []
   let g := {graph with allowIndirect := true,contexts := {},guards := {},exits := {}}
-  let .ok (group,successors,_) _ := discover g initial.reverse cap false work | none
+  let .ok (group,successors,_) _ := discover g initial.reverse cap false (ordinary g) work | none
   let .ok block _ := build g group successors cap work | none
   return block
 
