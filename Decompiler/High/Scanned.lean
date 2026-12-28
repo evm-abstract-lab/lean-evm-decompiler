@@ -115,8 +115,36 @@ private theorem ascii_eq {s : String} {first pos : s.Pos} (le : first ≤ pos) :
   apply Bool.eq_iff_iff.mpr
   simp [String.Slice.beq_eq_decide,String.extract_eq_copy_slice first pos le]
 
+/-- A single digit or operator is common enough to share its spelling.
+    Check the actual character boundary before replacing an extraction,
+    including when the document contains multibyte characters. -/
+private def tiny (c : Char) : String :=
+  match c with
+  | '0' => "0" | '1' => "1" | '2' => "2" | '3' => "3" | '4' => "4"
+  | '5' => "5" | '6' => "6" | '7' => "7" | '8' => "8" | '9' => "9"
+  | '=' => "=" | '+' => "+" | '-' => "-" | '*' => "*" | '&' => "&"
+  | c => String.singleton c
+
+private theorem tiny_eq (c : Char) : tiny c = String.singleton c := by
+  unfold tiny; split <;> rfl
+
+@[inline] private def word {s : String} (first pos : s.Pos) : String :=
+  if h : first = s.endPos then String.extract first pos
+  else if first.next h = pos then tiny (first.get h) else String.extract first pos
+
+private theorem word_eq {s : String} (first pos : s.Pos) : word first pos = String.extract first pos := by
+  unfold word
+  split
+  · rfl
+  split
+  · rename_i h eq
+    subst pos
+    rw [tiny_eq,extract_next (String.Pos.le_refl first) h,extract_self]
+    rfl
+  · rfl
+
 @[inline] private def flush {s : String} (first pos : s.Pos) (done : List String) : List String :=
-  if first = pos then done else String.extract first pos :: done
+  if first = pos then done else word first pos :: done
 
 /-- Keep an unfinished token as a range of the input. Only copy its bytes
     when it ends. Slice equality checks the five-byte prefix at quotes
@@ -145,12 +173,12 @@ private theorem consume_eq (s : String) (pos first : s.Pos) (le : first ≤ pos)
   split
   · subst pos
     simp
-    simp only [finish,flush,extract_isEmpty le]
+    simp only [finish,flush,word_eq,extract_isEmpty le]
     split <;> rfl
   · rename_i h
     rw [(pos.splits_next_right h).copy_sliceFrom_eq,String.toList_append,
       String.toList_singleton,List.singleton_append,List.foldl_cons]
-    simp only [step,flush,ascii_eq le,extract_isEmpty le,← extract_next le h]
+    simp only [step,flush,word_eq,ascii_eq le,extract_isEmpty le,← extract_next le h]
     split
     · exact consume_eq s (pos.next h) _ _ _ _
     · split
