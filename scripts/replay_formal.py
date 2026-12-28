@@ -17,6 +17,17 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def has_jumpi(source: bytes) -> bool:
+    """Select a proof search order. Lean checks all instruction boundaries."""
+    pc = 0
+    while pc < len(source):
+        op = source[pc]
+        if op == 0x57:
+            return True
+        pc += 1 + (op - 0x5F if 0x60 <= op <= 0x7F else 0)
+    return False
+
+
 def theorem(source: bytes, document: bytes) -> str:
     # Only literal ASCII and LF can appear in canonical documents. Quoting
     # via JSON escapes quotes, backslashes and LF even for rejected inputs.
@@ -28,7 +39,17 @@ def theorem(source: bytes, document: bytes) -> str:
     profile = "unrestricted" if document.startswith(b"evm-lang osaka message unrestricted\n") else "evm64"
     data = ", ".join(map(str, source))
     literal = json.dumps(document.decode("ascii"))
-    return f"""import Decompiler.High
+    # Some hash-table operations in native branch discovery depend on
+    # the platform word size, which the kernel cannot reduce. Try direct
+    # region proofs first. Both paths prove the very same statement.
+    branch = ""
+    module = "Decompiler.High"
+    if has_jumpi(source):
+        module = "Decompiler.High.KernelReplay"
+        branch = f"""  | apply Decompiler.High.KernelReplay.sound (p := .{profile})
+    decide +kernel
+"""
+    return f"""import {module}
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 open Decompiler.High DecompilerBase.Structured
@@ -38,7 +59,7 @@ private def delivered_source : ByteArray := ByteArray.mk #[{data}]
 theorem delivered_document :
     DecompilerBase.Structured.FinalTextCorrect delivered_source {literal} := by
   first
-  | apply Decompiler.High.verifyText_sound
+{branch}  | apply Decompiler.High.verifyText_sound
     decide +kernel
   -- The shared Keccak symbol is opaque. Decidable equality can get stuck
   -- comparing two identical symbolic digests. Reconstruct the producer's

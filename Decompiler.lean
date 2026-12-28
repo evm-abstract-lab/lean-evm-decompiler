@@ -1,4 +1,5 @@
 import Decompiler.High.Artifact
+import Decompiler.High.KernelReplay
 import Decompiler.Contract
 import Decompiler.Render
 import Decompiler.Statistics

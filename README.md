@@ -198,12 +198,39 @@ python3 scripts/replay_formal.py sum.evm --source "$src" --save-proof Sum.lean
 
 ```text
 evm-lang osaka message evm64
-@gas(3, 3, 3, 2, 6, 3, 2, 0) return pack_bytes<uint8>((3 + 2))
+@gas(3, 3, 3, 2, memory(3, 0, 1, 0), 3, 2, 0) return pack_bytes<uint8>((3 + 2))
 ```
+
+`memory(3, 0, 1, 0)` 记录从偏移 0 写入一个字节时的费用和已扩展内存大小。即使返回值只取一个字节，原有的内存检查仍要执行。
 
 `--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。`verify-text` 使用文件首行声明的入口策略和外部字节码。小文件直接与重新生成的规范全文比较。达到 128 KiB 时，验证器并行解析外部文件和恢复源程序，核对整棵语法树及来源。[`verifyText_iff`](Decompiler/High.lean) 证明两条路径的接受条件都等价于正式导出逐字节匹配。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
 
 `replay_formal.py` 为外部字节码和文件的实际内容构造 Lean 定理，由内核核对 `FinalTextCorrect`。若模型中的不透明哈希阻止直接归约，重放器会尝试在相同的符号输入上证明等式。该证明依赖固定模型中的 Keccak 语义。它不验证本机密码库。内核资源不足或表达式无法归约时，脚本会报错。原生验证成功不会替代内核证明。
+
+### 分支文件也能交给内核吗
+
+```sh
+src=34600557005b5f5ffd
+"$cli" "$src"
+"$cli" --formal "$src" > branch.evm
+python3 scripts/replay_formal.py branch.evm --source "$src" --save-proof Branch.lean
+```
+
+阅读正文为
+
+```text
+if (evm.callvalue() != 0) { revert hex"" };
+stop
+```
+
+从 PC 3 的 `JUMPI` 出发，取值非零时跳到 PC 5，随后回滚。取值为零时在 PC 4 停止。
+[内核重放器](Decompiler/High/KernelReplay.lean)直接核对跳转目标是否为合法指令，
+分别构造两条路径的证明，再用现有优化器和导出检查核对整份正式文件。
+把 `@gas(3, 10)` 改成 `@gas(3, 9)`，正文看起来仍然相同，但原文件的证明已不适用。
+
+这条路径只为有限步数内可重建的前向条件分支提供额外的证明搜索。它避开了
+本机哈希表索引中的平台字长。脚本发现 `JUMPI` 只影响尝试顺序，不能授权一次跳转。
+所有路径都要证明同一份外部字节码与文件满足 `FinalTextCorrect`。
 
 ### 核验完整制品
 
