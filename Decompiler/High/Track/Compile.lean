@@ -1,6 +1,7 @@
 import Decompiler.High.Track.Identities
 import Decompiler.High.Track.BoundJoin
 import Decompiler.High.Track.CopyLimits
+import Decompiler.High.Track.FillMatch
 import Decompiler.High.Track.BoundedGuard
 import Decompiler.High.Track.Decisions
 import Decompiler.High.Track.Implied
@@ -254,7 +255,17 @@ private def write? (q : Context) : (e : EvmLang.High.Expr) → Option (Summary f
             (sources := (Transfer.updated q args).sources)
             (pristine := (Transfer.updated q args).pristine) (Transfer.discard k ok.2))
       else none
-  | e => (Scoped.certify? e).map fun cert => Summary.write (cells := []) (sources := []) (pristine := false) (Scoped.Cert.forward cert.down)
+  | e => do
+    if !q.sources.isEmpty || !q.buffer.isEmpty then
+      if let some clear := WordFill.check? q e then
+        let next := WordFill.before q clear.lo
+        return Summary.write (cells := next.buffer) (sources := next.sources)
+          (pristine := next.pristine) clear.valid
+      if let some stable := passive? 32 e then
+        return Summary.write (cells := q.buffer) (sources := q.sources)
+          (pristine := q.pristine) (Passive.prefix stable.down _)
+    let cert ← Scoped.certify? e
+    return Summary.write (cells := []) (sources := []) (pristine := false) (Scoped.Cert.forward cert.down)
 
 open private Erase.frozen? Erase.slice? from Decompiler.High.Track.ExternalCopy in
 /-- The actual statement dispatcher reaches the range transfer for every

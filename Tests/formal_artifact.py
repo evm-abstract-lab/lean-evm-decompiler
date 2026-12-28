@@ -581,6 +581,45 @@ def check_overlapping_loop(temp):
         verify_text(temp / "index.evm", code, doc["text"])
 
 
+def check_storage_loop_sites(path, source, original):
+    # The proof covers every returning iteration. These checks cover
+    # the emitted names, the two projections and the PC-to-meter links.
+    def spans(packet, pc, role):
+        doc = packet["formal"]
+        rows = doc["certificate"]["rows"]
+        return [(doc["text"][m["start"]:m["end"]], doc["reading"][m["readingStart"]:m["readingEnd"]])
+                for m in packet["mapping"] if m["role"] == role and rows[m["step"]]["pc"] == pc]
+
+    def check(packet, slot, pc, protected):
+        code = packet["formal"]["reading"]
+        names = re.search(r"let (x\d+) = storage\.bytes_length\(evm\.sload\(" + str(slot) +
+                          r"\)\);\s+let (x\d+) = \(96 \+ abi\.dynamic_size\(\1\)\);", code)
+        assert names, slot
+        length, cursor = names.groups()
+        assert spans(packet, pc, "value") == [(cursor, cursor)]
+        assert [fee for fee, _ in spans(packet, pc, "resource")] == ["memory(3, 64, 32, 0)"]
+        if protected:
+            for read in [pc + 14, pc + 23]:
+                assert spans(packet, read, "value") == [(length, length)]
+                assert [fee for fee, _ in spans(packet, read, "resource")] == ["memory(3, 96, 32, 0)"]
+        else:
+            [(_, load)] = spans(packet, pc + 14, "value")
+            assert load == "unpack_bytes<uint256>(slice_zero_padded(buffer, 96, 32))"
+
+    # The two getters use distinct SLOAD sites. Moving just one loop
+    # back by a byte permits overwriting the last byte of its length.
+    check(original, 0, 207, True)
+    check(original, 1, 760, True)
+    cut = 2 * 1297
+    assert source[cut - 2:cut + 4] == "602001"
+    for stride in (31, 33):
+        edited = source[:cut] + f"{stride:02x}" + source[cut + 2:]
+        packet = artifact(edited, "unrestricted")
+        check(packet, 0, 207, stride >= 32)
+        check(packet, 1, 760, True)
+        assert verify(path, packet, source=edited)["mapping"] == "replayed"
+
+
 def check_storage_lengths(path, weth):
     # Every recovered expression has an independent native source span.
     # No alias is inferred between the two reads of a given slot.
@@ -661,6 +700,7 @@ def check_dispatcher(path):
     changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
     real = artifact(weth)
     check_storage_lengths(path.with_suffix(".evm"), real)
+    check_storage_loop_sites(path, weth, real)
     check_shared_indices(real, [2], 3)
     assert real["formal"]["status"] == "certified"
     assert "loop" in real["formal"]["reading"] and "evm.sstore" in real["formal"]["reading"]

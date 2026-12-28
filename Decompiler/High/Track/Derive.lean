@@ -4,6 +4,7 @@ import Decompiler.High.Track.ResultKind
 import Decompiler.High.Track.Intervals
 import Decompiler.High.Track.Native
 import Decompiler.High.Track.Size
+import Decompiler.High.Track.UnarySizes
 import Decompiler.High.Track.Indexed
 
 /-!
@@ -54,6 +55,10 @@ def derive (q : Context) : Nat → (e : EvmLang.High.Expr) → Fact q e
       | some result => result
       | none => scalarResult q name a b
     else scalarResult q name a b
+  | fuel+1,.apply name [] [a] =>
+    if name == "storage.bytes_length" || name == "abi.ceil32" || name == "abi.dynamic_size" then
+      (size? name (derive q fuel a)).getD (unaryResult q name [] a)
+    else unaryResult q name [] a
   | _+1,.apply name fields [a] => unaryResult q name fields a
   | _,e => atom q e
 
@@ -145,7 +150,8 @@ private def read? (q : Context) : (e : EvmLang.High.Expr) → Option (InputValue
   | _ => none
 
 private def foldable : EvmLang.High.Expr → Bool
-  | .apply "unpack_bytes" .. | .apply "+" .. | .apply "-" .. | .apply "*" .. => true
+  | .apply "unpack_bytes" .. | .apply "+" .. | .apply "-" .. | .apply "*" ..
+  | .apply "storage.bytes_length" .. | .apply "abi.ceil32" .. | .apply "abi.dynamic_size" .. => true
   | _ => false
 
 private def value (fold preserve : Bool) (q : Context) (e : EvmLang.High.Expr) (ok : admissible true limit e = true) :
