@@ -16,6 +16,7 @@ structure Usage where
   reads : Nat := 0
   budget : Nat := 0
   priced : Bool := false
+  literal : Option Nat := none
   deriving Inhabited
 
 namespace Usage
@@ -29,7 +30,7 @@ private def used (env : Env) (out : Census) (n budget : Nat) (price := false) : 
     -- Mark a branch price, write or compact tuple even on a later
     -- use. Only replay a literal when every use can receive a value.
     if prev.reads == 0 then {prev with reads := 1,budget,priced := price}
-    else if prev.reads < 8 then ⟨prev.reads+1,min prev.budget budget,price || prev.priced⟩
+    else if prev.reads < 8 then {prev with reads := prev.reads+1, budget := min prev.budget budget, priced := price || prev.priced}
     else if budget == 0 then {reads := 8} else if price then {prev with priced := true} else prev
   | none => out
 
@@ -91,7 +92,10 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
         | false,[some n] => if possible v then some n else none
         | _,_ => none
       let index := out.size
-      let next := out.push (if candidate.isSome then {} else {reads := 2})
+      let info : Usage := match v with
+        | .meter _ (.literal (.uint n)) => {literal := some n.toNat}
+        | _ => {}
+      let next := out.push (if candidate.isSome then info else {reads := 2})
       -- The RHS sees the old scope. Finish visiting it before updating
       -- the dictionary so a linear chain can reuse the same buckets.
       let seen := scan env next 12 v
@@ -162,18 +166,38 @@ private def sizes : List Expr → Nat
 termination_by structural es => es
 end
 
+/-- A short price can specialize a caller as well as the word itself.
+    For shared procedures, keep a base as a parameter when its usage
+    differs between sites. Pair the word with its saturated read count
+    to distinguish repeated access patterns. This only schedules edits. -/
+def specialize (uses : Census) : Bool := Id.run do
+  if uses.size ≤ 96 then return true
+  if uses.size > 512 then return false
+  let mut once : List (Nat × Nat) := []
+  let mut repeated : List (Nat × Nat) := []
+  for entry in uses do
+    if !entry.priced || entry.budget == 0 || entry.reads ≥ 8 then continue
+    let some value := entry.literal | continue
+    if value > 255 then continue
+    let shape := (value,entry.reads)
+    if repeated.contains shape then continue
+    if once.contains shape then
+      once := once.erase shape
+      repeated := shape::repeated
+    else
+      if once.length + repeated.length ≥ 4 then return false
+      once := shape::once
+  return once.isEmpty
+
 def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) : Bool :=
   match uses[i]? with
-  | some ⟨0,_,_⟩ => true
-  -- A family of separately priced bases often feeds a shared procedure.
-  -- On long programs, specializing the offsets can split that family.
-  -- Prefer the common parameter there, but still remove register copies.
-  | some ⟨reads,budget,true⟩ => budget > 0 && match value with
+  | some ⟨0,_,_,_⟩ => true
+  | some ⟨reads,budget,true,_⟩ => budget > 0 && match value with
     | .var _ => true
     | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
     | _ => false
-  | some ⟨1,budget,_⟩ => budget > 0 && size value ≤ budget
-  | some ⟨reads,budget,_⟩ =>
+  | some ⟨1,budget,_,_⟩ => budget > 0 && size value ≤ budget
+  | some ⟨reads,budget,_,_⟩ =>
     match value with
     -- Keep a heavily shared word base as one name. Substituting the
     -- address at every use can hide a repeated field or copy sequence.

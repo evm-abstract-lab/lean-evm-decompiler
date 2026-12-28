@@ -18,7 +18,6 @@ structure Edits where
   cursor : Nat := 0
   removed : List Nat := []
   reductions : Reduction.Sites := {}
-  specialized : Bool := false
 
 structure Result (q : Scope) (source : Expr) where
   value : Expr
@@ -154,11 +153,7 @@ private def rewrite (plan : Strategy) :
           return ⟨joined,{st with cursor := i+1, removed := i::st.removed},proof⟩
       let v ← rewrite plan fuel q {st with cursor := i+1} rhs
       if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid then
-        let literal := plan.specialize && (v.value matches .meter _ (.literal (.uint _))) &&
-          plan.uses[i]?.any (·.priced)
-        let edits := {v.edits with
-          removed := i::v.edits.removed, specialized := literal || v.edits.specialized}
-        let t ← rewrite plan fuel move.env edits body
+        let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
         return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
       if ok : q.clear ns then
         let hold := plan.outlining && keepFlag w ns v.value body
@@ -237,9 +232,9 @@ def applyPlan (plan : Strategy) (table : List Func) (body : Expr) :
     Option (Result {table,checkNames := plan.outlining} body) :=
   rewrite plan 1048576 {table,checkNames := plan.outlining} {} body
 
-def optimize? (body : Expr) (specialize := true) : Option (Result {} body) := do
+def optimize? (body : Expr) : Option (Result {} body) := do
   let uses := Usage.count body
-  let out ← applyPlan {uses,specialize := specialize && uses.size ≤ 512} [] body
+  let out ← applyPlan {uses,specialize := Usage.specialize uses} [] body
   guard (!out.edits.removed.isEmpty && out.edits.cursor == uses.size)
   return out
 

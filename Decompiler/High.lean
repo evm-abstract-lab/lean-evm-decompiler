@@ -81,9 +81,9 @@ private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
 
 /-- A removed store can leave its operands unused or used only once.
     Budget the second census by the number of changed memory sites. -/
-private def cleanupScalars (count : Nat) (p : Plan) (specialize := true) : Plan := Id.run do
+private def cleanupScalars (count : Nat) (p : Plan) : Plan := Id.run do
   if count > 256 * p.memory.count then return p
-  let some out := Simplify.optimize? p.evidence.document.body specialize | return p
+  let some out := Simplify.optimize? p.evidence.document.body | return p
   return {p with
     evidence := Simplify.publish p.evidence out
     typed := none
@@ -143,9 +143,9 @@ private def carriedLoops : Flow.SiteTree → Nat
   | _ => 0
 
 private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count : Nat)
-    (compact share specialize : Bool) : Plan :=
+    (compact share : Bool) : Plan :=
   let base := initial.evidence
-  let scalar : Plan := match Simplify.optimize? base.document.body specialize with
+  let scalar : Plan := match Simplify.optimize? base.document.body with
     | none => initial
     | some out =>
       {initial with
@@ -153,7 +153,7 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
         typed := none
         edits := some (base.document.body,out.edits)}
   let plan := if compact then
-      cleanupScalars count (compactMemory original scalar) specialize
+      cleanupScalars count (compactMemory original scalar)
     else scalar
   match Outline.optimize? plan.evidence share with
   | none => plan
@@ -162,17 +162,6 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
       evidence := compact.evidence
       calls := some (plan.evidence.document.body,compact.edits)
       typed := some ⟨compact.typed⟩}
-
-/-- Specializing a shared address can turn one copy loop into several.
-    Compare only when a priced literal was actually substituted. Reuse the
-    complete chosen plan, including its proof and occurrence history. -/
-private def preferCompact (common eager : Plan) : Plan := Id.run do
-  let a := (Emission.texts common.evidence.document false).2
-  let b := (Emission.texts eager.evidence.document false).2
-  if b.utf8ByteSize > a.utf8ByteSize then return common
-  let count := fun (s : String) => s.toUTF8.data.foldl (fun n c => n + (c == 10).toNat) 0
-  if count b > count a then return common
-  return eager
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let writes := src.data.contains 0x52 || src.data.contains 0x53
@@ -194,12 +183,8 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
     src.data.contains 0x39 || src.data.contains 0x3e
   let share := block.sites.count ≥ 256 ||
     (writes && block.sites.count ≥ 48 && src.data.contains 0x5b && carriedLoops block.sites.tree ≥ 2)
-  let finish := simplifyPlan initial (initial.layoutInput.getD block.region.body)
+  simplifyPlan initial (initial.layoutInput.getD block.region.body)
     block.sites.count (writes || copies || initial.decisions.pruned) share
-  let eager := finish true
-  if share && (eager.edits.any (·.2.specialized) || eager.cleanup.any (·.2.specialized)) then
-    preferCompact (finish false) eager
-  else eager
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region
