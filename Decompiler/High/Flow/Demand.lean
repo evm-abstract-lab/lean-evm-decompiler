@@ -286,42 +286,48 @@ private def finalize (state : Requests) : Option Group := do
     an outdated estimate refunds its size, never the search work already
     spent. An overlarge optional plan need not be rebuilt for publication. -/
 private def discover {src} (g : SourceInfo src) (initial : List Route) (budget : Nat)
-    (splitCallers := false) : Attempt (Group × Array Sends) := do
+    (allowSplit : Bool) : Attempt (Group × Array Sends × Bool) := do
   let query := Port.many ⟨0,[],.empty⟩ initial
-  let first ← compileAt g {} (some query) [] 0 [] 0 budget
-  let mut left := budget-first.sites.weight
-  let mut state := collect g.targets {splitCallers} first.sites.tree
+  let first := (← compileAt g {} (some query) [] 0 [] 0 budget).sites
+  let mut left := budget-first.weight
+  let mut state := collect g.targets {} first.tree
   for _ in [:8192] do
     let some (i,rest) := takeNext state | break
     state := {rest with marked := rest.marked.erase i,current := {}}
     let some r := state.entries[i]? | throw {pc := 0,reason := "invalid region index"}
     let available := left + state.weights[i]?.getD 0
-    let block ← compileAt g {} (some query) [] (r.pc+1) (parameters r) (2*(maxHeight+1)) available
-    let cost := block.sites.weight+1
-    if cost > available then throw {pc := r.pc.toNat,reason := "region size limit"}
-    left := available-cost
-    state := collect g.targets state block.sites.tree
-    state := {state with
-      successors := state.successors.set! i state.current
-      weights := state.weights.set! i cost}
-    if state.entries.size > maximum then throw {pc := r.pc.toNat,reason := "too many regions"}
+    match ← tried (compileAt g {} (some query) [] (r.pc+1) (parameters r) (2*(maxHeight+1)) available) with
+    | .error issue =>
+      unless allowSplit && !state.splitCallers && issue.reason == "too many computed jump destinations" do
+        throw issue
+      -- Only the tentative layouts are replaced. Reuse the original
+      -- incoming edges and the remaining work and dequeue allowances.
+      left := budget-first.weight
+      state := collect g.targets {splitCallers := true} first.tree
+    | .ok block =>
+      let cost := block.sites.weight+1
+      if cost > available then throw {pc := r.pc.toNat,reason := "region size limit"}
+      left := available-cost
+      state := collect g.targets state block.sites.tree
+      state := {state with
+        successors := state.successors.set! i state.current
+        weights := state.weights.set! i cost}
+      if state.entries.size > maximum then throw {pc := r.pc.toNat,reason := "too many regions"}
   if !state.pending.isEmpty || !state.changed.isEmpty then throw {pc := 0,reason := "region queue is not empty"}
   let some result := finalize state | throw {pc := 0,reason := "no reachable region"}
-  return (result,state.successors)
+  return (result,state.successors,state.splitCallers)
 
 /-- Limit optional speculation relative to the checked tree. A large
     number of small fragments rarely repays the transfers between them.
     A recovery attempt without an incumbent gets the full search budget. -/
 def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
-    (compact := false) (localJoins := false) (splitCallers := false) :
+    (compact := false) (localJoins := false) :
     Option (Block src 0 []) := do
   -- On a failed recovery the partial graph can still suggest useful
   -- cuts. Discovery and final construction independently check the
   -- transfers. Avoid the extra search when a complete tree exists.
   guard (incumbent.isNone || points.states.size < Context.graphLimit src)
   guard (points.within maxHeight)
-  if splitCallers then
-    guard (points.states.any fun c => c.stack.any fun v => v.any wide)
   let cuts := stops graph points incumbent.isSome
   guard (!cuts.isEmpty)
   let overhead := if compact then maxHeight + maxHeight/2 else maxHeight
@@ -341,7 +347,9 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   let graph := {graph with
       allowIndirect := true,contexts := if localJoins then graph.contexts else {},guards,
       exits := if incumbent.isSome then graph.exits else {}}
-  let .ok (g,successors) left := discover graph initial budget splitCallers effort | none
+  let retry := incumbent.isNone && points.states.size == Context.graphLimit src &&
+    points.states.any (fun c => c.stack.any (fun v => v.any wide))
+  let .ok (g,successors,splitCallers) left := discover graph initial budget retry effort | none
   -- The more specific fallback pays for discovery and rebuilding
   -- out of a single work allowance.
   let .ok block _ := build graph g successors budget (if splitCallers then left else effort) | none
@@ -388,7 +396,7 @@ def tupleEntries {src} (graph : SourceInfo src) (points : Context.Points) : Opti
     let params := List.replicate n Parameter.any
     labels.map fun pc => Route.mk (.ofNat pc) 0 params 0 []
   let g := {graph with allowIndirect := true,contexts := {},guards := {},exits := {}}
-  let .ok (group,successors) _ := discover g initial.reverse cap false work | none
+  let .ok (group,successors,_) _ := discover g initial.reverse cap false work | none
   let .ok block _ := build g group successors cap work | none
   return block
 
