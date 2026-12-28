@@ -194,13 +194,44 @@ def check_copy_origins(path):
 
     # Each cursor is loaded separately and advanced by a different
     # parameter's length. Check each guard separately and a later alias.
-    def array(code, index, capped):
+    def length(code, index, capped):
         code += push(4 + index * 32) + "356004018035"
         if capped:
             code = branch(code + "80" + push(256) + "1015", "5f5ffd", "")
-        return code + "6040518160200260200181016040528181529160200190602002908260200137"
+        return code
+
+    advance = "816020026020018101604052"
+    payload = "9160200190602002908260200137"
+
+    def array(code, index, capped):
+        return length(code, index, capped) + "604051" + advance + "818152" + payload
 
     start = branch("60806040525f3560e01c631234567814", "5f5ffd", "")
+    # A full word written at p+32+32*MLOAD(p) follows a word array.
+    # MLOAD(p+32*i) may be element zero instead, including when a
+    # runtime length of one and that element's value of zero disagree.
+    base = array(start, 0, True)
+    def visible_store(code, expected):
+        # Observe a side effect before reading. Otherwise the optimizer
+        # can inline the store into the slice and skip inventory lookup.
+        for profile in ("evm64", "unrestricted"):
+            doc = artifact(code + "345f55" + read + RETURN, profile)
+            p = doc["layouts"][0]["params"][-1]
+            assert p["candidate"] == expected and p["stride"] == 32
+            assert "ifLengthsFit64" not in p and "paidCopy" not in p["evidence"]
+
+    for index, expected in (("5f", "address[]"), ("34", "unknown[]")):
+        visible_store(base + index + "6020028101516020026020018101339052", expected)
+
+    # An extra 32-byte allocation puts the next header at p+64+32*n.
+    # Store through p after writing that header, but before advancing
+    # the cursor. Either one-byte overlap invalidates its size witness.
+    fixed = length(base + "604051602001604052", 1, True) + "604051818152"
+    for displacement in (32, 33, 64, 95, 96):
+        write_at = "5f60043560040135602002" + push(displacement) + "01850152"
+        code = fixed + write_at + advance + payload + "80516020026020018101339052"
+        visible_store(code, "address[]" if displacement in (32, 96) else "unknown[]")
+
     for first, second, effect, expected in (
         (True, True, "", "address[]"), (False, True, "", "unknown[]"),
         (True, False, "", "unknown[]"), (True, True, write, "unknown[]"),
@@ -245,25 +276,31 @@ def check_caller_uses():
     # Two callers preserve the same slots through seven nested calls.
     # Only one return site compares and multiplies the carried word.
     # Swap the return labels to distinguish the input from the literal.
-    def program(matched):
+    def program(matched, split=None):
         r = LabeledRuntime()
         emit, label, target, jump = r.emit, r.label, r.target, r.jump
         emit("5f3560e01c63a101beef14")
         target("head")
-        emit("576020")
+        emit("57" if split else "576020")
         target("pop" if matched else "use")
         jump(0)
         label("head")
         emit("600435")
+        if split:
+            emit("5f525f602435" + split)
+            target("signed")
+            emit("5760205ff3")
+            label("signed")
         target("use" if matched else "pop")
         jump(0)
         label("pop")
-        emit("5000")
+        emit("00" if split else "5000")
         label("use")
-        emit("8036109060070201" + RETURN)
+        emit("600435803411900360205260405ff3" if split else "8036109060070201" + RETURN)
         for level in range(7):
             label(level)
-            emit(f"61{36 + level * 32:04x}35")
+            start = 100 if split else 36
+            emit(f"61{start + level * 32:04x}35")
             target(("alt", level))
             emit("57")
             for side in (0, 1):
@@ -277,7 +314,7 @@ def check_caller_uses():
         emit("345f18")
         for i in range(19):
             emit(f"61{384 + i * 32:04x}3518")
-        emit("5f5256")
+        emit("60405256" if split else "5f5256")
         return r.finish()
 
     for matched in (False, True):
@@ -294,8 +331,27 @@ def check_caller_uses():
         else:
             assert p["candidate"] == "unknown" and not p.get("uses")
 
+    # Transfer only the return label, then reload the packed word in
+    # the shared region. An intervening signed test still guards both uses.
+    for split, expected in (("13", "unknown"), ("11", "uint256")):
+        doc = artifact(program(True, split))
+        assert doc["formal"]["certificate"]["regions"]
+        p = doc["layouts"][0]["params"][0]
+        assert p["candidate"] == expected
+        assert {u["role"] for u in p["uses"]} == {"unsigned", "arithmetic"}
+
 
 def check_witnesses():
+    # Both + and - precede the fold. The surviving use must name the
+    # actual operator, including when the displacement changes sign.
+    for inner, outer, op in (("600101", "60029003", "-"), ("60019003", "600201", "+")):
+        doc = artifact(HEAD + "8034105f55" + inner + outer + RETURN)
+        [p] = doc["layouts"][0]["params"]
+        assert p["candidate"] == "uint256"
+        [arith] = [u for u in p["uses"] if u["role"] == "arithmetic"]
+        assert arith["operation"] == op
+        expected = "(x2 - 1)" if op == "-" else "(1 + x2)"
+        assert list(excerpts(doc, arith)) == [expected, expected]
     # The zero test returns a flag while SSTORE receives the raw word.
     doc = artifact(HEAD + "8015155f52805f5560205ff3")
     [p] = doc["layouts"][0]["params"]

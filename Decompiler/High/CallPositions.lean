@@ -373,6 +373,14 @@ private def operationAt : EvmLang.High.Expr → List Nat → Option String
   | _,_ => none
 termination_by structural _ p => p
 
+/-- The codec roots the main body at zero and numbers declarations
+    from one. A moved use retains the final operator's syntax span. -/
+def finalOperation (doc : Document) (span : Span) : Option String := do
+  let i::children := span.reversePath.reverse | none
+  if i == 0 then return ← operationAt doc.body children
+  let f ← doc.functions[i-1]?
+  operationAt f.body children
+
 /-- The use analysis stores reverse paths, with one node per attribute
     rather than one per individual price in an attribute. -/
 def findSyntax (index : SpanIndex) (tracked : Option (EvmLang.High.Expr × EvmLang.High.Expr))

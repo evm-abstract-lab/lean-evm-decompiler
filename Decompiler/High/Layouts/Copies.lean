@@ -44,6 +44,9 @@ structure Allocation where
   later : Option Nat := none
   pending : Option (Nat × Bool) := none
   block : Option Nat := none
+  -- Distance between the reserved end and the next allocation.
+  -- A merged control path need not have a single known displacement.
+  gap : Option Nat := some 0
   -- An unchecked reservation cannot justify a subsequent cursor read
   -- until this very payload has been copied and charged.
   waiting : Bool := false
@@ -224,6 +227,7 @@ private def commonArena (s a b : Arena) : Arena := Id.run do
     origin := o.origin, earlier := o.earlier,
     header := o.header && l.header && r.header,
     borrowed := o.borrowed && l.borrowed && r.borrowed,
+    gap := if l.gap == r.gap then l.gap else none,
     generation := max o.generation (max l.generation r.generation)}
 
 def join (s left right : Inventory) : Inventory :=
@@ -268,6 +272,34 @@ private def advance (s : Inventory) (id i stride : Nat) : Inventory :=
     else s.clear
   | _ => s.clear
 
+/-- The address of a marker uses the payload length, whereas the start
+    of the next object also includes the length word, optional padding
+    and intervening fixed allocations. An output window with unknown
+    size can only be kept when it begins after that next header. -/
+def missesHeader (gap : Option Nat) (off stride : Nat) (oneWord : Bool) : Bool :=
+  gap.any fun n => (oneWord && off ≤ n) ||
+    64 + n + (if stride == 32 then 0 else 31) ≤ off
+
+/-- Conditional separation of the actual half-open byte intervals.
+    The caller supplies the effective payload length, the bound on
+    padding and the no-wrap facts for both word addresses. -/
+theorem missesHeader_disjoint {gap off stride oneWord width base payload padding}
+    (safe : missesHeader (some gap) off stride oneWord = true)
+    (size : oneWord = true → width = 32)
+    (pad : padding ≤ if stride == 32 then 0 else 31)
+    (left : base + payload + off < EvmSemantics.UInt256.size)
+    (right : base + 32 + payload + padding + gap < EvmSemantics.UInt256.size) :
+    let write := (base + payload + off) % EvmSemantics.UInt256.size
+    let header := (base + 32 + payload + padding + gap) % EvmSemantics.UInt256.size
+    write + width ≤ header ∨ header + 32 ≤ write := by
+  simp only [missesHeader,Option.any,Bool.or_eq_true,Bool.and_eq_true,decide_eq_true_eq] at safe
+  dsimp only
+  rw [Nat.mod_eq_of_lt left,Nat.mod_eq_of_lt right]
+  rcases safe with ⟨word,h⟩ | past
+  · have := size word
+    omega
+  · omega
+
 /-- Starts in the next extent cannot hit an earlier payload.
     Headers may appear before or after publishing the cursor. -/
 def apply (s : Inventory) (e : Edit) (charged := false) : Inventory :=
@@ -276,7 +308,9 @@ def apply (s : Inventory) (e : Edit) (charged := false) : Inventory :=
   | .fixed id n => Id.run do
     let .advanced a := s.arena | return s.clear
     if a.later != some id || n > 2^64 || a.generation ≥ 1024 then return s.clear
-    return s.advanced {a with generation := a.generation+1,block := some id,later := none,pending := none}
+    return s.advanced {a with
+      generation := a.generation+1,block := some id,
+      gap := a.gap.map (· + n),later := none,pending := none}
   | .scratch => if s.copy.isNone || s.positioned then s else s.clear
   | .unknown => s.clear
   | .payload id off i k =>
@@ -313,7 +347,8 @@ def apply (s : Inventory) (e : Edit) (charged := false) : Inventory :=
     if id != a.origin.pointer then return s.clear
     -- The end marker may touch the next header, but no element.
     if a.origin.stride == k && i == a.origin.word && off ≥ 32 then
-      return if off ≥ 64 then s else s.advanced {a with pending := none}
+      return if a.pending.isNone || missesHeader a.gap off k oneWord then s
+        else s.advanced {a with pending := none}
     return advanced {s with copy := none} {a with header := off ≥ 32 && a.header,pending := none}
 
 theorem pending_sample {s : Inventory} {a : Allocation}
@@ -348,6 +383,16 @@ def header (s : Inventory) (id : Nat) : Option (Nat × Bool) := do
   let .advanced a := s.arena | none
   if id == a.origin.pointer && a.header then return (a.origin.word,a.borrowed)
   return ((← a.earlier.find? (·.pointer == id)).word,false)
+
+/-- Only a fixed load at the object base can import its length.
+    Zero displacement in an indexed address still has a variable term. -/
+def readHeader (s : Inventory) (id off stride : Nat) (indexed : Bool) : Option (Nat × Bool) :=
+  if !indexed && off == 0 && stride == 32 then s.header id else none
+
+theorem readHeader_iff {s : Inventory} {id off stride indexed v} :
+    s.readHeader id off stride indexed = some v ↔
+      indexed = false ∧ off = 0 ∧ stride = 32 ∧ s.header id = some v := by
+  simp [readHeader,and_assoc]
 
 /-- A loop may have used the current cursor as scratch memory.
     Invalidate an incomplete next header even when all earlier

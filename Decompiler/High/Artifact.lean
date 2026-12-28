@@ -499,6 +499,7 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
         let body := layoutInput.getD tracked
         let loc := findSyntax original (layoutInput.map (·,tracked))
         Layouts.analyzeOccurrences body maps.masks loc sites.routes e.document.entryGas
+          (finalOperation e.document)
     ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with

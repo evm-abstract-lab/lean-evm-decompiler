@@ -447,7 +447,7 @@ private inductive Value where
   | cursorSlot
   | copiedSize (word : Nat) (following : Bool)
   | boundary (word : Nat) (ok : Bool)
-  | memSlice (id delta stride : Nat)
+  | memSlice (id delta stride : Nat) (indexed : Bool)
   | shared
   deriving BEq, Inhabited
 
@@ -510,15 +510,25 @@ private theorem slots_at {α : Type} (read : α → Value) (env : Env Value) (fi
 private structure Link where
   tag : Nat
   slots : List Saved
+  signBranch : Bool
   deriving BEq, Hashable
 
 /-- A later region may reload an already decoded head directly from
     calldata. In that case the transfer need not carry the word. Keep
-    the same literal tag, register order and per-caller visit limits. -/
-private def link (reload : Bool) : List Value → Option Link
+    the same literal tag, register order and per-caller visit limits.
+    A signed split belongs to the edge even when all slots are dead. -/
+private def link (reload signBranch : Bool) : List Value → Option Link
   | .num tag::args =>
-    if reload || args.any (· matches .raw (.head _)) then some ⟨tag,args.map save⟩ else none
+    if reload || args.any (· matches .raw (.head _)) then some ⟨tag,args.map save,signBranch⟩ else none
   | _ => none
+
+private theorem link_sign {reload signBranch vs jump}
+    (ok : link reload signBranch vs = some jump) : jump.signBranch = signBranch := by
+  unfold link at ok
+  split at ok
+  · split at ok <;> cases ok
+    rfl
+  · contradiction
 
 private def Link.environment (jump : Link) : Env Value :=
   bindSlots Saved.value 1 (({} : Env Value).insert 0 (.num jump.tag)) jump.slots
@@ -526,8 +536,8 @@ private def Link.environment (jump : Link) : Env Value :=
 /-- A retained operand goes back in its original register even when
     interleaved with unknowns. This applies directly to the full tuple
     rebuilt by `carried`, including the saved prefix. -/
-private theorem link_slot {reload tag args jump i v}
-    (ok : link reload (.num tag::args) = some jump) (seen : args[i]? = some v) :
+private theorem link_slot {reload signBranch tag args jump i v}
+    (ok : link reload signBranch (.num tag::args) = some jump) (seen : args[i]? = some v) :
     jump.environment[i+1]? = some (save v).value := by
   simp only [link] at ok
   split at ok
@@ -946,8 +956,8 @@ private def window (xs pos count : Value) : Scan Value := do
     if i == j && off == p then memberShape i off k
     return .unknown
   | .shared,.num 64,.num 32 => return .cursorSlot
-  | .shared,.memAt id off k none,.num 32 => return .memSlice id off k
-  | .shared,.mem id off,.num 32 => return .memSlice id off 32
+  | .shared,.memAt id off k none,.num 32 => return .memSlice id off k true
+  | .shared,.mem id off,.num 32 => return .memSlice id off 32 false
   | _,_,_ => return .unknown
 
 /-- Recover the exact number of bits set in a proper, byte-aligned
@@ -1138,10 +1148,10 @@ private def operation (op : String) (fs : List Field) (args : List Value)
   | "buffer.view",[],[p,_] => return .output (some (edit p .unknown))
   | "unpack_bytes",[.uint 256],[v] =>
     if let .cursorSlot := v then return ← cursorRead
-    if let .memSlice id off k := v then
+    if let .memSlice id off k indexed := v then
       let s ← get
-      if off == 0 && k == 32 then
-        if let some (i,borrowed) := s.memory.header id then return .copiedSize i borrowed
+      if let some (i,borrowed) := s.memory.readHeader id off k indexed then
+        return .copiedSize i borrowed
       if let some i := s.memory.copiedWord id off k then
         update i fun a => {a with indexed := true}
         return ← indexedRead i k 0
@@ -1441,7 +1451,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     let result := [(v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown]
     if handoff then
       let s ← get
-      if let some hop := link (s.branchUses && !s.params.isEmpty) (carried s.preserved result) then
+      if let some hop := link (s.branchUses && !s.params.isEmpty) s.signBranch (carried s.preserved result) then
         modify fun s => {s with links := hop::s.links}
     return result
   | .var i => return [env[i]?.getD .unknown]
@@ -1450,7 +1460,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     let values ← arguments env path 0 vs
     if handoff then
       let s ← get
-      if let some hop := link (s.branchUses && !s.params.isEmpty) (carried s.preserved values) then
+      if let some hop := link (s.branchUses && !s.params.isEmpty) s.signBranch (carried s.preserved values) then
         modify fun s => {s with links := hop::s.links}
     return values
   | .bind _ ns v body =>
@@ -1743,7 +1753,17 @@ private def inferredWord (a : Param) (uses : List Use) : Option String := do
     (!a.packedWord || !u.signBranch || !v.signBranch) && supportsUnsigned u v)
   return "uint256"
 
-private def describe (loc : Resolve) (a : Param) : Option Lean.Json := do
+/-- Offset contraction can change the sign of a displayed displacement.
+    The arithmetic role and the two checked coordinates still belong to
+    the same use. Read its operator from the surviving expression. -/
+private def displayOp (finalOp : Span → Option String) (u : Use) (site : Span × Span) :
+    String := Id.run do
+  if u.operation == "+" || u.operation == "-" then
+    if let some op := finalOp site.1 then
+      if op == "+" || op == "-" then return op
+  return u.operation
+
+private def describe (loc : Resolve) (finalOp : Span → Option String) (a : Param) : Option Lean.Json := do
   let spans ← loc a.path
   let ⟨kind,candidate,hint,fields,indexed,isArray⟩ := classify a
   let extra := if indexed.isEmpty then [] else [("elementFields", fieldsJson loc indexed)]
@@ -1764,7 +1784,7 @@ private def describe (loc : Resolve) (a : Param) : Option Lean.Json := do
   let byUse := numeric.isSome
   let candidate := numeric.getD candidate
   let uses := located.map fun (u,site) => Lean.Json.mkObj (range site ++
-      [("role",Lean.toJson u.role), ("operation",Lean.toJson u.operation)])
+      [("role",Lean.toJson u.role), ("operation",Lean.toJson (displayOp finalOp u site))])
   let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
   let extra := match a.ifLengthsFit64 with
     | none => extra
@@ -1905,7 +1925,8 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
         let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
         let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
           {params := known,redirected := true,guarded := true,preserved,
-           branchUses := start.branchUses,resolveUses := start.resolveUses,scope := dest.path}
+           branchUses := start.branchUses,resolveUses := start.resolveUses,scope := dest.path,
+           signBranch := jump.signBranch}
         known := known.map fun i p =>
           match more.params[i]? with
           | some next => retainUses p next
@@ -2059,7 +2080,7 @@ theorem covers_iff (current prior : List Observation) :
     covers current prior = true ↔ ∀ fact ∈ prior, fact ∈ current := by
   simp [covers,List.all_eq_true]
 
-private def render (loc : Resolve) (f : FunctionLayout) : Option Lean.Json := do
+private def render (loc : Resolve) (finalOp : Span → Option String) (f : FunctionLayout) : Option Lean.Json := do
   let spans ← loc f.path
   let bytes := EvmSemantics.Data.Bytes.natToBytesPadded f.selector 4
   let selector := "0x" ++ String.ofList (hexChars bytes.data.toList)
@@ -2070,7 +2091,7 @@ private def render (loc : Resolve) (f : FunctionLayout) : Option Lean.Json := do
   let flags := if f.shared then [("shared",Lean.toJson true)] else []
   let arm := if body.isEmpty then [] else [("branch", Lean.Json.mkObj (flags ++ body))]
   return Lean.Json.mkObj (range spans ++ arm ++ [("selector",Lean.toJson selector),
-    ("params", Lean.toJson (f.params.filterMap (describe loc)))])
+    ("params", Lean.toJson (f.params.filterMap (describe loc finalOp)))])
 
 /-- Compare root-to-leaf paths in printer postorder, descendants before
     their parent. Only requested paths are reversed, sorted and indexed. -/
@@ -2107,17 +2128,18 @@ def analyzeWithSpans (doc : Document) (formal reading : List Span)
       a.path :: (a.fields.map (·.path) ++ a.elementFields.map (·.path) ++
         a.uses.map (·.path) ++ a.bound.toList.map (·.path))
   let loc := positions requests formal reading
-  Lean.toJson (layouts.filterMap (render (loc[·]?)))
+  Lean.toJson (layouts.filterMap (render (loc[·]?) (fun _ => none)))
 
 /-- Follow the pre-extraction computations for type evidence. Resolve
     the resulting paths in the actual document at the corresponding call
     or declaration. Selectors and implicit input reads stay in the caller. -/
 def analyzeOccurrences (body : Expr) (masks : Masks) (resolve : Path → Option (Span × Span))
-    (routes : List RegionPath := []) (profile : EntryGas := .unrestricted) : Lean.Json :=
+    (routes : List RegionPath := []) (profile : EntryGas := .unrestricted)
+    (finalOp : Span → Option String := fun _ => none) : Lean.Json :=
   -- The supplied syntax index already resolves paths. Use it directly
   -- instead of building and looking up a second hash table of deep paths.
   let layouts := publish body masks (menu body routes) profile (some resolve)
-  Lean.toJson (layouts.filterMap (render resolve))
+  Lean.toJson (layouts.filterMap (render resolve finalOp))
 
 /-- Standalone replay for a parsed document without cached positions. -/
 def analyze (doc : Document) : Lean.Json :=
