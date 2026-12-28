@@ -23,12 +23,14 @@ theorem Prefix.unit (P : Pre) : Prefix P (.literal .unit) (.literal .unit) (fun 
   intro src d s x a b r pre resume
   exact Run.step (liveStep r rfl) (liveStep r rfl) (resume r pre)
 
-theorem Prefix.store {limit} (ok : admissible true limit e = true)
+theorem Prefix.storeEq {limit other} (ok : admissible true limit e = true)
+    (out : admissible true other f = true)
+    (same : ∀ m env w, P m env → fetch m env e = some w → fetch m env f = some w)
     (known : ∀ m env bs, P m env → fetch m env e = some (.bytes bs) → Q ⟨bs.toArray⟩ env [.unit]) :
-    Prefix P (.setBuffer e) (.setBuffer e) Q := by
+    Prefix P (.setBuffer e) (.setBuffer f) Q := by
   intro src d s x a b r pre after
   apply Run.step (liveStep r rfl) (liveStep r rfl)
-  apply evaluated r ok ok (fun _ hit => hit)
+  apply evaluated r ok out (fun w => same _ _ w pre)
   intro val hit
   cases val <;> try exact Run.stuck r.live r.live (liveStep r rfl)
   rename_i bs
@@ -36,31 +38,64 @@ theorem Prefix.store {limit} (ok : admissible true limit e = true)
   have ready : Ready src t := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
   exact Run.step (liveStep r rfl) (liveStep r rfl) (after ready (known _ _ _ pre hit))
 
+theorem Prefix.store {limit} (ok : admissible true limit e = true)
+    (known : ∀ m env bs, P m env → fetch m env e = some (.bytes bs) → Q ⟨bs.toArray⟩ env [.unit]) :
+    Prefix P (.setBuffer e) (.setBuffer e) Q :=
+  storeEq ok ok (fun _ _ _ _ hit => hit) known
+
 private theorem choose {n} (r : Ready src s) (simple : admissible true n c = true)
-    (yes : Run d (machine s x a (.eval e)) (machine s x b (.eval f)))
-    (no : Run d (machine s x a (.eval u)) (machine s x b (.eval v))) :
+    (yes : fetch s.memory x c = some (.boolean true) → Run d (machine s x a (.eval e)) (machine s x b (.eval f)))
+    (no : fetch s.memory x c = some (.boolean false) → Run d (machine s x a (.eval u)) (machine s x b (.eval v))) :
     Run d (machine s x a (.eval (.branch c e u))) (machine s x b (.eval (.branch c f v))) := by
   apply Run.step (liveStep r rfl) (liveStep r rfl)
   apply evaluated r simple simple (fun _ hit => hit)
   intro val hit
-  clear hit
   cases val <;> try exact Run.stuck r.live r.live (liveStep r rfl)
   rename_i flag
   cases flag
-  · exact Run.step (liveStep r rfl) (liveStep r rfl) no
-  · exact Run.step (liveStep r rfl) (liveStep r rfl) yes
+  · exact Run.step (liveStep r rfl) (liveStep r rfl) (no hit)
+  · exact Run.step (liveStep r rfl) (liveStep r rfl) (yes hit)
 
 theorem Tail.branch {n} (simple : admissible true n c = true)
     (yes : Tail dead P e f) (no : Tail dead P u v) :
     Tail dead P (.branch c e u) (.branch c f v) := by
   intro src d s x a b r pre endAt
-  exact choose r simple (yes r pre endAt) (no r pre endAt)
+  exact choose r simple (fun _ => yes r pre endAt) (fun _ => no r pre endAt)
+
+/-- Each successor can use the value of the test on its own path.
+    Facts about one arm never escape into the other. -/
+theorem Tail.restrict {n} {S : Pre} (simple : admissible true n c = true)
+    (left : ∀ {m env}, P m env → fetch m env c = some (.boolean true) → R m env)
+    (right : ∀ {m env}, P m env → fetch m env c = some (.boolean false) → S m env)
+    (yes : Tail dead R e f) (no : Tail dead S u v) :
+    Tail dead P (.branch c e u) (.branch c f v) := by
+  intro src d s x a b r pre endAt
+  exact choose r simple (fun hit => yes r (left pre hit) endAt) (fun hit => no r (right pre hit) endAt)
 
 theorem Prefix.branch {n} (simple : admissible true n c = true)
     (yes : Prefix P e f Q) (no : Prefix P u v Q) :
     Prefix P (.branch c e u) (.branch c f v) Q := by
   intro src d s x a b r pre after
-  exact choose r simple (yes r pre after) (no r pre after)
+  exact choose r simple (fun _ => yes r pre after) (fun _ => no r pre after)
+
+def guardArm (c : Expr) (b : Bool) (exit : Expr) : Expr :=
+  if b then .branch c (.literal .unit) exit else .branch c exit (.literal .unit)
+
+/-- The other arm cannot reach the continuation. Restrict the input
+    only after the selected Boolean has actually been produced. -/
+theorem Prefix.refineGuard {n flag} (simple : admissible true n c = true)
+    (refine : ∀ {m env}, P m env → fetch m env c = some (.boolean flag) → R m env)
+    (closed : Tail true P e f) :
+    Prefix P (guardArm c flag e) (guardArm c flag f) (fun m env _ => R m env) := by
+  intro src d s x a b r pre after
+  have leave : Run d (machine s x a (.eval e)) (machine s x b (.eval f)) :=
+    closed r pre (by simp)
+  have pass (ok : fetch s.memory x c = some (.boolean flag)) :
+      Run d (machine s x a (.eval (.literal .unit))) (machine s x b (.eval (.literal .unit))) :=
+    Run.step (liveStep r rfl) (liveStep r rfl) (after r (refine pre ok))
+  cases flag
+  · exact choose r simple (fun _ => leave) pass
+  · exact choose r simple pass (fun _ => leave)
 
 abbrev readArgs (m : ByteArray) := readTerms (some (.bytes m.data.toList))
 

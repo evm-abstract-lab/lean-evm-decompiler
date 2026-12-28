@@ -185,10 +185,30 @@ private def consumer : SpanIndex → SpanIndex
   | .moved use => consumer use
   | other => other
 
+/-- Tracking keeps the statement layout but can replace a value with
+    a literal or a live local. That local is a valid value origin. It
+    cannot witness the arithmetic operation it replaced. Inspect only
+    paths requested by the layout analysis, before scalar movement. -/
+private def operationAt : EvmLang.High.Expr → List Nat → Option String
+  | .apply op ..,[] => some op
+  | .meter _ a,0::p | .setBuffer a,0::p | .assign _ a,0::p | .loop _ a,0::p
+  | .exitLoop a,0::p | .branch a _ _,0::p => operationAt a p
+  | .bind _ _ a b,i::p | .seq a b,i::p | .andThen a b,i::p | .orElse a b,i::p
+  | .whileDo a b,i::p | .forIn _ a b,i::p | .builder _ a b,i::p =>
+    if i == 0 then operationAt a p else if i == 1 then operationAt b p else none
+  | .branch _ a _,1::p | .branch _ _ a,2::p => operationAt a p
+  | .tuple xs,i::p | .apply _ _ xs,i::p | .invoke _ xs,i::p =>
+    xs[i]?.bind (fun child => operationAt child p)
+  | _,_ => none
+termination_by structural _ p => p
+
 /-- The use analysis stores reverse paths, with one node per attribute
     rather than one per individual price in an attribute. -/
-def findSyntax (index : SpanIndex) (path : Path) : Option Pair := do
+def findSyntax (index : SpanIndex) (tracked : Option (EvmLang.High.Expr × EvmLang.High.Expr))
+    (path : Path) : Option Pair := do
   let 0::children := path.reverse | none
+  if let some (old,current) := tracked then
+    if let some op := operationAt old children then guard (operationAt current children == some op)
   let result := children.foldl (fun here i => match consumer here with
     | .price f r a b next => afterGroup f.first (.price f r a b next)
     | atUse => atUse.child i) index

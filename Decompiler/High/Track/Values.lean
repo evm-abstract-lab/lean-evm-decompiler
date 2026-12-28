@@ -136,6 +136,45 @@ private theorem update_ok (narrow : Bool) {m cells} (h : represents m cells) (p 
     subst x
     exact splice_ok h p 1 (fun _ => encoded true w) rfl
 
+/-- The last possible start is inclusive. The first untouched byte on
+    the right is therefore `hi + size`, in natural address arithmetic. -/
+@[inline] private def missesWord (lo hi size addr : Nat) : Bool :=
+  addr+32 ≤ lo || hi+size ≤ addr
+
+private theorem readWord_outside {base data : ByteArray} {lo hi p addr : Nat}
+    (lower : lo ≤ p) (upper : p ≤ hi) (apart : missesWord lo hi data.size addr = true) :
+    MachineState.readWord (MachineState.writeBytes base data p) addr =
+      MachineState.readWord base addr := by
+  simp only [missesWord,Bool.or_eq_true,decide_eq_true_eq] at apart
+  rw [MachineState.readWord,Proof.Memory.outside_slice _ _ _ _ _ (by omega)]
+  rfl
+
+/-- Only a fixed destination can install or patch a word. For a bounded
+    destination keep every cell outside the possible physical writes. -/
+@[inline] private def storeCells? (narrow : Bool) (cells : Cells) (offset source : Info) : Option Cells :=
+  match offset with
+  | .word p => some (update narrow cells p.toNat source.word?)
+  | .bounded lo hi => some (cells.filter fun (a,_) => missesWord lo hi (if narrow then 1 else 32) a)
+  | _ => none
+
+private theorem storeCells_ok {narrow cells offset source result pos w}
+    (model : represents m cells) (atPos : Info.matches offset pos)
+    (known : ∀ n, Info.word? source = some n → w = n)
+    (kept : storeCells? narrow cells offset source = some result) :
+    ∃ p, pos = .uint p ∧ represents (MachineState.writeBytes m (encoded narrow w) p.toNat) result := by
+  cases offset <;> cases kept
+  · exact ⟨_,atPos,update_ok narrow model _ w _ known⟩
+  · obtain ⟨p,rfl,lower,upper⟩ := atPos
+    refine ⟨p,rfl,?_⟩
+    intro a v mem
+    obtain ⟨old,apart⟩ := List.mem_filter.mp mem
+    have size : (encoded narrow w).size = if narrow then 1 else 32 := by
+      cases narrow
+      · exact Proof.Memory.be32_size w
+      · rfl
+    rw [readWord_outside lower upper (by rw [size]; exact apart)]
+    exact model a v old
+
 private theorem overlay (base data : ByteArray) (offset : UInt256) :
     oneValue "overlay" [] [Bytes.snapshot base,.uint offset,Bytes.snapshot data] =
       some (Bytes.snapshot (MachineState.writeBytes base data offset.toNat)) := by
@@ -145,21 +184,35 @@ private theorem overlay (base data : ByteArray) (offset : UInt256) :
 
 def store? (narrow : Bool) (buffer : Fact q a) (offset : Fact q b) (source : Fact q c) :
     Option (Fact q (.apply "overlay" [] [a,b,.apply "pack_bytes" [.uint (width narrow)] [c]])) := do
-  let ⟨p,place⟩ ← offset.info.word?.attach
   let ⟨cells,bytes⟩ ← buffer.info.cells?.attach
-  let value := source.info.word?
-  return ⟨.snapshot (update narrow cells p.toNat value),by
+  let ⟨result,kept⟩ ← (storeCells? narrow cells offset.info source.info).attach
+  return ⟨.snapshot result,by
     intro m x v holds h
     obtain ⟨image,pos,data,left,atPos,str,answer⟩ := three h
     obtain ⟨base,rfl,model⟩ := getBuffer holds left bytes
     obtain ⟨word,arg,pack⟩ := one str
     obtain ⟨n,observed,rfl⟩ := packedWord narrow pack
-    rw [getWord holds atPos place,overlay] at answer
+    have known : ∀ w, source.info.word? = some w → n = w := by
+      intro w fixed
+      rw [getWord (g := source) holds arg fixed] at observed
+      exact (Option.some.inj observed).symm
+    obtain ⟨p,rfl,valid⟩ := storeCells_ok model (offset.sound holds atPos) known kept
+    rw [overlay] at answer
     cases answer
-    refine ⟨_,rfl,update_ok narrow model p.toNat n value ?_⟩
-    intro w known
-    rw [getWord (g := source) holds arg known] at observed
-    exact (Option.some.inj observed).symm⟩
+    exact ⟨_,rfl,valid⟩⟩
+
+/-- The bounded case loses exactly the possibly overlapping cells, even
+    when the stored bits are known or the snapshot is full. -/
+private theorem store_bounded_retains (narrow : Bool) (buffer : Fact q a) (offset : Fact q b)
+    (source : Fact q c) {cells lo hi} (bytes : buffer.info.cells? = some cells)
+    (bounds : offset.info = .bounded lo hi) (addr : Nat) (w : UInt256) :
+    (addr,w) ∈ ((store? narrow buffer offset source).bind fun g => g.info.cells?).getD [] ↔
+      (addr,w) ∈ cells ∧ (addr+32 ≤ lo ∨ hi+(if narrow then 1 else 32) ≤ addr) := by
+  have kept : storeCells? narrow cells offset.info source.info =
+      some (cells.filter fun (a,_) => missesWord lo hi (if narrow then 1 else 32) a) := by
+    rw [bounds]; rfl
+  rw [store?,Option.attach_eq_some _ ⟨cells,bytes⟩]
+  simp [Option.attach_eq_some _ ⟨_,kept⟩,Info.cells?,missesWord]
 
 private def knownCopy? {d e : Expr} (buffer : Fact q a) (dest : Fact q b)
     (origin : Fact q c) (pos : Fact q d) (width : Fact q e) :

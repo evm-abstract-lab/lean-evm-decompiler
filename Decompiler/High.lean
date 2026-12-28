@@ -1,5 +1,11 @@
 import Decompiler.High.Flow.Compile
 import Decompiler.High.Track.Compile
+import Decompiler.High.Track.Decisions
+import Decompiler.High.Track.Repeat
+import Decompiler.High.Track.CommonPass
+import Decompiler.High.ClosedCharges
+import Decompiler.High.Track.Initial
+import Decompiler.High.Track.Eliminate
 import Decompiler.High.Simplify.Rewrite
 import Decompiler.High.Outline.Rewrite
 import Decompiler.High.Publication
@@ -43,6 +49,9 @@ structure Plan where
   /-- The pre-edit lexical layout is used only to locate original sites.
       The public certificate, checks, and both texts use the new body. -/
   edits : Option (EvmLang.High.Expr × Simplify.Edits) := none
+  decisions : Track.Decisions.History := .same
+  memory : Track.Erase.History := .same
+  cleanup : Option (EvmLang.High.Expr × Simplify.Edits) := none
   calls : Option (EvmLang.High.Expr × List Outline.Use) := none
   typed : Publication.Typed evidence := none
   /-- Exact constants no longer show which cursor produced an array
@@ -50,25 +59,147 @@ structure Plan where
       locations are still indexed on the specialized tree. -/
   layoutInput : Option EvmLang.High.Expr := none
 
-private def structured {src} (block : Flow.Block src 0 []) : Plan :=
-  let tracked := if src.data.contains 0x51 && src.data.contains 0x52 then
-      Track.optimize? block.region
-    else none
-  let e := tracked.getD block.evidence
-  let layoutInput := tracked.map fun _ => block.region.body
-  let sites := some block.sites.tree
-  let scalar : Plan := match Simplify.optimize? e.document.body with
-    | none => {evidence := e, sites, layoutInput}
+private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
+  let reduced := match Track.Erase.optimize? p.evidence.document.body with
+    | none => p
+    | some edit =>
+      {p with
+        evidence := Track.Erase.publish p.evidence edit
+        typed := none
+        -- Deleting a sequence shifts every surviving lexical path
+        -- below it. Restore those keys even without scalar removals.
+        edits := p.edits <|> some (p.evidence.document.body,{})
+        memory := edit.history
+        layoutInput := some original}
+  match Track.Initial.fold? reduced.evidence.document.body with
+  | none => reduced
+  | some edit =>
+    {reduced with
+      evidence := Track.Initial.publish reduced.evidence edit
+      typed := none
+      layoutInput := some original}
+
+/-- A removed store can leave its operands unused or used only once.
+    Budget the second census by the number of changed memory sites. -/
+private def cleanupScalars (count : Nat) (p : Plan) (specialize := true) : Plan := Id.run do
+  if count > 256 * p.memory.count then return p
+  let some out := Simplify.optimize? p.evidence.document.body specialize | return p
+  return {p with
+    evidence := Simplify.publish p.evidence out
+    typed := none
+    cleanup := some (p.evidence.document.body,out.edits)}
+
+/-- Reconstruct the projected input for ABI observations separately
+    from the specialized program. A known condition must not make an
+    earlier selector, head or field unlocatable. -/
+private def project {src} (block : Flow.Block src 0 []) (prior : Thunk (List Layouts.Observation))
+    (p : Plan) : Option Plan := do
+  if !p.decisions.pruned then return p
+  let layout ← p.decisions.project block.region.body
+  guard (Layouts.covers (Layouts.observations layout block.sites.tree.routes) prior.get)
+  return {p with layoutInput := some layout}
+
+private def combine {src} (block : Flow.Block src 0 []) (p : Plan)
+    (e : Evidence) (history : Track.Decisions.History) : Option Plan := do
+  let decisions ← p.decisions.compose? history
+  return {evidence := e,sites := some block.sites.tree,decisions,layoutInput := some block.region.body}
+
+private def selectArms {src} (block : Flow.Block src 0 []) (p : Plan) : Option Plan := do
+  let edit ← Track.Decisions.optimize? p.evidence.document.body
+  combine block p (Track.Decisions.publish p.evidence edit) edit.history
+
+private def repeated {src} (block : Flow.Block src 0 []) (p : Plan) : Option Plan := do
+  let edit ← Track.Repeat.optimize? p.evidence.document.body
+  combine block p (Track.Repeat.publish p.evidence edit) edit.history
+
+/-- Check the combined history once against the original layout. If that
+    fails, retry the shorter histories before the version without branch
+    pruning. No location requirement is learned from a later rewrite. -/
+private def propagated {src} (block : Flow.Block src 0 []) (track branches : Bool) : Plan :=
+  let original : Plan := {evidence := block.evidence,sites := some block.sites.tree}
+  let prior : Thunk (List Layouts.Observation) := ⟨fun _ => block.observations⟩
+  let validate := project block prior
+  let attempt (allow : Bool) : Option Plan := Id.run do
+    let first := if track then
+      match Track.optimize? block.region allow with
+      | none => original
+      | some (e,history) => {original with
+          evidence := e,typed := none,decisions := history,layoutInput := some block.region.body}
+      else original
+    let sampled := if block.sites.count ≤ 65536 then selectArms block first else none
+    if branches then
+      if let some done := (repeated block (sampled.getD first)).bind validate then return some done
+    return sampled.bind validate <|> validate first
+  ((attempt branches) <|> attempt false).getD original
+
+/-- Two loops can justify sharing even in a small program. Use the
+    physical tree only for scheduling. Every proposed operation still
+    has to match the actual local bindings and charges. -/
+private def carriedLoops : Flow.SiteTree → Nat
+  | .loop empty _ t => (if empty then 0 else 1) + carriedLoops t
+  | .shared a b | .choice a b | .multiEntry a b | .branch _ _ a b => carriedLoops a + carriedLoops b
+  | .badIf _ t | .outerExit t | .routed _ _ _ t | .packed _ t | .wire _ _ _ t | .bind _ t
+  | .buffer _ t | .calculate _ t | .decoded _ _ t | .firstInput _ t | .action _ _ t => carriedLoops t
+  | _ => 0
+
+private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count : Nat)
+    (compact share specialize : Bool) : Plan :=
+  let base := initial.evidence
+  let scalar : Plan := match Simplify.optimize? base.document.body specialize with
+    | none => initial
     | some out =>
-      {evidence := Simplify.publish e out, sites, layoutInput, edits := some (e.document.body,out.edits)}
-  if block.sites.count < 256 then scalar
-  else match Outline.optimize? scalar.evidence with
-    | none => scalar
-    | some compact =>
-      {scalar with
-        evidence := compact.evidence
-        calls := some (scalar.evidence.document.body,compact.calls)
-        typed := some ⟨compact.typed⟩}
+      {initial with
+        evidence := Simplify.publish base out
+        typed := none
+        edits := some (base.document.body,out.edits)}
+  let plan := if compact then
+      cleanupScalars count (compactMemory original scalar) specialize
+    else scalar
+  match (if share then Outline.optimize? plan.evidence else none) with
+  | none => plan
+  | some compact =>
+    {plan with
+      evidence := compact.evidence
+      calls := some (plan.evidence.document.body,compact.calls)
+      typed := some ⟨compact.typed⟩}
+
+/-- Specializing a shared address can turn one copy loop into several.
+    Compare only when a priced literal was actually substituted. Reuse the
+    complete chosen plan, including its proof and occurrence history. -/
+private def preferCompact (common eager : Plan) : Plan := Id.run do
+  let a := (Emission.texts common.evidence.document false).2
+  let b := (Emission.texts eager.evidence.document false).2
+  if b.utf8ByteSize > a.utf8ByteSize then return common
+  let count := fun (s : String) => s.toUTF8.data.foldl (fun n c => n + (c == 10).toNat) 0
+  if count b > count a then return common
+  return eager
+
+private def structured {src} (block : Flow.Block src 0 []) : Plan :=
+  let writes := src.data.contains 0x52 || src.data.contains 0x53
+  -- A store byte may be immediate data, or belong to a different
+  -- branch. An exit reached with a pristine image can still fold.
+  let exits := src.data.contains 0xf3 || src.data.contains 0xfd
+  let branches := block.sites.count ≤ 65536 && src.data.contains 0x57
+  let first := propagated block (src.data.contains 0x51 || exits || branches) branches
+  let initial := if block.sites.count ≤ 65536 && src.data.contains 0x20 then
+      match Track.Common.optimize? first.evidence with
+      | some fresh =>
+        {first with
+          evidence := fresh
+          typed := none
+          layoutInput := first.layoutInput <|> some first.evidence.document.body}
+      | none => first
+    else first
+  let copies := src.data.contains 0x5e || src.data.contains 0x37 ||
+    src.data.contains 0x39 || src.data.contains 0x3e
+  let share := block.sites.count ≥ 256 ||
+    (writes && block.sites.count ≥ 48 && src.data.contains 0x5b && carriedLoops block.sites.tree ≥ 2)
+  let finish := simplifyPlan initial (initial.layoutInput.getD block.region.body)
+    block.sites.count (writes || copies || initial.decisions.pruned) share
+  let eager := finish true
+  if share && (eager.edits.any (·.2.specialized) || eager.cleanup.any (·.2.specialized)) then
+    preferCompact (finish false) eager
+  else eager
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region
@@ -130,26 +261,28 @@ def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Pl
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
     {plan with evidence := attach plan.evidence,typed := plan.typed}
-  let closed (e : Evidence) : Plan :=
-    match emptyWindow? src e.document.body with
-    | some block => region block
-    | none => {evidence := attach e}
+  let closed (e : Evidence) (rows : List DecompilerBase.Formal.Row) : Plan := Id.run do
+    if let some block := emptyWindow? src e.document.body then return region block
+    let existing : Plan := {evidence := attach e}
+    if let some revised := ClosedCharges.upgrade? e rows then
+      return replaceClosed src existing {evidence := attach revised}
+    return existing
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
     match Dispatcher.evidence? src with
-    | some evidence => .ok (closed evidence)
+    | some evidence => .ok (closed evidence [])
     | none =>
       if let some (evidence,rows) := Dispatcher.entryWithRows? src then
         match closedTransfer? src rows with
-        | some block => .ok (replaceClosed src (closed evidence) (region block))
-        | none => .ok (closed evidence)
+        | some block => .ok (replaceClosed src (closed evidence rows) (region block))
+        | none => .ok (closed evidence rows)
       else
         match Flow.analyze src with
         | .ok block => .ok (region block)
         | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
-    .ok (closed e)
+    .ok (closed e a.rows)
 
 def producerWith (p : Reading.Profile) : Producer := fun src => (prepare p src).map Plan.evidence
 

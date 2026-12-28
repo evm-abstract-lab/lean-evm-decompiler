@@ -53,9 +53,9 @@ private theorem signature {fs} (valid : PackedWindow.valid fs = true) :
   rw [List.map_cons,typed] at h
   exact h
 
-private theorem result {fs xs m v} (valid : PackedWindow.valid fs = true)
+theorem packedResult {fs xs m v} (valid : PackedWindow.valid fs = true)
     (hit : oneValue "abi.packed_store" fs (Bytes.snapshot m::xs) = some v) :
-    (∀ x ∈ xs, ScalarKind x = .number) ∧
+    xs.map ScalarKind = List.replicate (2 * fs.length) .number ∧
       ∃ out, PackedWindow.stores m xs.reverse = some out ∧ v = Bytes.snapshot out := by
   unfold oneValue at hit
   change (do
@@ -70,11 +70,7 @@ private theorem result {fs xs m v} (valid : PackedWindow.valid fs = true)
     obtain ⟨out,ok⟩ := execute m args
     unfold Bytes.snapshot at hit
     rw [packed_store_value valid args ok] at hit
-    refine ⟨?_,out,ok,(Option.some.inj hit).symm⟩
-    intro x mem
-    have found := List.mem_map_of_mem (f := ScalarKind) mem
-    rw [args] at found
-    exact (List.mem_replicate.mp found).2
+    exact ⟨args,out,ok,(Option.some.inj hit).symm⟩
 
 private structure Writes (q : Context) (xs : List Expr) (cells : Cells) where
   result : Cells
@@ -126,9 +122,13 @@ def packed? {q a} (buffer : Fact q a) (fs : List Field) (xs : List Expr) :
         cases tail : readTerms (some (.bytes m.data.toList)) env xs <;>
         simp [head,tail] at hit
       obtain ⟨base,rfl,same⟩ := Info.content (buffer.sound h head) bytes
-      obtain ⟨values,out,ok,eq⟩ := result valid hit
-      refine ⟨out,eq,writes.applied (base := base) (prev := []) h tail values rfl same ?_⟩
-      simpa using ok⟩
+      obtain ⟨args,out,ok,eq⟩ := packedResult valid hit
+      refine ⟨out,eq,writes.applied (base := base) (prev := []) h tail ?_ rfl same ?_⟩
+      · intro x mem
+        have found := List.mem_map_of_mem (f := ScalarKind) mem
+        rw [args] at found
+        exact (List.mem_replicate.mp found).2
+      · simpa using ok⟩
   else none
 
 end Fact

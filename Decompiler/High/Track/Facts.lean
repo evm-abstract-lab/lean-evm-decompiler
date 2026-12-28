@@ -13,6 +13,8 @@ or value at an unwritten address is assumed.
 namespace Decompiler.High.Track
 open DecompilerBase.Structured EvmLang EvmLang.High EvmSemantics EVM Flow Simplify
 
+def limit := 1048576
+
 abbrev Cells := List (Nat × UInt256)
 
 def represents (m : ByteArray) (cells : Cells) : Prop :=
@@ -92,12 +94,18 @@ theorem record_ok {m cells} (h : represents m cells) (p : Nat) (w : UInt256)
 inductive Info where
   | unknown
   | word (n : UInt256)
+  | unsigned
+  /-- Inclusive endpoints of an unsigned word. An interval is useful
+      even when the word cannot be substituted by a literal. -/
+  | bounded (lo hi : Nat)
   | snapshot (cells : Cells)
   deriving Inhabited
 
 def Info.matches : Info → Scalar → Prop
   | .unknown, _ => True
   | .word n, v => v = .uint n
+  | .unsigned, v => ∃ w, v = .uint w
+  | .bounded lo hi, v => ∃ w, v = .uint w ∧ lo ≤ w.toNat ∧ w.toNat ≤ hi
   | .snapshot cells, v => ∃ m, v = Bytes.snapshot m ∧ represents m cells
 
 def Info.word? : Info → Option UInt256
@@ -108,6 +116,29 @@ theorem Info.known {a v n} (h : Info.matches a v) (found : Info.word? a = some n
     v = .uint n := by
   cases a <;> cases found; exact h
 
+def Info.interval? : Info → Option (Nat × Nat)
+  | .word v => some (v.toNat,v.toNat)
+  | .bounded lo hi => some (lo,hi)
+  | _ => none
+
+theorem Info.interval {i : Info} {v : Scalar} {lo hi : Nat} (h : i.matches v)
+    (ok : i.interval? = some (lo,hi)) :
+    ∃ w, v = .uint w ∧ lo ≤ w.toNat ∧ w.toNat ≤ hi := by
+  cases i <;> cases ok
+  · exact ⟨_,h,Nat.le_refl _,Nat.le_refl _⟩
+  · exact h
+
+def Info.isUnsigned : Info → Bool
+  | .word _ | .unsigned | .bounded .. => true
+  | _ => false
+
+theorem Info.uint {i : Info} {v : Scalar} (ok : i.isUnsigned = true) (h : i.matches v) :
+    ∃ w, v = .uint w := by
+  cases i <;> try contradiction
+  · exact ⟨_,h⟩
+  · exact h
+  · obtain ⟨w,eq,_⟩ := h; exact ⟨w,eq⟩
+
 def Info.cells? : Info → Option Cells
   | .snapshot cells => some cells
   | _ => none
@@ -116,23 +147,56 @@ theorem Info.content {a v cells} (h : Info.matches a v) (found : Info.cells? a =
     ∃ m, v = Bytes.snapshot m ∧ represents m cells := by
   cases a <;> cases found; exact h
 
+/-- A word may be unknown but equal to a live *unsigned* local.
+    A numeric interpretation of a signed value would not suffice. -/
+abbrev Sources := List (Operand × Nat)
+
+def sourcesHold (m : ByteArray) (x : Locals) (sources : Sources) : Prop :=
+  ∀ a n, (a,n) ∈ sources → ∃ p, a.resolve x = some p ∧ x.lookup n = some (.uint (MachineState.readWord m p))
+
+def Sources.without (ls : Sources) (n : Nat) : Sources :=
+  ls.filter fun (a,k) => k != n && decide (a ≠ .var n)
+
+theorem Sources.unshadowed {a : Operand} {n : Nat} (ne : a ≠ .var n) (v : Scalar) (env : Locals) :
+    a.resolve ((n,v)::env) = a.resolve env := by
+  cases a with
+  | const => rfl
+  | var j =>
+    have diff : j ≠ n := fun eq => ne (eq ▸ rfl)
+    simp [Operand.resolve,List.lookup,beq_eq_false_iff_ne.mpr diff]
+
+theorem Sources.dropName {m x ls n v} (pre : sourcesHold m ((n,v)::x) ls) :
+    sourcesHold m x (ls.without n) := by
+  intro addr k mem
+  obtain ⟨seen,kept⟩ := List.mem_filter.mp mem
+  have both : k ≠ n ∧ addr ≠ .var n := by simpa using kept
+  obtain ⟨p,pos,word⟩ := pre addr k seen
+  exact ⟨p,(unshadowed both.2 v x).symm.trans pos,by
+    simpa [List.lookup,beq_eq_false_iff_ne.mpr both.1] using word⟩
+
 structure Context where
   buffer : Cells := []
   defs : Std.HashMap Nat Info := {}
+  sources : Sources := []
+  pristine : Bool := false
 
 def Context.get (q : Context) (n : Nat) := q.defs[n]?.getD Info.unknown
 
-def Context.holds (q : Context) : Pre := fun m x =>
-  represents m q.buffer ∧ (∀ n v, x.lookup n = some v → (q.get n).matches v) ∧
+structure Context.holds (q : Context) (m : ByteArray) (x : Locals) : Prop where
+  contents : represents m q.buffer
+  definitions : (∀ n v, x.lookup n = some v → (q.get n).matches v) ∧
     ∀ n w, (q.get n).word? = some w → x.lookup n = some (.uint w)
+  shared : sourcesHold m x q.sources
+  initial : q.pristine = true → m = .empty
 
 theorem Context.empty (m : ByteArray) : Context.holds {} m [] :=
-  ⟨by simp [represents],by simp [List.lookup],by simp [get,Info.word?]⟩
+  ⟨by simp [represents],⟨by simp [List.lookup],by simp [get,Info.word?]⟩,by simp [sourcesHold],by simp⟩
 
 def Context.push (q : Context) (n : Nat) (v : Info) : Context :=
-  match v with
-  | .unknown => if q.defs.contains n then {q with defs := q.defs.erase n} else q
-  | _ => {q with defs := q.defs.insert n v}
+  let names := match v with
+    | .unknown => if q.defs.contains n then q.defs.erase n else q.defs
+    | _ => q.defs.insert n v
+  {q with defs := names,sources := q.sources.without n}
 
 private theorem Context.get_push (q : Context) (n k : Nat) (v : Info) :
     (q.push n v).get k = if k = n then v else q.get k := by
@@ -152,23 +216,27 @@ private theorem Context.get_push (q : Context) (n k : Nat) (v : Info) :
 
 theorem Context.add {q : Context} {m env v i} (h : q.holds m env) (n : Nat) (ok : Info.matches i v) :
     (q.push n i).holds m ((n,v)::env) := by
-  refine ⟨?_,?_⟩
-  · have same : (q.push n i).buffer = q.buffer := by cases i <;> simp only [push]; split <;> rfl
-    rw [same]; exact h.1
-  constructor
-  · intro k w found
-    rw [get_push]
-    by_cases eq : k = n
-    · subst k; simp [List.lookup] at found; cases found; simpa
-    · rw [if_neg eq]
-      exact h.2.1 k w (by simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using found)
-  · intro k w hit
-    rw [get_push] at hit
-    by_cases eq : k = n
-    · subst k; rw [if_pos rfl] at hit
-      simp [List.lookup,Info.known ok hit]
-    · rw [if_neg eq] at hit
-      simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using h.2.2 k w hit
+  refine ⟨h.1,?_,?_,h.initial⟩
+  · constructor
+    · intro k w found
+      rw [get_push]
+      by_cases eq : k = n
+      · subst k; simp [List.lookup] at found; cases found; simpa
+      · rw [if_neg eq]
+        exact h.2.1 k w (by simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using found)
+    · intro k w hit
+      rw [get_push] at hit
+      by_cases eq : k = n
+      · subst k; rw [if_pos rfl] at hit
+        simp [List.lookup,Info.known ok hit]
+      · rw [if_neg eq] at hit
+        simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using h.2.2 k w hit
+  · intro p k present
+    obtain ⟨old,other⟩ := List.mem_filter.mp present
+    have both : k ≠ n ∧ p ≠ .var n := by simpa using other
+    obtain ⟨a,atPos,word⟩ := h.shared p k old
+    exact ⟨a,(Sources.unshadowed both.2 v env).trans atPos,by
+      simpa [List.lookup,beq_eq_false_iff_ne.mpr both.1] using word⟩
 
 private def immediate (q : Context) : Operand → Operand
   | .const n => .const n
@@ -209,17 +277,55 @@ private theorem Context.price {q : Context} {m x} (h : q.holds m x) (dead : Bool
       split <;> rfl
   · rfl
 
+private def fixedMemoryOperands : Fee → Bool
+  | .memory _ (.const _) (.const _) _ | .ranges _ (.const _) (.const _) (.const _) _ => true
+  | .memory .. | .ranges .. => false
+  | _ => true
+
+/-- Reuse the fee list when no operand can change. The scan stops at
+    the first variable memory operand and needs no definition lookups. -/
+def Context.adjustFees (q : Context) (dead : Bool) (fees : List Fee) : List Fee :=
+  if dead || q.defs.isEmpty || fees.all fixedMemoryOperands then fees
+  else fees.map (q.adjust false)
+
+theorem Context.adjustFees_eq (q : Context) (dead : Bool) (fees : List Fee) :
+    q.adjustFees dead fees = fees.map (q.adjust dead) := by
+  cases dead
+  · simp only [adjustFees,Bool.false_or]
+    split
+    · rename_i keep
+      refine (List.map_id fees).symm.trans (List.map_congr_left ?_)
+      intro f hf
+      simp only [Bool.or_eq_true] at keep
+      rcases keep with empty | fixed
+      · have same (o : Operand) : immediate q o = o := by
+          cases o with
+          | const => rfl
+          | var n =>
+            simp [immediate,get,Std.HashMap.getElem?_eq_none
+              (Std.HashMap.not_mem_of_isEmpty (a := n) empty),Info.word?]
+        cases f <;> simp [adjust,same]
+      · have ok := List.all_eq_true.mp fixed f hf
+        cases f with
+        | memory _ p n _ => cases p <;> cases n <;> first | rfl | contradiction
+        | ranges _ a b n _ => cases a <;> cases b <;> cases n <;> first | rfl | contradiction
+        | _ => rfl
+    · rfl
+  · exact (List.map_id fees).symm
+
 theorem Prefix.priced {q : Context} {u v fees} {Q : Post} (dead : Bool)
-    (safe : List.all fees ordinary = true) (part : Prefix q.holds u v Q) :
-    Prefix q.holds (.meter fees u) (.meter (fees.map (q.adjust dead)) v) Q := by
+    (part : Prefix q.holds u v Q) :
+    Prefix q.holds (.meter fees u) (.meter (q.adjustFees dead fees) v) Q := by
   intro src d s x a b r pre after
-  exact metered _ (Context.price pre dead) r safe (fun step eq => part step (eq.symm ▸ pre) after)
+  rw [Context.adjustFees_eq]
+  exact metered (fees := fees) _ (Context.price pre dead) r (fun step eq => part step (eq.symm ▸ pre) after)
 
 theorem Tail.priced {q : Context} {dead u v fees}
-    (safe : List.all fees ordinary = true) (body : Tail dead q.holds u v) :
-    Tail dead q.holds (.meter fees u) (.meter (fees.map (q.adjust dead)) v) := by
+    (body : Tail dead q.holds u v) :
+    Tail dead q.holds (.meter fees u) (.meter (q.adjustFees dead fees) v) := by
   intro src d s x a b r pre endAt
-  exact metered _ (Context.price pre dead) r safe (fun step eq => body step (eq.symm ▸ pre) endAt)
+  rw [Context.adjustFees_eq]
+  exact metered (fees := fees) _ (Context.price pre dead) r (fun step eq => body step (eq.symm ▸ pre) endAt)
 
 structure Fact (q : Context) (e : Expr) where
   info : Info
@@ -240,11 +346,11 @@ def atom (q : Context) : (e : Expr) → Fact q e
     exact ⟨m,(Option.some.inj hit).symm,h.1⟩⟩
   | other => unknown q other
 
-def post (g : Fact q e) : Post := fun m env vs =>
-  q.holds m env ∧ ∃ v, vs = [v] ∧ g.info.matches v
+def post (q : Context) (i : Info) : Post := fun m env vs =>
+  q.holds m env ∧ ∃ v, vs = [v] ∧ i.matches v
 
-theorem bind (g : Fact q e) {n m x vs} (h : g.post m x vs) :
-    ∃ v, vs = [v] ∧ (q.push n g.info).holds m ((n,v)::x) := by
+theorem bind {i : Info} {n m x vs} (h : post q i m x vs) :
+    ∃ v, vs = [v] ∧ (q.push n i).holds m ((n,v)::x) := by
   obtain ⟨old,v,eq,matchVal⟩ := h
   exact ⟨v,eq,Context.add old n matchVal⟩
 

@@ -73,19 +73,23 @@ private def node (out : Output) (path : List Nat) (step : Nat) (role precision :
   let b ← out.readingSpans.find? (·.path == path)
   return location step role precision a.first a.past b.first b.past origins
 
-private def fixedPrefix (p : Reading.Profile) (rows : List Row) (out : Output) : Array Json := Id.run do
+private def pricePrefix (p : Reading.Profile) (rows : List Row) (out : Output) : Array Json := Id.run do
   let mut result := #[]
+  let bytes := out.text.toUTF8
   let mut pos := (EvmLang.High.headerFor (Entry.policy p) ++ "\n@gas(").utf8ByteSize
   for r in rows, step in [:rows.length] do
-    -- The grammar separates adjacent fixed charges by a comma and a space.
-    let past := pos + r.cost.repr.utf8ByteSize
+    -- A closed range charge occupies one whole token, even if the
+    -- row also gives the concrete price paid at this step.
+    let past := if bytes[pos]?.any (fun c => 0x30 ≤ c && c ≤ 0x39) then
+        pos + r.cost.repr.utf8ByteSize
+      else Positions.dynamicEnd bytes pos bytes.size
     result := result.push (location step "resource" "direct" pos past 0 out.reading.utf8ByteSize
       [siteOrigin r "gas-checkpoint"])
     pos := past + 2
   return result
 
 private def mapping (p : Reading.Profile) (src : ByteArray) (rows : List Row) (out : Output) : Array Json := Id.run do
-  let mut result := fixedPrefix p rows out
+  let mut result := pricePrefix p rows out
   let some last := rows.getLast? | return result
   let exit := siteOrigin last "operation"
   let step := rows.length - 1
@@ -124,7 +128,7 @@ private def branching (p : Reading.Profile) (src : ByteArray) (out : Output) (q 
     sites := sites.push ⟨pc,w,(src[pc]?.getD 0).toNat,cost⟩
     pc := pc+w
   let rows := sites.toList
-  let mut links := fixedPrefix p (rows.take 4) out
+  let mut links := pricePrefix p (rows.take 4) out
   for (path,step,parts) in [([0,0,0],7,rows.drop 3),
       ([0,0,1,0],7 + yes.length,yes),([0,0,2,0],7 + yes.length + no.length,no)] do
     let origins := parts.map (fun r => siteOrigin r "operation")
@@ -138,7 +142,7 @@ private def mappedNode (index : SpanIndex) (step : Nat) (role precision : String
     (origins : List Origin) : Option Json := do
   match index with
   | .node a b _ | .price a b .. => return location step role precision a.first a.past b.first b.past origins
-  | .missing | .moved _ => none
+  | .missing | .retired | .moved _ | .selected .. => none
 
 private def fixedCharge (index : SpanIndex) (step : Nat) (r : Row) : Option Json := do
   if let .price _ reading first past _ := index then
@@ -154,7 +158,7 @@ private def immutableCharge (index : SpanIndex) (step : Nat) (r : Row) : Option 
   let .node formal reading _ := index | none
   let inner ← match index.child 0 with
     | .node a .. | .price a .. => some a
-    | .missing | .moved _ => none
+    | .missing | .retired | .moved _ | .selected .. => none
   return location step "resource" "direct" (formal.first+5) (inner.first-2) reading.first reading.past
     [siteOrigin r "gas-checkpoint"]
 
@@ -183,6 +187,15 @@ private def SiteMaps.value (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r 
     | .moved use => ((immutableCharge operand step r).elim a a.push,use)
     | other => (if immediate then (fixedCharge operand step r).elim a a.push else a,other)
   (mappedNode atValue step "value" "direct" origins).elim links links.push
+
+/-- Native reads originally implement their own gas test. If a repeat
+    was forwarded, the explicit price owns the operation even when no
+    use of its returned word survives. -/
+private def SiteMaps.sample (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r : Row) : SiteMaps :=
+  let origins := [siteOrigin r "operation"]
+  match operand with
+  | .price _ _ _ _ (.moved _) => a.value operand step r origins
+  | _ => (mappedNode operand step "value" "direct" origins).elim a a.push
 
 private def SiteMaps.note (a : SiteMaps) (meter : SpanIndex) (mask : Option (Nat × Nat)) : SiteMaps :=
   match mask, meter with
@@ -239,7 +252,13 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
   | [] =>
     let write := operand.child 0
     let (_,links) := pending.reverse.foldl (fun (i,ls) (step,r) =>
-      let part := mappedNode (write.child (2*i+2)) step "value" "direct" [siteOrigin r "byte-writer"]
+      let origin := [siteOrigin r "byte-writer"]
+      let part := mappedNode (write.child (2*i+2)) step "value" "direct" origin
+      -- A constant image can replace the overlay of a single writer.
+      -- It includes the padding. An erased commit has no surviving RHS.
+      let part := part <|> match pending with
+        | [_] => mappedNode write step "value" "conservative" origin
+        | _ => none
       (i+1,part.elim ls ls.push)) (0,links)
     (path.child 1,rows,links)
   | .charge writer r mask::tail =>
@@ -248,9 +267,9 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
     let writes := if writer then (rows.size,r)::pending else pending
     packedSites path (operand.child 0) (rows.push r) (fee.elim links links.push) writes tail
   | .sample r::tail =>
-    let part := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
+    let seen := links.sample operand rows.size r
     let next := path.child 1
-    packedSites next (next.child 0) (rows.push r) (part.elim links links.push) pending tail
+    packedSites next (next.child 0) (rows.push r) seen pending tail
   | .update r::tail =>
     let part := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
     let next := path.child 1
@@ -276,6 +295,9 @@ private def packedSites (path operand : SpanIndex) (rows : Array Row) (links : S
     Advance through those meters once while retaining the statement node. -/
 private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (sites : Flow.SiteTree)
     (operand : SpanIndex := path.child 0) : Array Row × SiteMaps :=
+  -- Only a proven exit can remove the entire suffix. A missing span
+  -- still contributes rows and remains visible to coverage checks.
+  if path matches .retired then (rows,links) else
   match sites with
   | .returnedWords | .leftLoop | .implicitStop => (rows,links)
   | .forwarded pc tag _ =>
@@ -329,11 +351,11 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     if atOperand then flowSites path rows links tail (operand.child 0)
     else flowSites (path.child 0) rows links tail
   | .bind r tail =>
-    let direct := mappedNode operand rows.size "value" "direct" [siteOrigin r "operation"]
-    flowSites (path.child 1) (rows.push r) (direct.elim links links.push) tail
+    flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail
   | .buffer r tail =>
     let assignment := mappedNode (operand.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
-    flowSites (path.child 1) (rows.push r) (assignment.elim links links.push) tail
+    let site := assignment <|> immutableCharge operand rows.size r
+    flowSites (path.child 1) (rows.push r) (site.elim links links.push) tail
   | .calculate r tail =>
     -- A named immediate has both a literal and its original PUSH fee.
     let links := links.value operand rows.size r [siteOrigin r "operation"]
@@ -359,12 +381,21 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
       let cost := fixedCharge node rows.size op
       (node.child 0,rows.push op,cost.elim links links.push)) (path,rows,links)
-    -- The comparison and any inversions produce the visible predicate.
-    -- The last leading row only pushes the destination.
-    let origins := siteOrigin r "operation" :: leading.dropLast.map (siteOrigin · "operation")
-    let condition := mappedNode (node.down [0,0]) rows.size "statement" "direct" origins
-    let (rows,links) := flowSites (node.down [0,1]) (rows.push r) (condition.elim links links.push) yes
-    flowSites (node.down [0,2]) rows links no
+    match node.child 0 with
+    | .selected taken arm =>
+      -- The choice is gone, its JUMPI is still charged. The rejected
+      -- arm supplies neither a row nor a witness in the document.
+      let charge := fixedCharge node rows.size r
+      let links := charge.elim links links.push
+      if taken then flowSites arm (rows.push r) links yes
+      else flowSites arm (rows.push r) links no
+    | test =>
+      -- The comparison and any inversions produce the visible predicate.
+      -- The last leading row only pushes the destination.
+      let origins := siteOrigin r "operation" :: leading.dropLast.map (siteOrigin · "operation")
+      let condition := mappedNode (test.child 0) rows.size "statement" "direct" origins
+      let (rows,links) := flowSites (test.child 1) (rows.push r) (condition.elim links links.push) yes
+      flowSites (test.child 2) rows links no
 
 /-- A lower bound on cost can rule out a successful continuation. This is
     an occurrence in the document, with no assertion it is ever reached.
@@ -376,7 +407,7 @@ private def checkRange (p : Reading.Profile) (pos : SpanIndex) (i : Nat)
   if !Entry.excluded p x n then return out
   let (formal,reading) ← match pos with
     | .node a b _ | .price a b .. => pure (a,b)
-    | .missing | .moved _ => return out
+    | .missing | .retired | .moved _ | .selected .. => return out
   return out.push <| Json.mkObj [
     ("offset",toJson x.repr),("size",toJson n.repr),("charge",toJson i),
     ("start",toJson formal.first),("readingStart",toJson reading.first)]
@@ -451,20 +482,23 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, calls, _, layoutInput⟩ =>
+  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput⟩ =>
     let tree := spanIndex e.document out
     let index := expandCalls tree calls
-    let original := sourceSites index.root edits
-    let (rows,maps) := flowSites original #[] {} sites
+    let beforeCleanup := sourceSites index.root cleanup
+    let original := sourceSites (beforeMemory [0] beforeCleanup memory) edits
+    let (rows,maps) := flowSites (beforeDecisions [0] original decisions) #[] {} sites
     -- A removed conversion can still be the only evidence for a width.
     -- A folded pointer can also hide the identity of a copied slice.
-    -- Track changes right sides and fee operands, never the nesting of
-    -- statements. Resolve all evidence in the final pair of projections.
+    -- The original shape supplies the layout facts. The positions
+    -- come from the final pair of projections after all rewrites.
     let layouts := match layoutInput,edits,calls,maps.regions.isEmpty with
       | none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
       | _,_,_,_ =>
-        let body := (layoutInput <|> edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
-        Layouts.analyzeOccurrences body maps.masks (findSyntax original) sites.routes e.document.entryGas
+        let tracked := (edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
+        let body := layoutInput.getD tracked
+        let loc := findSyntax original (layoutInput.map (·,tracked))
+        Layouts.analyzeOccurrences body maps.masks loc sites.routes e.document.entryGas
     ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with

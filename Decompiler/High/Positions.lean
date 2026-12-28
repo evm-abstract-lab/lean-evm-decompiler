@@ -7,7 +7,10 @@ namespace Decompiler.High.Positions
     immediate children, without hashing or copying every ancestor. -/
 inductive SpanIndex where
   | missing
+  /-- A checked earlier exit prevents entry into this continuation. -/
+  | retired
   | moved (use : SpanIndex)
+  | selected (taken : Bool) (arm : SpanIndex)
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
   | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
 
@@ -37,13 +40,16 @@ where
 
 /-- The VM consumes one fee per step. Split the single syntax span into
     matching locations without changing either public projection. -/
-private def priceEnd (text : ByteArray) (start stop : Nat) (fee : EvmLang.High.Fee) : Nat := Id.run do
-  if let .fixed n := fee then return start+n.repr.utf8ByteSize
+def dynamicEnd (text : ByteArray) (start stop : Nat) : Nat := Id.run do
   -- The canonical codec prints a dynamic fee as one application with
   -- flat operands. Its internal commas do not delimit checkpoints.
   for i in [start:min text.size stop] do
     if text[i]? == some 0x29 then return i+1
   return start
+
+private def priceEnd (text : ByteArray) (start stop : Nat) : EvmLang.High.Fee → Nat
+  | .fixed n => start+n.repr.utf8ByteSize
+  | _ => dynamicEnd text start stop
 
 private def priceIndex (text : ByteArray) (formal reading : EvmLang.High.Span) (fees : List EvmLang.High.Fee)
     (child : SpanIndex) : SpanIndex := Id.run do
@@ -100,9 +106,30 @@ private structure Changes where
 
 private abbrev Aliases := Std.HashMap Nat Nat
 
+/-- A second pass can move the entire right side of a binding. Look
+    inside its new use when tracing an earlier operand, but keep the
+    move at the root so the operation still owns its gas checkpoint. -/
+private def usePosition : SpanIndex → SpanIndex
+  | .moved use => use
+  | pos => pos
+
 private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes) : Changes :=
   match names[n]? with
-  | some id => {st with uses := st.uses.insert id pos}
+  | some id =>
+    -- A short constant may have several consumers. Prefer its first
+    -- visible occurrence and never overwrite it with a deleted operand.
+    let pos := usePosition pos
+    match pos with
+    | .node f r _ | .price f r .. =>
+      if f.first ≥ f.past || r.first ≥ r.past then st
+      else
+        -- Inlined operands are visited on the way back through a
+        -- binding. The first one seen can occur later in both texts.
+        match st.uses[id]? with
+        | some (.node prior ..) | some (.price prior ..) =>
+          if prior.first ≤ f.first then st else {st with uses := st.uses.insert id pos}
+        | _ => {st with uses := st.uses.insert id pos}
+    | _ => st
   | none => st
 
 /-- All of the prices precede the first evaluated operand of the next
@@ -185,6 +212,61 @@ where
     | _, st, [] => st
     | i, st, x::xs => walk node (i+1) (observeTerm names cursor (node.child i) st x) xs
 
+private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : Nat → SpanIndex
+  | 0 => next
+  | n+1 => match index with
+    | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
+    | .node f r _ => .node f r [next]
+    | _ => .missing
+
+/-- Only the physical site walker needs the pre-decision shape. The
+    layout pass follows the actual arm and keeps its projected paths. -/
+def beforeDecisions (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Decisions.History → SpanIndex
+  | .same => pos
+  | .closed first => group pos [beforeDecisions (0::path) pos first,.retired]
+  | .inside child => group pos [beforeDecisions (0::path) (pos.child 0) child]
+  | .reused =>
+    -- The native getter became an explicit charge plus a pure value.
+    -- A later substitution may already have moved or dropped that value.
+    match pos with
+    | .price f r first past next => .price f r first past (.moved (usePosition next))
+    | _ => pos
+  | .meter fees edit =>
+    replaceAfter path pos (beforeDecisions (0::path) (pos.afterMeter fees) edit) fees.length
+  | .pair first tail =>
+    group pos [beforeDecisions (0::path) (pos.child 0) first,beforeDecisions (1::path) (pos.child 1) tail]
+  | .branch yes no =>
+    group pos [pos.child 0,beforeDecisions (1::path) (pos.child 1) yes,beforeDecisions (2::path) (pos.child 2) no]
+  | .prepay fs flag next =>
+    let operand := pos.child 0
+    let check := replaceAfter (0::path) operand (.selected flag .missing) fs.length
+    let rest := group pos [operand.afterMeter fs,pos.child 1]
+    group pos [check,beforeDecisions (1::path) rest next]
+  | .selected flag arm => .selected flag (beforeDecisions path pos arm)
+
+/-- Unwind memory rewrites before restoring lexical substitutions. A
+    deleted store can retain its individual prices without claiming a
+    surviving assignment. A forwarded value belongs to the payload of
+    the old image, now the direct argument of the exit primitive. -/
+def beforeMemory (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Erase.History → SpanIndex
+  | .same => pos
+  | .meter fees edit =>
+    replaceAfter path pos (beforeMemory (0::path) (pos.afterMeter fees) edit) fees.length
+  | .pair a b =>
+    group pos [beforeMemory (0::path) (pos.child 0) a,beforeMemory (1::path) (pos.child 1) b]
+  | .branch test yes no =>
+    group pos [beforeMemory (0::path) (pos.child 0) test,
+      beforeMemory (1::path) (pos.child 1) yes,beforeMemory (2::path) (pos.child 2) no]
+  | .drop [] body => group pos [.missing,beforeMemory (1::path) pos body]
+  | .drop fees body =>
+    let (prices,next) := splitPrices pos fees
+    group pos [atUse (0::path) prices .missing fees.length,beforeMemory (1::path) next body]
+  | .forward before after =>
+    let (prices,tail) := splitPrices pos before
+    let payload := (tail.afterMeter after).child 0
+    let image := group payload [.missing,.missing,payload]
+    group pos [replaceAfter (0::path) prices image before.length,tail]
+
 mutual
 /-- Paths used to index eliminated source masks belong to the input tree.
     Keep the physical offsets of each price, while restoring its lexical
@@ -225,20 +307,17 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
     let (no,st) := restore names (2::path) (pos.child 2) st b
     (group pos [test,yes,no],st)
   | .apply name _ xs =>
-    let node := beforeReduction st st.cursor pos name xs
+    let actual := usePosition pos
+    let node := beforeReduction st st.cursor actual name xs
     let (args,st) := restoreList names path node 0 st xs
-    (group pos args,st)
+    let group := group actual args
+    match pos with
+    | .moved _ => (.moved group,st)
+    | _ => (group,st)
   | .tuple xs | .invoke _ xs =>
     let (args,st) := restoreList names path pos 0 st xs
     (group pos args,st)
 termination_by structural e => e
-where
-  replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : Nat → SpanIndex
-    | 0 => next
-    | n+1 => match index with
-      | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
-      | .node f r _ => .node f r [next]
-      | _ => .missing
 
 private def restoreList (names : Aliases) (path : EvmLang.High.Path) (pos : SpanIndex) (i : Nat) (st : Changes) :
     List EvmLang.High.Expr → List SpanIndex × Changes

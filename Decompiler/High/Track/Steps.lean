@@ -1,4 +1,4 @@
-import Decompiler.High.Track.Run
+import Decompiler.High.Track.Charge
 
 /-!
 A prefix can return to two different continuations, with a checked
@@ -26,40 +26,14 @@ def Tail (dead : Bool) (P : Pre) (u v : Expr) : Prop :=
 variable {P R : Pre} {Q : Post} {u v e f : Expr} {dead : Bool} {fees : List Fee}
   {src : ByteArray} {d : Document} {s : State} {x : Locals} {a b : List Kont}
 
-/-- All context-free prices leave the saved words available. For a
-    contextual price, leave the remaining code alone unless a rule
-    below has also accounted for its contextual checks. -/
-def ordinary : Fee → Bool
-  | .returnRange .. | .accountRange .. => false
-  | _ => true
-
-private theorem price {fee t} (r : Ready src s) (simple : ordinary fee = true)
-    (paid : charge x s fee = some t) (active : t.isDone = false) :
-    Ready src t ∧ t.memory = s.memory := by
-  unfold charge at paid
-  cases q : fee.quote x s.activeWords.toNat with
-  | none =>
-    rw [q] at paid
-    cases fee <;> contradiction
-  | some cost =>
-    obtain ⟨n,words⟩ := cost
-    simp [q] at paid
-    subst t
-    by_cases ok : n ≤ s.gasAvailable
-    · rw [pay,if_pos ok]
-      exact ⟨⟨r.running,r.top,r.code,r.osaka,r.inactive⟩,rfl⟩
-    · rw [pay,if_neg ok] at active
-      simp [State.isDone,State.isHalted,State.isRunning,r.top] at active
-
-theorem metered (adjust : Fee → Fee) (cost : ∀ fee t, charge x t (adjust fee) = charge x t fee)
-    (r : Ready src s) (safe : fees.all ordinary = true)
-    (resume : ∀ {t}, Ready src t → t.memory = s.memory →
+theorem meteredWithEnv (adjust : Fee → Fee) (cost : ∀ fee t, charge x t (adjust fee) = charge x t fee)
+    (r : Ready src s)
+    (resume : ∀ {t}, Ready src t → t.memory = s.memory → t.executionEnv = s.executionEnv →
       Run d (machine t x a (.eval u)) (machine t x b (.eval v))) :
     Run d (machine s x a (.eval (.meter fees u))) (machine s x b (.eval (.meter (fees.map adjust) v))) := by
   induction fees generalizing s with
-  | nil => exact Run.step (liveStep r rfl) (liveStep r rfl) (resume r rfl)
+  | nil => exact Run.step (liveStep r rfl) (liveStep r rfl) (resume r rfl rfl)
   | cons g gs ih =>
-    obtain ⟨head,tail⟩ := (Bool.and_eq_true _ _).mp safe
     have go (g : Fee) (gs : List Fee) (ks e) : d.step (machine s x ks (.eval (.meter (g::gs) e))) =
         (do let t ← charge x s g
             some (machine t x ks (.eval (.meter gs e)),observeExit t)) := liveStep r rfl
@@ -74,8 +48,15 @@ theorem metered (adjust : Fee → Fee) (cost : ∀ fee t, charge x t (adjust fee
       cases live : t.isDone with
       | true => exact Run.endAt live live
       | false =>
-        obtain ⟨ready,eq⟩ := price r head h live
-        exact ih ready tail (fun later same => resume later (same.trans eq))
+        obtain ⟨ready,eq,env⟩ := (priceFrameWithEnv r h).2 live
+        exact ih ready (fun later same kept => resume later (same.trans eq) (kept.trans env))
+
+theorem metered (adjust : Fee → Fee) (cost : ∀ fee t, charge x t (adjust fee) = charge x t fee)
+    (r : Ready src s)
+    (resume : ∀ {t}, Ready src t → t.memory = s.memory →
+      Run d (machine t x a (.eval u)) (machine t x b (.eval v))) :
+    Run d (machine s x a (.eval (.meter fees u))) (machine s x b (.eval (.meter (fees.map adjust) v))) := by
+  exact meteredWithEnv adjust cost r (fun live mem _ => resume live mem)
 
 theorem Tail.keep (P : Pre) (e : Expr) : Tail false P e e := by
   intro src d s x a b _ _ eq
