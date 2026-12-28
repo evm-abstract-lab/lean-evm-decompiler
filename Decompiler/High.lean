@@ -242,6 +242,25 @@ private def closedTransfer? (src : ByteArray) (rows : List DecompilerBase.Formal
   guard (block.sites.count ≤ 2 * rows.length)
   return block
 
+private def lineBreaks (body : String) : Nat :=
+  body.foldl (fun n ch => if ch == '\n' then n+1 else n) 0
+
+/-- Compare the completed reading projections after all scalar, memory
+    and helper rewrites. Return to the ordinary tree only when both
+    measures improve and the full formal document can be published. -/
+private def smallerReading (tree menu : Plan) : Bool :=
+  let a := (Emission.texts tree.evidence.document false).2
+  let b := (Emission.texts menu.evidence.document false).2
+  a.utf8ByteSize < b.utf8ByteSize && lineBreaks a < lineBreaks b
+
+private def preferMenu (src : ByteArray) (tree menu : Plan) : Bool :=
+  !(smallerReading tree menu && admissiblePlan src tree)
+
+private theorem preferMenu_iff (src : ByteArray) (tree menu : Plan) :
+    preferMenu src tree menu = false ↔ smallerReading tree menu = true ∧
+      (Publication.outputUsing Plan.evidence Plan.typed (.ok tree) src).toOption.isSome = true := by
+  simp [preferMenu,admissible_iff]
+
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
@@ -263,8 +282,8 @@ def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Pl
         | some block => .ok (replaceClosed src (closed evidence rows) (region block))
         | none => .ok (closed evidence rows)
       else
-        match Flow.analyze src with
-        | .ok block => .ok (region block)
+        match Flow.analyzeUsing src region (preferMenu src) with
+        | .ok plan => .ok plan
         | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
