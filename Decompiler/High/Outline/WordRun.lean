@@ -37,9 +37,9 @@ private theorem selectArm (live : s.isDone = false) (c : Template) (i : Nat) (lo
     decreases the remaining byte count. A failed payment need not terminate
     a child frame, so the proof uses this count as its loop bound. -/
 theorem runLocal {s : State} {m : ByteArray} (c : Template) (i : Nat) (v : Words) (live : s.isDone = false)
-    (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words) (z : Locals),
+    (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       Pair d d' rel (machine (withMemory t buf) x a (.values u.values))
-        (machine t z b (.values (u.values ++ [contents buf])))) :
+        (machine t env b (.values (u.values ++ [contents buf])))) :
     Pair d d' rel
       (machine (withMemory s m) (v.locals i x) (.pop 3::a) (.runLoop (.repeatBody (body c i false))))
       (machine s (v.captured m env) (.pop 4::b) (.runLoop (.repeatBody (body c 4 true)))) := by
@@ -61,7 +61,7 @@ theorem runLocal {s : State} {m : ByteArray} (c : Template) (i : Nat) (v : Words
   case boolean flag =>
     apply before (.one (selectArm h c i false _ left flag)) (.one (selectArm active c 4 true _ right flag))
     cases flag with
-    | true => exact before (leave h c i x a v) (leaveLocal active c m env b v) (after t active m v env)
+    | true => exact before (leave h c i x a v) (leaveLocal active c m env b v) (after t active m v)
     | false =>
       apply runCopy active c i v result
       intro z valid buf u smaller
@@ -79,7 +79,7 @@ theorem runLoop {s : State} {m : ByteArray} (c : Template) (i : Nat) (v : Words)
       (machine (withMemory s m) (v.locals i x) (.pop 3::a) (.runLoop (.repeatBody (body c i false))))
       (machine s (v.captured m env) (.pop 4::.restore y::b) (.runLoop (.repeatBody (body c 4 true)))) := by
   apply runLocal (s := s) (m := m) (env := env) c i v live
-  intro t active buf u z
+  intro t active buf u
   exact before ⟨0,.nil _⟩ (.one (restoreStep active)) (after t active buf u)
 
 end Decompiler.High.Outline.WordLoop

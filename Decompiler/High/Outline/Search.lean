@@ -3,6 +3,7 @@ import Std.Data.TreeMap.Basic
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
 import Decompiler.High.Outline.CheckedShare
+import Decompiler.High.Outline.WordImage
 import Decompiler.High.FastCheck
 
 /-!
@@ -24,6 +25,7 @@ inductive Form where
   | indexLoop
   | indexImage
   | wordLoop
+  | wordImage
   | wordSuffix
   | replyBuffer
   | packing
@@ -482,9 +484,13 @@ def collect (log : Log) : Plan := Id.run do
       -- its entire continuation under the smaller scope.
       let imageOnly := step.indexed && available.all fun pos =>
         (log[pos]?.join).any (fun h => h.line.name.isSome && h.last ≤ pos)
-      let form := if imageOnly then Form.indexImage else family.form
+      let dropCursors := step.wordLoop.isSome && available.all fun pos =>
+        (log[pos]?.join).any (fun h =>
+          h.cursors.isSome && !h.line.fees.isEmpty && h.last ≤ pos)
+      let form := if imageOnly then Form.indexImage
+        else if dropCursors then Form.wordImage else family.form
       let some f := (match step.wordLoop,step.replyBuffer with
-        | some c,_ => some (WordLoop.declaration id c)
+        | some c,_ => some (if dropCursors then WordLoop.imageDecl id c else WordLoop.declaration id c)
         | _,some c => some (ReplyBuffer.declaration id c)
         | _,_ => selection? id step imageOnly) | continue
       table := table.push f

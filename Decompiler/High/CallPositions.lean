@@ -166,21 +166,24 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     let loc ← firstSpan call
     let next := {st with pending,links := st.links.push ⟨site.function,loc,1⟩}
     return ⟨call.child 0,finalOperand pos head,next⟩
-  if site.form == .wordSuffix then
+  if site.form == .wordSuffix || site.form == .wordImage then
     -- The original loop and suffix form a single declaration, with
     -- one commit in the caller. Only the seed and prefix remain there.
-    let call := pos.child 0
+    let imageOnly := site.form == .wordImage
+    let call := if imageOnly then pos.down [0,0] else pos.child 0
     let loc ← firstSpan call
     let prices := call.child 0
+    let head := if imageOnly then head else helper.atCall call
     let loop := head.child 0
     let seed := group call [call.child 1,call.child 2,call.child 3]
     let source := group loop [seed,loop.child 1]
     let amount := (Outline.Occurrences.unmeter e).1.length
     let next := {st with
       pending, pos := site.first+8,
-      active := some ⟨site.count-8,pos.child 1,true,false,false⟩,
       links := st.links.push ⟨site.function,loc,site.count⟩}
-    return ⟨attach (0::path) prices source amount,head.child 1,next⟩
+    let start := attach (0::path) prices source amount
+    if imageOnly then return ⟨start,pos.child 1,next⟩
+    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false⟩}⟩
   if site.form == .selection || site.form == .checked ||
       site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
     let imageOnly := site.form == .indexImage

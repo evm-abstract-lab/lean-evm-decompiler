@@ -2,7 +2,7 @@ import Decompiler.High.Outline.Search
 import Decompiler.High.Outline.WordFuse
 
 /-!
-Prefer one call when a copy and an image update always occur together.
+Look for a copy followed by the same group of image updates.
 The predecessor must be the entire producer of the update's free
 words. Match the suffix's leading fees too. Unlike a separate call,
 the suffix has no caller-side argument on which to pay them.
@@ -23,7 +23,8 @@ private def pair? (log : Log) (plan : Plan) (first : Use) : Option Pairing := do
   guard (last.form == .linear && !last.live.isEmpty && step.last < last.first + last.count)
   let lines ← (log.extract last.first (last.first+last.count)).toList.mapM (Option.map Site.line)
   guard (writes lines)
-  let lowered ← lower (WordLoop.suffixNames j) lines
+  let p ← WordLoop.parse? step.line.value
+  let lowered ← lower (WordLoop.seedNames j p.args) lines
   let ns ← last.live.mapM (fun n => lowered.finalNames.refs.lookup n)
   let result := yieldValues (ns ++ [lowered.finalNames.current])
   let decl := WordLoop.extended first.function c (WordLoop.resultsTy last.live) (block lowered.lines result)
@@ -32,22 +33,30 @@ private def pair? (log : Log) (plan : Plan) (first : Use) : Option Pairing := do
 
 private def family? (log : Log) (plan : Plan) (counts : Array Nat) (sites : List Use) :
     Option (Func × Nat × List Use) := do
-  let first::rest := sites | none
-  let start ← pair? log plan first
-  guard (counts[start.second]? == some sites.length)
-  let mut out := [start.call]
-  for site in rest do
-    let item ← pair? log plan site
-    guard (item.second == start.second && item.declaration == start.declaration)
+  let mut selected := none
+  let mut out := []
+  let mut skipped := 0
+  for site in sites do
+    let some item := pair? log plan site | do
+      skipped := skipped + 1
+      if skipped > 2 then return ← none
+      continue
+    if let some (id,f) := selected then
+      guard (item.second == id && item.declaration == f)
+    else selected := some (item.second,item.declaration)
     out := item.call::out
-  let f := start.declaration
+  let some (id,f) := selected | none
+  guard (counts[id]? == some out.length)
+  -- A pair eliminates two caller statements. Leave room for the
+  -- extra local binding and a complete loop for each skipped copy.
+  if skipped > 0 then guard (2*out.length ≥ 4 + 14*skipped)
   let ty ← FastCheck.infer {vars := f.params.map fun (n,k) => (n,(k,false))} f.body
   guard (ty == f.result)
-  return (f,start.second,out)
+  return (f,id,out)
 
-/-- Eliminate a declaration only when all calls to both helpers are
-    paired. Compact the remaining identifiers in their original order.
-    A later construction checks the exact syntax and every successor. -/
+/-- All calls to the suffix must be paired. An unpaired copy is
+    left intact by removing its proposal. Compact identifiers in their
+    original order and recheck the actual syntax and every successor. -/
 def merge? (log : Log) (plan : Plan) : Option Plan := do
   guard (plan.functions.any (fun f => f.body matches .bind true [_,_,_,_] _ _))
   let mut counts := Array.replicate plan.functions.length 0
@@ -62,6 +71,7 @@ def merge? (log : Log) (plan : Plan) : Option Plan := do
   for (id,family) in groups do
     let some (f,removed,calls) := family? log plan counts family | continue
     table := (table.set! id (some f)).set! removed none
+    for site in family do sites := sites.erase site.first
     for call in calls do
       let prior ← plan.sites[call.first]?
       sites := (sites.erase (call.first + prior.count)).insert call.first call

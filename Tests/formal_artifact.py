@@ -505,6 +505,23 @@ def check_word_loops(temp):
         verify_text(temp / "copy-order.evm", source, doc["text"])
         verify_text(temp / "copy-order.evm", source, doc["text"].replace(first, first.replace("32", "31"), 1), 1)
 
+    # Every continuation ignores both cursors and the remaining size.
+    # The caller may now install the bytes without a temporary tuple.
+    source = program(True, False, False)
+    data = artifact(source)
+    doc = data["formal"]
+    assert doc["status"] == "certified"
+    [copy] = doc["certificate"]["functions"]
+    assert len(copy["calls"]) == 9
+    assert doc["reading"].count("buffer = f0(buffer, ") == 9
+    assert doc["reading"].startswith(
+        "fn f0(x0: bytes, x1: uint256, x2: uint256, x3: uint256) -> bytes {")
+    assert "((x4 + 32), (32 + x5), (x6 - 32))" in doc["reading"]
+    assert "  x15\n}" in doc["reading"]
+    assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
+    verify_text(temp / "copy-image.evm", source, doc["text"])
+    verify_text(temp / "copy-image.evm", source, doc["text"].replace("  x15\n}", "  x0\n}"), 1)
+
 
 def check_overlapping_loop(temp):
     # Sixteen-byte overlap requires a fresh read on every visit. One

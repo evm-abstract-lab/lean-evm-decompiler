@@ -111,6 +111,10 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
   | returned {s values} : Resume q next x y a b u v
         (machine s x a (.values values)) (machine s y b (.values values))
   | repeats {l r} : Repeats (LoopExit q next x y a b u v) l r → Resume q next x y a b u v l r
+  | hiddenTuple {s xs} : Extension q next xs [] →
+      Resume q next x y a b u v
+        (machine s (xs++x) (.pop xs.length::a) (.eval u))
+        (machine s y b (.eval v))
 
 def Prepared (s : State) (x : Locals) (ks : List Kont) (e : Expr) (entered : Bool) :=
   if entered then machine s x (feeStack e ks) (.eval (feeOperand e))

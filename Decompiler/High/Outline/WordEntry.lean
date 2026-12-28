@@ -127,7 +127,7 @@ private theorem enterBufferWith {d' : Document} {ks : List Kont} {rel : Machine 
     (callee : ∀ v : Words, Silent d' (machine s y b (.args (.fn id) (contents s.memory::v.values).reverse []))
       (machine s (v.captured s.memory (params v s.memory)) (.pop 4::ks)
         (.runLoop (.repeatBody (body p.template 4 true)))))
-    (more : ∀ v : Words, Pair d d' rel
+    (more : ∀ v : Words, readTerms (Simplify.image s true) x p.args = some v.values → Pair d d' rel
       (machine s (v.locals p.base x) (.pop 3::a) (.runLoop (.repeatBody (body p.template p.base false))))
       (machine s (v.captured s.memory (params v s.memory)) (.pop 4::ks)
         (.runLoop (.repeatBody (body p.template 4 true))))) :
@@ -158,7 +158,7 @@ private theorem enterBufferWith {d' : Document} {ks : List Kont} {rel : Machine 
     have new := evaluateList (d := d') true y b live (.fn id) [contents s.memory] p.args ok
     rw [result] at old new
     apply before old new
-    exact before (sourceLoop p live v) (callee v) (more v)
+    exact before (sourceLoop p live v) (callee v) (more v (same.trans result))
 
 /-- The caller chooses the entire return continuation. Start at the buffer
     read so a leading meter can also be attached to the first argument. -/
@@ -172,7 +172,7 @@ theorem enterBuffer {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a 
         (.runLoop (.repeatBody (body p.template 4 true))))) :
     Both d d' rel (machine s x a (.eval p.source))
       (machine s y (.collect (.fn id) [] p.args::b) (.eval .buffer)) :=
-  enterBufferWith p id live agree safe (calleeLoop p.template id live found (fun _ => ⟨0,.nil _⟩)) more
+  enterBufferWith p id live agree safe (calleeLoop p.template id live found (fun _ => ⟨0,.nil _⟩)) (fun v _ => more v)
 
 /-- The extended declaration pushes the suffix binding above the caller's
     restore frame before starting the same copy loop. -/
@@ -180,7 +180,7 @@ theorem enterBufferNext {d d' : Document} {q : Scope} {s : State} {x y : Locals}
     {rel : Machine → Machine → Prop} (p : Site) (id : Nat) (outs : List Ty) (tail : Expr) (live : s.isDone = false)
     (agree : q.agree x y) (safe : p.safe q = true)
     (found : d'.functions.find? (·.name == id) = some (extended id p.template outs tail))
-    (more : ∀ v : Words, Pair d d' rel
+    (more : ∀ v : Words, readTerms (Simplify.image s true) x p.args = some v.values → Pair d d' rel
       (machine s (v.locals p.base x) (.pop 3::a) (.runLoop (.repeatBody (body p.template p.base false))))
       (machine s (v.captured s.memory (params v s.memory)) (.pop 4::.bind slots tail::.restore y::b)
         (.runLoop (.repeatBody (body p.template 4 true))))) :

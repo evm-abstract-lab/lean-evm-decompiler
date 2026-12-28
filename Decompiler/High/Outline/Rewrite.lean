@@ -56,21 +56,37 @@ private def available? (q : Simplify.Scope) (j : Nat) :=
     let n := j-1-i
     if q.visible n || q.reserved.contains n then none else some n
 
+private def copyImage (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j,some k,some l] (.meter fees e) u => do
+    let p ← WordLoop.parse? e
+    let id := site.function
+    if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.safe q = true ∧ fees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (WordLoop.imageDecl id p.template) then
+      return ⟨u,WordLoop.hidden q j,site.count,p.imageUse id fees,by
+        intro v more
+        obtain ⟨rfl,rfl,original,active,clean,safe,bill,found⟩ := ok
+        rw [← original]
+        exact .extract (p.imageOnly id j fees active clean safe bill found u v) more⟩
+    else none
+  | _ => none
+
 private def copyWithSuffix (q : Simplify.Scope) (site : Use) :
     (e : Expr) → Option (Simplify.Step q e)
   | .bind false [some j,some k,some l] (.meter fees e) body => do
     let p ← WordLoop.parse? e
     let rest ← readLines body (site.count-8)
-    let post ← WordLoop.suffix? q j rest.lines site.live
+    let post ← WordLoop.suffix? q j p.args rest.lines site.live
     let id := site.function
     if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
         p.safe q = true ∧ fees.all q.keepFee = true ∧
         q.table.find? (·.name == id) =
           some (WordLoop.extended id p.template (WordLoop.resultsTy post.results.live) post.tail) then
-      return ⟨rest.tail,post.results.next,site.count,post.invoke p id fees,by
+      return ⟨rest.tail,post.results.next,site.count,post.invoke (p := p) id fees,by
         intro v more
         obtain ⟨rfl,rfl,original,active,clean,safe,bill,found⟩ := ok
-        have old := post.share p id fees active clean safe bill found rest.tail v
+        have old := post.share (p := p) id fees active clean safe bill found rest.tail v
         rw [original,rest.same] at old
         exact .extract old more⟩
     else none
@@ -266,6 +282,7 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
   if site.form == .replyBuffer then return ← replaceReply q site e
   if site.form == .indexImage then return ← directIndex q site e
   if site.form == .indexLoop then return ← directIndex q site e <|> selectAt q site e
+  if site.form == .wordImage then return ← copyImage q site e
   if site.form == .wordSuffix then return ← copyWithSuffix q site e
   if site.form == .wordLoop then return ← directCopy q site e <|> selectAt q site e
   if site.form == .checked then return ← directChecked q site e <|> selectAt q site e

@@ -217,6 +217,7 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     | same => exact ⟨_,.eval stack body⟩
     | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
+  | hiddenTuple ext => exact ⟨_,.eval (.hidden stack ext) body⟩
   | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
   | assembled n m pc ext len top =>
     exact ⟨_,(Related.eval (.twoBlocks n m stack ext len) body).changeScratch pc [] top⟩
