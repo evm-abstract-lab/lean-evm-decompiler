@@ -8,7 +8,7 @@ open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Fl
 variable {d d' : Document} {s : State} {m : ByteArray} {x y env : Locals}
   {rel : Machine → Machine → Prop} {a b : List Kont}
 
-private theorem enterGuard (live : s.isDone = false) (c : Costs) (i : Nat) (localImage : Bool)
+private theorem enterGuard (live : s.isDone = false) (c : Template) (i : Nat) (localImage : Bool)
     (xs : Locals) (ks : List Kont) :
     Silent d (machine s xs ks (.runLoop (.repeatBody (body c i localImage))))
       (machine s xs (frame c i localImage ks)
@@ -17,16 +17,16 @@ private theorem enterGuard (live : s.isDone = false) (c : Costs) (i : Nat) (loca
   refine (Silent.one (b := machine s xs next (.eval (body c i localImage))) ?_).then (.one ?_)
   all_goals rw [step_live live]; rfl
 
-private def arms (c : Costs) (i : Nat) (localImage : Bool) :=
+private def arms (c : Template) (i : Nat) (localImage : Bool) :=
   Kont.choose (.exitLoop (.tuple (results i localImage))) (copy c i localImage)
 
-private theorem compareStep (live : s.isDone = false) (c : Costs) (i : Nat) (localImage : Bool)
+private theorem compareStep (live : s.isDone = false) (c : Template) (i : Nat) (localImage : Bool)
     (xs : Locals) (ks : List Kont) :
     d.step (machine s xs ks (.eval (choose c i localImage))) =
       some (machine s xs (arms c i localImage::ks) (.eval (condition i)),[]) := by
   rw [step_live live]; rfl
 
-private theorem selectArm (live : s.isDone = false) (c : Costs) (i : Nat) (localImage : Bool)
+private theorem selectArm (live : s.isDone = false) (c : Template) (i : Nat) (localImage : Bool)
     (xs : Locals) (ks : List Kont) (flag : Bool) :
     d.step (machine s xs (arms c i localImage::ks) (.values [.boolean flag])) =
       some (machine s xs ks (.eval (if flag then .exitLoop (.tuple (results i localImage))
@@ -36,7 +36,7 @@ private theorem selectArm (live : s.isDone = false) (c : Costs) (i : Nat) (local
 /-- Resume inside the helper after popping the loop locals. Each back edge
     decreases the remaining byte count. A failed payment need not terminate
     a child frame, so the proof uses this count as its loop bound. -/
-theorem runLocal {s : State} {m : ByteArray} (c : Costs) (i : Nat) (v : Words) (live : s.isDone = false)
+theorem runLocal {s : State} {m : ByteArray} (c : Template) (i : Nat) (v : Words) (live : s.isDone = false)
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words) (z : Locals),
       Pair d d' rel (machine (withMemory t buf) x a (.values u.values))
         (machine t z b (.values (u.values ++ [contents buf])))) :
@@ -71,7 +71,7 @@ termination_by remaining v.size
 decreasing_by exact smaller
 
 /-- A standalone copy restores the caller immediately after the loop. -/
-theorem runLoop {s : State} {m : ByteArray} (c : Costs) (i : Nat) (v : Words) (live : s.isDone = false)
+theorem runLoop {s : State} {m : ByteArray} (c : Template) (i : Nat) (v : Words) (live : s.isDone = false)
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       Pair d d' rel (machine (withMemory t buf) x a (.values u.values))
         (machine t y b (.values (u.values ++ [contents buf])))) :

@@ -19,7 +19,7 @@ theorem Suffix.share (post : Suffix q j ls) (p : Site) (id : Nat) (fees : List F
     (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
     (safe : p.safe q = true) (bill : fees.all q.keepFee = true)
     (found : q.table.find? (·.name == id) =
-      some (extended id p.costs (resultsTy post.results.live) post.tail)) (u v : Expr) :
+      some (extended id p.template (resultsTy post.results.live) post.tail)) (u v : Expr) :
     Fragment q post.results.next (.bind false (names j) (.meter fees p.source) (block ls u))
       (post.invoke p id fees v) u v where
   statement := rfl
@@ -34,7 +34,7 @@ theorem Suffix.share (post : Suffix q j ls) (p : Site) (id : Nat) (fees : List F
     apply enterBufferNext p id (resultsTy post.results.live) post.tail running agree safe
       (by rw [← table]; exact found)
     intro args
-    apply runLocal (s := t) (m := t.memory) (env := params args t.memory) p.costs p.base args running
+    apply runLocal (s := t) (m := t.memory) (env := params args t.memory) p.template p.base args running
     intro z ready
     exact post.run active clean ready
 

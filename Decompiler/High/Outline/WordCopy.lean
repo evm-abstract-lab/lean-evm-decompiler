@@ -6,26 +6,26 @@ open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Fl
 variable {d d' : Document} {s : State} {m : ByteArray} {x y : Locals}
   {rel : Machine → Machine → Prop} {a b : List Kont}
 
-private def bumped (c : Costs) (i : Nat) :=
-  Kont.next (.meter (c.advance.map Fee.fixed) (.tuple (advance i)))
+private def bumped (c : Template) (i : Nat) :=
+  Kont.next (.meter (c.advance.map Fee.fixed) (.tuple (advance c i)))
 
-private theorem put (live : s.isDone = false) (c : Costs) (i : Nat)
+private theorem put (live : s.isDone = false) (c : Template) (i : Nat)
     (v : Words) (w : Scalar) (bytes : Octets) :
     Silent d (machine s ((i+6,w)::v.locals i x)
         (.setBuffer::bumped c i::.pop 1::a) (.values [.bytes bytes]))
       (machine (withMemory s ⟨bytes.toArray⟩) ((i+6,w)::v.locals i x) (.pop 1::a)
-        (.eval (.meter (c.advance.map Fee.fixed) (.tuple (advance i))))) := by
+        (.eval (.meter (c.advance.map Fee.fixed) (.tuple (advance c i))))) := by
   refine (Silent.one (b := machine (withMemory s ⟨bytes.toArray⟩) ((i+6,w)::v.locals i x)
     (bumped c i::.pop 1::a) (.values [.unit])) ?_).then (.one ?_)
   · rw [step_live live]; rfl
   · rw [step_live (show (withMemory s ⟨bytes.toArray⟩).isDone = false from live)]; rfl
 
-private theorem setLocal (live : s.isDone = false) (c : Costs) (v : Words)
+private theorem setLocal (live : s.isDone = false) (c : Template) (v : Words)
     (w : Scalar) (bytes : Octets) :
     Silent d' (machine s ((10,w)::v.captured m y)
         (.assign 11::bumped c 4::.pop 1::b) (.values [.bytes bytes]))
       (machine s ((10,w)::v.captured ⟨bytes.toArray⟩ y) (.pop 1::b)
-        (.eval (.meter (c.advance.map Fee.fixed) (.tuple (advance 4))))) := by
+        (.eval (.meter (c.advance.map Fee.fixed) (.tuple (advance c 4))))) := by
   have same : contents ⟨bytes.toArray⟩ = .bytes bytes := by simp [contents]
   unfold Words.captured
   rw [same]
@@ -33,7 +33,7 @@ private theorem setLocal (live : s.isDone = false) (c : Costs) (v : Words)
     (bumped c 4::.pop 1::b) (.values [.unit])) ?_).then (.one ?_)
   all_goals rw [step_live live]; rfl
 
-private theorem runWrite (live : s.isDone = false) (c : Costs) (i : Nat) (v : Words) (w : Scalar)
+private theorem runWrite (live : s.isDone = false) (c : Template) (i : Nat) (v : Words) (w : Scalar)
     (test : oneValue "<" [] [v.size,.uint 32] = some (.boolean false))
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       remaining u.size < remaining v.size →
@@ -76,7 +76,7 @@ private theorem runWrite (live : s.isDone = false) (c : Costs) (i : Nat) (v : Wo
 
 /-- Load before writing, even for two overlapping or identical windows.
     Both cursors are charged against the same active word count. -/
-theorem runCopy (live : s.isDone = false) (c : Costs) (i : Nat) (v : Words)
+theorem runCopy (live : s.isDone = false) (c : Template) (i : Nat) (v : Words)
     (test : oneValue "<" [] [v.size,.uint 32] = some (.boolean false))
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       remaining u.size < remaining v.size →

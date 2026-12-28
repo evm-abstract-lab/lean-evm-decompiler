@@ -79,7 +79,7 @@ private theorem finishOuter (live : s.isDone = false) (small : tmp < j)
     .success (.grouped (outerExtension active clean clear hidden out buf))⟩
 
 private theorem runOuter (p : Site) (id : Nat) (live : s.isDone = false) (agree : q.agree x y)
-    (safe : p.safe q = true) (found : d'.functions.find? (·.name == id) = some (declaration id p.costs))
+    (safe : p.safe q = true) (found : d'.functions.find? (·.name == id) = some (declaration id p.template))
     (small : tmp < j) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
     (clear : q.clear (names j) = true) (hidden : q.visible tmp = false) :
     Pair d d' (Resume q (outerNext q j tmp) x y a b u v)
@@ -91,7 +91,7 @@ private theorem runOuter (p : Site) (id : Nat) (live : s.isDone = false) (agree 
   apply weaken
   apply enterBuffer p id live agree safe found
   intro args
-  apply runLoop (s := s) (m := s.memory) (env := params args s.memory) p.costs p.base args live
+  apply runLoop (s := s) (m := s.memory) (env := params args s.memory) p.template p.base args live
   intro t running
   exact finishOuter running small active clean clear hidden
 
@@ -133,7 +133,7 @@ theorem Site.shareOuterArg (p : Site) (id j tmp : Nat) (fees : List Fee)
     (small : tmp < j) (hidden : q.visible tmp = false) (clear : q.clear (names j) = true)
     (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
     (safe : p.safe q = true) (bill : fees.all q.keepFee = true)
-    (found : q.table.find? (·.name == id) = some (declaration id p.costs))
+    (found : q.table.find? (·.name == id) = some (declaration id p.template))
     (u v : Expr) :
     Fragment q (outerNext q j tmp) (.bind false (names j) (.meter fees p.source) u)
       (p.outerArg id j tmp fees v) u v where

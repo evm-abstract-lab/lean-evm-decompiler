@@ -27,7 +27,7 @@ private theorem resultTuple {d : Document} {s : State} (live : s.isDone = false)
 
 /-- The transfer skips the pending updates and is consumed by this loop's boundary. -/
 private theorem leaveFrame {d : Document} {s : State} (live : s.isDone = false)
-    (c : Costs) (i : Nat) (captured : Bool) (x : Locals) (ks : List Kont) (vs : List Scalar)
+    (c : Template) (i : Nat) (captured : Bool) (x : Locals) (ks : List Kont) (vs : List Scalar)
     (read : computeList x (results i captured) = some vs) :
     Silent d (machine s x (frame c i captured ks) (.eval (.exitLoop (.tuple (results i captured)))))
       (machine s x ks (.values vs)) := by
@@ -40,7 +40,7 @@ private theorem leaveFrame {d : Document} {s : State} (live : s.isDone = false)
     <;> rw [step_live live] <;> rfl
 
 theorem leave {d : Document} {s : State} (live : s.isDone = false)
-    (c : Costs) (i : Nat) (x : Locals) (a : List Kont) (v : Words) :
+    (c : Template) (i : Nat) (x : Locals) (a : List Kont) (v : Words) :
     Silent d (machine s (v.locals i x) (frame c i false (.pop 3::a))
       (.eval (.exitLoop (.tuple (results i false))))) (machine s x a (.values v.values)) := by
   apply (leaveFrame live c i false _ (.pop 3::a) _ (readRefs i x v)).then
@@ -50,7 +50,7 @@ theorem leave {d : Document} {s : State} (live : s.isDone = false)
 /-- Drop the loop's bindings and pass the three words and buffer to the
     next continuation in the helper's own environment. -/
 theorem leaveLocal {d : Document} {s : State} (live : s.isDone = false)
-    (c : Costs) (m : ByteArray) (env : Locals) (b : List Kont) (v : Words) :
+    (c : Template) (m : ByteArray) (env : Locals) (b : List Kont) (v : Words) :
     Silent d (machine s (v.captured m env) (frame c 4 true (.pop 4::b))
       (.eval (.exitLoop (.tuple (results 4 true)))))
       (machine s env b (.values (v.values ++ [contents m]))) := by
@@ -64,7 +64,7 @@ theorem restoreStep {d : Document} {s : State} {x y : Locals} {b : List Kont} {v
   rw [step_live live]; rfl
 
 theorem leaveCaptured {d : Document} {s : State} (live : s.isDone = false)
-    (c : Costs) (m : ByteArray) (env y : Locals) (b : List Kont) (v : Words) :
+    (c : Template) (m : ByteArray) (env y : Locals) (b : List Kont) (v : Words) :
     Silent d (machine s (v.captured m env) (frame c 4 true (.pop 4::.restore y::b))
       (.eval (.exitLoop (.tuple (results 4 true)))))
       (machine s y b (.values (v.values ++ [contents m]))) :=

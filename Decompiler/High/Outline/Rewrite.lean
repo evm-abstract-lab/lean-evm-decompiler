@@ -66,7 +66,7 @@ private def copyWithSuffix (q : Simplify.Scope) (site : Use) :
     if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
         p.safe q = true ∧ fees.all q.keepFee = true ∧
         q.table.find? (·.name == id) =
-          some (WordLoop.extended id p.costs (WordLoop.resultsTy post.results.live) post.tail) then
+          some (WordLoop.extended id p.template (WordLoop.resultsTy post.results.live) post.tail) then
       return ⟨rest.tail,post.results.next,site.count,post.invoke p id fees,by
         intro v more
         obtain ⟨rfl,rfl,original,active,clean,safe,bill,found⟩ := ok
@@ -126,7 +126,7 @@ private def directCopy (q : Simplify.Scope) (site : Use) :
     if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ tmp < j ∧ q.visible tmp = false ∧
         q.clear (WordLoop.names j) = true ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
         p.safe q = true ∧ fees.all q.keepFee = true ∧
-        q.table.find? (·.name == id) = some (WordLoop.declaration id p.costs) then
+        q.table.find? (·.name == id) = some (WordLoop.declaration id p.template) then
       return ⟨tail,WordLoop.outerNext q j tmp,site.count,p.outerArg id j tmp fees,by
         intro v more
         obtain ⟨rfl,rfl,body,small,hidden,clear,active,clean,safe,bill,found⟩ := ok
@@ -214,7 +214,7 @@ private def chooseCall (q : Simplify.Scope) (site : Use) (name : Nat) (e : Expr)
     let p ← WordLoop.parse? e
     let id := site.function
     if ok : p.source = e ∧ p.safe q = true ∧
-        q.table.find? (·.name == id) = some (WordLoop.declaration id p.costs) then
+        q.table.find? (·.name == id) = some (WordLoop.declaration id p.template) then
       return ⟨p.call id,by
         rw [← ok.1]
         exact .extract (p.share id ok.2.1 ok.2.2 _ _) (.literal .unit)⟩

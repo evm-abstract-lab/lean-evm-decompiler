@@ -7,7 +7,7 @@ open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Fl
 /-- Bind all three outgoing scalars before updating the loop registers.
     Continue drops only the temporary bindings, leaving the outer locals intact. -/
 theorem back {d : Document} {s : State} (live : s.isDone = false)
-    (c : Costs) (i : Nat) (captured : Bool) (x : Locals) (a : List Kont) (old next : Words) :
+    (c : Template) (i : Nat) (captured : Bool) (x : Locals) (a : List Kont) (old next : Words) :
     Silent d (machine s (old.locals i x) (frame c i captured a) (.values next.values))
       (machine s (next.locals i x) a (.runLoop (.repeatBody (body c i captured)))) := by
   let boundary := Kont.boundary (.repeatBody (body c i captured)) :: a

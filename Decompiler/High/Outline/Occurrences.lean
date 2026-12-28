@@ -253,7 +253,7 @@ structure Site where
   /-- A selection with an empty-data revert on a failure path. -/
   checked : Bool := false
   indexed : Bool := false
-  wordLoop : Option WordLoop.Costs := none
+  wordLoop : Option WordLoop.Template := none
   /-- All three copy results share one last-use bound. -/
   cursors : Option Nat := none
   replyBuffer : Option ReplyBuffer.Costs := none
@@ -410,7 +410,7 @@ private def sharedLoop? (v : Expr) : Option Site := do
   return {
     line := ⟨none,fees,value⟩,term := 0,full := 0,operands := a.reads.reverse,
     charges := fees.foldl feeReads [],weight := 30,next := false,
-    selection := true,wordLoop := some p.costs,span := 8}
+    selection := true,wordLoop := some p.template,span := 8}
 
 /-- Five internal bindings and three commits in the nonempty arm,
     plus the two outer bindings. The caller owns the first price list. -/

@@ -467,6 +467,45 @@ def check_shared_indices(data, expected, k):
     return helpers
 
 
+def check_word_loops(temp):
+    # Keep both operand orders for each cursor. A source from calldata
+    # tests the caller argument independently of the in-loop increment.
+    def push(pc):
+        return f"61{pc:04x}"
+
+    def program(src_first, dst_first, live, change=False):
+        code = "335f52"
+        for i in range(9):
+            code += "3460105f3560209001"  # calldata word plus 32
+            start = len(code) // 2
+            left = src_first != (change and i == 8)
+            after = ("57805182526020" + ("90" if left else "") + "01906020" +
+                     ("90" if dst_first else "") + "0190916020900391" + push(start) + "56")
+            code += "5b60208310" + push(start + 8 + len(after) // 2) + after
+            code += "5b5f555050" if live else "5b505050"
+        return code + "60405ff3"
+
+    for a, b in ((False, False), (True, False), (False, True), (True, True)):
+        source = program(a, b, True, change=True)
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        [copy] = [item for item in doc["certificate"]["functions"]
+                  if "break (x4, x5, x6, x11)" in doc["reading"][
+                      item["body"]["readingStart"]:item["body"]["readingEnd"]]]
+        assert len(copy["calls"]) == 8
+        view = doc["reading"]
+        assert view.count("evm.sstore(") == 9
+        assert view.count("loop ->") == 2
+        first = "x4 + 32" if a else "32 + x4"
+        second = "x5 + 32" if b else "32 + x5"
+        assert f"(({first}), ({second}), (x6 - 32))" in view
+        assert f'f{copy["id"]}(buffer, (x2 + 32), 16, x1)' in view
+        assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
+        verify_text(temp / "copy-order.evm", source, doc["text"])
+        verify_text(temp / "copy-order.evm", source, doc["text"].replace(first, first.replace("32", "31"), 1), 1)
+
+
 def check_overlapping_loop(temp):
     # Sixteen-byte overlap requires a fresh read on every visit. One
     # differing increment at the last use cannot share the same code.
@@ -3615,6 +3654,7 @@ def main():
         check_shared_decisions(path.parent)
         check_repeated_checks(path.parent)
         check_overlapping_loop(path.parent)
+        check_word_loops(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)
         check_reload_sites(path.parent)
