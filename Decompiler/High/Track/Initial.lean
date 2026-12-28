@@ -51,6 +51,9 @@ def bounded : Expr → Bool
   | .apply "overlay" [] [.buffer,.literal (.uint p),
       .apply "pack_bytes" [.uint k] [.literal (.uint _)]] =>
     p.toNat ≤ 480 && (k == 256 || k == 8)
+  | .apply "abi.packed_store" [.uint 256,.uint 256] [.buffer,
+      .literal (.uint p),.literal (.uint _),.literal (.uint q),.literal (.uint _)] =>
+    p.toNat ≤ 480 && q.toNat ≤ 480
   | _ => false
 
 def compact? (bytes : Octets) : Option Expr := do

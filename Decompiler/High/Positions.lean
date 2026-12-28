@@ -13,6 +13,7 @@ inductive SpanIndex where
   /-- Preserve each packed field in the declaration. A removed binding
       that supplies the field still owns its actual caller argument. -/
   | field (formal reading : EvmLang.High.Span) (argument : SpanIndex)
+  | wordStore (formal reading : EvmLang.High.Span) (image field : SpanIndex)
   | selected (taken : Bool) (arm : SpanIndex)
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
   | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
@@ -90,7 +91,7 @@ def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Out
 
 def SpanIndex.child : SpanIndex → Nat → SpanIndex
   | .node _ _ children, i => children[i]?.getD .missing
-  | .price _ _ _ _ next,0 => next
+  | .price _ _ _ _ next,0 | .wordStore _ _ next _,0 => next
   | _, _ => .missing
 
 def SpanIndex.down (index : SpanIndex) (steps : List Nat) : SpanIndex :=
@@ -158,13 +159,16 @@ private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex)
 
 def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
-  | .node f r _ | .price f r .. | .field f r _ => some (f,r)
+  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. => some (f,r)
   | _ => none
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
-  match firstSpan pos with
-  | some (f,r) => .node f r children
-  | none => .missing
+  match pos, children with
+  | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
+  | _, _ =>
+    match firstSpan pos with
+    | some (f,r) => .node f r children
+    | none => .missing
 
 /-- Reconstruct the original shape of a moved operand at its actual
     use. An alignment owns the sum and mask. The sole surviving input
@@ -255,6 +259,17 @@ private def initialStore : SpanIndex → SpanIndex
   | .node f r [image] => .node f r [group image []]
   | other => other
 
+/-- Each old pack node owns one field of the grouped write. The
+    enclosing statement is shared, but the data and offset spans are
+    distinct even when the expressions have the same spelling. -/
+private def formerStore (setter : SpanIndex) (i : Nat) : SpanIndex :=
+  let image := setter.child 0
+  let value := image.child (i+1)
+  let rhs := group image [image.child 0,image.child i,group value [value]]
+  match firstSpan setter with
+  | some (f,r) => .wordStore f r rhs value
+  | none => .missing
+
 /-- Unwind memory rewrites before restoring lexical substitutions. A
     deleted store can retain its individual prices without claiming a
     surviving assignment. A forwarded value belongs to the payload of
@@ -275,6 +290,13 @@ def beforeMemory (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Erase.Hist
   | .drop fees body =>
     let (prices,next) := splitPrices pos fees
     group pos [atUse (0::path) prices .missing fees.length,beforeMemory (1::path) next body]
+  | .combined first second body =>
+    let head := pos.child 0
+    let mid := head.afterMeter first
+    let setter := mid.afterMeter second
+    let lhs := replaceAfter (0::path) head (formerStore setter 1) first.length
+    let rhs := replaceAfter (0::1::path) mid (formerStore setter 3) second.length
+    group pos [lhs,group pos [rhs,beforeMemory (1::1::path) (pos.child 1) body]]
   | .forward before after =>
     let (prices,tail) := splitPrices pos before
     let payload := (tail.afterMeter after).child 0

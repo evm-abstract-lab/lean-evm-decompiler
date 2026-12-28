@@ -1,3 +1,5 @@
+import Decompiler.High.Track.AdjacentPrices
+import Decompiler.High.Track.AdjacentWords
 import Decompiler.High.Track.Bundles
 import Decompiler.High.Track.Output
 import Decompiler.High.Track.Derive
@@ -17,6 +19,7 @@ inductive History where
   | branch (test yes no : History)
   | meter (fees : List Fee) (operand : History)
   | drop (fees : List Fee) (body : History)
+  | combined (first second : List Fee) (body : History)
   | forward (before after : List Fee)
   | initial (prior : History)
   deriving Inhabited
@@ -30,7 +33,7 @@ def History.count : History → Nat
   | .same => 0
   | .forward .. => 1
   | .drop _ body => body.count + 1
-  | .meter _ body | .initial body => body.count
+  | .meter _ body | .initial body | .combined _ _ body => body.count
   | .pair a b => a.count + b.count
   | .branch c a b => c.count + a.count + b.count
 
@@ -232,6 +235,47 @@ private def keep? (d : Need) : (e : EvmLang.High.Expr) → Option (Update d e)
   | .apply "abi.packed_store" fs (.buffer::xs) =>
     if h : PackedWindow.valid fs ∧ simpleList limit xs then some ⟨d,Writes.batch h.1 h.2⟩ else none
   | _ => none
+
+private theorem Keeps.sourcePair {A Q : Rel} {x y a b : EvmLang.High.Expr}
+    (first : x = a) (second : y = b)
+    (h : Keeps A through (.seq a (.seq b u)) v Q) :
+    Keeps A through (.seq x (.seq y u)) v Q := first.symm ▸ second.symm ▸ h
+
+/-- Keep the actual operands and prices of a single full-width update. -/
+structure Word (e : EvmLang.High.Expr) where
+  fees : List Fee
+  offset : EvmLang.High.Expr
+  value : EvmLang.High.Expr
+  shape : e = .meter fees (.setBuffer (put offset value))
+
+def word? : (e : EvmLang.High.Expr) → Option (Word e)
+  | .meter (f::fs) (.setBuffer (.apply "overlay" []
+      [.buffer,p,.apply "pack_bytes" [.uint 256] [a]])) =>
+    some ⟨f::fs,p,a,rfl⟩
+  | _ => none
+
+/-- Never trade a dead store for a grouped live write. Apply the
+    ordinary demand transfer in reverse order, retaining the exact
+    demand before the first store even for a constant destination. -/
+def Edit.combine? (tail : Edit through post u) (x : Word e) {f : EvmLang.High.Expr} (y : Word f) :
+    Option (Edit through post (.seq e (.seq f u))) := do
+  guard (x.fees.length + y.fees.length ≤ 128)
+  let rhs := put y.offset y.value
+  guard (dead? tail.input rhs).isNone
+  let right ← keep? tail.input rhs
+  let lhs := put x.offset x.value
+  guard (dead? right.input lhs).isNone
+  let left ← keep? right.input lhs
+  if simple : simpleList limit [x.offset,x.value,y.offset,y.value] then
+    let joint := together x.offset x.value y.offset y.value
+    return .replace left.input (.seq (.meter (x.fees ++ y.fees) (.setBuffer joint)) tail.term)
+      (.combined x.fees y.fees tail.history) (by
+        have valid := words_admissible simple
+        apply Keeps.sourcePair x.shape y.shape
+        exact combineWrites (fs := x.fees) (gs := y.fees)
+          (A := left.input.holds) (B := right.input.holds) (P := tail.input.holds)
+          valid.1 valid.2.1 valid.2.2 (accumulates_words simple) left.valid right.valid tail.correct) rfl
+  else none
 
 def store? (post : Need) (e : EvmLang.High.Expr) : Option (Edit true post (.setBuffer e)) := do
   if ok : admissible true limit e then

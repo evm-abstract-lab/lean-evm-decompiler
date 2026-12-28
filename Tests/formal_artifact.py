@@ -581,6 +581,41 @@ def check_overlapping_loop(temp):
         verify_text(temp / "index.evm", code, doc["text"])
 
 
+def check_adjacent_words(path):
+    # Both original writers need a distinct visible field and their
+    # own dynamic checkpoint inside the one emitted assignment.
+    source = "600b5f52601660205260405fa000"
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(source, profile)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        assert "abi.packed_store<uint256, uint256>(buffer, 0, 11, 32, 22)" in doc["reading"]
+        values, fees = [], []
+        for pc, offset, word in [(3, 0, "11"), (8, 32, "22")]:
+            parts = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc]
+            [fee] = [m for m in parts if m["role"] == "resource"]
+            [value] = [m for m in parts if m["role"] == "value"]
+            assert doc["text"][fee["start"]:fee["end"]] == f"memory(3, {offset}, 32, 0)"
+            assert doc["text"][value["start"]:value["end"]] == word
+            assert doc["reading"][value["readingStart"]:value["readingEnd"]] == word
+            fees.append(fee)
+            values.append(value)
+        assert fees[0]["end"] < fees[1]["start"] < values[0]["start"] < values[1]["start"]
+        assert verify(path, data, source=source)["mapping"] == "replayed"
+        values[0]["readingStart"] = values[1]["readingStart"]
+        values[0]["readingEnd"] = values[1]["readingEnd"]
+        assert verify(path, data, 1, source)["mapping"] == "rejected"
+        altered = doc["text"].replace("memory(3, 32, 32, 0)", "memory(3, 0, 32, 0)", 1)
+        verify_text(path.with_suffix(".evm"), source, altered, code=1)
+
+    # A gap, a one-byte overlap, an intermediate read from an unknown
+    # address and a log observing only the first store all stay explicit.
+    for code in ("345f55600b5f526016601f5260405fa000", "345f55600b5f52601660215260405fa000",
+                 "345f55600b5f52345160205260405fa000", "345f55600b5f5260205fa0601660205260405fa000"):
+        body = artifact(code)["formal"]["reading"]
+        assert body.count("buffer = overlay(") == 2 and "abi.packed_store" not in body
+
+
 def check_storage_loop_sites(path, source, original):
     # The proof covers every returning iteration. These checks cover
     # the emitted names, the two projections and the PC-to-meter links.
@@ -3830,6 +3865,7 @@ def main():
         check_word_loops(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)
+        check_adjacent_words(path)
         check_shared_computations(path.parent)
         check_reload_sites(path.parent)
         check_recovered_words(path.parent)

@@ -65,18 +65,80 @@ private def drop? {through post u} (tail : Edit through post u) :
       (.drop (f::fs) tail.history) (skipUnit tail.correct) rfl)
   | e => tail.drop? e <|> dropExternal? tail e
 
-private def advance (next : Visit) (through : Bool) (post : Need) :
-    (e : EvmLang.High.Expr) → Option (Edit through post e)
+private def standalone {through post u} (next : Visit) (e : EvmLang.High.Expr) (tail : Edit through post u) :
+    Option (Edit through post (.seq e u)) := do
+  if let some dropped := drop? tail e then return dropped
+  let first ← earlier? next (through || tail.history.changed) tail.input e
+  return tail.seq first
+
+private def fallback : Visit
+  | true,_,_ => none
+  | false,post,e => some (Edit.original post e)
+
+/-- A local address retained for its charge can hide an adjacent
+    word. Remember only the immediately enclosing immutable addition. -/
+private abbrev Offset := Option (Nat × Nat)
+
+private def offset? : Bool → List (Option Nat) → EvmLang.High.Expr → Offset
+  | false,[some out],.meter _ (.apply "+" [] [.literal (.uint k),.var base])
+  | false,[some out],.meter _ (.apply "+" [] [.var base,.literal (.uint k)]) =>
+    if k == 32 && out != base then some (base,out) else none
+  | _,_,_ => none
+
+private def position : EvmLang.High.Expr → Option (Option Nat × Nat)
+  | .var n => some (some n,0)
+  | .literal (.uint p) => some (none,p.toNat)
+  | .apply "+" [] [.literal (.uint k),.var base]
+  | .apply "+" [] [.var base,.literal (.uint k)] => some (some base,k.toNat)
+  | _ => none
+
+/-- The proof also covers overlaps. For presentation, group only
+    successive word offsets. Avoid one long line of two wide literals. -/
+private def pair? (hint : Offset) (a b : EvmLang.High.Expr) : Option (Word a × Word b) := do
+  let x ← word? a
+  let y ← word? b
+  match x.offset, y.offset with
+  | .var i,.var j => guard (hint == some (i,j))
+  | p,q =>
+    let (u,k) ← position p
+    let (v,t) ← position q
+    guard (u == v && k+32 == t)
+  -- Two stores of a captured word can already share their original
+  -- two-statement helper. Keep the two uses and their call-site prices.
+  if let .var i := x.value then
+    if let .var j := y.value then guard (i != j)
+  if let .literal (.uint u) := x.value then
+    if let .literal (.uint v) := y.value then
+      guard (u.toNat < 2^128 || v.toNat < 2^128)
+  return (x,y)
+
+/-- Traverse the suffix only once. Even if the grouped proof fails,
+    apply the ordinary single-store rules under the same depth bound. -/
+private def sequence (hint : Offset) (next : Visit) (two : Option Visit) (through : Bool) (post : Need)
+    (e : EvmLang.High.Expr) : (u : EvmLang.High.Expr) → Option (Edit through post (.seq e u))
+  | .seq f rest => do
+    if let some more := two then
+      if let some (left,right) := pair? hint e f then
+        let tail ← more through post rest
+        if let some change := tail.combine? left right then return change
+        let body ← standalone more f tail <|> fallback through post (.seq f rest)
+        return ← standalone next e body
+    standalone next e (← next through post (.seq f rest))
+  | u => do standalone next e (← next through post u)
+
+private def advance (child : Offset → Visit) (hint : Offset) (two : Option Visit) (through : Bool) (post : Need)
+    (e : EvmLang.High.Expr) : Option (Edit through post e) :=
+  let next := child none
+  match e with
   | .bind w ns arg body => do
     if let some direct := forward? through post (.bind w ns arg body) then return direct
-    let tail ← next through post body
+    let link := match body with
+      | .seq _ (.seq ..) => offset? w ns arg
+      | _ => none
+    let tail ← child link through post body
     let value ← earlier? next (through || tail.history.changed) tail.input arg
     return tail.bind value
-  | .seq e body => do
-    let tail ← next through post body
-    if let some dropped := drop? tail e then return dropped
-    let first ← earlier? next (through || tail.history.changed) tail.input e
-    return tail.seq first
+  | .seq e body => sequence hint next two through post e body
   | .meter fees expr => do
     let value ← next through post expr
     return Edit.meter (fees := fees) value
@@ -97,22 +159,34 @@ private def advance (next : Visit) (through : Bool) (post : Need) :
     | true => operand? post e <|> call? post e
     | false => none)
 
-private def fallback : Visit
-  | true,_,_ => none
-  | false,post,e => some (Edit.original post e)
+private def visit : Nat → Offset → Visit
+  | 0,_ => fallback
+  | 1,hint => fun through post e => advance (fun _ => fallback) hint none through post e <|> fallback through post e
+  | fuel+2,hint => fun through post e =>
+    advance (visit (fuel+1)) hint (some (visit fuel none)) through post e <|> fallback through post e
 
-private def visit : Nat → Visit
-  | 0 => fallback
-  | fuel+1 => fun through post e => advance (visit fuel) through post e <|> fallback through post e
+private def initial {u} (e : EvmLang.High.Expr) (tail : Edit false .free u)
+    (joined : Option (Edit false .free (.seq e u)) := none) : Option (Start (.seq e u)) := do
+  if let some dropped := drop? tail e then return start dropped
+  if let some redundant := entryDrop? tail e then return redundant
+  if let some combined := joined then return start combined
+  let first ← earlier? (visit 1023 none) tail.history.changed tail.input e
+  return start (tail.seq first)
+
+/-- The empty entry image can make a write redundant even when a
+    nonempty input would need it. Check that case before pairing. -/
+private def atEntry (e : EvmLang.High.Expr) : (u : EvmLang.High.Expr) → Option (Start (.seq e u))
+  | .seq f rest => do
+    if let some (left,right) := pair? none e f then
+      let tail ← visit 1022 none false .free rest
+      let second ← standalone (visit 1022 none) f tail <|> fallback false .free (.seq f rest)
+      return ← initial e second (tail.combine? left right)
+    initial e (← visit 1023 none false .free (.seq f rest))
+  | u => do initial e (← visit 1023 none false .free u)
 
 private def entry? : (e : EvmLang.High.Expr) → Option (Start e)
-  | .seq e body => do
-    let tail ← visit 1023 false .free body
-    if let some dropped := drop? tail e then return start dropped
-    if let some redundant := entryDrop? tail e then return redundant
-    let first ← earlier? (visit 1023) tail.history.changed tail.input e
-    return start (tail.seq first)
-  | e => (visit 1024 false .free e).map start
+  | .seq e body => atEntry e body
+  | e => (visit 1024 none false .free e).map start
 
 def optimize? (e : EvmLang.High.Expr) : Option (Start e) := do
   let edit ← entry? e

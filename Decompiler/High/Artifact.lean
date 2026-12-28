@@ -350,9 +350,17 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
   | .bind r tail =>
     flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail
   | .buffer r tail =>
-    let assignment := mappedNode (operand.child 0) rows.size "statement" "direct" [siteOrigin r "operation"]
-    let site := assignment <|> immutableCharge operand rows.size r
-    flowSites (path.child 1) (rows.push r) (site.elim links links.push) tail
+    let links := match operand.child 0 with
+      | .wordStore _ _ _ field =>
+        let charge := immutableCharge operand rows.size r
+        let paid := charge.elim links links.push
+        let value := mappedNode field rows.size "value" "conservative" [siteOrigin r "word-writer"]
+        value.elim paid paid.push
+      | other =>
+        let assignment := mappedNode other rows.size "statement" "direct" [siteOrigin r "operation"]
+        let site := assignment <|> immutableCharge operand rows.size r
+        site.elim links links.push
+    flowSites (path.child 1) (rows.push r) links tail
   | .calculate r tail =>
     -- A named immediate has both a literal and its original PUSH fee.
     let links := links.value operand rows.size r [siteOrigin r "operation"]
