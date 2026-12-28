@@ -66,6 +66,28 @@ private def calculate (op : Op) (operands : List (Option Term)) : Option Term :=
   | .bits .CLZ => call "evm.clz" args
   | _ => none
 
+/-- Keep a single source operation legible. A longer constant chain
+    can use the short result already computed by the checked execution.
+    Do not absorb an opaque load, a digest or a packed byte expression. -/
+private def wordArithmetic : Expr → Bool
+  | .literal (.uint _) => true
+  | .apply _ [] [a] => wordArithmetic a
+  | .apply _ [] [a,b] => wordArithmetic a && wordArithmetic b
+  | .apply _ [] [a,b,c] => wordArithmetic a && wordArithmetic b && wordArithmetic c
+  | _ => false
+termination_by structural e => e
+
+private def shortResult (t : Term) (n : EvmSemantics.UInt256) : Term :=
+  if t.weight ≥ 24 && n.toNat < 65536 && wordArithmetic t.expr then literal n else t
+
+private theorem shortResult_ok (t : Term) (n : EvmSemantics.UInt256)
+    (prior : evalPure t.expr = some (.uint n)) :
+    evalPure (shortResult t n).expr = some (.uint n) := by
+  unfold shortResult
+  split
+  · rfl
+  · exact prior
+
 /-- Position in the original 32-byte, big-endian numeric value. MSTORE8
     writes position 31. Copies retain this identity even across overlap. -/
 private structure Cell where
@@ -148,7 +170,9 @@ private def advance (s : Shadow) (op : Op) (before after : Local) : Option Shado
     stack := some (literal (← after.stack.head?)) :: stack
   | .dup d => stack := (← s.stack[d.idx.val]?) :: s.stack
   | .swap d => stack ← s.stack.exchange 0 (d.idx.val + 1)
-  | .arith _ | .bits _ => stack := calculate op (s.stack.take arity) :: stack
+  | .arith _ | .bits _ =>
+    let n ← after.stack.head?
+    stack := (calculate op (s.stack.take arity)).map (shortResult · n) :: stack
   | .pop | .dest => pure ()
   | .hash =>
     let start::len::_ := before.stack | none

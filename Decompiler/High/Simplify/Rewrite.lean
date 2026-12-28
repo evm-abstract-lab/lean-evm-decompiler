@@ -171,8 +171,9 @@ private def rewrite (plan : Strategy) :
     | .apply name fs es => do
       let st := if last then {st with cursor := st.cursor+1} else st
       let args ← rewriteList plan fuel q st es
-      if !plan.outlining && q.limit > 0 then
-        if let some ⟨v,ok⟩ := Reduction.constant? (fs := fs) name args.valid then
+      if plan.outlining || q.limit > 0 then
+        let allWords := plan.outlining || plan.uses.size ≤ 96
+        if let some ⟨v,ok⟩ := Reduction.constant? (fs := fs) name args.valid allWords then
           return ⟨v,args.edits,ok⟩
       if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&" ||
             name == "+" || name == "-") then

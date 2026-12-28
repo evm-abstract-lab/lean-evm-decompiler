@@ -190,29 +190,60 @@ structure Result (q : Scope) (e : Expr) where
   shape : Projection
   valid : Code q e value
 
-/-- Substituting a cursor often closes its address arithmetic. Only
-    evaluate a fixed-width operation on two literal integers. A name
-    must have disappeared from one of the operands. -/
+/-- A complemented mask can be a very large word even when the
+    enclosing expression has a short literal result. Do not first
+    materialize the complement in the visible program. -/
+private def numberOrMask : Expr → Bool
+  | .literal (.uint _) | .apply "evm.not" [] [.literal (.uint _)] => true
+  | _ => false
+
+/-- Bound host evaluation by construction. Even a closed byte expression
+    could ask for an enormous allocation. Only fixed-width word operations
+    enter this evaluator. The language checks their arity and value kinds. -/
+private def scalarCandidate (name : String) (xs : List Expr) : Bool :=
+  match xs with
+  | [.literal (.uint _)] =>
+    name == "abi.ceil32" || name == "abi.dynamic_size" || name == "storage.bytes_length"
+  | [a,b] =>
+    numberOrMask a && numberOrMask b && match name with
+      | "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+      | "evm.sdiv" | "evm.smod" | "evm.sar" | "evm.byte" | "evm.signextend" => true
+      | _ => false
+  | _ => false
+
+/-- A closed operation needs no caller locals. Its successful evaluation
+    therefore describes every environment in the simulation. -/
+theorem closed_result {q : Scope} {fs : List Field} {es xs : List Expr}
+    {limit : Nat} {op : String} {value : Scalar} (args : Codes q es xs)
+    (safe : simple limit (.apply op fs es) = true)
+    (closed : simple 0 (.apply op fs xs) = true)
+    (folded : compute [] (.apply op fs xs) = some value) :
+    Code q (.apply op fs es) (.literal value) := by
+  apply Code.constant safe
+  intro x y agree
+  apply ((Code.apply (name := op) (fs := fs) args).compute_eq agree safe).trans
+  exact (compute_congr (env := y) (other := []) (fun n h => (Nat.not_lt_zero n h).elim)
+    _ closed).trans folded
+
+/-- Substituted sums and products expose new address relations early.
+    When a large body can share whole computations, keep less common
+    operations intact until the helper boundaries have been chosen. -/
+private def addressArithmetic (op : String) (es xs : List Expr) : Bool :=
+  (op == "+" || op == "-" || op == "*") &&
+    (match es with | [.var _,_] | [_,.var _] => true | _ => false) &&
+    (xs matches [.literal (.uint _),.literal (.uint _)])
+
 def constant? {q : Scope} {fs : List Field} {es xs : List Expr}
-    (name : String) (args : Codes q es xs) : Option {v : Expr // Code q (.apply name fs es) v} := do
-  guard (name == "+" || name == "-" || name == "*")
-  let moved : Bool := match es with | [.var _,_] | [_,.var _] => true | _ => false
-  guard (moved && fs.isEmpty)
-  let limit := 1048576
-  match changed : xs with
-  | [.literal (.uint l),.literal (.uint r)] =>
-    if safe : simple limit (.apply name fs es) then
-      match folded : oneValue name fs [.uint l,.uint r] with
-      | some (.uint n) => do
-        guard (n.toNat < 65536)
-        return ⟨.literal (.uint n),.constant safe (by
-          intro x y agree
-          apply ((Code.apply (name := name) (fs := fs) args).compute_eq agree safe).trans
-          rw [changed]
-          exact folded)⟩
-      | _ => none
-    else none
-  | _ => none
+    (name : String) (args : Codes q es xs) (allWords : Bool) :
+    Option {v : Expr // Code q (.apply name fs es) v} := do
+  guard (fs.isEmpty && (if allWords then scalarCandidate name xs else addressArithmetic name es xs))
+  if safe : simple 1048576 (.apply name fs es) ∧ simple 0 (.apply name fs xs) then
+    match folded : compute [] (.apply name fs xs) with
+    | some (.uint n) => do
+      guard (n.toNat < 65536)
+      return ⟨.literal (.uint n),closed_result args safe.1 safe.2 folded⟩
+    | _ => none
+  else none
 
 /-- Restrict the edit to a consumed local. The origin map can then
     recover the original word, its determining predicate and the zero

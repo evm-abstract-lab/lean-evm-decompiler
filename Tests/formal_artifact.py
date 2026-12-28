@@ -2236,6 +2236,33 @@ def check_buffer_rewrites(temp):
     verify_text(temp / "constant.evm", source, doc["text"])
     verify_text(temp / "underpaid.evm", source, doc["text"].replace(word, "3", 1), 1)
 
+    # The closed evaluator, structured lifting across a label, and a
+    # final packed return use different native paths. Verify the bytes
+    # and independent charges, including the surviving source of AND.
+    for label in ("", "5b"):
+        prefix = "6080604052" + label + "604051610e1d01601f19601f820116"
+        for effect, result in [("5f5500", "evm.sstore(0, 3744);\nstop"),
+                               ("60405260206040f3", "return pack_bytes<uint256>(3744)"),
+                               ("60405260206040fd", "revert pack_bytes<uint256>(3744)")]:
+            code = prefix + effect
+            packet = artifact(code)
+            doc = packet["formal"]
+            assert doc["reading"] == result
+            assert result in doc["text"]
+            assert {m["step"] for m in packet["mapping"]} == set(range(len(doc["certificate"]["rows"])))
+            verify_text(temp / "alignment.evm", code, doc["text"])
+            verify_text(temp / "wrong-alignment.evm", code, doc["text"].replace("3744", "3776"), 1)
+            if label and effect == "5f5500":
+                assert price(packet, 4, word) < price(packet, 5, "1") < price(packet, 8, word)
+                assert price(packet, 15, "3") < price(packet, 19, "3") < price(packet, 20, "3")
+                [mask] = [m for m in sites(packet, 20) if m["role"] == "value"]
+                assert doc["reading"][mask["readingStart"]:mask["readingEnd"]] == "3744"
+    dependent = "60806040525b6040513401601f19601f8201165f5500"
+    packet = artifact(dependent)
+    assert "(evm.callvalue() + 159) & evm.not(31)" in packet["formal"]["reading"]
+    assert price(packet, 4, word) < price(packet, 8, word)
+    verify_text(temp / "dynamic-alignment.evm", dependent, packet["formal"]["text"])
+
     # Reading zero from pristine memory supplies the *address*, not
     # the surviving data word. The folded literal has no address child.
     code = "60805f515260205fa000"
