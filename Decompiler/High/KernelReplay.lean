@@ -15,6 +15,7 @@ open DecompilerBase.Formal (Imm)
 open Dispatcher (Valid)
 open private Decompiler.High.Layouts.aborts from Decompiler.High.Layouts
 open private Decompiler.High.Flow.scalar? Decompiler.High.Flow.primitive? Decompiler.High.Flow.intrins?
+  Decompiler.High.Flow.atPort Decompiler.High.Flow.capture
   Decompiler.High.Flow.write? Decompiler.High.Flow.spend Decompiler.High.Flow.reject
   from Decompiler.High.Flow.Engine
 open private Decompiler.High.Flow.Predicate.Comparison Decompiler.High.Flow.Predicate.Comparison.eq
@@ -91,35 +92,102 @@ private def fork {src pc slots} (test : Decision src pc slots)
       .shared (.branch jump .returnedWords no.sites test.leading) yes.sites⟩
   else ⟨test.split yes.region no.region,.branch jump yes.sites no.sites test.leading⟩
 
+/-- Search only along the immediate stack permutation on each arm.
+    This computation proposes a join. It is never evidence that either
+    arm actually reaches it. The region builders check both paths. -/
+private def swaps (src : ByteArray) (atPC : Nat) (width : Nat) : Nat → Nat × Nat
+  | 0 => (atPC,width)
+  | fuel+1 =>
+    let n := (src[atPC]?.getD 0).toNat
+    if 0x90 ≤ n && n ≤ 0x9f then swaps src (atPC+1) (max width (n-0x90+2)) fuel
+    else (atPC,width)
+
+private def merge? {src pc slots} (d : Decision src pc slots) : Option (Nat × Nat) := do
+  let (p,a) := swaps src (d.jumpPC.toNat+1) 0 16
+  let some ⟨(.Push _,some (addr,w)),_⟩ := fetch? src p | none
+  guard (src[p+1+w]? == some 0x56)
+  let (q,b) := swaps src (d.addr.toNat+1) 0 16
+  guard (q == addr.toNat && max a b > 0 && src[q]? == some 0x5b)
+  return (q,max a b)
+
+private abbrev Again (src : ByteArray) :=
+  (port : Option Port) → (pc : UInt256) → (slots : List Arg) → Nat → Attempt (Block src pc slots port)
+
+private def joined {src pc slots} (test : Decision src pc slots) (fresh target width : Nat)
+    (again : Again src) : Attempt (Block src pc slots) := do
+  let kept := test.yesArgs.length - width
+  let saved := Decompiler.High.Flow.capture (BranchFacts.merge test.yesArgs test.noArgs) kept fresh
+  if below : saved.limit ≤ fresh then
+    -- The two arms can disagree on all permuted operands. No literal
+    -- label or numerical bound is needed to pass those words.
+    let plan := Loops.layoutAt (IR.Targets.compile src) (UInt256.ofNat target)
+      (List.replicate width (.local 0)) fresh saved
+    let h := plan.1
+    let p := plan.2
+    let entry : Port := {h with exit := none, routes := [], index := {}}
+    let n := fresh+p.names.length
+    let yes ← again (some entry) test.addr test.yesArgs n
+    let no ← again (some entry) (test.jumpPC+1) test.noArgs n
+    let resume := Loops.slotNames p.names h.fixed ++ h.saved.args
+    let tail ← again none h.pc resume n
+    let first := test.split yes.region no.region
+    let step := Sites.branch (sourceRow src test.jumpPC .JUMPI) yes.sites no.sites test.leading
+    return ⟨Loops.join p (Nat.zero_le _) below first tail.region,.shared step tail.sites⟩
+  else Decompiler.High.Flow.reject pc "unavailable saved suffix"
+
+private def arrived (src : ByteArray) (pc : UInt256) (slots : List Arg) :
+    (port : Option Port) → Attempt (Option (Block src pc slots port))
+  | none => pure none
+  | some h => Decompiler.High.Flow.atPort src pc slots h
+
+private def splitAt {src pc slots} (test : Decision src pc slots) (fresh : Nat)
+    (again : Again src) : (port : Option Port) → Attempt (Block src pc slots port)
+  | some _ => Decompiler.High.Flow.reject pc "nested decision before a join"
+  | none => do
+    if let some (target,width) := merge? test then
+      if let .ok out ← tried (joined test fresh target width again) then return out
+    let yes ← again none test.addr test.yesArgs fresh
+    let no ← again none (test.jumpPC+1) test.noArgs fresh
+    return fork test yes no
+
 /-- Per-path fuel bounds descent. The shared work counter also limits
     revisits to a common suffix reached from several forward branches.
     Unsupported shapes and exhausted budgets yield no certificate. -/
-def build (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
-    Nat → Attempt (Block src pc slots)
+def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
+    Nat → Attempt (Block src pc slots port)
   | 0 => throw {pc := pc.toNat,reason := "no remaining steps"}
   | fuel+1 => do
     Decompiler.High.Flow.spend pc 1
+    if let some result ← arrived src pc slots port then return result
     let some ⟨(op,imm),rd⟩ := fetch? src pc.toNat | Decompiler.High.Flow.reject pc "end"
     let some ⟨checked⟩ := checkedSite? src pc (op := op) (imm := imm) rd | Decompiler.High.Flow.reject pc "fetch"
-    if cap : slots.length+op.pushArity ≤ 1024+op.popArity then
+    if cap : slots.length+op.pushArity ≤ 1024+op.popArity ∧ floor port ≤ fresh then
       let row := sourceRow src pc op
       if let some test := predicate? src pc op slots then
         unless test.jumpPC.toNat < test.addr.toNat do
           Decompiler.High.Flow.reject pc "backedge"
-        let yes ← build src test.addr test.yesArgs fresh fuel
-        let no ← build src (test.jumpPC+1) test.noArgs fresh fuel
-        return fork test yes no
-      let next := fun a n => build src (pc+1) a n fuel
-      have safe : floor none ≤ fresh := Nat.zero_le _
+        return ← splitAt test fresh (fun h p xs n => build h src p xs n fuel) port
+      let next := fun a n => build port src (pc+1) a n fuel
+      have safe := cap.2
       let run : (o : Operation) → (arg : Imm) → Valid src pc o arg →
-          slots.length+o.pushArity ≤ 1024+o.popArity → Attempt (Block src pc slots) := fun
+          slots.length+o.pushArity ≤ 1024+o.popArity → Attempt (Block src pc slots port) := fun
         | .StopArith .STOP,none,site,space =>
           pure ⟨halt .stop slots site space,.terminal row⟩
         | .System .INVALID,none,site,space => pure ⟨halt .invalid slots site space,.terminal row⟩
         | .Push p,arg,site,space => do
           let some ⟨(v,w),rule⟩ := pushInput? p arg | Decompiler.High.Flow.reject pc "push"
-          let t ← build src (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
+          let t ← build port src (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
           return ⟨push p arg site space v w rule t.region,.wire (meterInOperand t.region.body) row t.sites⟩
+        | .StackMemFlow .JUMP,none,site,space => do
+          match hs : slots with
+          | .literal addr::rest =>
+            unless addr.toNat > pc.toNat do Decompiler.High.Flow.reject pc "backedge"
+            if valid : Decode.isValidJumpDest src addr.toNat = true then
+              let t ← build port src addr rest fresh fuel
+              return ⟨by subst slots; exact jump site space valid t.region,
+                .wire (meterInOperand t.region.body) row t.sites⟩
+            else Decompiler.High.Flow.reject pc "invalid jump"
+          | _ => Decompiler.High.Flow.reject pc "dynamic jump"
         | .StackMemFlow .JUMPDEST,none,site,space => do
           let t ← next slots fresh
           return ⟨destination site space t.region,.wire (meterInOperand t.region.body) row t.sites⟩
@@ -165,7 +233,7 @@ def build (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
             Decompiler.High.Flow.primitive? rule (eq ▸ site) fresh safe (eq ▸ space) next
           else Decompiler.High.Flow.reject pc "mismatch"
         | _,_,_,_ => Decompiler.High.Flow.reject pc "unsupported"
-      run op imm checked cap
+      run op imm checked cap.1
     else Decompiler.High.Flow.reject pc "capacity"
 termination_by fuel => fuel
 
@@ -178,7 +246,7 @@ open private Decompiler.High.structured from Decompiler.High
 private def evidence? (src : ByteArray) : Option Evidence := do
   -- At most one visit per byte on a path. Allow a constant amount of
   -- duplication across paths without building an unbounded decision tree.
-  let .ok block _ := Flow.Explicit.build src 0 [] 0 (src.size + 1) (4 * src.size + 1)
+  let .ok block _ := Flow.Explicit.build none src 0 [] 0 (src.size + 1) (4 * src.size + 1)
     | none
   return (Decompiler.High.structured block).evidence
 

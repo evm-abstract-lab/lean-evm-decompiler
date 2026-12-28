@@ -39,29 +39,42 @@ def theorem(source: bytes, document: bytes) -> str:
     profile = "unrestricted" if document.startswith(b"evm-lang osaka message unrestricted\n") else "evm64"
     data = ", ".join(map(str, source))
     literal = json.dumps(document.decode("ascii"))
-    # Some hash-table operations in native branch discovery depend on
-    # the platform word size, which the kernel cannot reduce. Try direct
-    # region proofs first. Both paths prove the very same statement.
-    branch = ""
-    module = "Decompiler.High"
-    if has_jumpi(source):
-        module = "Decompiler.High.KernelReplay"
-        branch = f"""  | apply Decompiler.High.KernelReplay.sound (p := .{profile})
+    # Search order never authorizes a branch. Lean checks the producer
+    # and instruction boundaries for these exact bytes.
+    explicit = has_jumpi(source)
+    chars = ""
+    if re.search(rb"\bx[0-9]+\.\.x[0-9]+\b", document) or len(document) >= 384:
+        # Quote a character list to avoid reducing a large UTF-8 decoder.
+        # Preserve all helper definitions and proofs inside the saved file.
+        header = (ROOT / "scripts" / "FileReplay.lean").read_text(encoding="utf-8")
+        chars = f"private def file_characters : List Char := fileChars% {literal}\n"
+        makers = ["Decompiler.High.producerWith"]
+        if explicit:
+            makers.insert(0, "Decompiler.FileReplay.branches")
+        attempts = "".join(f"""  | apply Decompiler.FileReplay.sound (make := {make} .{profile}) file_characters
+    · rfl'
+    · decide +kernel
+""" for make in makers)
+    else:
+        module = "Decompiler.High.KernelReplay" if explicit else "Decompiler.High"
+        header = f"import {module}\nimport Lean.Util.CollectAxioms\nimport Lean.Elab.Command"
+        attempts = ""
+        if explicit:
+            attempts = f"""  | apply Decompiler.High.KernelReplay.sound (p := .{profile})
     decide +kernel
 """
-    return f"""import {module}
-import Lean.Util.CollectAxioms
-import Lean.Elab.Command
+        attempts += """  | apply Decompiler.High.verifyText_sound
+    decide +kernel
+"""
+    return f"""{header}
 open Decompiler.High DecompilerBase.Structured
 set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 private def delivered_source : ByteArray := ByteArray.mk #[{data}]
-theorem delivered_document :
+{chars}theorem delivered_document :
     DecompilerBase.Structured.FinalTextCorrect delivered_source {literal} := by
   first
-{branch}  | apply Decompiler.High.verifyText_sound
-    decide +kernel
-  -- The shared Keccak symbol is opaque. Decidable equality can get stuck
+{attempts}  -- The shared Keccak symbol is opaque. Decidable equality can get stuck
   -- comparing two identical symbolic digests. Reconstruct the producer's
   -- candidate and prove its result by definitional equality in that case.
   -- The entire supplied document must still parse to that exact candidate
