@@ -238,7 +238,7 @@ def step? (q : Context) : (e : EvmLang.High.Expr) → Option (Step q e)
 private theorem distinct {i j : Nat} (known : (q.get i).interval?.isSome)
     (absent : j ∉ q.defs) : i ≠ j := by
   rintro rfl
-  simp [Context.get,Std.HashMap.getElem?_eq_none absent,Info.interval?] at known
+  simp [Context.get,LocalTable.get?_eq_none absent,Info.interval?] at known
 
 private theorem keep {i : Nat} (typed : q.get n = .unsigned) (k : UInt256)
     (known : (q.get i).interval?.isSome) : (refineInput q n k).get i = q.get i := by

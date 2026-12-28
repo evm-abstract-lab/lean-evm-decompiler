@@ -439,7 +439,6 @@ def parseRaw (text : String) : Option Document := do
   return d
 
 theorem parseRaw_eq (text : String) : parseRaw text = EvmLang.High.parseRaw text := by
-  rw [parseRaw,decode_eq]
-  rfl
+  simp only [parseRaw,EvmLang.High.parseRaw,decode_eq,← Emission.pretty_texts]
 
 end Decompiler.High.Scanned

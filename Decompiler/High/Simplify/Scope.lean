@@ -1,5 +1,5 @@
 import Decompiler.High.Simplify.Terms
-import Std.Data.HashMap.Lemmas
+import Decompiler.High.LocalTable
 import Std.Data.HashSet.Lemmas
 
 /-!
@@ -34,7 +34,7 @@ end
 
 structure Scope where
   limit : Nat := 0
-  subst : Std.HashMap Nat Expr := {}
+  subst : LocalTable Expr := {}
   table : List Func := []
   names : Std.HashSet Nat := {}
   /-- Outlining can hide a word from the successor while a private
@@ -75,7 +75,7 @@ theorem Scope.extend_visible (q : Scope) (ids : List Nat) (n : Nat) :
 def Scope.define (q : Scope) (n : Nat) (e : Expr) : Scope :=
   {q with limit := n+1, subst := q.subst.insert n e}
 
-def Scope.read (q : Scope) (n : Nat) : Expr := q.subst[n]?.getD (.var n)
+def Scope.read (q : Scope) (n : Nat) : Expr := (q.subst.get? n).getD (.var n)
 
 def Scope.retains (q : Scope) (n : Nat) : Bool := q.visible n && !q.subst.contains n
 
@@ -83,7 +83,7 @@ def Scope.clear (q : Scope) (names : List (Option Nat)) : Bool :=
   names.all (fun name => name.all (q.limit ≤ ·))
 
 def Scope.agree (q : Scope) (old new : Locals) : Prop :=
-  ∀ n, match q.subst[n]? with
+  ∀ n, match (q.subst.get? n) with
   | some e => n < q.limit ∧ simple n e = true ∧ old.lookup n = compute new e
   | none => q.visible n = true →
       old.lookup n = new.lookup n ∧ (q.tracks = true → old.lookup n ≠ none)
@@ -98,8 +98,8 @@ theorem start (table : List Func) (checkNames : Bool) : agree {table,checkNames}
 
 theorem agree.present (ok : q.agree old new) {n} (yes : q.retains n = true) :
     old.lookup n = new.lookup n := by
-  have miss : q.subst[n]? = none := Std.HashMap.getElem?_eq_none
-    (fun mem => by simp [retains,Std.HashMap.mem_iff_contains.mp mem] at yes)
+  have miss : (q.subst.get? n) = none := LocalTable.get?_eq_none
+    (fun mem => by simp [retains,LocalTable.mem_iff_contains.mp mem] at yes)
   have h := ok n
   rw [miss] at h
   exact (h ((Bool.and_eq_true _ _).mp yes).1).1
@@ -107,7 +107,7 @@ theorem agree.present (ok : q.agree old new) {n} (yes : q.retains n = true) :
 theorem agree.read (ok : q.agree old new) (n : Nat) (allowed : q.visible n = true) :
     old.lookup n = compute new (q.read n) := by
   have h := ok n
-  cases key : q.subst[n]? with
+  cases key : (q.subst.get? n) with
   | none =>
     rw [key] at h
     simpa [Scope.read,key,compute,readTerm] using (h allowed).1
@@ -119,11 +119,11 @@ theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
     (pure : simple n e = true) (value : compute new e = some v) :
     (q.define n e).agree ((n,v)::old) new := by
   intro i
-  simp only [Scope.define,Std.HashMap.getElem?_insert,beq_iff_eq]
+  simp only [Scope.define,LocalTable.get?_insert]
   by_cases eq : n = i
   · subst i; simp [List.lookup,pure,value]
   · have h := ok i
-    cases key : q.subst[i]? with
+    cases key : (q.subst.get? i) with
     | none => simpa [visible,tracks,List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
     | some rhs =>
       rw [key] at h
@@ -136,7 +136,7 @@ theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.m
   have read := ok i
   have same : (q.extend (add.map Prod.fst)).subst = q.subst := by unfold extend; split <;> rfl
   rw [same,extend_limit,extend_tracks]
-  cases key : q.subst[i]? with
+  cases key : (q.subst.get? i) with
   | none =>
     rw [key] at read
     intro seen

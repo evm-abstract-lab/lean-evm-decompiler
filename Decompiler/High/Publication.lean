@@ -23,12 +23,18 @@ private def packet (d : Document) : Output :=
   let (full,visible) := Emission.projections d
   ⟨full.text,visible.text,full.spans,visible.spans⟩
 
-private theorem packet_eq (d : Document) : packet d = render d := rfl
+private theorem packet_eq (d : Document) : packet d = render d := by
+  rw [packet,Emission.projections_spec]
+  rfl
+
+private theorem pretty_packet (d : Document) : d.pretty = (packet d).text := by
+  rw [packet_eq]
+  rfl
 
 def output (produce : Producer) (src : ByteArray) : Except Diagnostic Output := do
   let e ← produce src
   let out := packet e.document
-  if bound src e out.text rfl then return out else throw rejected
+  if bound src e out.text (pretty_packet e.document) then return out else throw rejected
 
 theorem output_eq (produce : Producer) (src : ByteArray) :
     output produce src = DecompilerBase.Structured.decompile produce src := by
@@ -46,7 +52,7 @@ def request {α} (full : Bool) (select : String × String → α) (produce : Pro
     Except Diagnostic α := do
   let e ← produce src
   let pair := Emission.texts e.document full
-  if bound src e pair.1 rfl then return select pair
+  if bound src e pair.1 (Emission.pretty_texts e.document full) then return select pair
   else throw rejected
 
 theorem request_eq {α} (full : Bool) (select : String × String → α) (produce : Producer) (src : ByteArray) :
@@ -56,6 +62,7 @@ theorem request_eq {α} (full : Bool) (select : String × String → α) (produc
   cases h : produce src with
   | error _ => rfl
   | ok e =>
+    simp only [bind,Except.bind,Emission.texts_spec,packet_eq]
     change (if bound src e e.document.pretty rfl then _ else _) =
       (if bound src e e.document.pretty rfl then _ else _ : Except Diagnostic Output).map _
     split <;> rfl
@@ -84,7 +91,9 @@ variable {α β : Type} (evidence : α → Evidence) (typed : ∀ a, Typed (evid
 def outputUsing : Except Diagnostic Output := do
   let a ← plan
   let out := packet (evidence a).document
-  if reuse source (evidence a) (typed a) out.text rfl then return out else throw rejected
+  if reuse source (evidence a) (typed a) out.text (pretty_packet (evidence a).document) then
+    return out
+  else throw rejected
 
 theorem outputUsing_eq : outputUsing evidence typed plan source =
     output (fun _ => plan.map evidence) source := by
@@ -94,7 +103,8 @@ theorem outputUsing_eq : outputUsing evidence typed plan source =
 def requestUsing (full : Bool) (select : String × String → β) : Except Diagnostic β := do
   let a ← plan
   let pair := Emission.texts (evidence a).document full
-  if reuse source (evidence a) (typed a) pair.1 rfl then return select pair
+  if reuse source (evidence a) (typed a) pair.1 (Emission.pretty_texts (evidence a).document full) then
+    return select pair
   else throw rejected
 
 theorem requestUsing_eq (full : Bool) (select : String × String → β) :
@@ -125,7 +135,7 @@ def matchesSource (produce : Producer) (src : ByteArray) (contents : String) : B
 theorem matchesSource_iff (produce : Producer) (src : ByteArray) (contents : String) :
     matchesSource produce src contents = true ↔ text true produce src = .ok contents := by
   unfold matchesSource text request
-  simp only [Scanned.parseRaw_eq]
+  simp only [Scanned.parseRaw_eq,Emission.texts_spec]
   cases h : produce src with
   | error err => simp [bind,Except.bind]
   | ok e =>

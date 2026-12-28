@@ -35,7 +35,7 @@ private theorem outerExtension (active : q.table ≠ []) (clean : q.subst.isEmpt
     apply covered q
     exact List.mem_append_left [tmp] (show n ∈ [j,j+1,j+2] from mem)
   intro old new agree
-  have missing (n : Nat) := Std.HashMap.getElem?_eq_none (Std.HashMap.not_mem_of_isEmpty (a := n) clean)
+  have missing (n : Nat) := LocalTable.get?_of_isEmpty _ n clean
   have extra : q.agree old ((tmp,contents buf)::new) := by
     intro n
     by_cases eq : n = tmp
@@ -47,7 +47,7 @@ private theorem outerExtension (active : q.table ≠ []) (clean : q.subst.isEmpt
   have same := extra.push _ safe n
   have used := Scope.tracks_table active
   simp only [Simplify.Scope.extend,used,if_true,missing] at same
-  simp only [outerNext,ScopeAfter,Std.HashMap.getElem?_empty]
+  simp only [outerNext,ScopeAfter,LocalTable.get?_empty]
   intro ok
   apply same
   have visible : (n ∈ q.names ∧ n ∉ [j,j+1,j+2,tmp]) ∨ n ∈ [j,j+1,j+2] := by

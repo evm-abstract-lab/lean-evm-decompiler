@@ -116,7 +116,7 @@ theorem Block.selectShorter_spec {src} (original alternative : Block src 0 []) :
       (original.selectShorter alternative = alternative ∧
        alternative.evidence.document.pretty.utf8ByteSize < original.evidence.document.pretty.utf8ByteSize ∧
        alternative.evidence.document.reading.utf8ByteSize < original.evidence.document.reading.utf8ByteSize) := by
-  simp only [selectShorter,Emission.texts,Document.texts_eq, Bool.false_eq_true, if_false,
+  simp only [selectShorter,Emission.texts_spec,Document.texts_eq, Bool.false_eq_true, if_false,
     Bool.and_eq_true,decide_eq_true_eq]
   split
   · rename_i shorter
@@ -156,6 +156,22 @@ private def needsSharing (issue : Failure) : Bool :=
   issue.blocked.isSome || issue.reason == "structured instruction budget exhausted" ||
     issue.reason == "structured search work limit"
 
+/-- Control-flow joins and loop exits need a transfer. A message
+    proposal can also consult incoming edges to a fallthrough label.
+    A matching byte inside a PUSH may conservatively retain the full
+    analysis. The fast path still checks every actual instruction. -/
+private def needsRegions (b : UInt8) : Bool :=
+  b == 0x56 || b == 0x57 || (Graph.callOutputIndex? b).isSome
+
+private theorem noTransfer {src : ByteArray} (skip : src.data.any needsRegions = false)
+    {i : Instr} (decoded : i ∈ decode src.data.toList) :
+    i.opcode ≠ 0x56 ∧ i.opcode ≠ 0x57 ∧ Graph.callOutputIndex? i.opcode = none := by
+  have used : i.opcode ∈ src.data.toList := by
+    rw [← decode_encode src.data.toList]
+    exact List.mem_flatMap.mpr ⟨i,decoded,by simp [Instr.encode]⟩
+  have no := Array.any_eq_false'.mp skip i.opcode (by simpa using used)
+  simpa [needsRegions,and_assoc] using no
+
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   let targets := IR.Targets.compile src
   let (ratios,reloads) := Context.hints src
@@ -166,7 +182,9 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   if let some pc := early then
     let plain : SourceInfo src := {targets,compiled := rfl,contexts := {}}
     if let some block := FrameCompile.recover plain pc then return .ok block
-  let (contexts,exits,guards,continuations,parents,points) := Context.regions src targets ratios
+  let (contexts,exits,guards,continuations,parents,points) :=
+    if src.data.any needsRegions then Context.regions src targets ratios
+    else ({},{},{},{},{},⟨#[],#[],#[],#[],by simp⟩)
   let graph := withFrames {targets,compiled := rfl,contexts,exits,guards,ratios} parents
   let budget := min 262144 (max 4096 (32 * src.size))
   let work := min 1200000 (max 32768 (512 * src.size))

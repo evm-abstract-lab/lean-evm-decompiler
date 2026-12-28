@@ -2,7 +2,7 @@ import Decompiler.High.Track.Steps
 import Decompiler.High.Flow.ReadBytes
 import Decompiler.High.Flow.WordPart
 import Decompiler.High.Track.Window
-import Std.Data.HashMap.Lemmas
+import Decompiler.High.LocalTable
 
 /-!
 Bounded exact words in the current image or an immutable byte snapshot.
@@ -176,11 +176,11 @@ theorem Sources.dropName {m x ls n v} (pre : sourcesHold m ((n,v)::x) ls) :
 
 structure Context where
   buffer : Cells := []
-  defs : Std.HashMap Nat Info := {}
+  defs : LocalTable Info := {}
   sources : Sources := []
   pristine : Bool := false
 
-def Context.get (q : Context) (n : Nat) := q.defs[n]?.getD Info.unknown
+def Context.get (q : Context) (n : Nat) := (q.defs.get? n).getD Info.unknown
 
 structure Context.holds (q : Context) (m : ByteArray) (x : Locals) : Prop where
   contents : represents m q.buffer
@@ -204,15 +204,15 @@ private theorem Context.get_push (q : Context) (n k : Nat) (v : Info) :
   · split
     · by_cases eq : k = n
       · subst k; simp
-      · simp [Std.HashMap.getElem?_erase,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq)]
+      · simp [LocalTable.get?_erase,eq,Ne.symm eq]
     · rename_i miss
-      have absent : q.defs[n]? = none := Std.HashMap.getElem?_eq_none
-        (fun h => miss (Std.HashMap.mem_iff_contains.mp h))
+      have absent : (q.defs.get? n) = none := LocalTable.get?_eq_none
+        (fun h => miss (LocalTable.mem_iff_contains.mp h))
       split <;> simp_all
   all_goals
     by_cases eq : k = n
     · subst k; simp
-    · simp [Std.HashMap.getElem?_insert,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq)]
+    · simp [LocalTable.get?_insert,eq,Ne.symm eq]
 
 theorem Context.add {q : Context} {m env v i} (h : q.holds m env) (n : Nat) (ok : Info.matches i v) :
     (q.push n i).holds m ((n,v)::env) := by
@@ -302,8 +302,7 @@ theorem Context.adjustFees_eq (q : Context) (dead : Bool) (fees : List Fee) :
           cases o with
           | const => rfl
           | var n =>
-            simp [immediate,get,Std.HashMap.getElem?_eq_none
-              (Std.HashMap.not_mem_of_isEmpty (a := n) empty),Info.word?]
+            simp [immediate,get,LocalTable.get?_of_isEmpty _ n empty,Info.word?]
         cases f <;> simp [adjust,same]
       · have ok := List.all_eq_true.mp fixed f hf
         cases f with

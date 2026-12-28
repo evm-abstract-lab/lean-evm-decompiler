@@ -1,5 +1,6 @@
 import EvmLang.Codec
 import Decompiler.High.Coordinates
+import Decompiler.High.LocalCensus
 
 /-!
 Reuse the fixed printer's expression and inline decisions. The local
@@ -64,9 +65,6 @@ private theorem visit_cons (x : EvmLang.High.Tape) (xs : List EvmLang.High.Tape)
   | chunk items => rw [visit,pieces]
   | pair a b ih jh => rw [visit,jh,ih,pieces]
 
-private theorem visit_eq (t : EvmLang.High.Tape) : visit [t] [] = EvmLang.High.flatten t := by
-  rw [visit_cons,visit,pieces_eq]
-
 /-- Share the codec's two-digit spellings across all code images. -/
 private def byteHex := Array.ofFn fun i : Fin 256 =>
   String.ofList (hexChars [UInt8.ofNat i])
@@ -85,15 +83,20 @@ private theorem appendHex_eq (bs : List UInt8) (s : String) :
 
 /-- Write the hidden code literal directly into the header, avoiding a
     character list and intermediate strings as large as the code image. -/
-private def prologue (d : Document) : String :=
+private def writePrologue (d : Document) : String :=
   let start := headerFor d.entryGas ++ "\n"
   if d.code.isEmpty then start
   else d.code.foldl appendHex (start ++ "@code(hex\"") ++ "\")\n"
 
-private theorem prologue_eq (d : Document) :
-    prologue d = headerFor d.entryGas ++ "\n" ++
-      (if d.code.isEmpty then "" else "@code(" ++ EvmLang.High.literal (.bytes d.code) ++ ")\n") := by
-  simp only [prologue]
+/-- Kernel replay can spell the code image without reducing the hex lookup table. -/
+private def prologue (d : Document) : String :=
+  headerFor d.entryGas ++ "\n" ++
+    (if d.code.isEmpty then "" else "@code(" ++ EvmLang.High.literal (.bytes d.code) ++ ")\n")
+
+@[csimp] private theorem prologue_eq : prologue = writePrologue := by
+  funext d
+  symm
+  simp only [prologue,writePrologue]
   split
   · simp
   · rw [appendHex_eq,EvmLang.High.literal]
@@ -108,17 +111,15 @@ private def tape (d : Document) :=
       (EvmLang.High.printFunctions 1 d.functions)) start)
     (EvmLang.High.printExpr [0] "" false d.body)
 
-private theorem plan_eq (d : Document) :
-    EvmLang.High.Document.plan d =
-      EvmLang.High.joinExpressions (EvmLang.High.flatten (tape d)) (Inline.candidates d) := by
-  rw [tape,prologue_eq]
+private def plan (d : Document) :=
+  EvmLang.High.joinExpressions (pieces (tape d) []) (LocalCensus.candidates d)
+
+private theorem plan_eq (d : Document) : plan d = EvmLang.High.Document.plan d := by
+  rw [plan,← pieces_eq,LocalCensus.candidates_eq]
   rfl
 
 private def schedule (d : Document) :=
-  EvmLang.High.joinExpressions (visit [tape d] []) (Inline.candidates d)
-
-private theorem schedule_eq (d : Document) : schedule d = EvmLang.High.Document.plan d := by
-  rw [schedule,visit_eq,plan_eq]
+  EvmLang.High.joinExpressions (visit [tape d] []) (LocalCensus.candidates d)
 
 open private EvmLang.High.Expression EvmLang.High.Expression.mk EvmLang.High.Expression.name
   EvmLang.High.Expression.offsets EvmLang.High.Expression.text EvmLang.High.Plan.mk
@@ -327,42 +328,49 @@ private theorem traverse_cons (census : Array Inline.Info) (full : Bool) (t : Ev
   | chunk items => rw [traverse,pieces,List.append_nil]
   | pair a b ih jh => rw [traverse,ih,jh,pieces,pieces_append a (pieces b []),List.foldl_append]
 
-private def direct (d : Document) (full : Bool) : String × String :=
-  let s := traverse (Inline.candidates d) full [tape d] {}
+/-- Kernel replay uses structural recursion over the tape and a list fold.
+    Both traversals use the same lexical census and text emitter. -/
+def texts (d : Document) (full : Bool) : String × String :=
+  let s := (pieces (tape d) []).foldl (emit (LocalCensus.candidates d) full) {}
   (s.file,if full then s.file else s.display)
 
-private theorem direct_eq (d : Document) (full : Bool) : direct d full = d.texts full := by
-  let ps := EvmLang.High.flatten (tape d)
-  let census := Inline.candidates d
+theorem texts_spec (d : Document) (full : Bool) : texts d full = d.texts full := by
+  let ps := pieces (tape d) []
+  let census := LocalCensus.candidates d
   let result := ((forIn (m := Id) ps initial (advance census)).run)
-  have plan : EvmLang.High.Document.plan d = finishPlan result := by
-    rw [plan_eq]
-    exact peel ps census
-  have eq : traverse census full [tape d] {} = view full result := by
-    rw [traverse_cons,traverse,← pieces_eq]
+  have same : EvmLang.High.Document.plan d = finishPlan result :=
+    (plan_eq d).symm.trans (peel ps census)
+  have eq : ps.foldl (emit census full) {} = view full result := by
     rw [show ({} : State) = view full initial by cases full <;> rfl]
     exact (loop_eq census full ps initial).symm
-  unfold direct
-  rw [show Inline.candidates d = census from rfl,eq]
-  unfold Document.texts EvmLang.High.Document.rawPieces
-  rw [plan]
+  unfold texts Document.texts EvmLang.High.Document.rawPieces
+  rw [eq,same]
   cases full <;> rfl
+
+theorem pretty_texts (d : Document) (full : Bool) : d.pretty = (texts d full).1 := by
+  rw [texts_spec,Document.texts_eq]
+
+private def direct (d : Document) (full : Bool) : String × String :=
+  let s := traverse (LocalCensus.candidates d) full [tape d] {}
+  (s.file,if full then s.file else s.display)
+
+@[csimp] theorem texts_eq : texts = direct := by
+  funext d full
+  rw [direct,traverse_cons,traverse]
+  rfl
+
+def projections (d : Document) := Coordinates.paired (plan d)
+
+theorem projections_spec (d : Document) : projections d = d.projections := by
+  rw [projections,plan_eq,Coordinates.paired_eq]
+  rfl
 
 private def spans (d : Document) : Located × Located :=
   Coordinates.paired (schedule d)
 
-/-- The kernel retains the original definitions. Only these local
-    wrappers use the equivalent compiled traversal. -/
-def texts (d : Document) (full : Bool) := d.texts full
-def projections (d : Document) := d.projections
-
-@[csimp] theorem texts_eq : texts = direct := by
-  funext d full
-  exact (direct_eq d full).symm
-
 @[csimp] theorem projections_eq : projections = spans := by
   funext d
-  rw [spans,schedule_eq,Coordinates.paired_eq]
+  rw [spans,schedule,visit_cons,visit]
   rfl
 
 end Decompiler.High.Emission

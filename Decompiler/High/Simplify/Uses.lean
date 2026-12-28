@@ -1,5 +1,5 @@
 import EvmLang.ErrorSyntax
-import Std.Data.HashMap.Basic
+import Decompiler.High.LocalTable
 
 /-!
 A lexical use census. Siblings see the same enclosing dictionary,
@@ -22,10 +22,10 @@ structure Usage where
 namespace Usage
 
 abbrev Census := Array Usage
-private abbrev Env := Std.HashMap Nat Nat
+private abbrev Env := LocalTable Nat
 
 private def used (env : Env) (out : Census) (n budget : Nat) (price := false) : Census :=
-  match env[n]? with
+  match (env.get? n) with
   | some i => out.modify i fun prev =>
     -- Mark a branch price, write or compact tuple even on a later
     -- use. Only replay a literal when every use can receive a value.

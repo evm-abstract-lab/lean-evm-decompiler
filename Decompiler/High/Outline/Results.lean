@@ -52,7 +52,7 @@ theorem privateResult {q : Scope} {j tmp : Nat} (hidden : q.visible tmp = false)
     apply covered q
     exact List.mem_append_left [tmp] (show n ∈ [j] from h)
   intro old new agree
-  have missing (n : Nat) := Std.HashMap.getElem?_eq_none (Std.HashMap.not_mem_of_isEmpty (a := n) clean)
+  have missing (n : Nat) := LocalTable.get?_of_isEmpty _ n clean
   have extended : q.agree old ((tmp,extra)::new) := by
     intro n
     by_cases eq : n = tmp
@@ -64,7 +64,7 @@ theorem privateResult {q : Scope} {j tmp : Nat} (hidden : q.visible tmp = false)
   intro n
   have same := extended.push _ safe n
   simp only [Simplify.Scope.extend,Scope.tracks_table active,if_true,missing] at same
-  simp only [ScopeAfter,Std.HashMap.getElem?_empty]
+  simp only [ScopeAfter,LocalTable.get?_empty]
   intro ok
   apply same
   have visible : j = n ∨ (n ∈ q.names ∧ n ∉ [j,tmp]) := by
@@ -82,7 +82,7 @@ theorem captured {n} {q : Scope} {x y} (active : q.tracks = true) (clean : q.sub
     (h : q.agree x y) (ok : q.visible n = true) :
     ∃ val, x.lookup n = some val ∧ y.lookup n = some val := by
   have pair := h n
-  simp only [Std.HashMap.getElem?_eq_none (Std.HashMap.not_mem_of_isEmpty (a := n) clean),ok,forall_const] at pair
+  simp only [LocalTable.get?_of_isEmpty _ n clean,ok,forall_const] at pair
   have valid := pair.2 active
   cases read : x.lookup n with
   | none => contradiction
@@ -99,7 +99,7 @@ theorem restored {xs ys : Locals} {bound live : List Nat} (active : q.tracks = t
   refine ⟨rfl,Nat.le_max_left ..,fun n mem => covered q (left ▸ mem),
     fun n mem => covered q (subset n mem),fun empty => nonempty (by simp [← left,empty]),?_⟩
   intro old new h n
-  simp only [ScopeAfter,Std.HashMap.getElem?_empty]
+  simp only [ScopeAfter,LocalTable.get?_empty]
   intro ok
   have visible : (n ∈ q.names ∧ n ∉ bound) ∨ n ∈ live := by
     simp only [Scope.visible] at ok
@@ -111,7 +111,7 @@ theorem restored {xs ys : Locals} {bound live : List Nat} (active : q.tracks = t
     have missOld : n ∉ xs.map Prod.fst := left ▸ miss
     have missNew : n ∉ ys.map Prod.fst := fun mem => miss (subset n mem)
     rw [outside missOld,outside missNew]
-    rw [Std.HashMap.getElem?_eq_none (Std.HashMap.not_mem_of_isEmpty (a := n) clean)] at before
+    rw [LocalTable.get?_of_isEmpty _ n clean] at before
     exact before free
   · obtain ⟨v,hx,hy⟩ := equal n used
     simp [List.lookup_append,hx,hy]

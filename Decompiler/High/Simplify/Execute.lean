@@ -18,7 +18,7 @@ private theorem readName (live : s.isDone = false) (stack : Stacks d'.functions 
     rw [lookup] at source
     cases source
     have same := stack.agree n
-    cases key : q.subst[n]? with
+    cases key : (q.subst.get? n) with
     | none =>
       have read : y.lookup n = some val := by rw [key] at same; exact (same ok).1.symm.trans lookup
       have step : d'.step (machine s y b (.eval (q.read n))) =
@@ -148,7 +148,7 @@ theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u
     case var =>
       rename_i n allowed
       have invariant := stack.agree n
-      cases key : q.subst[n]? with
+      cases key : (q.subst.get? n) with
       | none => simp [Scope.read,key,meterInOperand] at pre
       | some expr =>
         rw [key] at invariant
