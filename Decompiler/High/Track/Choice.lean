@@ -19,7 +19,7 @@ inductive Trace where
   | arms (yes no : Trace)
   | inside (child : Trace)
   | price (fees : List Fee) (body : Trace)
-  | reused (key : UInt64) (first left right : List Fee) (guarded : Bool) (second yes no : List Fee)
+  | reused (selection : EvmLang.High.Expr) (first left right : List Fee) (guarded : Bool) (second yes no : List Fee)
   deriving Inhabited
 
 def Trace.changed : Trace → Bool
@@ -113,7 +113,7 @@ private def checked? (p : Window) (tail : EvmLang.High.Expr) : Option (Edit (p.r
       j.afterYes.all (· > 0) && j.afterNo.all (· > 0))
     let out ← Decompiler.High.Simplify.rewrite {outlining := true} 1048576 j.slots.next {} tail
     guard (out.edits.removed.isEmpty && out.edits.reductions.isEmpty)
-    let trace := Trace.reused (family p.value) j.first (j.beforeYes.map Fee.fixed) (j.beforeNo.map Fee.fixed) j.check.isSome j.second
+    let trace := Trace.reused p.value j.first (j.beforeYes.map Fee.fixed) (j.beforeNo.map Fee.fixed) j.check.isSome j.second
       (charges j.slots.bit true j.afterYes) (charges j.slots.bit false j.afterNo)
     return ⟨j.changed out.value,trace,0,by
       rw [same,window_eq]
@@ -142,12 +142,13 @@ private def possible : EvmLang.High.Expr → Bool
     paired || possible value || possible body
   | _ => false
 
-/-- Only a successful elimination can propose a new helper signature. -/
+/-- Only a successful elimination can propose a new helper signature.
+    Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
   | .same => keys
   | .inside t | .price _ t => families keys t
   | .pair a b | .arms a b => families (families keys a) b
-  | .reused key .. => key::keys
+  | .reused value .. => family value :: keys
 
 private def promote? (keys : List UInt64)
     (go : (e : EvmLang.High.Expr) → Option (Edit e)) : (e : EvmLang.High.Expr) → Option (Edit e)
@@ -210,12 +211,15 @@ def publish (e : DecompilerBase.Structured.Evidence) (change : Edit e.document.b
 
 /-- Finish substitutions before unifying output shapes. A successfully
     replaced prefix can otherwise conceal another caller in its tail. -/
-def optimize? (e : DecompilerBase.Structured.Evidence) :
+def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
     Option (DecompilerBase.Structured.Evidence × Trace) := do
   guard (possible e.document.body)
   let first ← visit [] 1024 e.document.body
   guard first.trace.changed
   let result := publish e first
+  -- A wildcard can only help when calls will be shared. Without an
+  -- outlining search, avoid the second traversal and the opaque keys.
+  unless share do return (result,first.trace)
   let keys := families [] first.trace
   if keys.all (· == 0) then return (result,first.trace)
   let out ← visit keys 1024 result.document.body

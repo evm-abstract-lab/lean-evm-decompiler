@@ -3100,6 +3100,20 @@ def check_repeated_pair(temp):
         doc = artifact(start + later + end)["formal"]
         assert doc["status"] == "certified" and "branch(" not in doc["text"]
 
+    # A short third comparison uses a different operand. It cannot
+    # share the first binding and has no reason to return a dummy bit.
+    third = ("333481818181106100105790610011565b5b919092908181106100225790610023565b5b"
+             "32348181106100325790610033565b5b60005260205260405260605260805260a05260c05ff3")
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(third, profile)
+        doc = data["formal"]
+        assert doc["reading"].count("if (") == 2
+        assert "let (x2..x4) =" in doc["reading"] and "let (x8, x9) =" in doc["reading"]
+        assert doc["text"].count("branch(x4,") == 4
+        assert doc["text"].count(", true)") == doc["text"].count(", false)") == 1
+        assert not doc["certificate"].get("functions")
+        assert verify(target, data, source=third)["behavior"] == "certified"
+
 
 def check_reused_words(temp):
     # Two instructions can end at distinct occurrences of the same

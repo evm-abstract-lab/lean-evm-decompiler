@@ -160,7 +160,7 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
     else scalar
   let plan :=
     if count > 65536 then plan else
-    match Track.Choice.optimize? plan.evidence with
+    match Track.Choice.optimize? plan.evidence share with
     | some (fresh,trace) =>
       {plan with evidence := fresh,typed := none,choices := some (plan.evidence.document.body,trace)}
     | none => plan
