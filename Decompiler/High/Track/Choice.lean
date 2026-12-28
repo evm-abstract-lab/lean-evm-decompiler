@@ -1,0 +1,228 @@
+import Decompiler.High.Track.ChoiceUnused
+import Decompiler.High.Outline.Occurrences
+import Decompiler.High.Track.Repeat
+
+/-!
+Look only for metered, immutable pairs with matching tests and operands.
+Rebuild a fragment of the actual tree and require exact syntax equality
+before installing it. A failed substitution leaves the original available.
+-/
+namespace Decompiler.High.Track.Choice
+open EvmLang EvmLang.High EvmSemantics EVM Flow Simplify
+open private Decompiler.High.Simplify.rewrite from Decompiler.High.Simplify.Rewrite
+open private Decompiler.High.Track.Repeat.bind Decompiler.High.Track.Repeat.meter
+  Decompiler.High.Track.Repeat.unchanged from Decompiler.High.Track.Repeat
+
+inductive Trace where
+  | same
+  | pair (first rest : Trace)
+  | arms (yes no : Trace)
+  | inside (child : Trace)
+  | price (fees : List Fee) (body : Trace)
+  | reused (key : UInt64) (first left right : List Fee) (guarded : Bool) (second yes no : List Fee)
+  deriving Inhabited
+
+def Trace.changed : Trace → Bool
+  | .same => false
+  | _ => true
+
+private def fixed? : List Fee → Option (List Nat)
+  | [] => some []
+  | .fixed k::rest => do return k::(← fixed? rest)
+  | _ => none
+
+private def outputs? (n : Nat) (e : EvmLang.High.Expr) : Option (Outputs n × List Nat) := do
+  let .meter fs (.tuple [a,b]) := e | none
+  if ok : admissibleList true n [a,b] then
+    return (⟨a,b,ok⟩, ← fixed? fs)
+  else none
+
+private def barrier? (k : Nat) (e : EvmLang.High.Expr) : Option (Guard k) := do
+  let .meter fees (.branch test yes no) := e | none
+  let (pass,exit) ← match yes,no with
+    | .literal .unit,exit => some (true,exit)
+    | exit,.literal .unit => some (false,exit)
+    | _,_ => none
+  if ok : admissible true k test ∧ fees.all (independent k) then
+    return ⟨fees,test,pass,exit,ok.1,(← closed? k 32 exit).down,ok.2⟩
+  else none
+
+/-- The equality check compares exactly the proposed prefix. Its
+    continuation is an opaque input to the proof and may be large. -/
+private structure Window where
+  a : Nat
+  b : Nat
+  value : EvmLang.High.Expr
+  check : Option EvmLang.High.Expr
+  r : Nat
+  t : Nat
+  again : EvmLang.High.Expr
+  deriving DecidableEq
+
+private def Window.run (p : Window) (tail : EvmLang.High.Expr) :=
+  let later := EvmLang.High.Expr.bind false [some p.r,some p.t] p.again tail
+  EvmLang.High.Expr.bind false [some p.a,some p.b] p.value
+    (match p.check with | none => later | some c => .seq c later)
+
+private def window (j : Join) : Window :=
+  ⟨j.slots.first,j.slots.second,
+   .meter j.first (j.pick.body false j.beforeYes j.beforeNo),
+   j.check.map (fun c => .meter c.fees (guardArm c.test c.pass c.exit)),
+   j.slots.bit,j.slots.last,.meter j.second (j.pick.body false j.afterYes j.afterNo)⟩
+
+private theorem window_eq (j : Join) (tail : EvmLang.High.Expr) :
+    (window j).run tail = j.original tail := by
+  unfold Window.run window Join.original Join.middle
+  cases j.check <;> rfl
+
+private def read? (p : Window) : Option Join := do
+  let ⟨a,b,value,check,r,t,later⟩ := p
+  let .meter fs (.branch test yes no) := value | none
+  let .meter gs (.branch again left right) := later | none
+  if ok : a < b ∧ b < r ∧ r < t ∧ gs.all (independent r) ∧ admissible true a test then
+    guard (test == again && gs.getLast? == some (.fixed 10))
+    let (u,x) ← outputs? a yes
+    let (v,y) ← outputs? a no
+    let (_,z) ← outputs? a left
+    let (_,w) ← outputs? a right
+    let g ← match check with
+      | none => some none
+      | some e => (barrier? r e).map some
+    let slots : Slots := ⟨a,b,r,t,ok.1,ok.2.1,ok.2.2.1⟩
+    return ⟨slots,⟨test,u,v,ok.2.2.2.2⟩,fs,gs,x,y,z,w,g,ok.2.2.2.1⟩
+  else none
+
+open private Decompiler.High.Outline.Occurrences.selection? from Decompiler.High.Outline.Occurrences
+
+structure Edit (e : EvmLang.High.Expr) where
+  term : EvmLang.High.Expr
+  trace : Trace
+  ignored : Nat
+  valid : Code {} e term
+
+/-- Index proposals by the outliner's operand-normalized selection.
+    A key is a scheduling hint only. A candidate and every call must
+    independently pass the exact shape and scope checks. -/
+private def family (e : EvmLang.High.Expr) : UInt64 :=
+  ((Decompiler.High.Outline.Occurrences.selection? e).map (·.term)).getD 0
+
+private def checked? (p : Window) (tail : EvmLang.High.Expr) : Option (Edit (p.run tail)) := do
+  let j ← read? p
+  if same : p = window j then
+    guard (!j.afterYes.isEmpty && !j.afterNo.isEmpty &&
+      j.afterYes.all (· > 0) && j.afterNo.all (· > 0))
+    let out ← Decompiler.High.Simplify.rewrite {outlining := true} 1048576 j.slots.next {} tail
+    guard (out.edits.removed.isEmpty && out.edits.reductions.isEmpty)
+    let trace := Trace.reused (family p.value) j.first (j.beforeYes.map Fee.fixed) (j.beforeNo.map Fee.fixed) j.check.isSome j.second
+      (charges j.slots.bit true j.afterYes) (charges j.slots.bit false j.afterNo)
+    return ⟨j.changed out.value,trace,0,by
+      rw [same,window_eq]
+      exact .extract (j.fragment tail _) out.valid⟩
+  else none
+
+private def candidate? : (e : EvmLang.High.Expr) → Option (Edit e)
+  | .bind false [some a,some b] first (.bind false [some r,some t] second tail) =>
+    checked? ⟨a,b,first,none,r,t,second⟩ tail
+  | .bind false [some a,some b] first (.seq test (.bind false [some r,some t] second tail)) =>
+    checked? ⟨a,b,first,some test,r,t,second⟩ tail
+  | _ => none
+
+/-- Terminate the preflight on the first possible repeated pair. -/
+private def possible : EvmLang.High.Expr → Bool
+  | .meter _ body | .loop _ body => possible body
+  | .branch _ a b | .seq a b => possible a || possible b
+  | .bind w ns value body =>
+    let paired := match w, ns, value with
+      | false, [some _,some _], .meter _ (.branch c (.meter _ (.tuple [_,_])) (.meter _ (.tuple [_,_]))) =>
+        let next := match body with | .seq _ tail => tail | e => e
+        match next with
+        | .bind false [some _,some _] (.meter _ (.branch test ..)) _ => c == test
+        | _ => false
+      | _,_,_ => false
+    paired || possible value || possible body
+  | _ => false
+
+/-- Only a successful elimination can propose a new helper signature. -/
+private def families (keys : List UInt64) : Trace → List UInt64
+  | .same => keys
+  | .inside t | .price _ t => families keys t
+  | .pair a b | .arms a b => families (families keys a) b
+  | .reused key .. => key::keys
+
+private def promote? (keys : List UInt64)
+    (go : (e : EvmLang.High.Expr) → Option (Edit e)) : (e : EvmLang.High.Expr) → Option (Edit e)
+  | .bind false [some a,some b] rhs tail => do
+    let .meter fs (.branch test yes no) := rhs | none
+    let key := family rhs
+    guard (key != 0 && keys.contains key)
+    let (u,x) ← outputs? a yes
+    let (v,y) ← outputs? a no
+    if h : admissible true a test then
+      let p : Unused := ⟨a,b,fs,⟨test,u,v,h⟩,x,y⟩
+      if same : rhs = EvmLang.High.Expr.meter p.fs (p.pick.body false p.yes p.no) then
+        let t ← go tail
+        return ⟨p.changed t.term,if t.trace.changed then .pair .same t.trace else .same,t.ignored+1,by
+          rw [same]
+          exact .extract (p.fragment _ _) t.valid⟩
+      else none
+    else none
+  | _ => none
+
+private def visit (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
+  | 0,e => do return ⟨e,.same,0,(← Decompiler.High.Track.Repeat.unchanged e).down⟩
+  | fuel+1,e => do
+    if keys.isEmpty then
+      if let some out := candidate? e then return out
+    else if let some promoted := promote? keys (visit keys fuel) e then return promoted
+    match (dependent := true) e with
+    | .bind w ns a b =>
+      let first ← visit keys fuel a
+      let rest ← visit keys fuel b
+      let seen := first.trace.changed || rest.trace.changed
+      return ⟨.bind w ns first.term rest.term,if seen then .pair first.trace rest.trace else .same,
+        first.ignored+rest.ignored,Decompiler.High.Track.Repeat.bind first.valid rest.valid⟩
+    | .seq a b =>
+      let first ← visit keys fuel a
+      let rest ← visit keys fuel b
+      let seen := first.trace.changed || rest.trace.changed
+      return ⟨.seq first.term rest.term,if seen then .pair first.trace rest.trace else .same,
+        first.ignored+rest.ignored,.seq first.valid rest.valid⟩
+    | .branch c a b =>
+      let test ← Decompiler.High.Track.Repeat.unchanged c
+      let x ← visit keys fuel a
+      let y ← visit keys fuel b
+      let seen := x.trace.changed || y.trace.changed
+      return ⟨.branch c x.term y.term,if seen then .arms x.trace y.trace else .same,
+        x.ignored+y.ignored,.branch test.down x.valid y.valid⟩
+    | .meter fs body =>
+      let t ← visit keys fuel body
+      return ⟨.meter fs t.term,if t.trace.changed then .price fs t.trace else .same,
+        t.ignored,Decompiler.High.Track.Repeat.meter t.valid⟩
+    | .loop ks body =>
+      let t ← visit keys fuel body
+      return ⟨.loop ks t.term,if t.trace.changed then .inside t.trace else .same,t.ignored,.loop t.valid⟩
+    | other => return ⟨other,.same,0,(← Decompiler.High.Track.Repeat.unchanged other).down⟩
+
+def publish (e : DecompilerBase.Structured.Evidence) (change : Edit e.document.body) :
+    DecompilerBase.Structured.Evidence :=
+  ⟨e.source,{e.document with functions := [],body := change.term},
+    Simplify.preserve (functions := []) (checkNames := false) e.proof change.valid⟩
+
+/-- Finish substitutions before unifying output shapes. A successfully
+    replaced prefix can otherwise conceal another caller in its tail. -/
+def optimize? (e : DecompilerBase.Structured.Evidence) :
+    Option (DecompilerBase.Structured.Evidence × Trace) := do
+  guard (possible e.document.body)
+  let first ← visit [] 1024 e.document.body
+  guard first.trace.changed
+  let result := publish e first
+  let keys := families [] first.trace
+  if keys.all (· == 0) then return (result,first.trace)
+  let out ← visit keys 1024 result.document.body
+  -- Estimate one short call binding minus the live Boolean name.
+  -- Each other caller must spell a wildcard in its result tuple.
+  let saving := "let (x1, x2) = f0(x0);".utf8ByteSize - ", x3".utf8ByteSize
+  guard (", _".utf8ByteSize * out.ignored ≤ saving * keys.length)
+  return (publish result out,first.trace)
+
+end Decompiler.High.Track.Choice

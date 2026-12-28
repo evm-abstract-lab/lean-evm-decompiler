@@ -6,11 +6,6 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured
 variable {d d' : Document} {q : Scope} {s : State} {x y : Locals} {a b : List Kont}
   {n : Nat} {e e' u v : Expr} {more : List Fee} {inner : Expr}
 
-private theorem entered (stack : Stacks d'.functions q x y a b) (body : Code q u v)
-    (prior : 0 < q.limit) :
-    ∃ k, Related d d' k (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
-  cases v <;> first | exact ⟨1,.eval stack body⟩ | exact ⟨2,.inside stack body rfl prior⟩
-
 /-- Paying the last old price leaves either a pending empty meter in
     the target or the first original price of the next expression. -/
 private theorem resumePrices (live : s.isDone = false)

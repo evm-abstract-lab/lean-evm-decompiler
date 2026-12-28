@@ -398,6 +398,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       -- The comparison and any inversions produce the visible predicate.
       -- The last leading row only pushes the destination.
       let origins := siteOrigin r "operation" :: leading.dropLast.map (siteOrigin · "operation")
+      let links := if test matches .replayed .. then
+          (fixedCharge node rows.size r).elim links links.push
+        else links
       let condition := mappedNode (test.child 0) rows.size "statement" "direct" origins
       let (rows,links) := flowSites (test.child 1) (rows.push r) (condition.elim links links.push) yes
       flowSites (test.child 2) rows links no
@@ -531,20 +534,23 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput⟩ =>
+  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput, choices⟩ =>
     let tree := spanIndex e.document out
     let index := expandCalls tree e.document.functions calls
-    let beforeCleanup := sourceSites index.root cleanup
+    let unshared := match choices with
+      | none => index.root
+      | some (_,trace) => beforeChoices [0] index.root trace
+    let beforeCleanup := sourceSites unshared cleanup
     let original := sourceSites (beforeMemory [0] beforeCleanup memory) edits
     let (rows,maps) := flowSites (beforeDecisions [0] original decisions) #[] {} sites
     -- A removed conversion can still be the only evidence for a width.
     -- A folded pointer can also hide the identity of a copied slice.
     -- The original shape supplies the layout facts. The positions
     -- come from the final pair of projections after all rewrites.
-    let layouts := match layoutInput,edits,calls,maps.regions.isEmpty with
-      | none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
-      | _,_,_,_ =>
-        let tracked := (edits.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
+    let layouts := match layoutInput,edits,calls,choices,maps.regions.isEmpty with
+      | none,none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+      | _,_,_,_,_ =>
+        let tracked := (edits.map Prod.fst <|> choices.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
         let body := layoutInput.getD tracked
         let loc := findSyntax original (layoutInput.map (·,tracked))
         Layouts.analyzeOccurrences body maps.masks loc sites.routes e.document.entryGas

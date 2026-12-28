@@ -3058,6 +3058,49 @@ def check_shared_returns(temp):
                 program["text"].replace("@gas(8)", "@gas(7)", 1), code=1)
 
 
+def check_repeated_pair(temp):
+    # Each comparison swaps the same two calldata words. A failing
+    # check in between must precede the second, conditional schedule.
+    start = "5f3560203581818181106100135790610014565b5b8061001d575f80fd5b91909290"
+    end = "60005260205260405260605260805ff3"
+    source = start + "81811061002e579061002f565b5b" + end
+    target = temp / "pair.json"
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(source, profile)
+        doc = data["formal"]
+        text = doc["text"]
+        assert doc["reading"].count("if (x1 < x0)") == 1
+        assert doc["reading"].count("pack_bytes<uint256>(x2)") == 2
+        assert doc["reading"].count("pack_bytes<uint256>(x3)") == 2
+        assert "branch(" not in doc["reading"]
+        assert text.index("revert") < text.index("branch(") < text.index("return ")
+        rows = doc["certificate"]["rows"]
+        fees, tests = [], []
+        for loc in sorted(data["mapping"], key=lambda m: m["step"]):
+            row = rows[loc["step"]]
+            key = row["pc"]
+            token = text[loc["start"]:loc["end"]]
+            if loc["role"] == "resource" and (key == 40 or token.startswith("branch(")):
+                assert loc["origins"][0]["pc"] == key
+                fees.append((key, token))
+            if key in (13, 40) and loc["role"] == "statement":
+                tests.append((key, token, doc["reading"][loc["readingStart"]:loc["readingEnd"]]))
+        assert tests == [(pc, "(x1 < x0)", "(x1 < x0)") for pc in (13, 40)]
+        assert fees == [(40, "10"), (46, "branch(x4, 1, 0)"), (41, "branch(x4, 0, 3)"),
+                        (42, "branch(x4, 0, 3)"), (45, "branch(x4, 0, 8)")]
+        assert verify(target, data, source=source)["behavior"] == "certified"
+        doc["text"] = text.replace("branch(x4, 1, 0)", "branch(x4, 0, 1)")
+        verify(target, data, code=1, source=source)
+        verify_text(temp / "pair.evm", source, doc["text"], 1)
+
+    # Reverse the predicate, reverse the output order, or change a
+    # source word. Similar operand lists do not authorize reuse.
+    for later in ("81811161002e579061002f565b5b", "81811061002d5761002f565b905b",
+                  "506040358181106100325790610033565b5b"):
+        doc = artifact(start + later + end)["formal"]
+        assert doc["status"] == "certified" and "branch(" not in doc["text"]
+
+
 def check_reused_words(temp):
     # Two instructions can end at distinct occurrences of the same
     # printed name. SUB supplies the right input. The repeated CALLER
@@ -3917,10 +3960,21 @@ def router_roundtrip(temp):
         f"if (x0 < {token})", fn["body"]["readingStart"])]
     body = sorter["body"]
     order = formal["text"][body["start"]:body["end"]]
-    assert f"@gas(1, 3, 3) ({token}, x0)" in order
-    assert f"@gas(3, 3, 3, 8) (x0, {token})" in order
-    assert len(sorter["calls"]) > 4
-    assert re.search(r"let \(x\d+, x\d+\) = f" + str(sorter["id"]) + r"\(x\d+\);", formal["reading"])
+    assert f"@gas(1, 3, 3) ({token}, x0, true)" in order
+    assert f"@gas(3, 3, 3, 8) (x0, {token}, false)" in order
+    assert len(sorter["calls"]) == 12
+    bindings = re.findall(r"let \(([^)]+)\) = f" + str(sorter["id"]) + r"\(x\d+\);", formal["reading"])
+    assert sum(names.endswith(", _") for names in bindings) == 11
+    assert "x28..x30" in bindings
+    # There are still two independently ordered sets of checkpoints
+    # for the one caller that keeps the result bit. The second set
+    # must have its own seven links, even inside an outlined call.
+    paid = sorted((m for m in data["mapping"] if m["role"] == "resource"), key=lambda m: m["step"])
+    prices = [formal["text"][m["start"]:m["end"]] for m in paid]
+    choices = [s for s in prices if s.startswith("branch(x30, ")]
+    assert choices == [f"branch(x30, {k}, 0)" for k in (1, 3, 3)] + [
+        f"branch(x30, 0, {k})" for k in (3, 3, 3, 8)]
+    assert sum(s.startswith("branch(") for s in prices) == 91
     changed = order.replace("@gas(1, 3, 3)", "@gas(1, 3, 4)")
     verify_text(temp / "choice.evm", source, formal["text"].replace(order, changed, 1), code=1)
     # The checked result of CALL is the left operand. Only failure reads
@@ -3996,6 +4050,7 @@ def main():
         check_shifted_table(path.parent)
         check_frame_continuations(path.parent)
         check_closed_transfer(path.parent)
+        check_repeated_pair(path.parent)
         check_reused_words(path.parent)
         check_paid_guards(path.parent)
         check_interval_positions(path.parent)

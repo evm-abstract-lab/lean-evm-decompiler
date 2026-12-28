@@ -174,6 +174,8 @@ private def column (h : UInt64) : Field → UInt64
 
 mutual
 private def shape (s : Shape) : Expr → Option Shape
+  | .literal (.boolean b) =>
+    some {s with code := mixHash s.code (if b then 1217 else 1223),weight := s.weight+1}
   | .literal (.uint v) => some {s with code := mixHash s.code (wordHash v.toNat), weight := s.weight + (if v.toNat < 65536 then 1 else 6)}
   | .literal (.bytes v) =>
     some {s with code := mixHash s.code (hash v),weight := s.weight + 1 + min 16 (v.length/4)}

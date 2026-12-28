@@ -15,6 +15,7 @@ inductive SpanIndex where
   | field (formal reading : EvmLang.High.Span) (argument : SpanIndex)
   | wordStore (formal reading : EvmLang.High.Span) (image field : SpanIndex)
   | selected (taken : Bool) (arm : SpanIndex)
+  | replayed (formal reading : EvmLang.High.Span) (children : List SpanIndex)
   | node (formal reading : EvmLang.High.Span) (children : List SpanIndex)
   | price (formal reading : EvmLang.High.Span) (first past : Nat) (next : SpanIndex)
 
@@ -90,7 +91,7 @@ def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Out
   return ⟨stack.headD .missing,stack.tail.reverse.toArray⟩
 
 def SpanIndex.child : SpanIndex → Nat → SpanIndex
-  | .node _ _ children, i => children[i]?.getD .missing
+  | .replayed _ _ children, i | .node _ _ children, i => children[i]?.getD .missing
   | .price _ _ _ _ next,0 | .wordStore _ _ next _,0 => next
   | _, _ => .missing
 
@@ -172,11 +173,12 @@ private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex)
 
 def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
-  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. => some (f,r)
+  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. | .replayed f r _ => some (f,r)
   | _ => none
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match pos, children with
+  | .replayed f r _,[c,a,b] => .replayed f r [c,a,b]
   | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
   | _, _ =>
     match firstSpan pos with
@@ -238,6 +240,38 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
     | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
     | .node f r _ => .node f r [next]
     | _ => .missing
+
+/-- The second predicate was computed at the first site, while its
+    jump and the charge for each arm remain on the second site. -/
+private def repeated (p : SpanIndex) (yes no : SpanIndex) : SpanIndex :=
+  match firstSpan p with
+  | some (f,r) => .replayed f r [p.child 0,yes,no]
+  | none => .missing
+
+/-- Restore the lexical shape of both result pairs after expanding the
+    actual helper calls. Only the price prefix is split off the next
+    operand. Each inactive alternative has a separate conditional price. -/
+def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Trace → SpanIndex
+  | .same => pos
+  | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
+  | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
+  | .pair a b =>
+    group pos [beforeChoices (0::path) (pos.child 0) a,beforeChoices (1::path) (pos.child 1) b]
+  | .arms a b =>
+    group pos [pos.child 0,beforeChoices (1::path) (pos.child 1) a,beforeChoices (2::path) (pos.child 2) b]
+  | .reused _ first left right guarded second yes no =>
+    let value := (pos.child 0).afterMeter first
+    let middle := pos.child 1
+    let later := if guarded then middle.child 1 else middle
+    let src := if guarded then 0::1::1::path else 0::1::path
+    let (prices,tail) := splitPrices later (second ++ yes ++ no)
+    let firstArm := prices.afterMeter second
+    let otherArm := firstArm.afterMeter yes
+    let onTrue := replaceAfter (1::0::src) firstArm ((value.child 1).afterMeter left) yes.length
+    let onFalse := replaceAfter (2::0::src) otherArm ((value.child 2).afterMeter right) no.length
+    let rhs := replaceAfter src prices (repeated value onTrue onFalse) second.length
+    let near := group later [rhs,tail]
+    group pos [pos.child 0,if guarded then group middle [middle.child 0,near] else near]
 
 /-- Only the physical site walker needs the pre-decision shape. The
     layout pass follows the actual arm and keeps its projected paths. -/

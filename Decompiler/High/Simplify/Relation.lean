@@ -200,6 +200,12 @@ theorem Advances.repeats {q next : Scope} {x y : Locals} {a b : List Kont} {l r 
     | commit ext => exact ⟨_,.eval (.fragment stack ext) body⟩
     | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
 
+theorem entered {q : Scope} {s : State} {x y : Locals} {a b : List Kont} {u v : Expr}
+    (stack : Stacks d'.functions q x y a b) (body : Code q u v)
+    (prior : 0 < q.limit) :
+    ∃ k, Related d d' k (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
+  cases v <;> first | exact ⟨1,.eval stack body⟩ | exact ⟨2,.inside stack body rfl prior⟩
+
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
@@ -219,6 +225,7 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
   | hiddenTuple ext => exact ⟨_,.eval (.hidden stack ext) body⟩
   | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
+  | prepaidBlocks n m ext len pos => exact entered (.twoBlocks n m stack ext len) body pos
   | assembled n m pc ext len top =>
     exact ⟨_,(Related.eval (.twoBlocks n m stack ext len) body).changeScratch pc [] top⟩
   | operand ext =>

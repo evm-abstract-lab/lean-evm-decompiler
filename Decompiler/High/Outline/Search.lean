@@ -152,6 +152,14 @@ private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Wi
 
 private def minimumUses (count : Nat) : Nat := if count == 1 then 6 else if count == 2 then 8 else 5
 
+/-- After eliminating a second computation, two callers can remain.
+    A pair with a branch bit already occupies five lines per call.
+    This rule proposes sharing. Every lowered operand is still checked. -/
+private def returnsChoice : Expr → Bool
+  | .branch _ (.meter _ (.tuple [_,_,.literal (.boolean true)]))
+      (.meter _ (.tuple [_,_,.literal (.boolean false)])) => true
+  | _ => false
+
 /-- A terminal value can consume every local in a straight-line run.
     Search bounded suffixes, omitting just the leading price from the
     key because that one stays with each invocation. Reuse the scan
@@ -209,13 +217,14 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       if step.span ≥ 7 || starts.length ≥ 3 then
         result := result.push ⟨starts,step.span,weight,score,.indexLoop⟩
       continue
-    if starts.length < 3 then continue
+    let paired := starts.length == 2 && returnsChoice step.line.value
+    if starts.length < 3 && !paired then continue
     if step.checked then
       -- A checked helper also has a local result binding and a possible
       -- exit at every call. Leave short decisions at their original sites.
       if step.span ≥ 5 && weight ≥ 24 then
         result := result.push ⟨starts,step.span,weight,score,.checked⟩
-    else if score ≥ 20 then result := result.push ⟨starts,step.span,weight,score,.selection⟩
+    else if score ≥ 20 || paired then result := result.push ⟨starts,step.span,weight,score,.selection⟩
   for (_,starts) in copies do
     if starts.length ≥ 3 then
       let some step := log[starts.headD 0]?.join | continue
@@ -523,8 +532,9 @@ def collect (log : Log) : Plan := Id.run do
         family.form == .wordLoop || family.form == .replyBuffer then
       let available := family.starts.filter (fun i => freeAt busy i family.count)
       let i::_::_ := available | continue
-      if available.length < 3 && (family.form != .indexLoop || family.count < 7) then continue
       let some step := log[i]?.join | continue
+      if available.length < 3 && (family.form != .indexLoop || family.count < 7) &&
+          (family.form != .selection || !returnsChoice step.line.value) then continue
       let id := table.size
       -- The local-use scan proposes a single-result helper only if
       -- every caller discards the word. Each caller must still check

@@ -2,6 +2,7 @@ import Decompiler.High.Flow.Compile
 import Decompiler.High.Track.Compile
 import Decompiler.High.Track.Decisions
 import Decompiler.High.Track.Repeat
+import Decompiler.High.Track.Choice
 import Decompiler.High.Track.CommonPass
 import Decompiler.High.ClosedCharges
 import Decompiler.High.Track.Initial
@@ -58,6 +59,7 @@ structure Plan where
       base. Keep its origin for layout analysis only. Prices and binder
       locations are still indexed on the specialized tree. -/
   layoutInput : Option EvmLang.High.Expr := none
+  choices : Option (EvmLang.High.Expr × Track.Choice.Trace) := none
 
 private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
   let reduced := match Track.Erase.optimize? p.evidence.document.body with
@@ -156,6 +158,12 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
   let plan := if compact then
       cleanupScalars count (compactMemory original scalar)
     else scalar
+  let plan :=
+    if count > 65536 then plan else
+    match Track.Choice.optimize? plan.evidence with
+    | some (fresh,trace) =>
+      {plan with evidence := fresh,typed := none,choices := some (plan.evidence.document.body,trace)}
+    | none => plan
   match Outline.optimize? plan.evidence share with
   | none => plan
   | some compact =>

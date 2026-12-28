@@ -96,6 +96,14 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
   | grouped {s xs ys} : Extension q next xs ys →
       Resume q next x y a b u v (machine s (xs++x) (.pop xs.length::a) (.eval u))
         (machine s (ys++y) (.pop ys.length::b) (.eval v))
+  /-- Two source tuple bindings can share one result. The target has
+      already paid the second selection at its original program point
+      and entered the first operand of the remaining expression. -/
+  | prepaidBlocks {s xs ys} (n m : Nat) :
+      Extension q next xs ys → xs.length = n+m → 0 < next.limit →
+      Resume q next x y a b u v
+        (machine s (xs++x) (.pop n::.pop m::a) (.eval u))
+        (machine s (ys++y) (feeStack v (.pop ys.length::b)) (.eval (feeOperand v)))
   /-- An outer sample and an inner pair of results become one call.
       The byte result has already been installed. Only the target's
       private EVM PC and scratch stack can differ at the handoff. -/
