@@ -12,17 +12,63 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow Simplify
 inductive Key where
   | word (v : UInt256)
   | field (r : Read) (ok : EnvNative.stable r = true)
+  | offset (r : Read) (ok : EnvNative.stable r = true) (delta : Nat)
   deriving DecidableEq
 
 def Key.value (s : State) : Key → UInt256
   | .word v => v
   | .field r _ => r.value s
+  | .offset r _ n => .ofNat (n + (r.value s).toNat)
 
 theorem Key.same {s t : State} (env : t.executionEnv = s.executionEnv) (k : Key) :
     k.value t = k.value s := by
   cases k with
   | word => rfl
   | field r ok => exact EnvNative.stable_value env ok
+  | offset r ok n => simp only [Key.value,EnvNative.stable_value env ok]
+
+/-- Canonicalize an additive displacement in the word ring. Returning
+    to the original field reuses precisely its unshifted key. -/
+private def displaced (r : Read) (stable : EnvNative.stable r = true) (n : Nat) : Key :=
+  let k := n % UInt256.size
+  if k == 0 then .field r stable else .offset r stable k
+
+private theorem displaced_value (s : State) (r : Read) (ok : EnvNative.stable r = true) (n : Nat) :
+    (displaced r ok n).value s = .ofNat (n + (r.value s).toNat) := by
+  unfold displaced
+  dsimp only
+  split
+  · rename_i hz
+    have eq := beq_iff_eq.mp hz
+    apply congrArg UInt256.mk
+    apply Fin.ext
+    change (r.value s).toNat = (n + (r.value s).toNat) % UInt256.size
+    rw [← Nat.mod_add_mod,eq, Nat.zero_add,Nat.mod_eq_of_lt (show (r.value s).toNat < UInt256.size from (r.value s).val.isLt)]
+  · apply congrArg UInt256.mk
+    apply Fin.ext
+    exact Nat.mod_add_mod _ _ _
+
+def Key.addOffset (k : Key) (d : Nat) : Key :=
+  match k with
+  | .word v => .word (.ofNat (d + v.toNat))
+  | .field r ok => displaced r ok d
+  | .offset r ok n => displaced r ok (d+n)
+
+/-- Numeric projections can cross intervening operations only when
+    the underlying execution environment is preserved. This equality
+    holds on both sides of every wraparound. -/
+theorem Key.addOffset_value (s : State) (k : Key) (d : Nat) :
+    (k.addOffset d).value s = .ofNat (d + (k.value s).toNat) := by
+  cases k with
+  | word => rfl
+  | field => exact displaced_value _ _ _ _
+  | offset r ok n =>
+    rw [Key.addOffset,displaced_value]
+    apply congrArg UInt256.mk
+    apply Fin.ext
+    change ((d+n)+(r.value s).toNat)%UInt256.size =
+      (d + (n + (r.value s).toNat)%UInt256.size)%UInt256.size
+    rw [Nat.add_mod_mod,Nat.add_assoc]
 
 abbrev Names := List (Nat × Key)
 

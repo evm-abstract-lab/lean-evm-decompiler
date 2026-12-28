@@ -1,4 +1,6 @@
 import Decompiler.High.Track.CachedField
+import Decompiler.High.Track.EnvOffset
+import Decompiler.High.Track.ExternalCopy
 import Decompiler.High.Track.EnvWrite
 import Decompiler.High.Track.EnvSlots
 import Decompiler.High.Track.EnvChoices
@@ -18,6 +20,7 @@ open DecompilerBase.Structured EvmLang EvmLang.High EvmSemantics EVM Flow Simpli
 inductive History where
   | same
   | reused
+  | alias
   | closed (first : History)
   | inside (body : History)
   | pair (first tail : History)
@@ -37,13 +40,13 @@ def History.pruned : History → Bool
   | .selected .. | .prepay .. | .closed .. => true
   | .pair a b | .branch a b => a.pruned || b.pruned
   | .meter _ body | .inside body => body.pruned
-  | .same | .reused => false
+  | .same | .reused | .alias => false
 
 /-- Apply just the proven control decisions to the pre-tracking tree
     used for layout recovery. Keep the original expressions and prices
     on every retained path. A mismatch rejects this optional pass. -/
 def History.project (e : EvmLang.High.Expr) : History → Option EvmLang.High.Expr
-  | .same | .reused => some e
+  | .same | .reused | .alias => some e
   | .closed first => do
     let .seq a _ := e | none
     first.project a
@@ -62,8 +65,16 @@ def History.project (e : EvmLang.High.Expr) : History → Option EvmLang.High.Ex
     return .meter fs (← next.project body)
   | .prepay _ _ tail => do
     let .seq (.meter fs (.branch ..)) body := e | none
-    let .bind w ns (.meter gs rhs) rest ← tail.project body | none
-    return .bind w ns (.meter (fs ++ gs) rhs) rest
+    let .bind w ns rhs rest ← tail.project body | none
+    match rhs with
+    | .meter gs value => return .bind w ns (.meter (fs ++ gs) value) rest
+    | .apply _ [] [] =>
+      -- A reused getter gained its own explicit fee. The original
+      -- getter still pays it natively in the projected layout.
+      let .pair .reused _ := tail | none
+      guard ((EnvNative.sample? rhs).any (fun op => op.1.isSome))
+      return .bind w ns (.meter fs rhs) rest
+    | _ => none
   | .selected flag child => do
     let .branch _ a b := e | none
     child.project (if flag then a else b)
@@ -81,6 +92,12 @@ def History.compose? : History → History → Option History
   | .inside a,.inside b => do return .inside (← a.compose? b)
   | .meter fs a,.meter _ b => do return .meter fs (← a.compose? b)
   | .pair .same a,.prepay fs flag b => do return .prepay fs flag (← a.compose? b)
+  | .pair (.meter prior (.branch yes no)) a,.prepay fs flag b => do
+    -- Only the rejected branch may have changed. The selected unit
+    -- inherits no edit, and its price positions must stay aligned.
+    let .same := (if flag then yes else no) | none
+    guard (prior.length == fs.length)
+    return .prepay fs flag (← a.compose? b)
   | .pair a b,.pair c d => do return .pair (← a.compose? c) (← b.compose? d)
   | .branch a b,.branch c d => do return .branch (← a.compose? c) (← b.compose? d)
   | .branch a b,.selected flag part => do
@@ -127,9 +144,9 @@ private structure Earlier (q : Names) (name : String) where
 private def earlier? (q : Names) (name : String) : Option (Earlier q name) := do
   let ⟨(n,key),found⟩ ← (q.find? fun (_,k) => match k with
     | .field r _ => r.name == name
-    | .word _ => false).attach
+    | .word _ | .offset .. => false).attach
   match eq : key with
-  | .word _ => none
+  | .word _ | .offset .. => none
   | .field r ok =>
     if same : name = r.name then
       return ⟨n,Gas.baseCost .Osaka r.op,.field r ok,by
@@ -163,10 +180,41 @@ private def effect? (q : Names) : (e : EvmLang.High.Expr) → Option (Input q e)
 
 private def leaf? (q : Names) (e : EvmLang.High.Expr) : Option (Input q e) := do
   if ok : admissible true limit e then
+    -- An older field calculation is useful after modular addition
+    -- cancels a literal offset. Reusing it adds no native fee.
+    if let some v := shift? q e then
+      -- Preserve explicit alignment and size expressions when the
+      -- result is still displaced. Keep the key for later guards.
+      if v.key matches .offset .. then return ⟨e,some v.key,.same,v.keep ok⟩
+      if let some ⟨(n,prior),found⟩ := (q.find? fun (p : Nat × Key) => decide (p.2 = v.key)).attach then
+        if eq : prior = v.key then
+          return ⟨.var n,some v.key,.alias,by
+            apply v.reuse ok
+            rw [← eq]
+            exact List.mem_of_find?_eq_some found⟩
+      return ⟨e,some v.key,.same,v.keep ok⟩
     return ⟨e,atom q e,.same,Gives.term q ok⟩
   if let some ⟨op,ok⟩ := EnvNative.sample? e then
     return ⟨e,field op,.same,Gives.native q ok.down⟩
   effect? q e
+
+open private Erase.site? Erase.Site.valid from Decompiler.High.Track.ExternalCopy
+
+/-- A copy changes the byte buffer while leaving stable message
+    projections untouched. Continue only from the exact successful
+    write. A failed slice must still stop at the original operation. -/
+private def external? (q : Names) (rhs : EvmLang.High.Expr) :
+    Option (Input q (.setBuffer rhs)) := do
+  let site ← Erase.site? (fun _ _ => true) rhs
+  return ⟨.setBuffer rhs,none,.same,by
+    intro src d s x a b r held after
+    rcases Erase.Site.valid site (d := d) (x := x) (ks := a) r with
+      ⟨_,path,live,bad⟩ | ⟨p,_,data,_,_,_,steps⟩
+    · exact Run.stopped r.live path live bad
+    let t := Erase.changeMemory s (MachineState.writeBytes s.memory data p.toNat)
+    exact Run.silent (a := machine t x a (.values [.unit])) (b := machine t x b (.values [.unit]))
+      r.live r.live (steps s.memory a) (steps s.memory b)
+      (after (Erase.ready r _) (held.keep rfl) (fun _ h => by contradiction))⟩
 
 private def input? (q : Names) : Nat → Bool → (e : EvmLang.High.Expr) → Option (Input q e)
   | 0,_,_ => none
@@ -197,7 +245,7 @@ private def input? (q : Names) : Nat → Bool → (e : EvmLang.High.Expr) → Op
         Gives.both ok (Gives.forget yes.correct) (Gives.forget no.correct)⟩
     else none
   | _+1,_,.setBuffer e =>
-    if ok : admissible true limit e then some ⟨_,none,.same,Gives.store q ok⟩ else none
+    if ok : admissible true limit e then some ⟨_,none,.same,Gives.store q ok⟩ else external? q e
   | _+1,_,.apply "revert" [] [a] =>
     if ok : admissible true limit a then some ⟨_,none,.same,Gives.stop (Tail.revert (P := fun _ _ => True) ok)⟩ else none
   | _+1,_,.apply "invalid" [] [] => some ⟨_,none,.same,Gives.stop (Tail.invalid (P := fun _ _ => True))⟩

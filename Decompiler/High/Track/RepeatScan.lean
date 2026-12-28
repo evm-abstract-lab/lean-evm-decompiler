@@ -2,6 +2,7 @@ import Decompiler.High.Track.RepeatAlias
 import Decompiler.High.Track.RepeatField
 import Decompiler.High.Track.RepeatExits
 import Decompiler.High.Track.RepeatValues
+import Decompiler.High.Track.RepeatRead
 import Decompiler.High.Track.RepeatRange
 import Decompiler.High.Track.Decisions
 
@@ -95,9 +96,37 @@ private def test? (q : Facts.Context) (fees : List Fee) (c : EvmLang.High.Expr) 
         ok test.down closed.down Facts.learned))⟩
   else none
 
+private def wordAddress : EvmLang.High.Expr → Option Nat
+  | .meter _ (.apply "unpack_bytes" [.uint 256]
+      [.apply "slice_zero_padded" [] [.buffer,.var i,.literal (.uint width)]]) =>
+    if width == 32 then some i else none
+  | _ => none
+
+/-- Use an established alias only for a previously completed full-word
+    read. The equality proof refers to the original syntax, before
+    changing this RHS. No store or backedge is a step of this scan. -/
+private def reuseRead? (q : Facts.Context) : (ns : List Nat) → (e tail : EvmLang.High.Expr) →
+    Option (Span q (.bind false (ns.map some) e tail))
+  | [n],.meter fs e,tail => do
+    guard ((wordAddress (.meter fs e)).isSome && !q.values.isEmpty)
+    let ⟨r,record⟩ ← Facts.bind? q [n] (.meter fs e)
+    let some (i,j) := r.aliases.head? | none
+    if valid : i = n ∧ j < n then
+      if ok : admissible true limit e then
+        if prior : (n,j) ∈ r.aliases then
+          let done := Delivers.reuse (fs := fs) (q := q) (r := r)
+            ok record prior (Nat.ne_of_lt valid.2)
+          return ⟨r,tail,true,.bind false [some n] (.meter fs (.var j)),
+            fun h => .pair (.meter fs .alias) h,rfl,Leads.bind done⟩
+        else none
+      else none
+    else none
+  | _,_,_ => none
+
 private def value? (q : Facts.Context) (ns : List Nat) (e tail : EvmLang.High.Expr) :
     Option (Span q (.bind false (ns.map some) e tail)) := do
   guard (0 < ns.length && ns.length ≤ 6)
+  if let some done := reuseRead? q ns e tail then return done
   let ⟨next,deliver⟩ ← accepts? q e ns
   return ⟨next,tail,false,.bind false (ns.map some) e,(·.after 1),rfl,
     Leads.bind deliver⟩

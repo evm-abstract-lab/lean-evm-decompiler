@@ -1,4 +1,5 @@
 import Decompiler.High.Track.Native
+import Decompiler.High.Track.Indexed
 
 /-!
 Both machines execute the original native read. Only a returning read can
@@ -157,6 +158,24 @@ private def unary? (name : String) (enters : EntersPrimitive name) (result : Una
       exact result ready _⟩⟩
   else none
 
+open private Decompiler.High.Track.indexed_load from Decompiler.High.Track.Indexed
+
+/-- Indexed calldata loads preserve the message projections even when
+    neither the input address nor the resulting value is known. Keep
+    the native operation itself and its failure behavior. -/
+private def indexed? (name : String) (args : List EvmLang.High.Expr) :
+    Option (Σ a : Option Read, PLift (Sample a (.apply name [] args))) := do
+  if ok : indexed name then
+    if inputs : admissibleList true 1048576 args then
+      return ⟨none,⟨by
+        apply enter inputs (indexed_enters ok)
+        intro src s x vs ready _ t vals es hit
+        obtain ⟨p,same⟩ := Decompiler.High.Track.indexed_load ok hit
+        rw [same] at hit
+        exact load .calldataload rfl rfl ready _ hit⟩⟩
+    else none
+  else none
+
 private def getters : List Read :=
   [.caller, .callvalue, .calldatasize, .address, .origin, .codesize, .gasprice,
    .coinbase, .timestamp, .number, .prevrandao, .gaslimit, .chainid, .basefee, .blobbasefee]
@@ -177,6 +196,7 @@ def sample? : (e : EvmLang.High.Expr) → Option (Σ a : Option Flow.Read, PLift
     unary? _ (Effect.rule .calldataload).enters (load .calldataload rfl rfl) arg
   | .apply "abi.head" [] [arg] =>
     unary? _ (by intro _ _ _ _ _; rfl) head arg
+  | .apply name [] [base,i] => indexed? name [base,i]
   | _ => none
 
 /-- The lookup table recognizes precisely the stable zero-argument reads. -/

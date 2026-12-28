@@ -1,4 +1,5 @@
 import Decompiler.High.Track.CommonValue
+import Decompiler.High.Track.ExternalCopy
 
 /-!
 Reuse a slot calculation, word-array length or checked address before
@@ -27,6 +28,7 @@ private structure Step (q : Table) (ns : List (Option Nat)) (e : EvmLang.High.Ex
     Reusing two otherwise inline expressions can introduce a binder.
     These are scheduling hints only. Reuse checks the live operands. -/
 private def billedLength (id : Nat) : EvmLang.High.Expr → Bool
+  | .bind false _ (.meter _ (.var _)) tail
   | .bind false _ (.meter _ (.apply "evm.calldatasize" [] [])) tail
   | .bind false _ (.apply "evm.calldatasize" [] []) tail => billedLength id tail
   | .seq (.meter fees _) _ | .bind _ _ (.meter fees _) _ =>
@@ -67,15 +69,20 @@ private def compute? (q : Table) (tail : EvmLang.High.Expr) :
     guard (key || (!q.isEmpty && (e matches .var _)))
     if simpleTerm : simple n e then
       let term := normalize q e
-      if key && (!(e matches .apply "*" ..) || billedLength n tail) then
+      if key then
         match found : q.find? (fun item => item.2 == term) with
         | some (k,value) =>
-          if ok : value = term ∧ k < n then
+          -- Reuse at a new allocation only if another use has
+          -- already kept this stride live. Otherwise it can cost
+          -- an extra binding to share a comparison operand.
+          let useful := !(e matches .apply "*" ..) || billedLength n tail ||
+            q.any (fun (_,v) => v == .var k)
+          if ok : useful ∧ value = term ∧ k < n then
             return ⟨save q n (.var k),.meter fs (.var k),true,by
               intro inner u v rest
               have mem := List.mem_of_find?_eq_some found
-              rw [ok.1] at mem
-              exact reuse simpleTerm mem ok.2 rest⟩
+              rw [ok.2.1] at mem
+              exact reuse simpleTerm mem ok.2.2 rest⟩
         | none => pure ()
       if fresh : simple n term then
         return ⟨save q n term,.meter fs e,false,fun rest => remember simpleTerm fresh rest⟩
@@ -114,12 +121,42 @@ private theorem seq (head : Claim true q e f) (rest : Claim inner q u v) :
   · exact Safe.seq head rest
   · exact Gives.seq head rest
 
+/-- Carry immutable names across an unchanged external byte copy.
+    Reuse the exact same transfer proved by the memory pass. Demand
+    full equality at the end and provide equal input memories. A copy
+    that would be removed cannot furnish this witness. -/
+private def throughCopy? : Nat → (e : EvmLang.High.Expr) →
+    Option (PLift (Erase.Keeps Eq true e e))
+  | 0,_ => none
+  | fuel+1,.meter _ e => do return ⟨Erase.Keeps.meter (← throughCopy? fuel e).down⟩
+  | fuel+1,.bind false _ a b => do
+    return ⟨Erase.Keeps.bind (← throughCopy? fuel a).down (← throughCopy? fuel b).down⟩
+  | fuel+1,.seq a b => do
+    return ⟨Erase.Keeps.seq (← throughCopy? fuel a).down (← throughCopy? fuel b).down⟩
+  | _+1,.setBuffer e => do
+    if ok : admissible true limit e then return ⟨Scoped.Cert.keep (Scoped.Cert.store ok)⟩
+    let .same pre ok ← Erase.keepExternal? .full e | none
+    return ⟨ok.require (fun m _ h => by cases h; exact pre.refl m)⟩
+  | fuel+1,e => do
+    let pass ← Decompiler.High.Track.Scoped.inspect? (fuel+1) false [] e
+    return ⟨Scoped.Cert.keep pass.down⟩
+
+private theorem preserved (part : Erase.Keeps Eq true e e) : Gives q e e := by
+  intro src d s x a b r _ after
+  refine part (m := s.memory) r rfl (by simp) ?_
+  intro t m vs _ ready eq
+  subst m
+  exact after ready trivial
+
 /-- Defer the expensive prefix proof until there is a later edit.
     An unsupported effect prevents rewrites across it. -/
 private def original (inner : Bool) (q : Table) (e : EvmLang.High.Expr) : Option (Edit inner q e) := do
   if same : inner = true then
-    let pass ← Decompiler.High.Track.Scoped.inspect? 48 false [] e
-    return ⟨e,by rw [same]; exact Gives.same (q := q) pass.down⟩
+    if let some pass := Decompiler.High.Track.Scoped.inspect? 48 false [] e then
+      return ⟨e,by rw [same]; exact Gives.same (q := q) pass.down⟩
+    guard (q.any fun (_,key) => key matches .apply "*" [] _)
+    let pass ← throughCopy? 24 e
+    return ⟨e,by rw [same]; exact preserved pass.down⟩
   else return ⟨e,by rw [Bool.eq_false_iff.mpr same]; exact Tail.keep _ _⟩
 
 private def composite : EvmLang.High.Expr → Bool

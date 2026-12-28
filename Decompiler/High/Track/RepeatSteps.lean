@@ -83,12 +83,13 @@ private theorem install {ids : List Nat} {vs : List Scalar} (live : s.isDone = f
 /-- A pure calculation may teach the next guard a new value number.
     A native read can preserve earlier numbers without revealing its
     result. Both forms must execute at the original payment point. -/
-structure Delivers (P Q : Pre) (ns : List Nat) (e : EvmLang.High.Expr) : Prop where
+structure Delivers (P Q : Pre) (ns : List Nat) (e : EvmLang.High.Expr)
+    (target : EvmLang.High.Expr := e) : Prop where
   run : ∀ {d d' : Document} {s : State} {x y : Locals} {a b : List Kont}
       {R : Machine → Machine → Prop}, s.isDone = false → Scope.agree {} x y → P s.memory x →
     (∀ {t : State} {vs : List Scalar}, t.isDone = false → vs.length = ns.length →
       Q t.memory (ns.zip vs ++ x) → Pair d d' R (machine t x a (.values vs)) (machine t y b (.values vs))) →
-    Pair d d' R (machine s x a (.eval e)) (machine s y b (.eval e))
+    Pair d d' R (machine s x a (.eval e)) (machine s y b (.eval target))
 
 theorem Evaluates.deliver {ns : List Nat} (value : Evaluates e ns.length)
     (save : ∀ {m x vs}, P m x → result m x e = some vs → vs.length = ns.length →
@@ -99,8 +100,8 @@ theorem Evaluates.deliver {ns : List Nat} (value : Evaluates e ns.length)
     intro t vs active mem hit len
     exact next active len (by rw [mem]; exact save pre hit len)
 
-theorem Leads.bind {ns : List Nat} (value : Delivers P Q ns e) :
-    Leads P Q (.bind false (ns.map some) e u) (.bind false (ns.map some) e v) u v := by
+theorem Leads.bind {ns : List Nat} (value : Delivers P Q ns e f) :
+    Leads P Q (.bind false (ns.map some) e u) (.bind false (ns.map some) f v) u v := by
   intro d d' s x y a b R live eq pre next
   apply beginBoth ((step_live live).trans rfl) ((step_live live).trans rfl)
   apply value.run live eq pre

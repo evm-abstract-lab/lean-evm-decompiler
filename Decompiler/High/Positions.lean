@@ -105,7 +105,7 @@ def SpanIndex.afterMeter (index : SpanIndex) (fees : List EvmLang.High.Fee) : Sp
 private structure Changes where
   cursor : Nat := 0
   todo : List Nat
-  uses : Std.HashMap Nat SpanIndex := {}
+  uses : Std.HashMap Nat (SpanIndex × Bool) := {}
   reductions : Simplify.Reduction.Sites := {}
 
 private abbrev Aliases := Std.HashMap Nat Nat
@@ -117,7 +117,19 @@ private def usePosition : SpanIndex → SpanIndex
   | .moved use | .field _ _ use => use
   | pos => pos
 
-private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes) : Changes :=
+/-- An eliminated copy has a use of its own. Keep a producer's
+    direct consumer ahead of the consumer of a later copy, even
+    when that copy is the first argument in the printed operation. -/
+private def keepPrior (oldCopy newCopy : Bool) (prior current : Nat) : Bool :=
+  if oldCopy == newCopy then prior ≤ current else newCopy
+
+private theorem keepPrior_iff (oldCopy newCopy : Bool) (prior current : Nat) :
+    keepPrior oldCopy newCopy prior current = true ↔
+      (oldCopy = false ∧ newCopy = true) ∨ (oldCopy = newCopy ∧ prior ≤ current) := by
+  cases oldCopy <;> cases newCopy <;> simp [keepPrior]
+
+private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes)
+    (throughCopy := false) : Changes :=
   match names[n]? with
   | some id =>
     -- A short constant may have several consumers. Prefer its first
@@ -130,9 +142,10 @@ private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes)
         -- Inlined operands are visited on the way back through a
         -- binding. The first one seen can occur later in both texts.
         match st.uses[id]? with
-        | some (.node prior ..) | some (.price prior ..) =>
-          if prior.first ≤ f.first then st else {st with uses := st.uses.insert id pos}
-        | _ => {st with uses := st.uses.insert id pos}
+        | some (.node prior ..,copy) | some (.price prior ..,copy) =>
+          if keepPrior copy throughCopy prior.first f.first then st
+          else {st with uses := st.uses.insert id (pos,throughCopy)}
+        | none | some _ => {st with uses := st.uses.insert id (pos,throughCopy)}
     | _ => st
   | none => st
 
@@ -229,7 +242,7 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
 /-- Only the physical site walker needs the pre-decision shape. The
     layout pass follows the actual arm and keeps its projected paths. -/
 def beforeDecisions (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Decisions.History → SpanIndex
-  | .same => pos
+  | .same | .alias => pos
   | .closed first => group pos [beforeDecisions (0::path) pos first,.retired]
   | .inside child => group pos [beforeDecisions (0::path) (pos.child 0) child]
   | .reused =>
@@ -319,8 +332,11 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
       | [some n], .meter fees e =>
         let (prices,next) := splitPrices pos fees
         let (tail,after) := restore (names.insert n id) (1::path) next {st with todo := st.todo.tail} body
-        let use := after.uses.getD id .missing
-        let next := observeTerm names (id+1) use {after with uses := after.uses.erase id} e
+        let use := (after.uses.getD id (.missing,false)).1
+        let pending := {after with uses := after.uses.erase id}
+        let next := match e with
+          | .var source => useSite names source use pending true
+          | _ => observeTerm names (id+1) use pending e
         (group pos [atUse (0::path) prices use fees.length,tail],next)
       | _, _ => (.missing,st)
     else

@@ -1,3 +1,4 @@
+import Std.Data.TreeSet.Lemmas
 import Decompiler.High.Track.RepeatSpec
 
 /-!
@@ -15,7 +16,8 @@ tables use linear searches intended for short prefixes.
 namespace Decompiler.High.Track.Repeat.Facts
 open EvmLang EvmLang.High Simplify
 
-private abbrev Names := Std.HashSet Nat
+-- A tree also reduces in kernel replays, independent of the host word size.
+private abbrev Names := Std.TreeSet Nat
 private abbrev Aliases := List (Nat × Nat)
 
 structure Context where
@@ -50,6 +52,13 @@ theorem start (m : ByteArray) (x : Locals) : Holds initial m x := by
 variable {q : Context} {m : ByteArray} {x y : Locals} {as : Aliases}
 
 private theorem here (pre : Holds q m x) : Valid q m x := pre x (fun _ _ => rfl)
+
+/-- An alias proved after the binder also describes its RHS before
+    installation, provided the older name is distinct. -/
+theorem Holds.before {w : Scalar} {n j : Nat} (held : Holds q m ((n,w)::x))
+    (old : (n,j) ∈ q.aliases) (different : j ≠ n) : x.lookup j = some w := by
+  have same := (here held).aliases n j old
+  simpa [List.lookup,beq_eq_false_iff_ne.mpr different] using same.symm
 
 private def name (as : Aliases) (i : Nat) : Nat := (as.lookup i).getD i
 

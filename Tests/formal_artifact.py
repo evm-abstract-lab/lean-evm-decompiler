@@ -3058,6 +3058,76 @@ def check_shared_returns(temp):
                 program["text"].replace("@gas(8)", "@gas(7)", 1), code=1)
 
 
+def check_reused_words(temp):
+    # Two instructions can end at distinct occurrences of the same
+    # printed name. SUB supplies the right input. The repeated CALLER
+    # supplies the left one, after its own fee.
+    source = "3360040160205f5f376004900333015f5500"
+    doc = artifact(source)
+    f = doc["formal"]
+    assert f["reading"].count("evm.caller()") == 1
+    assert "evm.sstore(0, (x0 + x0))" in f["reading"]
+    rows = f["certificate"]["rows"]
+    sites = {(rows[m["step"]]["pc"], m["role"]): m for m in doc["mapping"]}
+    prices = [sites[pc, "resource"] for pc in (3, 8, 12, 13)]
+    assert all(a["end"] < b["start"] for a, b in zip(prices, prices[1:]))
+    assert [f["text"][p["start"]:p["end"]] for p in prices] == ["3", "memory(3, 0, 32, 3)", "3", "2"]
+    left, right = sites[13, "value"], sites[12, "value"]
+    for view, lo, hi in (("text", "start", "end"), ("reading", "readingStart", "readingEnd")):
+        assert f[view][left[lo]:left[hi]] == f[view][right[lo]:right[hi]] == "x0"
+        assert f[view][left[lo]:right[hi]] == "x0 + x0"
+    assert verify(temp / "recalled.json", doc, source=source)["ok"]
+
+    # Reuse across a write should preserve the original native
+    # value, including at word wrap. Distinguish subtraction order and
+    # a displacement missing the reference point by just one byte.
+    base = "3660049003805f55"
+    end = "60015500"
+    for amount in ("600401", "60049001", "600201600201"):
+        assert "evm.sstore(1, x0)" in artifact(base + amount + end)["formal"]["reading"]
+    for code, span in (("36600403805f55600401", "(4 + x1)"),
+                       (base + "600501", "(5 + x1)"),
+                       ("36600401805f55600403", "(4 - x1)"),
+                       ("3460049003805f5536600401", "(4 + evm.calldatasize())")):
+        assert f"evm.sstore(1, {span})" in artifact(code + end)["formal"]["reading"]
+    full = "347f" + "ff" * 32 + "01805f55"
+    assert "evm.sstore(1, x0)" in artifact(full + "600101" + end)["formal"]["reading"]
+    assert "evm.sstore(1, (2 + x1))" in artifact(full + "600201" + end)["formal"]["reading"]
+
+    # Either polarity of a repeated check can precede a bare cached
+    # getter or have a rewritten operand in the discarded arm.
+    for op in ("818114", "81811415"):
+        for prefix, success, failure in (("33", "335f5500", "825f5260205ffd"),
+                                         ("33600401", "015f5500", "82600490035f5260205ffd")):
+            r = LabeledRuntime()
+            r.emit(prefix + "5f35602035")
+            for arm in ("first", "second"):
+                r.emit(op)
+                r.target(arm)
+                r.emit("57")
+            r.emit(success)
+            r.label("first")
+            r.emit("5f80fd")
+            r.label("second")
+            r.emit(failure)
+            code = r.finish()
+            packet = artifact(code)
+            formal = packet["formal"]
+            assert formal["reading"].count("revert") == 1
+            rows = formal["certificate"]["rows"]
+            first, second = (i for i, row in enumerate(rows) if row["opcode"] == 0x57)
+            by_step = {(m["step"], m["role"]): m for m in packet["mapping"]}
+            assert (first, "statement") in by_step
+            fee = by_step[second, "resource"]
+            assert formal["text"][fee["start"]:fee["end"]] == "10"
+            if prefix == "33":
+                assert rows[second + 1]["opcode"] == 0x33
+                getter = by_step[second + 1, "resource"]
+                assert fee["end"] < getter["start"]
+                assert formal["text"][getter["start"]:getter["end"]] == "2"
+            verify_text(temp / "guard-reuse.evm", code, formal["text"])
+
+
 def check_paid_guards(temp):
     # The first test masks a numeric call flag. Keep the conversion
     # inline in that condition, without inhibiting later short guards.
@@ -3661,6 +3731,55 @@ def router_roundtrip(temp):
     assert loop.index("memory(3, x12, 32, 0)") < loop.index("memory(3, x13, 32, 0)")
     assert loop.count("memory(3, x13, 32, 0)") == 2
     rows = formal["certificate"]["rows"]
+    # The ADD after the decoder guard cancels a subtraction from the
+    # sampled calldata size. Follow its value to the first surviving
+    # bounds check and keep all three prices in execution order.
+    offset_sites = [m for m in data["mapping"] if 0x4FE <= rows[m["step"]]["pc"] <= 0x500]
+    fees = sorted((m for m in offset_sites if m["role"] == "resource"), key=lambda m: m["start"])
+    assert [rows[m["step"]]["pc"] for m in fees] == [0x4FE, 0x4FF, 0x500]
+    assert all(formal["text"][m["start"]:m["end"]] == "3" for m in fees)
+    assert all(u["end"] < v["start"] for u, v in zip(fees, fees[1:]))
+    [operand] = [m for m in offset_sites if m["step"] == fees[-1]["step"] and m["role"] == "value"]
+    assert fees[-1]["end"] < operand["start"]
+    for view, lo, hi in (("text", "start", "end"), ("reading", "readingStart", "readingEnd")):
+        assert formal[view][operand[lo]:operand[hi]] == "x0"
+        assert formal[view][:operand[lo]].endswith(" + 32) <= ")
+
+    # Moving a copy length and a repeated CALLDATASIZE into a slice
+    # does not move their distinct fees into the caller's first use.
+    assert formal["reading"].count("evm.calldatasize()") == 1
+    for pc, price in ((16397, "5"), (16399, "2")):
+        hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc]
+        values = [m for m in hits if m["role"] == "value"]
+        fees = {m["step"]: m for m in hits if m["role"] == "resource"}
+        assert len(values) == len(fees) == len({v["start"] for v in values}) == 4
+        for v in values:
+            fee = fees[v["step"]]
+            assert formal["text"][fee["start"]:fee["end"]] == price
+            assert fee["end"] < v["start"]
+            arg = formal["text"][v["start"]:v["end"]]
+            assert arg == formal["reading"][v["readingStart"]:v["readingEnd"]]
+            if pc == 16399:
+                assert arg == "x0"
+                assert formal["reading"][:v["readingStart"]].endswith("evm.calldata(), ")
+            else:
+                assert re.fullmatch(r"x\d+", arg)
+                assert formal["reading"][:v["readingStart"]].endswith("evm.calldata(), x0, ")
+
+    # The shared helper returned the array header. Its later use is a
+    # local operand, while the original memory expansion is still paid.
+    reads = [m for m in data["mapping"] if rows[m["step"]]["pc"] == 17464]
+    values = [m for m in reads if m["role"] == "value"]
+    fees = {m["step"]: m for m in reads if m["role"] == "resource"}
+    assert len(values) == len(fees) == len({m["start"] for m in values}) == 6
+    for m in values:
+        fee = fees[m["step"]]
+        assert re.fullmatch(r"memory\(3, x\d+, 32, 0\)", formal["text"][fee["start"]:fee["end"]])
+        word = formal["text"][m["start"]:m["end"]]
+        assert word == formal["reading"][m["readingStart"]:m["readingEnd"]]
+        assert re.fullmatch(r"x\d+", word)
+        assert formal["reading"][m["readingEnd"]:].startswith(" - 2)")
+
     # An eliminated cursor has two distinct uses inside shared bodies.
     # Each physical copy must open its own first call argument. A formal
     # parameter of a different function would jump to a different use.
@@ -3877,6 +3996,7 @@ def main():
         check_shifted_table(path.parent)
         check_frame_continuations(path.parent)
         check_closed_transfer(path.parent)
+        check_reused_words(path.parent)
         check_paid_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
