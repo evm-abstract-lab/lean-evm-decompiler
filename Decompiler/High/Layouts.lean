@@ -462,19 +462,25 @@ abbrev Masks := Std.HashMap Path (List (Nat × Nat))
     or inferred width is part of the next arm's evidence. -/
 private inductive Saved where
   | head (word : Nat)
+  | low (word width : Nat)
   | constant (n : Nat)
+  | payload (word : Nat)
   | other
   deriving BEq, Hashable
 
 private def save : Value → Saved
   | .raw (.head i) => .head i
+  | .truncated (.head i) w .low => .low i w
   | .num n => .constant n
+  | .base i 32 => .payload i
   | _ => .other
 
 private def Saved.value : Saved → Value
   | .head i => .raw (.head i)
+  | .low i w => .truncated (.head i) w .low
   | .constant n => .num n
-  | .other => .unknown
+  -- A data pointer is useful only when joining an explicit self-edge.
+  | .payload _ | .other => .unknown
 
 private def bindSlots {α : Type} (read : α → Value) (start : Nat) (env : Env Value) :
     List α → Env Value
@@ -507,28 +513,62 @@ private theorem slots_at {α : Type} (read : α → Value) (env : Env Value) (fi
       rw [bindSlots,show first+i.succ = first+1+i by omega]
       exact ih _ _ atSlot
 
+/-- The shape of a parameter is summarized over the whole decoder. A
+    successful range check belongs to one incoming edge. -/
+private abbrev CheckedHeads := List (Nat × Nat)
+
 private structure Link where
+  checked : CheckedHeads
   tag : Nat
   slots : List Saved
   signBranch : Bool
+  varying : List Nat := []
   deriving BEq, Hashable
 
 /-- A later region may reload an already decoded head directly from
     calldata. In that case the transfer need not carry the word. Keep
     the same literal tag, register order and per-caller visit limits.
     A signed split belongs to the edge even when all slots are dead. -/
-private def link (reload signBranch : Bool) : List Value → Option Link
+private def link (checked : CheckedHeads) (reload signBranch : Bool) : List Value → Option Link
   | .num tag::args =>
-    if reload || args.any (· matches .raw (.head _)) then some ⟨tag,args.map save,signBranch⟩ else none
+    if reload || !checked.isEmpty || args.any (· matches .raw (.head _)) then some ⟨checked,tag,args.map save,signBranch,[]⟩ else none
   | _ => none
 
-private theorem link_sign {reload signBranch vs jump}
-    (ok : link reload signBranch vs = some jump) : jump.signBranch = signBranch := by
+private theorem link_sign {checked reload signBranch vs jump}
+    (ok : link checked reload signBranch vs = some jump) : jump.signBranch = signBranch ∧ jump.checked = checked := by
   unfold link at ok
   split at ok
   · split at ok <;> cases ok
-    rfl
+    exact ⟨rfl,rfl⟩
   · contradiction
+
+/-- An induction variable can visit several concrete values in one
+    comparison. Preserve each exact register value for dispatch, but
+    distinguish these changing inputs from a fixed numerical limit. -/
+private def varyingSlots (i : Nat) : List Saved → List Saved → List Nat
+  | .constant a :: xs, .constant b :: ys =>
+    let more := varyingSlots (i+1) xs ys
+    if a == b then more else i::more
+  | _::xs, _::ys => varyingSlots (i+1) xs ys
+  | _,_ => []
+
+private def Link.arrive (prev : Option Link) (next : Link) : Link :=
+  match prev with
+  | none => next
+  | some old =>
+    if old.tag == next.tag then
+      {next with varying := varyingSlots 1 old.slots next.slots}
+    else next
+
+private theorem Link.arrive_slots (prev : Option Link) (next : Link) :
+    (arrive prev next).slots = next.slots ∧
+      (arrive prev next).checked = next.checked ∧
+      (arrive prev next).tag = next.tag := by
+  cases prev with
+  | none => exact ⟨rfl,rfl,rfl⟩
+  | some old =>
+    unfold arrive
+    by_cases eq : old.tag == next.tag <;> simp [eq]
 
 private def Link.environment (jump : Link) : Env Value :=
   bindSlots Saved.value 1 (({} : Env Value).insert 0 (.num jump.tag)) jump.slots
@@ -536,8 +576,8 @@ private def Link.environment (jump : Link) : Env Value :=
 /-- A retained operand goes back in its original register even when
     interleaved with unknowns. This applies directly to the full tuple
     rebuilt by `carried`, including the saved prefix. -/
-private theorem link_slot {reload signBranch tag args jump i v}
-    (ok : link reload signBranch (.num tag::args) = some jump) (seen : args[i]? = some v) :
+private theorem link_slot {checked reload signBranch tag args jump i v}
+    (ok : link checked reload signBranch (.num tag::args) = some jump) (seen : args[i]? = some v) :
     jump.environment[i+1]? = some (save v).value := by
   simp only [link] at ok
   split at ok
@@ -607,6 +647,10 @@ termination_by structural es => es
 end
 
 private structure Facts where
+  incoming : Option Link := none
+  checked : CheckedHeads := []
+  inLoop : Bool := false
+  writable : List Nat := []
   links : List Link := []
   preserved : List Value := []
   masks : Masks := {}
@@ -690,9 +734,13 @@ private def cursorRead : Scan Value := do
 
 private def quotient (op : String) : Bool := op == "/" || op == "%"
 
+private def Use.equality (u : Use) : Bool := u.operation == "==" || u.operation == "!="
+
 private def Use.stronger (u prev : Use) : Bool :=
   (prev.signBranch && !u.signBranch) || (prev.signBranch == u.signBranch &&
-    ((u.comparesZero && !prev.comparesZero) || (quotient u.operation && !quotient prev.operation)))
+    ((u.comparesZero && !prev.comparesZero) ||
+      (u.role == "zero" && u.comparesZero && u.equality && !prev.equality) ||
+      (quotient u.operation && !quotient prev.operation)))
 
 /-- Keep the strongest source observation for conflict checks, and the
     strongest visible occurrence separately. Folding away a division
@@ -731,6 +779,57 @@ private def update (i : Nat) (f : Param → Param) : Scan Unit := do
     | none => s
     | some a => {s with params := s.params.insert i (f a)}
 
+/-- Test the actual incoming edge as well as the decoder summary.
+    Replaying a block with a more informative final summary cannot
+    authorize a masked operand that precedes its width check. -/
+private def checkedLow (s : Facts) (i w : Nat) : Bool :=
+  s.checked.contains (i,w) &&
+    s.params[i]?.any fun p =>
+      !p.conflict && !p.hint.conflict && p.hint.checkedWidth &&
+        p.hint.encoding == .low && p.hint.bits == some w
+
+private theorem checkedLow_mem {s : Facts} {i w}
+    (ok : checkedLow s i w = true) : (i,w) ∈ s.checked := by
+  exact List.contains_iff_mem.mp ((Bool.and_eq_true _ _).mp ok).1
+
+/-- A successful check must concern the actual input word. A layout
+    hint by itself does not establish that hypothesis. -/
+theorem address_key_eq (x : EvmSemantics.UInt256) (fits : x.toNat < 2^160) :
+    pureValues "cast" [.address] [.uint x] = some [.uint x] := by
+  have eq : addressWord x = x := by
+    apply congrArg EvmSemantics.UInt256.mk
+    apply Fin.ext
+    change (x.toNat &&& (2^160-1)) % EvmSemantics.UInt256.size = x.toNat
+    rw [Nat.and_two_pow_sub_one_of_lt_two_pow fits,
+      Nat.mod_eq_of_lt (show x.toNat < EvmSemantics.UInt256.size from x.val.isLt)]
+  change some [Scalar.uint (addressWord x)] = some [.uint x]
+  rw [eq]
+
+/-- The scalar observation is about the actual value at a use, with
+    the corresponding path condition as a hypothesis. This also covers
+    unsigned casts and a low mask in either operand order. -/
+theorem low_operand_eq (x mask : EvmSemantics.UInt256) (w : Nat)
+    (lo : 0 < w) (hi : w ≤ 256) (bits : mask.toNat = 2^w-1) (fits : x.toNat < 2^w) :
+    pureValues "cast" [.uint w] [.uint x] = some [.uint x] ∧
+    (x &&& mask) = x ∧ (mask &&& x) = x := by
+  have small : EvmSemantics.UInt256.ofNat x.toNat = x := by
+    apply congrArg EvmSemantics.UInt256.mk
+    apply Fin.ext
+    exact Nat.mod_eq_of_lt x.val.isLt
+  have eq : x.toNat &&& mask.toNat = x.toNat := by
+    rw [bits,Nat.and_two_pow_sub_one_of_lt_two_pow fits]
+  refine ⟨?_,?_,?_⟩
+  · have cast : pureValues "cast" [.uint w] [.uint x] =
+        some [.uint (.ofNat (x.toNat % 2^w))] := by
+      conv => lhs; unfold pureValues valueEval; arg 1; whnf
+      simp only [lo,hi,decide_true,Bool.and_self]
+      rfl
+    rw [cast,Nat.mod_eq_of_lt fits,small]
+  · change EvmSemantics.UInt256.ofNat (x.toNat &&& mask.toNat) = x
+    rw [eq,small]
+  · change EvmSemantics.UInt256.ofNat (mask.toNat &&& x.toNat) = x
+    rw [Nat.and_comm,eq,small]
+
 /-- These are direct operand uses, independent of any source-level
     signature. In particular arithmetic alone does not determine an
     integer type. Keep one physical witness for each distinct role.
@@ -739,8 +838,11 @@ private def update (i : Nat) (f : Param → Param) : Scan Unit := do
     original direct uses observed before choosing the structure. -/
 private def role (op : String) (path : Path) (kind : String) (zero : Bool)
     (value : Value) (factor : Option Nat := none) : Scan Unit := do
-  let .raw (.head i) := value | return ()
   let s ← get
+  let some i := (match value with
+    | .raw (.head i) => some i
+    | .truncated (.head i) w .low => if checkedLow s i w then some i else none
+    | _ => none) | return ()
   let signBranch := s.signBranch
   let factor := factor.map (·,s.scope)
   let resolve := s.resolveUses
@@ -753,7 +855,10 @@ private def role (op : String) (path : Path) (kind : String) (zero : Bool)
       | none => a
       | some chosen => {a with uses := a.uses.map fun u => if u.role == kind then chosen else u}
 
-private def roles (op : String) (path : Path) (args : List Value) : Scan Unit := do
+private def hasLiteralZero (terms : List Expr) : Bool :=
+  terms.any fun e => literal? e == some 0
+
+private def roles (op : String) (path : Path) (terms : List Expr) (args : List Value) : Scan Unit := do
   let record := fun kind v => role op path kind false v
   match op,args with
   | "==",[.truncated (.head i) w .low,.num 0] | "==",[.num 0,.truncated (.head i) w .low]
@@ -764,13 +869,12 @@ private def roles (op : String) (path : Path) (args : List Value) : Scan Unit :=
     let s ← get
     if s.branchUses && w > 1 then
       if let some p := s.params[i]? then
-        let h := p.hint
-        if !p.conflict && !h.conflict && h.checkedWidth && h.encoding == .low && h.bits.any (· ≤ w) then
-          record "zero" (.raw (.head i))
+        if p.hint.bits.any (fun b => b ≤ w && checkedLow s i b) then
+          role op path "zero" (hasLiteralZero terms) (.raw (.head i))
   | "==",[a,.num 0] | "==",[.num 0,a] | "!=",[a,.num 0] | "!=",[.num 0,a] =>
-    if (← get).branchUses then record "zero" a
+    if (← get).branchUses then role op path "zero" (hasLiteralZero terms) a
   | "evm.slt",[a,.num 0] | "evm.sgt",[.num 0,a] | "evm.slt",[.num 0,a] | "evm.sgt",[a,.num 0] =>
-    role op path "signed" true a
+    role op path "signed" (hasLiteralZero terms) a
   | "evm.slt",[a,b] | "evm.sgt",[a,b] | "evm.sdiv",[a,b] | "evm.smod",[a,b] =>
     record "signed" a
     record "signed" b
@@ -1092,19 +1196,23 @@ private theorem return_test (s : Facts) (a b : EvmSemantics.UInt256) :
 /-- Keep the original comparison as witness. A raw value dispatched
     through a small interval often indexes an enum or jump table even
     when it subsequently participates in full-width arithmetic. -/
-private def comparison (op : String) (path : Path) (i k : Nat) (first : Bool) : Scan Value := do
+private def comparison (op : String) (path : Path) (terms : List Expr) (i k : Nat) (first : Bool) : Scan Value := do
   let some test := WordGuard.normalize op first (.ofNat k) | return .unknown
   unless 0 < test.exclusive && test.exclusive < EvmSemantics.UInt256.size do return .unknown
   let check : CheckedBound := ⟨path,op,first,test,(← get).scope,(← get).signBranch⟩
+  -- The operation was already recorded as an unsigned use. An input
+  -- which advanced on the backedge cannot supply a literal limit.
+  if let some (Expr.var n) := terms[if first then 1 else 0]? then
+    if (← get).incoming.any (fun hop => hop.varying.contains n) then return .unknown
   if test.exclusive > 1 && test.exclusive ≤ 2^248 then
     update i fun a => {a with
       limitConflict := a.limitConflict || a.smallComparison.any (·.test.exclusive != test.exclusive),
       smallComparison := a.smallComparison <|> some check}
   return .compared i check
 
-private def operation (op : String) (fs : List Field) (args : List Value)
+private def operation (op : String) (fs : List Field) (terms : List Expr) (args : List Value)
     (name : Option Nat) (path : Path) : Scan Value := do
-  if fs.isEmpty && !(← get).params.isEmpty then roles op path args
+  if fs.isEmpty && !(← get).params.isEmpty then roles op path terms args
   match op,fs,args with
   | "evm.calldatasize",[],[] => return .size 0
   | "evm.calldata",[],[] => return .data
@@ -1159,9 +1267,9 @@ private def operation (op : String) (fs : List Field) (args : List Value)
     modify fun s => {s with fresh := id+1}
     return .mem id 0
   | "<",[],[.raw (.head i),.num k] | ">",[],[.raw (.head i),.num k]
-  | "<=",[],[.raw (.head i),.num k] | ">=",[],[.raw (.head i),.num k] => comparison op path i k true
+  | "<=",[],[.raw (.head i),.num k] | ">=",[],[.raw (.head i),.num k] => comparison op path terms i k true
   | "<",[],[.num k,.raw (.head i)] | ">",[],[.num k,.raw (.head i)]
-  | "<=",[],[.num k,.raw (.head i)] | ">=",[],[.num k,.raw (.head i)] => comparison op path i k false
+  | "<=",[],[.num k,.raw (.head i)] | ">=",[],[.num k,.raw (.head i)] => comparison op path terms i k false
   | n,[],[a,b] => binary n a b
   | _,_,_ => return .unknown
 
@@ -1200,6 +1308,64 @@ private def aliases (env : Env Value) : Expr → List Value
     | _ => .unknown
   | .var i => [env[i]?.getD .unknown]
   | _ => []
+
+/-- A decoder check can still apply in a later iteration if the
+    backedge supplies the very same calldata word. Read sources from
+    immutable bindings or literal offsets. Unrelated tuple slots stay
+    unknown even if they agree on the first iteration. -/
+private def reload (env : Env Value) (e : Expr) : Value :=
+  match bare e with
+  | .var k => env[k]?.getD .unknown
+  | .apply "abi.head" [] [.literal (.uint i)] => .raw (.head i.toNat)
+  | .apply "evm.calldataload" [] [.literal (.uint i)] =>
+    if i.toNat%32 == 4 then .raw (.head ((i.toNat-4)/32)) else .unknown
+  | _ => .unknown
+
+private def reloads (env : Env Value) : Expr → List Value
+  | .meter _ e => reloads env e
+  | .bind false ns v e => reloads (assign env ns [reload env v]) e
+  | .seq _ e => reloads env e
+  | .branch _ a b =>
+    if ends a then reloads env b else if ends b then reloads env a else
+    List.zipWith (fun x y => if x == y then x else .unknown) (reloads env a) (reloads env b)
+  | .tuple es => es.map (reload env)
+  | e => [reload env e]
+
+mutual
+private def noAssignment : Expr → Bool
+  | .literal _ | .var _ | .buffer => true
+  | .meter _ e | .setBuffer e | .exitLoop e => noAssignment e
+  | .bind false _ a b | .seq a b | .andThen a b | .orElse a b => noAssignment a && noAssignment b
+  | .branch c a b => noAssignment c && noAssignment a && noAssignment b
+  | .apply _ _ es | .tuple es => noAssignments es
+  | _ => false
+termination_by structural e => e
+private def noAssignments : List Expr → Bool
+  | [] => true
+  | e::es => noAssignment e && noAssignments es
+termination_by structural es => es
+end
+
+private def stableSlots (temps : Env Value) (env : Env Value) : Expr → Option (Env Value)
+  | .meter _ e => stableSlots temps env e
+  | .seq (.assign i (.var j)) more => do
+    guard (!temps.contains i)
+    let same : Bool := match env[i]? with
+      | some (.raw (.head h)) => temps[j]? == some (.raw (.head h))
+      | _ => false
+    stableSlots temps (if same then env else env.erase i) more
+  | .nextIter => some env
+  | _ => none
+
+/-- Flow.Loop computes the tuple before assigning its slots. Reject
+    nested updates, an ambiguous destination and an unrecognized tail.
+    A constant cursor is also forgotten when the loop changes it. -/
+private def loopAliases (env : Env Value) (body : Expr) : Option (Env Value) := do
+  let .bind false ns v tail := bare body | none
+  guard (noAssignment v)
+  let values := reloads {} v
+  guard (ns.length == values.length)
+  stableSlots (assign {} ns values) env tail
 
 private def single : List Value → Value
   | [v] => v
@@ -1384,11 +1550,56 @@ private def armArgs (p : Path) (i : Nat) (es : List Expr) : Scan Unit := do
 termination_by structural es
 end
 
-private def guardEvidence (cond : Value) (yes no : Expr) : Scan Unit := do
+private def extendFields (known candidates : List FieldRead) : List FieldRead :=
+  known ++ candidates.filter (fun f => !known.any (·.offset == f.offset))
+
+/-- The index scan always retains the existing occurrence at a known
+    byte offset, including its original path in the decoder. -/
+private theorem extendFields_keeps {known : List FieldRead} (extra : List FieldRead)
+    {field : FieldRead} (found : field ∈ known) : field ∈ extendFields known extra :=
+  List.mem_append_left _ found
+
+private def addFirstFields (p arr : Param) : Param :=
+  if p.stride.isSome && p.stride == arr.stride && !p.conflict && !arr.conflict &&
+      (arr.indexed || arr.fields.any (·.offset ≥ 32)) &&
+      p.lengthRead.map (·.path) == arr.lengthRead.map (·.path) then
+    {p with
+      fields := extendFields p.fields arr.fields, indexed := true,
+      item := combine p.item arr.item,
+      elementFields := extendFields p.elementFields arr.elementFields}
+  else p
+
+private theorem addFirstFields_uses (p arr : Param) : (addFirstFields p arr).uses = p.uses := by
+  unfold addFirstFields
+  split <;> rfl
+
+/-- A concrete first iteration can identify record offsets after
+    the widened scan has forgotten a changing index. Keep its fields
+    only on the same array. All operand uses must have stable sources. -/
+private def firstFields (base initial : Facts) : Facts :=
+  {base with params := base.params.map fun i p =>
+    match initial.params[i]? with
+    | some arr => addFirstFields p arr
+    | none => p}
+
+private def handoffLink (values : List Value) : Scan Unit := do
+  let s ← get
+  if let some jump := link s.checked (s.branchUses && !s.params.isEmpty) s.signBranch
+      (carried s.preserved values) then
+    set {s with links := Link.arrive s.incoming jump::s.links}
+
+private def guardEvidence (condition : Expr) (cond : Value) (yes no : Expr) : Scan Unit := do
   if let .boundary i holds := cond then
     if aborts (if holds then no else yes) && !aborts (if holds then yes else no) then
       modify fun s => {s with memory := s.memory.cap i}
   if let .compared i check := cond then
+    -- A surviving branch can test exactly the zero boundary. The
+    -- result of a numerical flag conversion is weaker evidence.
+    if check.test.isolatesZero && (← get).branchUses then
+      if let .apply actual [] terms := bare condition then
+        if actual == check.op then
+          if let some (.literal (.uint _)) := terms[if check.first then 1 else 0]? then
+            role check.op check.path "zero" true (.raw (.head i))
     let failure := if check.test.below then no else yes
     let success := if check.test.below then yes else no
     if aborts failure && !aborts success then
@@ -1401,14 +1612,24 @@ private def guardEvidence (cond : Value) (yes no : Expr) : Scan Unit := do
         if a.smallComparison.any (·.test.exclusive == check.test.exclusive) then
           {a with limitConflict := true}
         else a
+
+/-- Only the selected equality arm inherits this check. An empty
+    rejection can compete with a diagnostic revert on either side.
+    Neither the rejected arm nor its uses get the other side's fact. -/
+private def widthEvidence (cond : Value) (taken : Bool) (success failure : Expr) : Scan Unit := do
   if let .sameBits src width code equal padding := cond then
-    let success := if equal then yes else no
-    let failure := if equal then no else yes
+    unless taken == equal do return
     if padding then
-      if aborts failure && !aborts success then validated src width code true
-    else if aborts failure then validated src width code false
-    else if let .literal .unit := bare success then
-      if ends failure then validated src width code false
+      unless aborts failure && !aborts success do return
+    else unless aborts failure do
+      let .literal .unit := bare success | return
+      unless ends failure do return
+    -- A loop may exit before its first backedge check.
+    if (← get).inLoop && (src matches .head _) then return
+    validated src width code padding
+    if let .head i := src then
+      if code == .low then
+        modify fun s => {s with checked := s.checked.insert (i,width)}
 
 private def inventory (p : Path) (e : Expr) : Scan Unit := do
   unless (← get).inventoried do armHeads p none e
@@ -1449,35 +1670,38 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     scan env (0::path) target body handoff paid
   | .literal v =>
     let result := [(v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown]
-    if handoff then
-      let s ← get
-      if let some hop := link (s.branchUses && !s.params.isEmpty) s.signBranch (carried s.preserved result) then
-        modify fun s => {s with links := hop::s.links}
+    if handoff then handoffLink result
     return result
   | .var i => return [env[i]?.getD .unknown]
   | .buffer => return [.shared]
   | .tuple vs =>
     let values ← arguments env path 0 vs
-    if handoff then
-      let s ← get
-      if let some hop := link (s.branchUses && !s.params.isEmpty) s.signBranch (carried s.preserved values) then
-        modify fun s => {s with links := hop::s.links}
+    if handoff then handoffLink values
     return values
-  | .bind _ ns v body =>
+  | .bind writable ns v body =>
     let name := match ns with | [n] => n | _ => none
     let vs ← scan env (0::path) name v
     if let (some id,[.base i 0]) := (name,vs) then
       update i fun a => {a with base := a.base <|> some id}
-    scan (assign env ns vs) (1::path) target body handoff
+    let next := assign env ns vs
+    if !writable then return ← scan next (1::path) target body handoff
+    let outer := (← get).writable
+    modify fun s => {s with writable := ns.filterMap id ++ outer}
+    let out ← scan next (1::path) target body handoff
+    modify fun s => {s with writable := outer}
+    return out
   | .seq first body =>
     let _ ← scan env (0::path) none first
     scan (forget env first) (1::path) target body handoff
   | .andThen c rhs | .orElse c rhs =>
     let cond := single (← scan env (0::path) none c)
     match e with
-    | .andThen .. => guardEvidence cond rhs (.literal (.boolean false))
-    | _ => guardEvidence cond (.literal (.boolean true)) rhs
+    | .andThen .. => guardEvidence c cond rhs (.literal (.boolean false))
+    | _ => guardEvidence c cond (.literal (.boolean true)) rhs
     optionalArm (1::path) rhs cond (scan env (1::path) none rhs)
+    match e with
+    | .andThen .. => widthEvidence cond false (.literal (.boolean false)) rhs
+    | _ => widthEvidence cond true (.literal (.boolean true)) rhs
     return []
   | .branch c yes no =>
     let cond := single (← scan env (0::path) none c)
@@ -1487,13 +1711,15 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
       if (← get).redirected then
         if taken then return ← scan env (1::path) target yes handoff
         else return ← scan env (2::path) target no handoff
-    guardEvidence cond yes no
+    guardEvidence c cond yes no
     if literal? yes == some 1 && literal? no == some 0 then return [cond]
     if let .literal .unit := bare yes then
       optionalArm (2::path) no cond (scan env (2::path) none no)
+      widthEvidence cond true yes no
       return []
     if let .literal .unit := bare no then
       optionalArm (1::path) yes cond (scan env (1::path) none yes)
+      widthEvidence cond false no yes
       return []
     if let .exitLoop _ := bare yes then
       inventory (1::path) yes
@@ -1515,6 +1741,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
             let old ← get
             let _ ← scan env (1::path) none yes
             modify (elementUses old)
+          widthEvidence cond false no yes
           scan env (2::path) target no handoff
         else do
           inventory (2::path) no
@@ -1522,6 +1749,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
             let old ← get
             let _ ← scan env (2::path) none no
             modify (elementUses old)
+          widthEvidence cond true yes no
           scan env (1::path) target yes handoff
       modify fun s => {s with guarded := outer}
       return if left > 0 && right > 0 then [] else result
@@ -1572,10 +1800,22 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     let b := aliases env no
     return List.zipWith (fun x y => if x == y then x else .unknown) a b
   | .loop _ body =>
-    -- Examine uses of the initial tuple, never propagate a loop-carried
-    -- alias past an assignment or export it into the continuation.
-    let before := (← get).memory
-    let _ ← scan env (0::path) none body
+    -- Forget changing registers before attributing operands. A concrete
+    -- initial cursor may still supply field offsets on the same array.
+    let prior ← get
+    let before := prior.memory
+    let start := {prior with inLoop := true}
+    let rebind := prior.writable.any env.contains
+    let stable := if rebind then (loopAliases env body).getD (prior.writable.foldl (·.erase ·) env)
+                  else env
+    set start
+    let _ ← scan stable (0::path) none body
+    if rebind && !prior.inLoop && prior.params.toList.any (fun (_,p) => p.lengthRead.isSome) then
+      let base ← get
+      set {start with checked := []}
+      let _ ← scan env (0::path) none body
+      modify (firstFields base)
+    modify fun s => {s with checked := prior.checked, inLoop := prior.inLoop}
     if before.positioned && preservesArrays [] body then
       modify fun s => {s with memory := before.afterLoop}
     else modify resetMemory
@@ -1588,7 +1828,7 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
     return []
   | .apply op fs args =>
     let vs ← arguments env path 0 args
-    let value ← operation op fs vs target path
+    let value ← operation op fs args vs target path
     if outputView op then
       -- A call can return fewer bytes than requested. A zero-size
       -- view cannot overwrite any byte. Otherwise account for a
@@ -1724,7 +1964,7 @@ private def observed (a : Param) (resolve : Option Resolve := none) : Param :=
     by itself may be opaque. An order comparison on a key alone cannot
     distinguish a numeric index from an ordered byte string. -/
 private def supportsUnsigned (u v : Use) : Bool :=
-  u.path != v.path && match u.role,v.role with
+  u.path != v.path && (v.role != "zero" || v.comparesZero) && match u.role,v.role with
     | "unsigned","arithmetic" | "unsigned","value" | "unsigned","stored"
     | "modular","arithmetic" | "value","arithmetic" | "value","zero" => true
     | "unsigned","mappingKey" | "unsigned","zero" => quotient u.operation
@@ -1744,7 +1984,7 @@ private def inferredWord (a : Param) (uses : List Use) : Option String := do
   if a.uses.any (·.role == "signed") then
     guard (a.uses.all fun u => u.role == "signed" || u.role == "zero")
     guard (uses.any fun u => u.role == "signed" && u.comparesZero &&
-      uses.any fun v => v.role == "zero" && u.path != v.path)
+      uses.any fun v => v.role == "zero" && v.comparesZero && v.equality && u.path != v.path)
     return "int256"
   -- If the argument also escapes verbatim in a byte string, unsigned
   -- arithmetic seen only inside a sign split may be an interpretation
@@ -1850,6 +2090,199 @@ private def menu (e : Expr) (routes : List RegionPath) : Menu := Id.run do
     result := result.insert tag ⟨term,here,kept⟩
   return result
 
+/-- A transfer alone does not make every literal a symbolic index.
+    In particular a constant field selector in a changing tuple must
+    stay constant. Non-numeric origins outside the preserved prefix
+    never establish a new array base on this scan. -/
+private def joinLiteral (old : Value) (next : Saved) : Value :=
+  match old,next with
+  | .num i,.constant j => if i == j then .num i else .unknown
+  | _,_ => .unknown
+
+private theorem joinLiteral_iff (old : Value) (next : Saved) (n : Nat) :
+    joinLiteral old next = .num n ↔ old = .num n ∧ next = .constant n := by
+  unfold joinLiteral
+  split
+  · split <;> simp_all <;> omega
+  · rename_i impossible
+    constructor
+    · intro h; contradiction
+    · rintro ⟨rfl,rfl⟩
+      exact False.elim (impossible n n rfl rfl)
+
+/-- At a decoder backedge, the array data pointer can also be present
+    in a mutable register. Retain it only when both incoming values
+    identify the same input word at the canonical data offset. -/
+private def joinInput (old : Value) (next : Saved) : Value :=
+  match old,next with
+  | .base i 32,.payload j => if i == j then .base i 32 else .unknown
+  | _,_ => joinLiteral old next
+
+private theorem joinInput_base_iff (old : Value) (next : Saved) (i : Nat) :
+    joinInput old next = .base i 32 ↔ old = .base i 32 ∧ next = .payload i := by
+  unfold joinInput
+  split
+  · split <;> simp_all <;> omega
+  · rename_i impossible
+    constructor
+    · intro eq
+      unfold joinLiteral at eq
+      split at eq
+      · split at eq <;> contradiction
+      · contradiction
+    · rintro ⟨rfl,rfl⟩
+      exact False.elim (impossible i i rfl rfl)
+
+private theorem save_payload_iff (v : Value) (i : Nat) :
+    save v = .payload i ↔ v = .base i 32 := by
+  unfold save
+  split
+  · simp
+  · simp
+  · simp
+  · simp
+  · rename_i impossible
+    constructor
+    · intro eq; contradiction
+    · rintro rfl
+      apply False.elim
+      simp_all
+
+/-- Keep a fact only when every observed self-edge agrees. An omitted
+    register shortens the tuple, so lookup there also fails. -/
+private def joinSuffix (initial : List Value) (edges : List (List Saved)) : List Value :=
+  edges.foldl (List.zipWith joinInput) initial
+
+private theorem joinSuffix_iff (initial : List Value) (edges : List (List Saved)) (j : Nat)
+    {wanted : Value} {fact : Saved}
+    (keep : ∀ x y, joinInput x y = wanted ↔ x = wanted ∧ y = fact) :
+    (joinSuffix initial edges)[j]? = some wanted ↔
+      initial[j]? = some wanted ∧ ∀ slots ∈ edges, slots[j]? = some fact := by
+  induction edges generalizing initial with
+  | nil => simp [joinSuffix]
+  | cons slots edges ih =>
+    change (joinSuffix (List.zipWith joinInput initial slots) edges)[j]? = _ ↔ _
+    rw [ih,List.getElem?_zipWith]
+    cases initial[j]? <;> cases k : slots[j]? <;> simp [k,keep,and_assoc]
+
+private theorem joinSuffix_base_iff (initial : List Value) (edges : List (List Saved)) (j i : Nat) :
+    (joinSuffix initial edges)[j]? = some (.base i 32) ↔
+      initial[j]? = some (.base i 32) ∧ ∀ slots ∈ edges, slots[j]? = some (.payload i) :=
+  joinSuffix_iff initial edges j (fun x y => joinInput_base_iff x y i)
+
+private theorem joinSuffix_num_iff (initial : List Value) (edges : List (List Saved)) (j n : Nat) :
+    (joinSuffix initial edges)[j]? = some (.num n) ↔
+      initial[j]? = some (.num n) ∧ ∀ slots ∈ edges, slots[j]? = some (.constant n) := by
+  apply joinSuffix_iff
+  intro x y
+  unfold joinInput
+  split
+  · split <;> simp
+  · exact joinLiteral_iff _ _ _
+
+/-- Merge only indexed field observations. The original array length
+    and stride must still be present at exactly the same locations.
+    The receiver cannot authorize a width, a new head, or an operand use. -/
+private def withIndexed (p extra : Param) : Param :=
+  if p.stride == extra.stride && !p.conflict && !extra.conflict && extra.indexed &&
+      p.lengthRead.map (·.path) == extra.lengthRead.map (·.path) &&
+      !extra.elementFields.isEmpty then
+    {p with indexed := true,elementFields := extendFields p.elementFields extra.elementFields}
+  else p
+
+private theorem withIndexed_keeps (p extra : Param) :
+    (withIndexed p extra).uses = p.uses ∧
+    (withIndexed p extra).lengthRead = p.lengthRead ∧
+    (withIndexed p extra).stride = p.stride ∧
+    (∀ f ∈ p.elementFields, f ∈ (withIndexed p extra).elementFields) := by
+  unfold withIndexed
+  split
+  · exact ⟨rfl,rfl,rfl,fun _ h => extendFields_keeps _ h⟩
+  · exact ⟨rfl,rfl,rfl,fun _ h => h⟩
+
+private structure Receiver where
+  names : List (Option Nat)
+  body : Expr
+  path : Path
+
+/-- A selector may produce values for an immutable tuple binding whose
+    continuation consumes the array. Follow the actual arm path. Only
+    result positions transmit values to that binding. A discarded
+    expression and a new initializer interrupt the previous connection. -/
+private def receiver? (e : Expr) (path : Path) (out : Option Receiver) :
+    List Nat → Option Receiver
+  | [] => out
+  | i :: rest =>
+    match e,i with
+    | .meter _ a,0 => receiver? a (0::path) out rest
+    | .branch _ a _,1 => receiver? a (1::path) out rest
+    | .branch _ _ b,2 => receiver? b (2::path) out rest
+    | .seq a _,0 => receiver? a (0::path) none rest
+    | .seq _ b,1 | .bind _ _ _ b,1 => receiver? b (1::path) out rest
+    | .bind w ns a b,0 =>
+      let next := if !w && ns.length > 1 then some ⟨ns,b,1::path⟩ else none
+      receiver? a (0::path) next rest
+    | _,_ => none
+
+private def recordPointer (s : Facts) : Value → Option Nat
+  | .base i 32 =>
+    if s.params[i]?.any (fun p => p.bounds && !p.conflict && p.stride.any (· > 32)) then
+      some i else none
+  | _ => none
+
+/-- Project only known data pointers into the shared code. Use the
+    stable loop scan even on the first iteration. A changing pointer
+    cannot justify fields on later iterations. -/
+private def receivedFields (body : Expr) (path : Path) (args : List Value) (s : Facts) :
+    Facts := Id.run do
+  if args.length < 2 then return s
+  let arrays := args.filterMap (recordPointer s)
+  if arrays.isEmpty then return s
+  let 0::steps := path.reverse | return s
+  let some dest := receiver? body [0] none steps | return s
+  unless dest.names.length == args.length do return s
+  let env := assign {} dest.names (args.map fun v =>
+    if (recordPointer s v).isSome then v else .unknown)
+  let (_,summary) := (scan env dest.path none dest.body).run
+    {s with
+      scope := dest.path,redirected := true,inLoop := true,checked := [],links := [],
+      incoming := none,preserved := [],memory := {}}
+  let mut params := s.params
+  for i in arrays do
+    let some p := params[i]? | continue
+    if let some alt := summary.params[i]? then params := params.insert i (withIndexed p alt)
+  return {s with params}
+
+/-- A shared region can be its own loop header. If its transfer
+    preserves an array base and advances a literal cursor, analyze
+    the same syntax once with changing cursor values forgotten.
+    The original scan still owns all fixed fields and scalar uses. -/
+private def indexedArm (tag : Nat) (dest : Continuation) (preserved args : List Value)
+    (start after : Facts) : Facts := Id.run do
+  let some kept := dest.kept | return after
+  let arrays := preserved.filterMap (recordPointer start)
+  if arrays.isEmpty then return after
+  -- Only this region's own self-transfer is a backedge here.
+  let links := after.links.take (after.links.length - start.links.length)
+  let suffix := args.tail.drop kept
+  let edges := links.filterMap fun link =>
+    if link.tag == tag then some (link.slots.drop kept) else none
+  unless edges.any (fun slots =>
+      (suffix.zip slots).any fun (a,b) =>
+        match a,b with
+        | .num n,.constant m => n != m
+        | _,_ => false) do return after
+  let common := joinSuffix suffix edges
+  let env := bindSlots captured 0 {} (.num tag::(preserved ++ common))
+  let (_,summary) := (scan env dest.path none dest.term).run
+    {start with preserved,scope := dest.path,links := []}
+  let mut params := after.params
+  for i in arrays do
+    let some p := params[i]? | continue
+    let some alt := summary.params[i]? | continue
+    params := params.insert i (withIndexed p alt)
+  return {after with params}
+
 /-- A selector can jump directly to a shared decoder. Its first reads
     determine the one arm that owns the parameters. Later continuations
     can contribute uses of these words, but their new heads have no
@@ -1869,8 +2302,10 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     seen := seen.insert tag
     let env := bindSlots captured 0 {} values
     let preserved := values.tail.take (t.kept.getD 0)
-    let (out,more) := (scan env t.path none t.term (state.branchUses && t.kept.isSome)).run
-      {state with preserved,scope := t.path}
+    let incoming := link state.checked true state.signBranch values
+    let (out,more) := (scan env t.path none t.term t.kept.isSome).run
+      {state with preserved,scope := t.path,incoming}
+    let more := indexedArm tag t preserved values state more
     if reads.params.isEmpty && reads.conditional.isEmpty &&
         (!more.params.isEmpty || !more.conditional.isEmpty) then
       reads := more
@@ -1890,10 +2325,15 @@ private def Link.carriesHead (jump : Link) :=
     A long backedge can exhaust that search before a sibling is visited.
     When this occurs, or a continuation might reload a decoded input,
     give fresh destinations priority in a second bounded traversal.
+    A saved width check also enables this priority on the first pass.
     Cache successors by the complete incoming tuple. Each such tuple
     is scanned at most once. Only uses of existing heads escape. -/
 private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
   if start.links.isEmpty then return start
+  -- A checked word can be reloaded after a loop even if it is
+  -- absent from all transfer slots. Give new targets priority
+  -- within the same budget of complete incoming tuples.
+  let spread := start.links.any (fun edge => !edge.checked.isEmpty)
   let mut known := start.params
   let mut explored : Std.HashMap Link (List Link) := {}
   let mut retry := false
@@ -1910,7 +2350,7 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
         deferred := []
       let jump::later := todo | break
       todo := later
-      if !fair && !jump.carriesHead then
+      if !fair && !jump.carriesHead && jump.checked.isEmpty then
         retry := true
         continue
       let (dup,fresh) := seen.containsThenInsert jump
@@ -1926,14 +2366,14 @@ private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
         let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
           {params := known,redirected := true,guarded := true,preserved,
            branchUses := start.branchUses,resolveUses := start.resolveUses,scope := dest.path,
-           signBranch := jump.signBranch}
+           signBranch := jump.signBranch,checked := jump.checked,incoming := some jump}
         known := known.map fun i p =>
           match more.params[i]? with
           | some next => retainUses p next
           | none => p
         if dest.kept.isSome then edges := more.links.reverse
         if !fair then explored := explored.insert jump edges
-      if fair then
+      if fair || spread then
         let mut first := []
         for edge in edges do
           if seen.contains edge then continue
@@ -1971,7 +2411,7 @@ private theorem classify_conditional (words : List Nat) (strict guess : Param) :
   unfold conditionalElement
   split <;> rfl
 
-private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool)
+private def parameters (body : Expr) (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool)
     (profile : EntryGas) (resolve : Option Resolve) : List Param × Option Path := Id.run do
   let arena : Copies.Arena := if e.ready then .initial else .lost
   let read : List Nat → Bool → Std.HashMap Nat Param × Option Path := fun capped checkCharges =>
@@ -1979,6 +2419,7 @@ private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : 
     let resolveUses := if capped.isEmpty && !checkCharges then resolve else none
     let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run
       {masks,branchUses,resolveUses,memory := {arena,capped,checkCharges}}
+    let initial := if table.isEmpty then receivedFields body e.path xs initial else initial
     let (first,decoder) := propagate table xs initial
     let s := followUses table first
     (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
@@ -2019,7 +2460,7 @@ private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses :
     let previous := if entry.shared then cached[entry.path]? else none
     let found := match previous with
       | some seen => seen
-      | none => parameters masks table entry branchUses profile resolve
+      | none => parameters body masks table entry branchUses profile resolve
     if entry.shared && previous.isNone then
       cached := cached.insert entry.path found
     let (params,decoder) := found

@@ -39,5 +39,25 @@ theorem normalize_iff {op : String} {first : Bool} {k : UInt256} {test : WordGua
     | change some [Scalar.boolean (decide (k.toNat ≤ v.toNat))] = some [.boolean false] ↔ v.toNat < k.toNat
   all_goals simp <;> omega
 
+/-- Both equality with zero and its complement can be expressed as
+    unsigned order comparisons. The original orientation determines
+    which Boolean result identifies zero. -/
+def isolatesZero (test : WordGuard) := test.exclusive == 1
+
+theorem isolatesZero_iff {op : String} {first : Bool} {k : UInt256} {test : WordGuard}
+    (h : normalize op first k = some test) (ok : test.isolatesZero = true) (v : UInt256) :
+    pureValues op [] (if first then [.uint v,.uint k] else [.uint k,.uint v]) =
+      some [.boolean test.below] ↔ v = 0 := by
+  rw [normalize_iff h v,show test.exclusive = 1 from beq_iff_eq.mp ok]
+  constructor
+  · intro small
+    apply congrArg UInt256.mk
+    apply Fin.ext
+    change v.toNat = 0
+    omega
+  · intro zero
+    subst v
+    decide
+
 end WordGuard
 end Decompiler.High.Layouts

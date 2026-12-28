@@ -341,6 +341,206 @@ def check_caller_uses():
         assert {u["role"] for u in p["uses"]} == {"unsigned", "arithmetic"}
 
 
+def check_zero_tests():
+    # Only the real controlling comparison can explain a missing
+    # x != 0. Pin both projections, including reversed predicates.
+    for test, op, expected in (("5f10", "<", "(0 < x2)"),
+                               ("5f9011", ">", "(x2 > 0)"),
+                               ("60011115", "<=", "(1 <= x2)"),
+                               ("6001901015", ">=", "(x2 >= 1)")):
+        doc = artifact(branch(HEAD + "80" + test, "5f80fd", "5f5500"))
+        [word] = doc["layouts"][0]["params"]
+        [use] = [u for u in word["uses"] if u["role"] == "zero"]
+        assert use["operation"] == op and list(excerpts(doc, use)) == [expected] * 2
+    [wider] = params(branch(HEAD + "806002901015", "5f80fd", "5f5500"))
+    assert all(u["role"] != "zero" for u in wider.get("uses", []))
+    for flag in ("805f109004", "805f90119004", "8015159004"):
+        [arg] = params(HEAD + flag + RETURN)
+        assert arg["candidate"] == "unknown"
+        assert all(u["role"] != "zero" for u in arg.get("uses", []))
+
+
+def check_masked_operands(path):
+    # A mask is a whole-word use only on a path that established its
+    # identity. Exercise the native spans, including the case where a
+    # wrong call would leave the total number of anchors unchanged.
+    mask = "5f1960601c16"
+    lookup = "5f52600360205260405f2054" + RETURN
+    def uses(doc, which=0):
+        return [list(excerpts(doc, u))
+                for p in doc["layouts"][which]["params"] for u in p.get("uses", [])
+                if (u["role"], u["operation"]) == ("mappingKey", "slot.mapping")]
+
+    # CALLVALUE selects the root. The join reloads the key directly.
+    # One path produces a diagnostic revert after loading the slot.
+    for end in ("f3", "fd"):
+        for predicate, word, bits in (("14", "04", "60"), ("18", "04", "60"),
+                                      ("14", "24", "60"), ("14", "04", "68")):
+            test = HEAD + "80" + mask + predicate
+            body = f"5f34602c575060035b60{word}355f1960{bits}1c165f5260205260405f20545f5260205f{end}"
+            code = branch(test, "5f80fd", body)
+            doc = artifact(code)
+            assert doc["formal"]["status"] == "certified"
+            if predicate == "14" and word == "04" and bits == "60":
+                assert uses(doc) == [["slot.mapping(x5, cast<address>(@use(x6)))",
+                                      "slot.mapping(x5, cast<address>(abi.head(0)))"]]
+                assert verify(path, doc, source=code)["ok"]
+                [word0] = doc["layouts"][0]["params"]
+                word0.pop("uses")
+                assert verify(path, doc, 1, code)["mismatches"] == ["layouts"]
+            else:
+                assert uses(doc) == []
+                if predicate == "18":
+                    assert "validated" not in doc["layouts"][0]["params"][0]["evidence"]
+
+    # The returning mismatch uses root 3. Only the equality continuation
+    # at root 7 uses the entire word, either directly or under the mask.
+    for swap, local in (("92", "x2"), ("91", "x3")):
+        code = (HEAD + "80" + mask + "3458828414603e57600e01575f80fd5b" + lookup +
+                "5b" + swap + "5f52600760205260405f2054" + RETURN)
+        assert uses(artifact(code)) == [[f"slot.mapping(7, {local})"] * 2]
+
+    # The first traversal updates the tuple. Both backedges reload a
+    # head, but only the first preserves the initial checked source.
+    for offset in ("04", "24"):
+        code = (HEAD + "8080" + mask + "146024575f80fd5b5f5b346037576039575060" +
+                offset + "3560016026565b005b" + mask + lookup)
+        doc = artifact(code)
+        assert "loop {" in doc["formal"]["reading"]
+        assert uses(doc) == ([["slot.mapping(3, x9)"] * 2] if offset == "04" else [])
+    # The backedge can replace a raw signed head by a completely
+    # different low byte. No unsigned width evidence is needed to
+    # expose this stale first-iteration alias.
+    signed = HEAD + "808060000b146021575f80fd5b5f5b346037576039575060243560ff1660016023565b005b"
+    doc = artifact(signed + lookup)
+    assert "loop {" in doc["formal"]["reading"] and "slot.mapping" in doc["formal"]["reading"]
+    assert not uses(doc)
+
+    # An immediate exit bypasses the guard on the backedge.
+    post = "5b600435" + mask + lookup
+    late = ENTRY + "345b602e5760043580" + mask + "146028575f80fd5b6001601356" + post
+    doc = artifact(late)
+    assert "validated" not in doc["layouts"][0]["params"][0]["evidence"] and not uses(doc)
+    early = HEAD + "80" + mask + "146023575f80fd5b345b602e576001602556" + post
+    assert uses(artifact(early)) == [["slot.mapping(3, cast<address>(@use(x5)))",
+                                     "slot.mapping(3, cast<address>(abi.head(0)))"]]
+
+    # Split the lookup and the later equality check into shared regions.
+    # Caller A guards too late. B checks the padding before the handoff.
+    def shared(reload, guard):
+        r = LabeledRuntime()
+        emit, label, target, jump = r.emit, r.label, r.target, r.jump
+        emit("5f3560e01c80631234567814")
+        target("A")
+        emit("57638765432114")
+        target("B")
+        emit("573334")
+        jump("later")
+        label("A")
+        emit("50600435")
+        if reload:
+            emit("60011415")
+            target("use")
+            emit("575f80fd")
+        else:
+            jump("use")
+        label("B")
+        emit(("600435" if reload else "60243580") + "60a01c15")
+        target("pass")
+        emit("575f80fd")
+        label("pass")
+        jump("use")
+        label("use")
+        if reload:
+            emit("600435")
+        emit("80" + mask + "5f52603c60205260405f2054")
+        jump("later")
+        label("later")
+        emit(guard + "80" + mask + "14")
+        target("ok")
+        emit("575f5260205ffd")
+        label("ok")
+        for i in range(10):
+            emit(f"8060{i:02x}1a")
+            target(i if i != 9 else "reject")
+            emit("57")
+            if i:
+                label(i - 1)
+        emit(RETURN)
+        label("reject")
+        emit("5f5260205ffd")
+        return r.finish()
+
+    for reload in (False, True):
+        for guard in ("81", "80"):
+            doc = artifact(shared(reload, guard))
+            assert doc["formal"]["certificate"]["regions"]
+            assert [l["selector"] for l in doc["layouts"]] == ["0x12345678", "0x87654321"]
+            assert uses(doc) == []
+            name = "x7" if reload else "x6"
+            assert uses(doc, 1) == [[f"slot.mapping(60, {name})"] * 2]
+            a, b = (l["params"][0] for l in doc["layouts"])
+            assert ("validated" in a["evidence"]) == (guard == "81")
+            assert "validated" in b["evidence"]
+
+
+def check_shared_elements(path):
+    # Four selectors bind the array data pointer in an immutable tuple.
+    # The shared loop follows the binding. Only the negative control
+    # replaces the pointer with a different head on the next iteration.
+    def shared(changing):
+        r = LabeledRuntime()
+        emit, label, target, jump = r.emit, r.label, r.target, r.jump
+        emit("5f3560e01c")
+        for i in range(4):
+            emit("80" + push(0x12000000 + i) + "14")
+            target(i)
+            emit("57")
+        emit("5f80fd")
+        for i in range(4):
+            label(i)
+            emit("50600435602435600401803560208201")
+            # Check data + 64 * length against CALLDATASIZE.
+            emit("8160400281013610")
+            target("bad")
+            emit("5780825f")
+            jump("loop")
+        label("bad")
+        emit("5f80fd")
+        label("loop")
+        emit("81811015")
+        target("done")
+        emit("578060400283018035" + push(2**160 - 1) + "165f55")
+        emit("60200135600155")
+        if changing:
+            emit("915060443560240191")
+        emit("600101")
+        jump("loop")
+        label("done")
+        emit("8660035500")
+        return r.finish()
+
+    for changing in (False, True):
+        code = shared(changing)
+        doc = artifact(code)
+        assert doc["formal"]["reading"].count("continue") == 1
+        assert {int(l["selector"], 16) for l in doc["layouts"]} == set(range(0x12000000, 0x12000004))
+        for entry in doc["layouts"]:
+            [p] = [x for x in entry["params"] if x["word"] == 1]
+            assert p["stride"] == 64 and "bounds" in p["evidence"]
+            if changing:
+                assert not p.get("elementFields")
+                continue
+            first, second = p["elementFields"]
+            assert (first["offset"], first["candidate"]) == (0, "address")
+            assert (second["offset"], second["candidate"]) == (32, "unknown")
+            assert all(t == "evm.calldataload(x13)" for t in excerpts(doc, first))
+            assert all(t == "abi.field(x13, 1)" for t in excerpts(doc, second))
+            assert first["start"] >= entry["branch"]["end"]
+            assert second["readingStart"] >= entry["branch"]["readingEnd"]
+        assert verify(path, doc, source=code)["layouts"] == "replayed"
+
+
 def check_witnesses():
     # Both + and - precede the fold. The surviving use must name the
     # actual operator, including when the displacement changes sign.
@@ -378,8 +578,11 @@ def check_witnesses():
 
 if __name__ == "__main__":
     check_removed_writes()
+    check_zero_tests()
     check_padding()
     with tempfile.TemporaryDirectory() as folder:
+        check_masked_operands(Path(folder) / "masked.json")
+        check_shared_elements(Path(folder) / "shared.json")
         check_product(Path(folder) / "product.json")
         check_copy_origins(Path(folder) / "copies.json")
     check_arms()
