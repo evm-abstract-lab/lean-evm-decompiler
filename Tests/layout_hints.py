@@ -40,6 +40,49 @@ def excerpts(doc, record):
         yield data[record[lo]:record[hi]].decode()
 
 
+def check_removed_writes():
+    # The AND can occur before or after a dead MSTORE8. On deletion,
+    # its price and its width evidence must move to the same use.
+    prefix = "5f3560e01c806312345678146012575f55005b60043561010081106021575f5ffd5b"
+    for middle in ("5f5f5360ff16", "60ff165f5f53", "60ff16"):
+        [word] = params(prefix + middle + RETURN)
+        assert (word["candidate"], word["bits"]) == ("uint8", 8)
+        assert "mask" in word["evidence"]
+    [plain] = params(prefix + "5f5f53" + RETURN)
+    assert plain["candidate"] == "unknown" and "mask" not in plain["evidence"]
+    # The pre-read meter now lives on the left side of the account
+    # comparison. The removed mask still belongs to the input word.
+    [checked] = params(prefix + "60ff163b158015602f575f80fd5b505a5f5500")
+    assert (checked["candidate"], checked["bits"]) == ("uint8", 8)
+    assert "mask" in checked["evidence"]
+
+    # Both multiplications use the same word. Only the second survives.
+    # The ABI link must refer to that operation in both projections.
+    doc = artifact(HEAD + "806007025f53600902" + RETURN)
+    [layout] = doc["layouts"]
+    [word] = layout["params"]
+    assert word["candidate"] == "unknown"
+    [use] = word["uses"]
+    assert (use["role"], use["operation"]) == ("arithmetic", "*")
+    assert list(excerpts(doc, use)) == ["(9 * @use(x2))", "(9 * abi.head(0))"]
+    rows = doc["formal"]["certificate"]["rows"]
+    [product] = [site for site in doc["mapping"]
+                 if rows[site["step"]]["pc"] in (24, 29) and site["role"] == "value"]
+    assert rows[product["step"]]["pc"] == 29
+    for key in ("start", "end", "readingStart", "readingEnd"):
+        assert use[key] == product[key]
+
+    # Replacing x + 0 by x leaves a visible use of the value itself.
+    # Only the later product is a witness of arithmetic in this text.
+    doc = artifact(HEAD + "805f51015f55600902" + RETURN)
+    [use] = doc["layouts"][0]["params"][0]["uses"]
+    assert (use["role"], use["operation"]) == ("arithmetic", "*")
+    assert all("9 * " in t for t in excerpts(doc, use))
+    rows = doc["formal"]["certificate"]["rows"]
+    [product] = [m for m in doc["mapping"] if rows[m["step"]]["pc"] == 29 and m["role"] == "value"]
+    assert list(excerpts(doc, use)) == list(excerpts(doc, product))
+
+
 def check_padding():
     def shifted(width, tail="15", load="80"):
         return branch(HEAD + load + push(width) + "1c" + tail, "5f5ffd", RETURN)
@@ -278,6 +321,7 @@ def check_witnesses():
 
 
 if __name__ == "__main__":
+    check_removed_writes()
     check_padding()
     with tempfile.TemporaryDirectory() as folder:
         check_product(Path(folder) / "product.json")

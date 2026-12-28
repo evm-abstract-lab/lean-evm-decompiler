@@ -1,8 +1,9 @@
 import EvmLang.Inline
+import Std.Data.TreeMap.Basic
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
-import Decompiler.High.Outline.Selection
-import EvmLang.Check
+import Decompiler.High.Outline.CheckedShare
+import Decompiler.High.FastCheck
 
 /-!
 Bounded repeated-prefix search. The first prices are paid at the call;
@@ -19,6 +20,12 @@ inductive Form where
   | linear
   | payload
   | selection
+  | checked
+  | indexLoop
+  | indexImage
+  | wordLoop
+  | wordSuffix
+  | replyBuffer
   | packing
   | forwarded
   deriving BEq, Inhabited
@@ -151,12 +158,20 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   let mut buckets : Windows := {}
   let mut messages : Std.HashMap (UInt64 × Nat) (List Nat) := {}
   let mut selections : Buckets := {}
+  let mut copies : Std.HashMap WordLoop.Costs (List Nat) := {}
   let mut replies : Std.HashMap Forwarded.Costs (List Nat) := {}
+  let mut images : Std.HashMap ReplyBuffer.Costs (List Nat) := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
   let mut short : Windows := {}
   for back in [:log.size] do
     let last := log.size-1-back
     let some point := log[last]?.join | continue
+    if let some c := point.wordLoop then
+      copies := copies.alter c fun group => some (last::group.getD [])
+      continue
+    if let some c := point.replyBuffer then
+      images := images.alter c fun group => some (last::group.getD [])
+      continue
     if point.selection then
       selections := selections.alter point.term fun group => some (last::group.getD [])
       continue
@@ -184,11 +199,29 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       code := mixHash code step.full
   let mut result := groups
   for (_,starts) in selections do
-    let i::_::_::_ := starts | continue
+    let i::_::_ := starts | continue
     let some step := log[i]?.join | continue
     let weight := step.weight
     let score := (starts.length-1)*weight
-    if score ≥ 20 then result := result.push ⟨starts,step.span,weight,score,.selection⟩
+    if step.indexed then
+      if step.span ≥ 7 || starts.length ≥ 3 then
+        result := result.push ⟨starts,step.span,weight,score,.indexLoop⟩
+      continue
+    if starts.length < 3 then continue
+    if step.checked then
+      -- A checked helper also has a local result binding and a possible
+      -- exit at every call. Leave short decisions at their original sites.
+      if step.span ≥ 5 && weight ≥ 24 then
+        result := result.push ⟨starts,step.span,weight,score,.checked⟩
+    else if score ≥ 20 then result := result.push ⟨starts,step.span,weight,score,.selection⟩
+  for (_,starts) in copies do
+    if starts.length ≥ 3 then
+      let some step := log[starts.headD 0]?.join | continue
+      result := result.push ⟨starts,step.span,step.weight,(starts.length-1)*step.weight,.wordLoop⟩
+  for (_,starts) in images do
+    if starts.length ≥ 3 then
+      let some step := log[starts.headD 0]?.join | continue
+      result := result.push ⟨starts,step.span,step.weight,(starts.length-1)*step.weight,.replyBuffer⟩
   -- Defer isolated helpers until after multi-line savings are known.
   for (_,starts) in replies do
     if starts.length ≥ 6 then result := result.push ⟨starts,1,8,0,.forwarded⟩
@@ -205,10 +238,14 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     -- the complete suffix has few uses. Longer or frequent exits also
     -- avoid copying the tail computation and its prices at every use.
     let savings := if count ≤ 4 && starts.length ≤ 4 then score else 2*score
-    if score ≥ 48 then result := result.push ⟨starts,count,weight,savings,.payload⟩
+    -- One call site may have disappeared when its return window
+    -- became a direct field. Still consider the remaining pair if
+    -- the shared block is substantial. Selection checks its net cost.
+    if score ≥ 48 || (starts.length == 2 && score ≥ 24) then
+      result := result.push ⟨starts,count,weight,savings,.payload⟩
   let mut tiny := #[]
   let mut pairs := #[]
-  -- A one-line decode always comes after every multi-line opportunity.
+  -- Keep wide single loads after every multi-line opportunity.
   let mut singles := #[]
   for ((_,count),(weight,starts)) in short do
     let n := starts.length
@@ -282,7 +319,7 @@ private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
       pure (block fn.lines result.term)
     else some (block fn.lines (yieldValues outputs))
   let params := args.signature
-  let ty ← infer {vars := params.map fun (n,k) => (n,(k,false))} body
+  let ty ← FastCheck.infer {vars := params.map fun (n,k) => (n,(k,false))} body
   guard (if p.form == .payload then ty == [.bytes] else ty.length == outputs.length)
   return ⟨id,params,ty,body⟩
 
@@ -292,14 +329,23 @@ private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
     if let some f := build? log id p (.words n ns) first rest then return f
   build? log id p (.buffered p.inputs) first rest
 
-private def selection? (id : Nat) (s : Site) : Option Func :=
-  build false <|> build true
+private def selection? (id : Nat) (s : Site) (imageOnly : Bool) : Option Func :=
+  if s.indexed then do
+    let ⟨p,_⟩ ← IndexLoop.parse? s.line.value
+    let t ← IndexLoop.lower? p s.operands
+    let f := t.declaration id (!imageOnly)
+    let ty ← FastCheck.infer {vars := f.params.map fun (k,v) => (k,(v,false))} f.body
+    guard (ty == f.result)
+    return f
+  else build false <|> build true
 where
   build (image : Bool) : Option Func := do
-    let ⟨body,_⟩ ← Selection.lower image (Selection.root image s.operands) s.line.value
+    let names := Selection.root image s.operands
+    let body ← if s.checked then (Checked.lower image names s.line.value).map Subtype.val
+      else (Selection.lower image names s.line.value).map Subtype.val
     let params : List (Nat × Ty) := (Selection.indices image s.operands).map fun k =>
       (k,if image && k == 0 then .bytes else .number)
-    let ty ← infer {vars := params.map fun (k,t) => (k,(t,false))} body
+    let ty ← FastCheck.infer {vars := params.map fun (k,t) => (k,(t,false))} body
     guard (!ty.isEmpty && ty.length ≤ 6)
     return ⟨id,params,ty,body⟩
 
@@ -357,6 +403,18 @@ private def pairLines (log : Log) (p : Proposal) : Nat := Id.run do
           before.line.name.any p.inputs.contains then return 0
   return 1
 
+/-- An address calculation followed by its paid load can share a
+    single word result. The address typically inlines in the reader,
+    but its name remains necessary for the second memory charge. -/
+private def pairedRead (log : Log) (p : Proposal) : Bool := Id.run do
+  unless p.form == .linear && p.count == 2 && p.live.length == 1 do return false
+  let some a := log[p.first]?.join | return false
+  let some b := log[p.first+1]?.join | return false
+  let some index := a.line.name | return false
+  let .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
+      [.buffer,.var addr,.literal (.uint n)]] := b.line.value | return false
+  return index == addr && n == 32 && !b.mayInline && b.charges.contains index
+
 /-- Reserve the lines of the declaration and two copies of the
     message in its body. Use a 32-column allowance per declaration
     line, and estimate 36 columns plus the message for replacing an
@@ -373,6 +431,22 @@ private def guardSaving (log : Log) (sites : List Proposal) (count : Nat) : Nat 
   if guards * (width+36) < 32*declaration + 2*width then return 0
   return 2*guards-declaration
 
+/-- A long window may lose some of its sites to an earlier selection.
+    Keep its reduced score in a separate queue. Resolve ties by the
+    original order and drain that queue before the short windows. -/
+private structure Agenda where
+  pos : Nat := 0
+  deferred : Std.TreeMap (Nat × Nat) Group
+    (fun a b => if a.1 == b.1 then compare a.2 b.2 else compare a.1 b.1) := {}
+
+private def Agenda.pop (q : Agenda) (all : Array Group) : Option (Group × Nat × Agenda) := do
+  let raw := all[q.pos]?
+  if let some (key,group) := q.deferred.maxEntry? then
+    if raw.all (fun g => (g.form == .linear && g.count < 4) || g.score ≤ key.1) then
+      return (group,key.2,{q with deferred := q.deferred.erase key})
+  let group ← raw
+  return (group,all.size-q.pos,{q with pos := q.pos+1})
+
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
@@ -380,21 +454,50 @@ def collect (log : Log) : Plan := Id.run do
   let mut saved := 0
   let mut lines := 0
   let mut guardLines := 0
-  for family in groups log do
-    if table.size ≥ 128 then break
-    if family.form == .selection then
+  -- A frequent reader or pair of scalar operations can save more
+  -- than a much longer body with few callers. Reserve a few slots
+  -- after the main table fills and require actual reuse per family.
+  let all := groups log
+  let mut agenda : Agenda := {}
+  -- A deferral removes at least one start and can happen again only
+  -- after a new declaration was installed. Bound even that worst case.
+  for _ in [:133 * all.size] do
+    if table.size ≥ 132 then break
+    let some (family,rank,rest) := agenda.pop all | break
+    agenda := rest
+    let frequent := family.form == .linear && (family.count == 1 || family.count == 2) &&
+      family.starts.length ≥ (if family.count == 1 then 128 else 32) &&
+      (log[family.starts.headD 0]?.join).any (·.line.name.isSome)
+    let slots := if frequent then 132 else 128
+    if table.size ≥ slots then continue
+    if family.form == .selection || family.form == .checked || family.form == .indexLoop ||
+        family.form == .wordLoop || family.form == .replyBuffer then
       let available := family.starts.filter (fun i => freeAt busy i family.count)
-      let i::_::_::_ := available | continue
+      let i::_::_ := available | continue
+      if available.length < 3 && (family.form != .indexLoop || family.count < 7) then continue
       let some step := log[i]?.join | continue
       let id := table.size
-      let some f := selection? id step | continue
+      -- The local-use scan proposes a single-result helper only if
+      -- every caller discards the word. Each caller must still check
+      -- its entire continuation under the smaller scope.
+      let imageOnly := step.indexed && available.all fun pos =>
+        (log[pos]?.join).any (fun h => h.line.name.isSome && h.last ≤ pos)
+      let form := if imageOnly then Form.indexImage else family.form
+      let some f := (match step.wordLoop,step.replyBuffer with
+        | some c,_ => some (WordLoop.declaration id c)
+        | _,some c => some (ReplyBuffer.declaration id c)
+        | _,_ => selection? id step imageOnly) | continue
       table := table.push f
       for pos in available do
         if let some hit := log[pos]?.join then
-          sites := sites.insert pos ⟨⟨pos,hit.span,hit.operands,[],.selection⟩,id⟩
+          let live := if hit.indexed && hit.last > pos then hit.line.name.toList else []
+          sites := sites.insert pos ⟨⟨pos,hit.span,hit.operands,live,form⟩,id⟩
           for i in [pos:pos+hit.span] do busy := busy.set! i true
       saved := saved + (available.length-1)*family.weight
-      lines := lines + 4*available.length - 8
+      lines := if step.checked then lines
+        else if step.indexed then lines + (6*available.length - 12)
+        else if step.wordLoop.isSome || step.replyBuffer.isSome then lines + 8*available.length - 15
+        else lines + 4*available.length - 8
       continue
     if family.form == .forwarded then
       let i::_ := family.starts | continue
@@ -407,9 +510,14 @@ def collect (log : Log) : Plan := Id.run do
       -- These savings cannot subsidize unrelated one-line wrappers.
       continue
     if family.form == .packing then
-      if lines < 4 then continue
       let i::_::_ := family.starts | continue
       let some bytes := (log[i]?.join).bind (·.packed) | continue
+      -- A repeated prefix can pay for its own four-line declaration
+      -- even when elimination has removed the surrounding helpers.
+      -- Reserve 32 columns for each extra line and allow a three-digit
+      -- function number in the saved prefix and packing syntax.
+      let width := 2*bytes.length
+      if lines < 4 && family.starts.length*(26+width) < 72+width+4*32 then continue
       let id := table.size
       table := table.push (Packing.declaration id bytes)
       for pos in family.starts do
@@ -417,10 +525,20 @@ def collect (log : Log) : Plan := Id.run do
       saved := saved + 6 * (family.starts.length-1)
       lines := lines-4
       continue
+    let long := family.form == .linear && family.count ≥ 4
+    if long && !table.isEmpty then
+      let free := family.starts.filter (fun i => freeAt busy i family.count)
+      let _::_::_ := free | continue
+      let score := (family.count + family.weight) * (free.length-1)
+      if score < family.score then
+        if score ≥ 32 then
+          let updated := {family with starts := free,score}
+          agenda := {agenda with deferred := agenda.deferred.insert (score,rank) updated}
+        continue
     let mut choices : Std.HashMap UInt64 (List Proposal) := {}
     let mut last := 0
     for i in family.starts do
-      if i < last || !freeAt busy i family.count then continue
+      if i < last || (!long && !freeAt busy i family.count) then continue
       let some (key,p) := candidate log i family.count (family.form == .payload) | continue
       -- A call also interrupts inlining of its address operand.
       if p.count == 1 && !p.live.isEmpty && i > 0 then
@@ -429,9 +547,10 @@ def collect (log : Log) : Plan := Id.run do
       last := i + family.count
       choices := choices.alter key fun old => some (p::old.getD [])
     for (_,occurs) in choices do
-      if table.size ≥ 128 then break
+      if table.size ≥ slots then break
       let p::_::_ := occurs | continue
       let n := occurs.length
+      if table.size ≥ 128 && p.count == 2 && n < 32 then continue
       -- Allow for the declaration, result tuple and installation of
       -- the final image. A short wrapper used twice often takes more
       -- lines than the original program, especially after joining lets.
@@ -439,28 +558,31 @@ def collect (log : Log) : Plan := Id.run do
       if valuesOnly && (occurs.foldl (fun total x => total+pairLines log x) 0) < 8 then continue
       let cost := if p.form == .payload then 0 else if p.live.isEmpty || valuesOnly then 1 else 2
       let short := p.count < 4 && p.form != .payload
-      let reader := p.count == 1 && !p.live.isEmpty
-      -- A shared decode saves columns but its declaration needs four
-      -- lines. Require a saving from newly shortened guards or at least
-      -- 32 uses per line of the declaration in a larger body.
-      if reader && (n < 16 || (guardLines < 4 && n < 4*32)) then continue
+      let reader := (p.count == 1 && !p.live.isEmpty) || pairedRead log p
+      -- A single-result reader can use a few lines of previous
+      -- savings if it removes a sufficiently frequent byte decode.
+      if reader && (n < 12 || lines < 5 || (guardLines < 4 && n < 20)) then continue
+      let creditNeeded := 6 - (p.count-cost) * (n-1)
+      let pairExit := p.form == .payload && n == 2 && creditNeeded > 0 && p.inputs.length ≤ 2
       if short && (p.live.isEmpty || reader) then
         if n < minimumUses p.count || (p.count == 1 && lines < 4) then continue
-      else if (p.count-cost) * (n-1) < 6 then continue
+      else if creditNeeded > 0 && (!pairExit || lines < creditNeeded) then continue
       if short && p.count == 3 && !p.live.isEmpty && lines < n+6 && compactUpdate log p.first then
         continue
       let frame := (log[p.first]?.join).any (·.frame.isSome)
       let credit := if frame && n < 16 then guardSaving log occurs p.count else 0
       if frame && ((n < 16 && credit < 2) || lines < p.count+4) then continue
       let gain := (n-1) * (family.weight + p.count)
-      let overhead := ((if short then 3 else 5)+p.inputs.length+p.live.length) * n + 8
+      let overhead := ((if short || pairExit then 3 else 5)+p.inputs.length+p.live.length) * n + 8
       if gain ≤ overhead + 6 then continue
       let id := table.size
       let some f := function? log id p | continue
       table := table.push f
       saved := saved + (gain-overhead)
       guardLines := if reader then guardLines-4 else guardLines+credit
-      lines := if p.count == 1 then lines-4 else if frame then lines-(p.count+4)
+      lines := if reader then lines-(3+p.count) else if p.count == 1 then lines-4
+        else if frame then lines-(p.count+4)
+        else if pairExit then lines-creditNeeded
         else lines+((p.count-cost)*(n-1)-6)
       for offer in occurs do
         sites := sites.insert offer.first ⟨offer,id⟩

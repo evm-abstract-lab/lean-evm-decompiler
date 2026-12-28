@@ -484,7 +484,7 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   match plan with
   | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput⟩ =>
     let tree := spanIndex e.document out
-    let index := expandCalls tree calls
+    let index := expandCalls tree e.document.functions calls
     let beforeCleanup := sourceSites index.root cleanup
     let original := sourceSites (beforeMemory [0] beforeCleanup memory) edits
     let (rows,maps) := flowSites (beforeDecisions [0] original decisions) #[] {} sites

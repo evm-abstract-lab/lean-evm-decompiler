@@ -52,7 +52,7 @@ structure Plan where
   decisions : Track.Decisions.History := .same
   memory : Track.Erase.History := .same
   cleanup : Option (EvmLang.High.Expr × Simplify.Edits) := none
-  calls : Option (EvmLang.High.Expr × List Outline.Use) := none
+  calls : Option (EvmLang.High.Expr × List Outline.Replacement) := none
   typed : Publication.Typed evidence := none
   /-- Exact constants no longer show which cursor produced an array
       base. Keep its origin for layout analysis only. Prices and binder
@@ -155,12 +155,12 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
   let plan := if compact then
       cleanupScalars count (compactMemory original scalar) specialize
     else scalar
-  match (if share then Outline.optimize? plan.evidence else none) with
+  match Outline.optimize? plan.evidence share with
   | none => plan
   | some compact =>
     {plan with
       evidence := compact.evidence
-      calls := some (plan.evidence.document.body,compact.calls)
+      calls := some (plan.evidence.document.body,compact.edits)
       typed := some ⟨compact.typed⟩}
 
 /-- Specializing a shared address can turn one copy loop into several.
