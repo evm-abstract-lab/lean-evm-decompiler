@@ -50,7 +50,7 @@ structure Plan where
   saved : Nat := 0
 
 namespace Search
-open private EvmLang.High.Inline.weight from EvmLang.Inline
+open private EvmLang.High.Inline.weight EvmLang.High.Inline.first from EvmLang.Inline
 
 private structure Group where
   starts : List Nat
@@ -417,6 +417,53 @@ private def pairedRead (log : Log) (p : Proposal) : Bool := Id.run do
       [.buffer,.var addr,.literal (.uint n)]] := b.line.value | return false
   return index == addr && n == 32 && !b.mayInline && b.charges.contains index
 
+/-- Once the next statement is a linear or payload call, the fixed
+    codec no longer joins the preceding binding into its arguments. -/
+private theorem first_use {q line tail} (r : Recipe q line tail) (id n : Nat) (v : Expr) :
+    EvmLang.High.Inline.first n (r.use id v) = false := by
+  unfold Recipe.use
+  cases r.outputs <;> rfl
+
+/-- The scan records a possible immediate use. The printer also needs
+    exactly one visible reference. Check the immediate consumer and the
+    recorded last use without walking the intervening statements. -/
+private def separateRead (log : Log) (sites : Std.HashMap Nat Use) (s : Site)
+    (result next : Nat) : Bool := Id.run do
+  if !s.mayInline || s.visible > 1 then return true
+  if s.next then
+    if let some use := sites[next]? then
+      -- Selected decisions also put the test inside a function.
+      if use.form == .linear || use.form == .payload ||
+          use.form == .selection || use.form == .checked then return true
+    if let some t := log[next]?.join then
+      if ordinary t && t.operands.count result > 1 then return true
+  -- A hidden fee or an unlogged tail can also set 'last'. Require a
+  -- distinct, connected statement with the word in its value.
+  return s.last > next && (log[s.last-1]?.join).any (·.next) &&
+    (log[s.last]?.join).any (fun t => ordinary t && t.operands.contains result)
+
+/-- Require a metered address more costly than the decoder itself,
+    such as a base plus a header and a scaled index. Keep that address
+    local to the helper for the exact MLOAD charge and return the word. -/
+private def meteredRead (log : Log) (sites : Std.HashMap Nat Use) (p : Proposal) : Bool := Id.run do
+  let some a := log[p.first]?.join | return false
+  let some b := log[p.first+1]?.join | return false
+  unless a.weight > b.weight && !a.line.fees.isEmpty && !p.inputs.isEmpty &&
+      p.inputs.length ≤ 2 do return false
+  let some result := b.line.name | return false
+  let .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
+      [.buffer,.var addr,.literal (.uint n)]] := b.line.value | return false
+  return a.line.name == some addr && p.live == [result] && addr != result && n == 32 &&
+    b.line.fees.contains (.memory 3 (.var addr) (.const 32) 0) &&
+    separateRead log sites b result (p.first+2)
+
+private def recoverReader (log : Log) (sites : Std.HashMap Nat Use) (p : Proposal) : Bool := Id.run do
+  unless meteredRead log sites p do return false
+  if p.first > 0 then
+    if let some prev := log[p.first-1]?.join then
+      if prev.next && prev.mayInline && prev.visible < 2 && prev.line.name.any p.inputs.contains then return false
+  return true
+
 /-- Reserve the lines of the declaration and two copies of the
     message in its body. Use a 32-column allowance per declaration
     line, and estimate 36 columns plus the message for replacing an
@@ -554,6 +601,14 @@ def collect (log : Log) : Plan := Id.run do
       choices := choices.alter key fun old => some (p::old.getD [])
     for (_,occurs) in choices do
       if table.size ≥ slots then break
+      let first::_::_ := occurs | continue
+      -- If the chosen occurrence might inline, a pair with just one
+      -- result would miss the line-credit threshold. A subgroup can
+      -- still warrant extraction on its own, without changing the
+      -- selection of existing multi-result or unambiguous readers.
+      let rescue := first.count == 2 && first.form == .linear &&
+        first.live.length == 1 && !pairedRead log first
+      let occurs := if rescue then occurs.filter (recoverReader log sites) else occurs
       let p::_::_ := occurs | continue
       let n := occurs.length
       if table.size ≥ 128 && p.count == 2 && n < 32 then continue
@@ -564,7 +619,7 @@ def collect (log : Log) : Plan := Id.run do
       if valuesOnly && (occurs.foldl (fun total x => total+pairLines log x) 0) < 8 then continue
       let cost := if p.form == .payload then 0 else if p.live.isEmpty || valuesOnly then 1 else 2
       let short := p.count < 4 && p.form != .payload
-      let reader := (p.count == 1 && !p.live.isEmpty) || pairedRead log p
+      let reader := rescue || (p.count == 1 && !p.live.isEmpty) || pairedRead log p
       -- A single-result reader can use a few lines of previous
       -- savings if it removes a sufficiently frequent byte decode.
       if reader && (n < 12 || lines < 5 || (guardLines < 4 && n < 20)) then continue

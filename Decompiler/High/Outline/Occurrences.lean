@@ -260,19 +260,21 @@ structure Site where
   span : Nat := 1
   /-- The fixed codec could already join this binding to its consumer. -/
   mayInline : Bool := false
+  /-- Count expression reads independently of the fee-only last use. -/
+  visible : Nat := 0
   /-- Present only for an error frame in the failing arm of a guard. -/
   guardMessageBytes : Option Nat := none
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
 
-private def seen (env : Symbols) (index : Nat) (log : Log) (n : Nat) : Log :=
+private def seen (operand : Bool) (env : Symbols) (index : Nat) (log : Log) (n : Nat) : Log :=
   match env[n]? with
-  | some id => log.modify id fun item => item.map fun s => {s with last := index}
+  | some id => log.modify id fun item => item.map fun s => {s with last := index,visible := if operand then s.visible+1 else s.visible}
   | none => log
 
 private def prices (env : Symbols) (fs : List Fee) (log : Log) :=
-  (fs.foldl feeReads []).foldl (seen env log.size) log
+  (fs.foldl feeReads []).foldl (seen false env log.size) log
 
 def unmeter : Expr → List Fee × Expr
   | .meter fs e => (fs,e)
@@ -434,8 +436,8 @@ private def response? (ns : List (Option Nat)) (rhs body : Expr) : Option Site :
     charges := p.front.foldl feeReads [],weight := 8,next := false,forwarded := some p.costs}
 
 private def insert (env : Symbols) (s : Site) (log : Log) : Log :=
-  let mark := seen env log.size
-  (s.operands.foldl mark (s.charges.foldl mark log)).push (some s)
+  let paid := s.charges.foldl (seen false env log.size) log
+  (s.operands.foldl (seen true env log.size) paid).push (some s)
 
 /- Preserve the compact error syntax as a single candidate. A complete
    frame has no external name reads other than fees. Keep its byte
@@ -529,9 +531,9 @@ private def markGuard (log : Log) : Expr → Log
 mutual
 private def visit (env : Symbols) (log : Log) : Expr → Log
   | .literal _ | .buffer | .nextIter => log
-  | .var n => seen env log.size log n
+  | .var n => seen true env log.size log n
   | .meter fs e => visit env (prices env fs log) e
-  | .assign n e => visit env (seen env log.size log n) e
+  | .assign n e => visit env (seen true env log.size log n) e
   | .setBuffer e | .exitLoop e | .loop _ e => visit env log e
   | .bind w ns rhs body =>
     let step := match w,ns with
