@@ -454,18 +454,64 @@ private def functionSites (tree : Forest) (index : Positions.Index) : Array Json
       ("calls",Json.arr (calls[i]?.getD #[]))])
   return defs
 
+/-- A function can return the same transfer at several call sites.
+    Record its written occurrence once per (tag, PC). The call
+    inventory and the individual instruction origins remain separate. -/
+private abbrev JumpSpan := Nat × Nat × Nat × Nat
+
+private def JumpSpan.ofPair (p : Positions.Pair) : JumpSpan :=
+  (p.1.first,p.1.past,p.2.first,p.2.past)
+
+private def JumpSpan.json (p : JumpSpan) : Json :=
+  Records.position (toJson p.1) (toJson p.2.1) (toJson p.2.2.1) (toJson p.2.2.2)
+
+private def jumpLocations (seen : Std.HashSet JumpSpan) : List JumpSpan → List JumpSpan
+  | [] => []
+  | p::ps =>
+    if p ∈ seen then jumpLocations seen ps
+    else p :: jumpLocations (seen.insert p) ps
+
+private theorem jumpLocations_mem (p : JumpSpan) (seen : Std.HashSet JumpSpan) (ps : List JumpSpan) :
+    p ∈ jumpLocations seen ps ↔ p ∈ ps ∧ p ∉ seen := by
+  induction ps generalizing seen with
+  | nil => simp [jumpLocations]
+  | cons q qs ih =>
+    rw [jumpLocations]
+    split
+    · rename_i hit
+      rw [ih,List.mem_cons]
+      by_cases eq : p = q <;> simp_all
+    · rename_i miss
+      rw [List.mem_cons,ih,List.mem_cons,Std.HashSet.mem_insert]
+      by_cases eq : p = q
+      · subst p; simp [miss]
+      · simp [eq,Ne.symm eq]
+
+private theorem jumpLocations_nodup (seen : Std.HashSet JumpSpan) (ps : List JumpSpan) :
+    (jumpLocations seen ps).Nodup := by
+  induction ps generalizing seen with
+  | nil => exact .nil
+  | cons p ps ih =>
+    rw [jumpLocations]
+    split
+    · exact ih _
+    · refine List.nodup_cons.mpr ⟨?_,ih _⟩
+      intro h
+      exact ((jumpLocations_mem p (seen.insert p) ps).mp h).2 Std.HashSet.mem_insert_self
+
 /-- A tag distinguishes entry contexts, including two different
     interfaces at the same PC. Keep the target and every use in both
     projections. The physical row is the charged JUMPDEST. -/
 private def regionSites (maps : SiteMaps) : Array Json := Id.run do
   if maps.regions.isEmpty then return #[]
-  let mut uses : Std.HashMap (Nat × Nat) (List Json) := {}
+  let mut uses : Std.HashMap (Nat × Nat) (List JumpSpan) := {}
   for (tag,pc,loc) in maps.jumps do
-    uses := uses.alter (tag,pc) fun prev => some (pairJson loc :: prev.getD [])
+    uses := uses.alter (tag,pc) fun prev => some (JumpSpan.ofPair loc :: prev.getD [])
   let mut blocks := #[]
   for site in maps.regions do
     let some body := site.body | continue
-    let jumps := (uses.getD (site.tag,site.pc) []).reverse
+    let points := (uses.getD (site.tag,site.pc) []).reverse
+    let jumps := (jumpLocations {} points).map JumpSpan.json
     let kept := if site.kept.getD 0 == 0 then [] else [("preserved",toJson site.kept)]
     blocks := blocks.push (Json.mkObj (kept ++ [
       ("tag",toJson site.tag),("pc",toJson site.pc),("step",toJson site.step),
