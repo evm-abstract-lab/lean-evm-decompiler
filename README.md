@@ -11,7 +11,10 @@ lake build decompile
 return evm.keccak256(bytes.zeros(32))
 ```
 
-[覆盖率、耗时与可读性](ExecutableSimplification.md#如何读基准结果) · [正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
+从 WETH9 的 `6060604052` 看[入口常量、内存读取和无用写入](ExecutableSimplification.md#为什么已知读数后还要检查写入)，
+包括省去一条赋值后怎样保留它的内存扩张和 gas 检查。
+
+[覆盖率、耗时与可读性](ExecutableSimplification.md#如何读基准结果) · [用自己的合约做对照](ExecutableSimplification.md#在自己的合约上比较两个版本) · [正式语言](https://github.com/evm-abstract-lab/lean-evm-lang) · [生成与证明](Decompiler/High.lean) · [核验命令](#正式文本与离线核验) · [可执行指令](https://github.com/evm-abstract-lab/lean-evm-ir)
 
 | 目的 | 命令 |
 |---|---|
@@ -31,18 +34,34 @@ return evm.keccak256(bytes.zeros(32))
 汇合时省去的固定参数、显式缓冲区和函数调用。参数用途还会链接到对应运算。
 原始类型无法唯一确定时，候选和执行保证分别展示。
 
-以 Router02 的入口 `0x38ed1739` 为例，阅读器先展示 250 行的入口分支，
-完整正文有 4,207 行。比较第 5 个头部字和时间戳的代码为
+以 Router02 的入口 `0x38ed1739` 为例，阅读器先展示 177 行的入口分支，
+完整正文有 3,236 行。比较第 5 个头部字和时间戳的代码为
 
 ```text
 let x21 = abi.head(4);
 let x22 = evm.timestamp();
-((x21 >= x22) || revert f7(buffer));
+((x21 >= x22) || revert f9(buffer));
 ```
 
 如果该字小于当前时间戳，右边的短路分支会构造 `UniswapV2Router: EXPIRED`
-并回滚。正文中的 `f7` 是这份程序局部的函数编号。多处失败分支可以调用同一段代码，
-每次调用仍有自己的计费位置。[复核这轮对照](benchmarks/verified-simplification-ad3a421.json)
+并回滚。正文中的 `f9` 是这份程序局部的函数编号。多处失败分支可以调用同一段代码，
+每次调用仍有自己的计费位置。继续读[实际调用点和循环](ExecutableSimplification.md#怎样从一个调用点读懂复制循环)，
+可以看到整字复制、尾字处理和返回数据校验分别发生在哪里。
+
+同一入口的 `let x54 = f3(buffer, x49, x25)` 从 `x25 + 32 + 32 × x49` 处
+读取一个 32 字节的字。函数体保留越界补零的语义。全文的 48 处调用可以共享
+这一种取数方式。随后 [排序函数返回的第三个结果](ExecutableSimplification.md#同一对值为什么只排一次序)
+控制原来第二次排序的费用。两次排序之间的零地址检查仍能单独触发回滚。
+
+WETH9 的入口 `0xa9059cbb` 在 239 行正文中占 15 行。沿着 `x8` 查看
+`slot.mapping(3, x7)` 的两个读取点，检查用到 `x9`，写回用到 `x13`。
+映射槽号可以复用。两次读都有可观察的存储访问事件，仍保留在原位置。
+
+在[本轮对照](ExecutableSimplification.md#如何读基准结果)中，两版使用同一批
+44,800 份运行时代码。生成带证书高级程序的数量从 44,458 增至 44,483，
+原有成功结果全部保留。共同成功样本的正文总行数减少 8.72%，
+全部请求的批量累计耗时减少 12.02%。中位数从 55.51 升至 56.85 毫秒，
+混合负载下不足 1 KiB 的输入累计耗时增加 29.85%。
 
 ## 独立的 soundness 基础层
 
@@ -232,6 +251,40 @@ stop
 本机哈希表索引中的平台字长。脚本发现 `JUMPI` 只影响尝试顺序，不能授权一次跳转。
 所有路径都要证明同一份外部字节码与文件满足 `FinalTextCorrect`。
 
+### 为什么原生核验成功后还可能无法保存证明
+
+例如以下字节码连续选择同一对值，中间有一次可能失败的检查。
+
+```sh
+src=5f3560203581818181106100135790610014565b5b8061001d575f80fd5b9190929081811061002e579061002f565b5b60005260205260405260605260805ff3
+"$cli" --formal "$src" > pair.evm
+python3 scripts/replay_formal.py pair.evm --source "$src" --save-proof Pair.lean
+lake env lean Pair.lean
+```
+
+这里有两种不同的哈希。`evm.keccak256` 是被分析程序中的运算。
+[选择复用](Decompiler/High/Track/Choice.lean)用的 `mixHash` 则是 Lean 的内部索引。
+后者没有可让内核展开的定义，原生程序仍能计算它。不开启函数共享时，
+只做带证明的复用，连候选键也不用构造。开启共享时，键只负责寻找候选，
+每次替换还要独立核对表达式、作用域和计费顺序。
+
+[调度回归证明](Regression/ChoiceSchedule.lean)可以直接传入任意两份候选键列表，
+包括空表和重复键，还可以给两次搜索不同的递归预算。`interchangeable` 证明，
+对同一个带证据的程序，两次尝试得到的文档对任何调用都满足完整的观察等价。
+搜索失败时保留原程序。代码大小和搜索时间仍可能不同。`unshared` 则用 `rfl`
+核对关闭函数共享的生产路径恰好在第一轮复用后返回。
+
+`let (x2..x4)` 的范围写法也需要原解析器的字符串切分。
+[按文件复核](scripts/FileReplay.lean)为这一步提供可展开的递归证明。
+`decode_eq` 对任意字符列表证明与固定解析器相等，`checkText_iff` 对任意生产器
+证明接受条件等价于完整发布请求得到同一个字符串。保存的文件包含这些定义，
+内核还要核对字符列表与用户文件中的每个字节。改变条件费用、范围或末尾换行会被拒绝。
+
+函数是否[可展开](https://lean-lang.org/doc/reference/latest/Definitions/Definitions/)影响归约。
+定理的保证取决于命题、假设和允许的公理。这里没有把原生计算结果作为证明前提。
+这条额外的复核路径只在脚本中启用。日常反编译不加载它，也不需要第二个 EVM 解释器。
+[与官方解释器的独立对照](SoundnessBase.md#与-ethereum-执行规范交叉核对)另行运行。
+
 ### 核验完整制品
 
 保存指令位置、分支和布局证据时，请保留完整的 `--artifact` 输出。下面的两个命令都用外部运行时代码重建制品。
@@ -307,12 +360,11 @@ LEAN_NUM_THREADS=4 "$cli" batch-lang --jobs 8 < runtimes.hex > programs.jsonl
 ```text
 let x2 = evm.caller();
 let x3 = slot.mapping(3, x2);
-buffer = abi.packed_store<uint256, uint256>(buffer, 0, x2, 32, 3);
 let x4 = evm.sload(x3);
 evm.sstore(x3, (x4 + x1));
 ```
 
-这里 `slot.mapping(3, x2)` 表示两个 32 字节字组成的确切哈希输入。后续读写仍使用同一个数值槽号，原来写入缓冲区的两个字也保留下来。数组基址可写成 `slot.array(root, 0)`。这些表达式不为合约猜测源变量名，也不假设不同输入得到不同槽号。[字节证明](Decompiler/High/Flow/Packed.lean)
+这里 `slot.mapping(3, x2)` 表示两个 32 字节字组成的确切哈希输入。后续读写仍使用同一个数值槽号。在这条分支上，后来的日志只读 `[96,128)`，所以可以省掉构造映射键时对 `[0,64)` 的临时写入。正式文件仍保留两次写入的资源检查。数组基址可写成 `slot.array(root, 0)`。这些表达式不为合约猜测源变量名，也不假设不同输入得到不同槽号。[字节证明](Decompiler/High/Flow/Packed.lean)
 
 分支合并和循环可以省去已证明保持不变的操作数，直接引用仍在作用域内的值。每个实际到达点都要通过检查，否则保留传参或重试其他结构。旧式函数选择器除法可化简为 `evm.calldataload(0) >> 224`。直接消费调用结果的分支可写成 `unless x19 { revert hex"" }`，即使原字节码先交换、复制或弹出了栈上的值。依次支付的 `@gas(3, 3, 10)` 仍有三个检查点，每个检查点都有自己的来源位置。
 
@@ -333,11 +385,11 @@ return pack_bytes<uint256>(x0)
 例如 Router02 的一条调用失败路径使用返回值 `x53` 控制回滚。
 
 ```text
-let (x53, _) = evm.call_into(evm.gas(), x45, 0, buffer.view(x48, x51), buffer.view(x48, 32));
-(x53 || revert f2(evm.returndatasize(), evm.returndata()));
+let (x53, _) = evm.call_into(evm.gas(), x45, 0, buffer.view(x48, 100), buffer.view(x48, 32));
+(x53 || revert f0(evm.returndatasize(), evm.returndata()));
 ```
 
-这里的 `f2(x0, x1)` 返回 `slice(x1, 0, x0)`，长度仍是 EVM 的 256 位值。[返回数据证明](Decompiler/High/Flow/Reply.lean) 检查了严格的复制范围、两次读取长度的费用和退出时的内存扩展。如果复制起点、目标位置或实际退出长度不同，就保留原始字节操作。对于反复参与算术的长立即数，[局部绑定](Decompiler/High/Flow/WordNames.lean) 让多个使用点可以引用同一条 `PUSH` 的值。
+这里的 `f0(x0, x1)` 返回 `slice(x1, 0, x0)`，长度仍是 EVM 的 256 位值。[返回数据证明](Decompiler/High/Flow/Reply.lean) 检查了严格的复制范围、两次读取长度的费用和退出时的内存扩展。如果复制起点、目标位置或实际退出长度不同，就保留原始字节操作。对于反复参与算术的长立即数，[局部绑定](Decompiler/High/Flow/WordNames.lean) 让多个使用点可以引用同一条 `PUSH` 的值。
 
 [代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [当前覆盖率和耗时](ExecutableSimplification.md#如何读基准结果) · [早期结构化版本的测量](StructuredResults.md) · [旧版本对比](LangCoverage.md#timing-the-two-revisions)
 

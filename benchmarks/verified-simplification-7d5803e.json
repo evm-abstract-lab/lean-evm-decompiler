@@ -1,0 +1,2748 @@
+{
+  "baseline": "412c9a7cab06a786065c01bf4d02c3e0e44992e6",
+  "baselineMeasuredCode": "ad3a421629bb323396a4890eae90178adbf5a568",
+  "core": "7d5803ebbddadd9fdb54bc2ea5b799ad0eb0177b",
+  "reader": "fe7cb9e662a4a4a7c7c5841abd097a9dff76bb59",
+  "base": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "dependencies": {
+    "language": "a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c",
+    "ir": "4a7d17c10486915f75962387745d190f0db76bca",
+    "model": "2f8714d6ba960a3de67720019b54513f5bc1a2e3",
+    "fork": "Osaka"
+  },
+  "binaries": {
+    "baseline": "027b8fc099410684f801e0d396e2802e0cc4a3ce01b735ea176e8f2064e0a471",
+    "core": "7dc8245f51cca833f8bc5ff982e4b9f53a67723a5a64006ea53626141ca5f461",
+    "reader": "55f97ac39902dc184413205642490f399f1dc6c6636100e9ab705d0839ec3001"
+  },
+  "inputs": {
+    "uniqueRuntimes": 36608,
+    "sampleHashesSha256": "ef168e33d977ff4b0287fc9e104d53f4dc52a8504419cbc092ae8bf2a2ee597d",
+    "format": "SHA-256 of sorted lowercase runtime Keccak-256 hex strings joined by LF, without a final LF.",
+    "source": "The same local runtime worklist as the earlier comparisons. Each distinct byte sequence has equal weight. Templates can repeat.",
+    "sampling": "The first nine groups are the original primary sample. The next six extend it to 24,320. Each of the last eight groups excludes earlier hashes. The last two were selected after the indicated snapshots and reused for final scheduling checks.",
+    "samplingSnapshots": {
+      "firstNewCohort": "218b69daeefcbc42342c7732ac04e306d57722d9",
+      "secondNewCohort": "32575750858249b4a8958488674f0f8630632ae9"
+    },
+    "cohorts": [
+      {
+        "key": "dev",
+        "seed": "lang-coverage-v1",
+        "inputs": 256,
+        "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+        "previousInputs": 0,
+        "previousHashesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "old": 253,
+        "new": 253,
+        "lost": 0
+      },
+      {
+        "key": "hold",
+        "seed": "lang-coverage-holdout-v1",
+        "inputs": 512,
+        "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
+        "previousInputs": 256,
+        "previousHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+        "old": 508,
+        "new": 508,
+        "lost": 0
+      },
+      {
+        "key": "val",
+        "seed": "lang-coverage-validation-v2",
+        "inputs": 512,
+        "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
+        "previousInputs": 768,
+        "previousHashesSha256": "2d1e26af49df263458a7c91b367ef7744fdbb91b3ec562eed828b6321391fce8",
+        "old": 510,
+        "new": 510,
+        "lost": 0
+      },
+      {
+        "key": "fresh",
+        "seed": "lang-structured-next-holdout-v1",
+        "inputs": 512,
+        "sampleHashesSha256": "c0d77e274cf19041e285873602a015f5a032029bb2f1c16208612d85d832a3cb",
+        "previousInputs": 1280,
+        "previousHashesSha256": "73bb42f24cc3dcb61390fc9bb9e5aadc7f04a6bd999fb94d2e0f5238bff6c0d6",
+        "old": 509,
+        "new": 509,
+        "lost": 0
+      },
+      {
+        "key": "extra",
+        "seed": "lang-projection-20261226-v1",
+        "inputs": 1024,
+        "sampleHashesSha256": "c1f4e6caef4cc6a24ede083d1715f4cb0e3aad77d2bf2fd97c1750b8814016c6",
+        "previousInputs": 1792,
+        "previousHashesSha256": "668fc5438dfb41a81e393f9ae4843ee4a93c54f3bb4486a7ac59883e56c7e219",
+        "old": 1015,
+        "new": 1015,
+        "lost": 0
+      },
+      {
+        "key": "final",
+        "seed": "lang-final-structured-20261226-v1",
+        "inputs": 2048,
+        "sampleHashesSha256": "adaca5ad422a8b752bf2760f98813d24953b4714b76efa9b3e5e419de18b1ac3",
+        "previousInputs": 2816,
+        "previousHashesSha256": "bd6c2f3bba8bb209bb99f7a806dafe77c4f35bb06d3f68908bb5c956090543d0",
+        "old": 2032,
+        "new": 2033,
+        "lost": 0
+      },
+      {
+        "key": "blind",
+        "seed": "lang-frozen-structured-20261226-v1",
+        "inputs": 1024,
+        "sampleHashesSha256": "f21ca6e58139f6d9c199b3c4487a2e2b55a9cdd726d3a5aa4df1dc443928e7af",
+        "previousInputs": 4864,
+        "previousHashesSha256": "095524c80745ed646ad576f585440265c60f26c95ecbb4603d6cc1c736314ee8",
+        "old": 1015,
+        "new": 1015,
+        "lost": 0
+      },
+      {
+        "key": "reserve",
+        "seed": "lang-frozen-word-recovery-20261226-v2",
+        "inputs": 1024,
+        "sampleHashesSha256": "ceb5b3b235fd6846d2049950ca8d5856092f34223e98adbe117cb5da367eb6ee",
+        "previousInputs": 5888,
+        "previousHashesSha256": "ed845b2176920aed3a8289203a87b03f57cecac9b0dbfb3b591db06b028bc48e",
+        "old": 1020,
+        "new": 1020,
+        "lost": 0
+      },
+      {
+        "key": "sealed",
+        "seed": "lang-frozen-layouts-20261226-v3",
+        "inputs": 1024,
+        "sampleHashesSha256": "d6d3731554bd87643c26f2985dbe9d4583680f3af5cae96e0699a7acb3553c3e",
+        "previousInputs": 6912,
+        "previousHashesSha256": "adfe290dcb16515af195f958a6b5440ef68d969dc39926e849424b18f8d6669f",
+        "old": 1018,
+        "new": 1018,
+        "lost": 0
+      },
+      {
+        "key": "confirmation",
+        "seed": "lang-frozen-callers-20261226-v4",
+        "inputs": 1024,
+        "sampleHashesSha256": "c01dded1e7f5197eba845e3965a03aeb61af77e0c2ec2685aae2bcad8521b3f2",
+        "previousInputs": 7936,
+        "previousHashesSha256": "1eede0790d784e703311d4a6e5ea17a0f60fc3534a7457ae89ea8248b12958ef",
+        "old": 1017,
+        "new": 1017,
+        "lost": 0
+      },
+      {
+        "key": "additional",
+        "seed": "lang-lifted-decisions-4ec248b-20261227-v1",
+        "inputs": 1024,
+        "sampleHashesSha256": "39de6004a237ba85885b099bbc57e2a19c6436672b69952d0ff93f61a1d1ceec",
+        "previousInputs": 8960,
+        "previousHashesSha256": "f77fc154e3855f20f548db8d74252ed636dc3e7a4faa1b8260552256ada9b3df",
+        "old": 1017,
+        "new": 1018,
+        "lost": 0
+      },
+      {
+        "key": "reserve8d",
+        "seed": "lang-independent-guarded-words-c0c05ed-20261227-v2",
+        "inputs": 2048,
+        "sampleHashesSha256": "7c2a04e9e84046801422c4766a2aaebfa590c36148a3104694d7c4401d7d5a06",
+        "previousInputs": 9984,
+        "previousHashesSha256": "dc11031190715a5a04713635e8f6ff635381d3ad38cc1378fba6ca34fa5debdd",
+        "old": 2028,
+        "new": 2031,
+        "lost": 0
+      },
+      {
+        "key": "reserve9",
+        "seed": "correlated-returns-independent-2db9c15-20261227-v1",
+        "inputs": 4096,
+        "sampleHashesSha256": "e2047e385799c4b551ce3863ca8e65350b6289604c651d43bbabc65d02855944",
+        "previousInputs": 12032,
+        "previousHashesSha256": "0afa9f72ec7adde7937ffb315e572d61e793baafdd7948bf17a968bf241dcde7",
+        "old": 4070,
+        "new": 4074,
+        "lost": 0
+      },
+      {
+        "key": "reserve10d",
+        "seed": "charged-copies-tables-225418c-20261227-b1",
+        "inputs": 4096,
+        "sampleHashesSha256": "2c1448157db152a1743bdab56d352ca368b1289613c9a29a41227e261e5e507e",
+        "previousInputs": 16128,
+        "previousHashesSha256": "6297272cb388df70f9b5904e8c2ad7ecaf5b251c0e0012e276d5eab697d5611d",
+        "old": 4065,
+        "new": 4069,
+        "lost": 0
+      },
+      {
+        "key": "reserve11d",
+        "seed": "checked-entry-control-ad3a421-20261227-b2",
+        "inputs": 4096,
+        "sampleHashesSha256": "39a2dfe49b4991c12f531f3e8516e9a4f4eae24a512833c31ec58b307015d5a7",
+        "previousInputs": 20224,
+        "previousHashesSha256": "3cd31a5ecf50587e9ec0edf24255181209bdae9d9163454d68d56c077bd0ca79",
+        "old": 4058,
+        "new": 4063,
+        "lost": 0
+      },
+      {
+        "key": "reserve12",
+        "seed": "checked-buffer-218b69d-20261228",
+        "inputs": 4096,
+        "sampleHashesSha256": "d4860a65f5d8acd6f19984bf856dfd8787d25951297410e83fe1a7186f939b10",
+        "previousInputs": 24320,
+        "previousHashesSha256": "cba5a3a74422c59243e243cda6f7fae2c78343e161557d983c19fe54d6017b0b",
+        "old": 4060,
+        "new": 4062,
+        "lost": 0
+      },
+      {
+        "key": "reserve13",
+        "seed": "verified-general-3257575-20261228",
+        "inputs": 8192,
+        "sampleHashesSha256": "48b23f31b27993d08b35b68c41a880dffe74fb354fb53b03c9440c95f98dbb6d",
+        "previousInputs": 28416,
+        "previousHashesSha256": "2185dc52f7ba26dca85308e401c2f134df0db7477f7eef810ef405accefcda74",
+        "old": 8131,
+        "new": 8132,
+        "lost": 0
+      }
+    ]
+  },
+  "warmMethod": {
+    "program": "batch-lang --jobs 1",
+    "workersPerCohort": {
+      "prior": 10,
+      "repeat": 4,
+      "newSample": 6
+    },
+    "pairing": "One persistent process per executable and one logical CPU per pair. One unmeasured warm-up, then one request per runtime per side. Alternate the first executable by input index. Other jobs ran on this host.",
+    "time": "Elapsed milliseconds from writing the input through receipt of the complete JSON line. No JSON parsing time. Sums add request times across workers. Percentiles use the ordered observations, with the median averaged across the two middle values when needed.",
+    "size": "The two text projections on common certified inputs. Lines use splitlines. Bytes use UTF-8. The long-line count uses a threshold of more than 180 characters.",
+    "repeatability": "Measured time depends on load and input distribution. The largest new observation produced a certificate where the baseline had only HIR. Timings and candidate types have no semantic guarantee."
+  },
+  "warm": {
+    "primary": {
+      "inputs": 7936,
+      "old": 7880,
+      "new": 7881,
+      "lost": 0,
+      "common": 7880,
+      "gained": 1,
+      "readingLines": {
+        "before": 8881557,
+        "after": 8134088,
+        "changePct": -8.416,
+        "lower": 5772,
+        "higher": 83,
+        "equal": 2025
+      },
+      "readingBytes": {
+        "before": 375187150,
+        "after": 348110549,
+        "changePct": -7.217,
+        "lower": 6691,
+        "higher": 35,
+        "equal": 1154
+      },
+      "formalBytes": {
+        "before": 769117407,
+        "after": 732258019,
+        "changePct": -4.792,
+        "lower": 6639,
+        "higher": 87,
+        "equal": 1154
+      },
+      "elapsedMs": {
+        "count": 7936,
+        "before": {
+          "sum": 870066.279,
+          "p50": 26.803,
+          "p95": 483.434,
+          "p99": 1458.52,
+          "max": 5589.811
+        },
+        "after": {
+          "sum": 817582.48,
+          "p50": 25.38,
+          "p95": 457.936,
+          "p99": 1322.326,
+          "max": 5754.92
+        },
+        "changePct": -6.032,
+        "faster": 4587,
+        "slower": 3349
+      },
+      "cpuChangePct": -6.042,
+      "elapsedOnCommonPct": -4.405
+    },
+    "confirmation": {
+      "inputs": 16384,
+      "old": 16255,
+      "new": 16272,
+      "lost": 0,
+      "common": 16255,
+      "gained": 17,
+      "readingLines": {
+        "before": 18376686,
+        "after": 16817290,
+        "changePct": -8.486,
+        "lower": 12039,
+        "higher": 188,
+        "equal": 4028
+      },
+      "readingBytes": {
+        "before": 778498396,
+        "after": 721532081,
+        "changePct": -7.317,
+        "lower": 13892,
+        "higher": 74,
+        "equal": 2289
+      },
+      "formalBytes": {
+        "before": 1595300042,
+        "after": 1517157030,
+        "changePct": -4.898,
+        "lower": 13765,
+        "higher": 204,
+        "equal": 2286
+      },
+      "elapsedMs": {
+        "count": 16384,
+        "before": {
+          "sum": 1803348.327,
+          "p50": 27.313,
+          "p95": 478.086,
+          "p99": 1497.405,
+          "max": 5909.589
+        },
+        "after": {
+          "sum": 1724216.145,
+          "p50": 26.32,
+          "p95": 450.718,
+          "p99": 1318.669,
+          "max": 8892.774
+        },
+        "changePct": -4.388,
+        "faster": 9501,
+        "slower": 6880
+      },
+      "cpuChangePct": -4.4,
+      "elapsedOnCommonPct": -3.749
+    },
+    "prior": {
+      "inputs": 24320,
+      "old": 24135,
+      "new": 24153,
+      "lost": 0,
+      "common": 24135,
+      "gained": 18,
+      "readingLines": {
+        "before": 27258243,
+        "after": 24951378,
+        "changePct": -8.463,
+        "lower": 17811,
+        "higher": 271,
+        "equal": 6053
+      },
+      "readingBytes": {
+        "before": 1153685546,
+        "after": 1069642630,
+        "changePct": -7.285,
+        "lower": 20583,
+        "higher": 109,
+        "equal": 3443
+      },
+      "formalBytes": {
+        "before": 2364417449,
+        "after": 2249415049,
+        "changePct": -4.864,
+        "lower": 20404,
+        "higher": 291,
+        "equal": 3440
+      },
+      "elapsedMs": {
+        "count": 24320,
+        "before": {
+          "sum": 2673414.606,
+          "p50": 27.151,
+          "p95": 480.375,
+          "p99": 1479.168,
+          "max": 5909.589
+        },
+        "after": {
+          "sum": 2541798.625,
+          "p50": 26.052,
+          "p95": 453.191,
+          "p99": 1318.669,
+          "max": 8892.774
+        },
+        "changePct": -4.923,
+        "faster": 14088,
+        "slower": 10229
+      },
+      "cpuChangePct": -4.935,
+      "elapsedOnCommonPct": -3.966
+    },
+    "repeat": {
+      "inputs": 4096,
+      "old": 4060,
+      "new": 4062,
+      "lost": 0,
+      "common": 4060,
+      "gained": 2,
+      "readingLines": {
+        "before": 4621374,
+        "after": 4214355,
+        "changePct": -8.807,
+        "lower": 2984,
+        "higher": 48,
+        "equal": 1028
+      },
+      "readingBytes": {
+        "before": 196298404,
+        "after": 181175557,
+        "changePct": -7.704,
+        "lower": 3481,
+        "higher": 15,
+        "equal": 564
+      },
+      "formalBytes": {
+        "before": 403700986,
+        "after": 382805024,
+        "changePct": -5.176,
+        "lower": 3441,
+        "higher": 56,
+        "equal": 563
+      },
+      "elapsedMs": {
+        "count": 4096,
+        "before": {
+          "sum": 567468.669,
+          "p50": 31.929,
+          "p95": 665.785,
+          "p99": 1907.77,
+          "max": 8114.778
+        },
+        "after": {
+          "sum": 530957.98,
+          "p50": 32.151,
+          "p95": 620.612,
+          "p99": 1478.679,
+          "max": 4691.768
+        },
+        "changePct": -6.434,
+        "faster": 2126,
+        "slower": 1967
+      },
+      "cpuChangePct": -6.443,
+      "elapsedOnCommonPct": -2.301
+    },
+    "newSample": {
+      "inputs": 8192,
+      "old": 8131,
+      "new": 8132,
+      "lost": 0,
+      "common": 8131,
+      "gained": 1,
+      "readingLines": {
+        "before": 9417318,
+        "after": 8624066,
+        "changePct": -8.423,
+        "lower": 5977,
+        "higher": 93,
+        "equal": 2061
+      },
+      "readingBytes": {
+        "before": 401574667,
+        "after": 372203633,
+        "changePct": -7.314,
+        "lower": 6925,
+        "higher": 25,
+        "equal": 1181
+      },
+      "formalBytes": {
+        "before": 819637723,
+        "after": 779081350,
+        "changePct": -4.948,
+        "lower": 6854,
+        "higher": 97,
+        "equal": 1180
+      },
+      "elapsedMs": {
+        "count": 8192,
+        "before": {
+          "sum": 747430.714,
+          "p50": 24.125,
+          "p95": 422.003,
+          "p99": 1234.856,
+          "max": 4053.472
+        },
+        "after": {
+          "sum": 717020.885,
+          "p50": 23.073,
+          "p95": 395.083,
+          "p99": 1137.627,
+          "max": 4214.148
+        },
+        "changePct": -4.069,
+        "faster": 4747,
+        "slower": 3440
+      },
+      "cpuChangePct": -4.06,
+      "elapsedOnCommonPct": -2.765
+    },
+    "all": {
+      "inputs": 36608,
+      "old": 36326,
+      "new": 36347,
+      "lost": 0,
+      "common": 36326,
+      "gained": 21,
+      "readingLines": {
+        "before": 41296935,
+        "after": 37789799,
+        "changePct": -8.492,
+        "lower": 26772,
+        "higher": 412,
+        "equal": 9142
+      },
+      "readingBytes": {
+        "before": 1751558617,
+        "after": 1623021820,
+        "changePct": -7.338,
+        "lower": 30989,
+        "higher": 149,
+        "equal": 5188
+      },
+      "formalBytes": {
+        "before": 3587756158,
+        "after": 3411301423,
+        "changePct": -4.918,
+        "lower": 30699,
+        "higher": 444,
+        "equal": 5183
+      },
+      "elapsedMs": {
+        "count": 36608,
+        "before": {
+          "sum": 3988313.989,
+          "p50": 26.863,
+          "p95": 475.184,
+          "p99": 1456.014,
+          "max": 8114.778
+        },
+        "after": {
+          "sum": 3789777.49,
+          "p50": 25.935,
+          "p95": 449.705,
+          "p99": 1299.908,
+          "max": 8892.774
+        },
+        "changePct": -4.978,
+        "faster": 20961,
+        "slower": 15636
+      },
+      "cpuChangePct": -4.985,
+      "elapsedOnCommonPct": -3.509
+    }
+  },
+  "common": {
+    "sizes": {
+      "lines": {
+        "before": 41296935,
+        "after": 37789799,
+        "changePct": -8.492,
+        "lower": 26772,
+        "higher": 412,
+        "equal": 9142
+      },
+      "readingBytes": {
+        "before": 1751558617,
+        "after": 1623021820,
+        "changePct": -7.338,
+        "lower": 30989,
+        "higher": 149,
+        "equal": 5188
+      },
+      "formalBytes": {
+        "before": 3587756158,
+        "after": 3411301423,
+        "changePct": -4.918,
+        "lower": 30699,
+        "higher": 444,
+        "equal": 5183
+      },
+      "long": {
+        "before": 46546,
+        "after": 44369,
+        "changePct": -4.677,
+        "lower": 396,
+        "higher": 318,
+        "equal": 35612
+      },
+      "locals": {
+        "before": 15920574,
+        "after": 14906645,
+        "changePct": -6.369,
+        "lower": 25874,
+        "higher": 864,
+        "equal": 9588
+      },
+      "overlays": {
+        "before": 3150035,
+        "after": 2783797,
+        "changePct": -11.626,
+        "lower": 24490,
+        "higher": 2634,
+        "equal": 9202
+      },
+      "slices": {
+        "before": 2418904,
+        "after": 2209490,
+        "changePct": -8.657,
+        "lower": 17170,
+        "higher": 4405,
+        "equal": 14751
+      },
+      "unpack": {
+        "before": 1802911,
+        "after": 1628762,
+        "changePct": -9.659,
+        "lower": 17226,
+        "higher": 2395,
+        "equal": 16705
+      },
+      "functions": {
+        "before": 342849,
+        "after": 349833,
+        "changePct": 2.037,
+        "lower": 7059,
+        "higher": 9606,
+        "equal": 19661
+      }
+    },
+    "elapsedMs": {
+      "count": 36326,
+      "before": {
+        "sum": 3519699.79,
+        "p50": 26.478,
+        "p95": 436.671,
+        "p99": 1090.63,
+        "max": 5589.811
+      },
+      "after": {
+        "sum": 3396176.872,
+        "p50": 25.395,
+        "p95": 415.684,
+        "p99": 1009.974,
+        "max": 5754.92
+      },
+      "changePct": -3.509,
+      "faster": 20749,
+      "slower": 15566,
+      "slowest": {
+        "id": "final767",
+        "hash": "5b74f647680877b9c773a1b25daed41ebf9a0e70752723db67fc8f5723044075",
+        "oldMs": 5589.811,
+        "newMs": 5754.92,
+        "oldStatus": "certified",
+        "newStatus": "certified",
+        "lines": 40973
+      }
+    },
+    "cpuMs": {
+      "count": 36326,
+      "before": {
+        "sum": 3501105.983,
+        "p50": 26.191,
+        "p95": 435.248,
+        "p99": 1086.288,
+        "max": 5582.593
+      },
+      "after": {
+        "sum": 3378280.488,
+        "p50": 25.099,
+        "p95": 414.181,
+        "p99": 1007.257,
+        "max": 5744.726
+      },
+      "changePct": -3.508,
+      "faster": 20815,
+      "slower": 15490,
+      "slowest": {
+        "id": "final767",
+        "hash": "5b74f647680877b9c773a1b25daed41ebf9a0e70752723db67fc8f5723044075",
+        "oldMs": 5582.593,
+        "newMs": 5744.726,
+        "oldStatus": "certified",
+        "newStatus": "certified",
+        "lines": 40973
+      }
+    }
+  },
+  "byFirstExecutableMs": {
+    "old": {
+      "count": 18304,
+      "before": {
+        "sum": 2030206.362,
+        "p50": 26.166,
+        "p95": 483.434,
+        "p99": 1477.503,
+        "max": 8114.778
+      },
+      "after": {
+        "sum": 1946639.825,
+        "p50": 27.532,
+        "p95": 459.661,
+        "p99": 1339.81,
+        "max": 8892.774
+      },
+      "changePct": -4.116,
+      "faster": 8929,
+      "slower": 9371,
+      "slowest": {
+        "id": "reserve10d2622",
+        "hash": "a61556e9a460e65dec9502b54783f0a856ac6bad04945f271aec88a4ea8f9696",
+        "oldMs": 1135.431,
+        "newMs": 8892.774,
+        "oldStatus": "hir-only",
+        "newStatus": "certified",
+        "lines": 68338
+      }
+    },
+    "new": {
+      "count": 18304,
+      "before": {
+        "sum": 1958107.627,
+        "p50": 27.591,
+        "p95": 463.604,
+        "p99": 1423.778,
+        "max": 6001.051
+      },
+      "after": {
+        "sum": 1843137.665,
+        "p50": 24.375,
+        "p95": 442.784,
+        "p99": 1242.533,
+        "max": 6087.369
+      },
+      "changePct": -5.871,
+      "faster": 12032,
+      "slower": 6265,
+      "slowest": {
+        "id": "reserve10d2701",
+        "hash": "ab912fd307ed58e9221ebfdb1b7e2b492e5d84fac12917163fef2fea0a5508d2",
+        "oldMs": 2734.474,
+        "newMs": 6087.369,
+        "oldStatus": "hir-only",
+        "newStatus": "certified",
+        "lines": 25259
+      }
+    }
+  },
+  "bySizeMs": {
+    "0": {
+      "count": 10728,
+      "before": {
+        "sum": 19494.194,
+        "p50": 1.139,
+        "p95": 5.302,
+        "p99": 9.356,
+        "max": 320.496
+      },
+      "after": {
+        "sum": 19574.188,
+        "p50": 1.143,
+        "p95": 5.338,
+        "p99": 8.741,
+        "max": 324.928
+      },
+      "changePct": 0.41,
+      "faster": 5834,
+      "slower": 4884,
+      "slowest": {
+        "id": "reserve13r3140",
+        "hash": "6383867ea6c2806c6910ca8a927104cf04db79710bba0e8eb6e24111dffac264",
+        "oldMs": 320.496,
+        "newMs": 324.928,
+        "oldStatus": "hir-only",
+        "newStatus": "hir-only",
+        "lines": null
+      }
+    },
+    "1024": {
+      "count": 16271,
+      "before": {
+        "sum": 841957.227,
+        "p50": 30.223,
+        "p95": 124.881,
+        "p99": 303.772,
+        "max": 4419.532
+      },
+      "after": {
+        "sum": 813194.897,
+        "p50": 29.561,
+        "p95": 132.023,
+        "p99": 287.828,
+        "max": 3410.415
+      },
+      "changePct": -3.416,
+      "faster": 9106,
+      "slower": 7164,
+      "slowest": {
+        "id": "reserve295",
+        "hash": "46584f308a81f12a696e0f1d4c4c7eaf93a2b8d53ee0c08a5f9772cb9100937d",
+        "oldMs": 4419.532,
+        "newMs": 3410.415,
+        "oldStatus": "hir-only",
+        "newStatus": "hir-only",
+        "lines": null
+      }
+    },
+    "8192": {
+      "count": 9609,
+      "before": {
+        "sum": 3126862.568,
+        "p50": 160.858,
+        "p95": 1104.053,
+        "p99": 2514.11,
+        "max": 8114.778
+      },
+      "after": {
+        "sum": 2957008.405,
+        "p50": 157.401,
+        "p95": 1024.6,
+        "p99": 2357.448,
+        "max": 8892.774
+      },
+      "changePct": -5.432,
+      "faster": 6021,
+      "slower": 3588,
+      "slowest": {
+        "id": "reserve10d2622",
+        "hash": "a61556e9a460e65dec9502b54783f0a856ac6bad04945f271aec88a4ea8f9696",
+        "oldMs": 1135.431,
+        "newMs": 8892.774,
+        "oldStatus": "hir-only",
+        "newStatus": "certified",
+        "lines": 68338
+      }
+    }
+  },
+  "largestNewObservation": {
+    "id": "reserve10d2622",
+    "hash": "a61556e9a460e65dec9502b54783f0a856ac6bad04945f271aec88a4ea8f9696",
+    "oldMs": 1135.431,
+    "newMs": 8892.774,
+    "oldStatus": "hir-only",
+    "newStatus": "certified",
+    "lines": 68338
+  },
+  "hirOnlyDiagnostics": {
+    "structured instruction budget exhausted": 44,
+    "structured search work limit": 150,
+    "unresolved jump destination": 34,
+    "candidate crosses an enclosing continuation": 4,
+    "EVM stack capacity exceeded": 24,
+    "operand stack underflow in effectful instruction": 2,
+    "unresolved conditional destination": 3
+  },
+  "schedulingComparison": {
+    "baseline": "32575750858249b4a8958488674f0f8630632ae9",
+    "inputs": 36608,
+    "differences": 0,
+    "compared": [
+      "status",
+      "diagnostic reason",
+      "diagnostic PC",
+      "formal text SHA-256",
+      "reading text SHA-256"
+    ]
+  },
+  "examples": {
+    "roundsPerExample": 31,
+    "scope": "Separate alternating pairs. Selector excerpts exclude shared code and other branches.",
+    "shortProgram": {
+      "lines": [
+        4,
+        2
+      ],
+      "readingBytes": [
+        98,
+        23
+      ],
+      "formalBytes": [
+        230,
+        150
+      ],
+      "long": [
+        0,
+        0
+      ],
+      "locals": [
+        0,
+        0
+      ],
+      "overlays": [
+        1,
+        0
+      ],
+      "slices": [
+        0,
+        0
+      ],
+      "unpack": [
+        0,
+        0
+      ],
+      "functions": [
+        0,
+        0
+      ],
+      "medianMs": [
+        0.294,
+        0.245
+      ],
+      "p95Ms": [
+        0.712,
+        0.675
+      ],
+      "sourceBytes": 12,
+      "sourceSha256": "597d035a54dc9dba4db52b33ba022de7438fff5c856d5f0a92e9f80e8c3077f5"
+    },
+    "weth9": {
+      "lines": [
+        328,
+        239
+      ],
+      "readingBytes": [
+        12680,
+        8631
+      ],
+      "formalBytes": [
+        30583,
+        25067
+      ],
+      "long": [
+        0,
+        0
+      ],
+      "locals": [
+        136,
+        90
+      ],
+      "overlays": [
+        29,
+        14
+      ],
+      "slices": [
+        17,
+        5
+      ],
+      "unpack": [
+        10,
+        3
+      ],
+      "functions": [
+        1,
+        1
+      ],
+      "medianMs": [
+        17.616,
+        15.541
+      ],
+      "p95Ms": [
+        19.901,
+        18.771
+      ],
+      "sourceBytes": 3124,
+      "sourceSha256": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
+      "old": {
+        "certificateRows": 1953,
+        "sourceLinks": 2101,
+        "entryLines": {
+          "0x06fdde03": 69,
+          "0xa9059cbb": 42
+        }
+      },
+      "new": {
+        "certificateRows": 1818,
+        "sourceLinks": 1944,
+        "entryLines": {
+          "0x06fdde03": 51,
+          "0xa9059cbb": 15
+        }
+      }
+    },
+    "router02": {
+      "lines": [
+        4207,
+        3287
+      ],
+      "readingBytes": [
+        193762,
+        153762
+      ],
+      "formalBytes": [
+        382568,
+        327483
+      ],
+      "long": [
+        4,
+        5
+      ],
+      "locals": [
+        1762,
+        1497
+      ],
+      "overlays": [
+        200,
+        130
+      ],
+      "slices": [
+        383,
+        250
+      ],
+      "unpack": [
+        362,
+        235
+      ],
+      "functions": [
+        59,
+        61
+      ],
+      "medianMs": [
+        320.749,
+        295.625
+      ],
+      "p95Ms": [
+        395.743,
+        363.673
+      ],
+      "sourceBytes": 21943,
+      "sourceSha256": "ccef50da4af021b09ada39d78db5d281fffff81a57969c7028bccc1f50d37854",
+      "old": {
+        "certificateRows": 44969,
+        "sourceLinks": 48319,
+        "entryLines": {
+          "0x38ed1739": 250
+        }
+      },
+      "new": {
+        "certificateRows": 43981,
+        "sourceLinks": 47531,
+        "entryLines": {
+          "0x38ed1739": 182
+        }
+      }
+    }
+  },
+  "verification": {
+    "scope": "actual output HIR, optimized executor, typed formal delivery, source/status/text and reading in Lean JSON and the CLI projections; excludes native I/O, UI and auxiliary mappings",
+    "theorems": [
+      "DecompilerBaseAcceptance.all_modes",
+      "DecompilerBaseAcceptance.default_entry",
+      "DecompilerBaseAcceptance.actual_execution",
+      "DecompilerBaseAcceptance.formal_text",
+      "DecompilerBaseAcceptance.formal_wire",
+      "DecompilerBaseAcceptance.high_command"
+    ],
+    "allowed_axioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "acceptance_source_sha256": "62ef5e3df7fac2ccaba98d61cccded14b46b8f6a5bc9757d45cd04dc4fb0488a",
+    "proof_auditor_sha256": "41e62ea3db56844016d320be9415a82840ed09849e267b260821f39dac21e008",
+    "positive": 2,
+    "negative": 13,
+    "additionalAxiomChecks": 108,
+    "concreteKernelProofs": 14,
+    "invalidFilesRejectedByBoth": 4,
+    "browserTests": 38,
+    "offlineTests": 2,
+    "standalonePages": 2,
+    "targetedReaderInputsPerProfile": 173,
+    "liveDownloadsMatchedStagingAndCli": 12,
+    "targetedCli": {
+      "certified": 118,
+      "shorterInBytes": 102,
+      "longerInBytes": 0,
+      "adjacentStoreChecksBothProfiles": 54
+    }
+  },
+  "newProcesses": {
+    "scope": "The primary cohort, using one fresh process for each formal export, reading export and source-bound verify-text. The file cache is warm. Status transitions cover every input. Timing distributions use only common successes. The per-command timeout was 90 seconds.",
+    "rows": 7936,
+    "common": 7880,
+    "status": {
+      "certified -> certified": 7880,
+      "hir-only -> hir-only": 55,
+      "hir-only -> certified": 1
+    },
+    "workers": 10,
+    "wallAndCpuMs": {
+      "formal": {
+        "old": {
+          "sum": 2331754.753,
+          "p50": 148.413,
+          "p95": 1042.212,
+          "p99": 2315.53,
+          "max": 11743.812
+        },
+        "new": {
+          "sum": 2175965.32,
+          "p50": 143.689,
+          "p95": 1008.536,
+          "p99": 2048.449,
+          "max": 10821.403
+        },
+        "fewer": 4741,
+        "more": 3139,
+        "pct": -6.6812
+      },
+      "reading": {
+        "old": {
+          "sum": 2349256.606,
+          "p50": 149.559,
+          "p95": 1065.184,
+          "p99": 2274.795,
+          "max": 15343.975
+        },
+        "new": {
+          "sum": 2188704.807,
+          "p50": 144.504,
+          "p95": 1015.122,
+          "p99": 2088.207,
+          "max": 11340.794
+        },
+        "fewer": 4877,
+        "more": 3003,
+        "pct": -6.8342
+      },
+      "verify": {
+        "old": {
+          "sum": 2239130.173,
+          "p50": 149.261,
+          "p95": 991.061,
+          "p99": 2036.009,
+          "max": 12860.256
+        },
+        "new": {
+          "sum": 2115832.443,
+          "p50": 145.251,
+          "p95": 953.321,
+          "p99": 1908.87,
+          "max": 10215.657
+        },
+        "fewer": 4770,
+        "more": 3110,
+        "pct": -5.5065
+      },
+      "formalCpu": {
+        "old": {
+          "sum": 2294880.221,
+          "p50": 144.321,
+          "p95": 1034.198,
+          "p99": 2304.478,
+          "max": 11719.02
+        },
+        "new": {
+          "sum": 2139767.359,
+          "p50": 139.725,
+          "p95": 1001.779,
+          "p99": 2038.04,
+          "max": 10795.763
+        },
+        "fewer": 4753,
+        "more": 3127,
+        "pct": -6.7591
+      },
+      "readingCpu": {
+        "old": {
+          "sum": 2315174.113,
+          "p50": 145.512,
+          "p95": 1059.444,
+          "p99": 2265.646,
+          "max": 15320.229
+        },
+        "new": {
+          "sum": 2154853.619,
+          "p50": 140.722,
+          "p95": 1009.559,
+          "p99": 2080.281,
+          "max": 11312.513
+        },
+        "fewer": 4877,
+        "more": 3002,
+        "pct": -6.9248
+      },
+      "verifyCpu": {
+        "old": {
+          "sum": 2208972.371,
+          "p50": 145.444,
+          "p95": 985.712,
+          "p99": 2028.063,
+          "max": 12851.019
+        },
+        "new": {
+          "sum": 2086153.82,
+          "p50": 141.595,
+          "p95": 947.659,
+          "p99": 1901.755,
+          "max": 10204.13
+        },
+        "fewer": 4761,
+        "more": 3119,
+        "pct": -5.56
+      }
+    },
+    "sizes": {
+      "lines": {
+        "old": {
+          "sum": 8881557,
+          "max": 40985,
+          "median": 392.0
+        },
+        "new": {
+          "sum": 8134088,
+          "max": 40973,
+          "median": 342.0
+        },
+        "fewer": 5772,
+        "more": 83,
+        "pct": -8.416
+      },
+      "formalBytes": {
+        "old": {
+          "sum": 769117407,
+          "max": 2392627,
+          "median": 38369.0
+        },
+        "new": {
+          "sum": 732258019,
+          "max": 2188965,
+          "median": 35499.5
+        },
+        "fewer": 6639,
+        "more": 87,
+        "pct": -4.7924
+      },
+      "readingBytes": {
+        "old": {
+          "sum": 375187150,
+          "max": 1440728,
+          "median": 15371.5
+        },
+        "new": {
+          "sum": 348110549,
+          "max": 1292425,
+          "median": 13442.0
+        },
+        "fewer": 6691,
+        "more": 35,
+        "pct": -7.2168
+      },
+      "long160": {
+        "old": {
+          "sum": 22272,
+          "max": 910,
+          "median": 0.0
+        },
+        "new": {
+          "sum": 21614,
+          "max": 906,
+          "median": 0.0
+        },
+        "fewer": 213,
+        "more": 126,
+        "pct": -2.9544
+      },
+      "long200": {
+        "old": {
+          "sum": 8002,
+          "max": 205,
+          "median": 0.0
+        },
+        "new": {
+          "sum": 7501,
+          "max": 205,
+          "median": 0.0
+        },
+        "fewer": 60,
+        "more": 26,
+        "pct": -6.2609
+      },
+      "maxLine": {
+        "old": {
+          "sum": 1142788,
+          "max": 547,
+          "median": 136.5
+        },
+        "new": {
+          "sum": 1137782,
+          "max": 547,
+          "median": 137.0
+        },
+        "fewer": 1154,
+        "more": 477,
+        "pct": -0.4381
+      }
+    },
+    "wallMsBySize": {
+      "0": {
+        "formal": {
+          "old": {
+            "sum": 262549.847,
+            "p50": 111.545,
+            "p95": 151.336,
+            "p99": 167.436,
+            "max": 206.038
+          },
+          "new": {
+            "sum": 257402.905,
+            "p50": 109.491,
+            "p95": 146.99,
+            "p99": 162.007,
+            "max": 219.817
+          },
+          "fewer": 1286,
+          "more": 1055,
+          "pct": -1.9604
+        },
+        "reading": {
+          "old": {
+            "sum": 260903.855,
+            "p50": 110.804,
+            "p95": 148.103,
+            "p99": 168.259,
+            "max": 212.042
+          },
+          "new": {
+            "sum": 256598.994,
+            "p50": 109.367,
+            "p95": 143.961,
+            "p99": 165.886,
+            "max": 192.51
+          },
+          "fewer": 1281,
+          "more": 1060,
+          "pct": -1.65
+        },
+        "verify": {
+          "old": {
+            "sum": 261111.423,
+            "p50": 111.316,
+            "p95": 149.152,
+            "p99": 167.286,
+            "max": 211.854
+          },
+          "new": {
+            "sum": 256741.382,
+            "p50": 108.713,
+            "p95": 146.702,
+            "p99": 164.913,
+            "max": 235.094
+          },
+          "fewer": 1295,
+          "more": 1046,
+          "pct": -1.6736
+        }
+      },
+      "1024": {
+        "formal": {
+          "old": {
+            "sum": 620855.973,
+            "p50": 151.162,
+            "p95": 335.154,
+            "p99": 557.171,
+            "max": 1437.225
+          },
+          "new": {
+            "sum": 595617.339,
+            "p50": 146.857,
+            "p95": 316.683,
+            "p99": 508.628,
+            "max": 1622.319
+          },
+          "fewer": 2080,
+          "more": 1450,
+          "pct": -4.0651
+        },
+        "reading": {
+          "old": {
+            "sum": 629198.547,
+            "p50": 154.45,
+            "p95": 344.027,
+            "p99": 524.418,
+            "max": 1649.031
+          },
+          "new": {
+            "sum": 603133.576,
+            "p50": 149.0,
+            "p95": 314.186,
+            "p99": 499.141,
+            "max": 1562.682
+          },
+          "fewer": 2132,
+          "more": 1398,
+          "pct": -4.1426
+        },
+        "verify": {
+          "old": {
+            "sum": 621485.473,
+            "p50": 152.685,
+            "p95": 338.193,
+            "p99": 488.599,
+            "max": 1941.884
+          },
+          "new": {
+            "sum": 595162.167,
+            "p50": 149.61,
+            "p95": 307.151,
+            "p99": 448.628,
+            "max": 1799.534
+          },
+          "fewer": 2062,
+          "more": 1468,
+          "pct": -4.2355
+        }
+      },
+      "8192": {
+        "formal": {
+          "old": {
+            "sum": 1448348.933,
+            "p50": 467.136,
+            "p95": 1870.946,
+            "p99": 4214.449,
+            "max": 11743.812
+          },
+          "new": {
+            "sum": 1322945.076,
+            "p50": 406.684,
+            "p95": 1790.867,
+            "p99": 3859.546,
+            "max": 10821.403
+          },
+          "fewer": 1375,
+          "more": 634,
+          "pct": -8.6584
+        },
+        "reading": {
+          "old": {
+            "sum": 1459154.204,
+            "p50": 466.166,
+            "p95": 1926.034,
+            "p99": 4257.085,
+            "max": 15343.975
+          },
+          "new": {
+            "sum": 1328972.237,
+            "p50": 408.018,
+            "p95": 1773.234,
+            "p99": 3879.364,
+            "max": 11340.794
+          },
+          "fewer": 1464,
+          "more": 545,
+          "pct": -8.9217
+        },
+        "verify": {
+          "old": {
+            "sum": 1356533.277,
+            "p50": 437.606,
+            "p95": 1751.519,
+            "p99": 3809.947,
+            "max": 12860.256
+          },
+          "new": {
+            "sum": 1263928.894,
+            "p50": 397.32,
+            "p95": 1669.886,
+            "p99": 3708.301,
+            "max": 10215.657
+          },
+          "fewer": 1413,
+          "more": 596,
+          "pct": -6.8265
+        }
+      }
+    }
+  },
+  "underOneKiB": {
+    "scope": "Same 10,728 distinct runtimes in the mixed sweep, one standalone run with four pairs, and seven standalone rounds sharing a single logical CPU. Each pair alternates the first executable. The body and receipt digests are checked for every successful repetition.",
+    "inputs": 10728,
+    "mixed": {
+      "wallMs": {
+        "sum": {
+          "old": 19494.194,
+          "new": 19574.188,
+          "pct": 0.4103
+        },
+        "p50": {
+          "old": 1.139,
+          "new": 1.143,
+          "pct": 0.3512
+        },
+        "p95": {
+          "old": 5.302,
+          "new": 5.338,
+          "pct": 0.679
+        },
+        "slower": 4884
+      },
+      "cpuMs": {
+        "sum": {
+          "old": 18651.991,
+          "new": 18666.594,
+          "pct": 0.0783
+        },
+        "p50": {
+          "old": 1.081,
+          "new": 1.077,
+          "pct": -0.37
+        },
+        "p95": {
+          "old": 5.093,
+          "new": 5.084,
+          "pct": -0.1767
+        },
+        "slower": 4872
+      }
+    },
+    "separate": {
+      "pairs": 4,
+      "runs": [
+        {
+          "wallMs": {
+            "sum": {
+              "old": 15265.726,
+              "new": 14469.203,
+              "pct": -5.2177
+            },
+            "p50": {
+              "old": 0.906,
+              "new": 0.852,
+              "pct": -5.9603
+            },
+            "p95": {
+              "old": 4.187,
+              "new": 4.015,
+              "pct": -4.108
+            },
+            "slower": 2977
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 14551.738,
+              "new": 13750.623,
+              "pct": -5.5053
+            },
+            "p50": {
+              "old": 0.862,
+              "new": 0.809,
+              "pct": -6.1485
+            },
+            "p95": {
+              "old": 4.075,
+              "new": 3.9,
+              "pct": -4.2945
+            },
+            "slower": 2116
+          }
+        }
+      ],
+      "wallMs": {
+        "medianTotal": {
+          "old": 15265.726,
+          "new": 14469.203
+        },
+        "medianChangePct": -5.2177,
+        "fewerTotal": 1
+      },
+      "cpuMs": {
+        "medianTotal": {
+          "old": 14551.738,
+          "new": 13750.623
+        },
+        "medianChangePct": -5.5053,
+        "fewerTotal": 1
+      }
+    },
+    "singleCPU": {
+      "pairs": 1,
+      "runs": [
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13387.745,
+              "new": 12690.909,
+              "pct": -5.205
+            },
+            "p50": {
+              "old": 0.836,
+              "new": 0.765,
+              "pct": -8.4928
+            },
+            "p95": {
+              "old": 3.52,
+              "new": 3.424,
+              "pct": -2.7273
+            },
+            "slower": 1650
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 13004.753,
+              "new": 12310.698,
+              "pct": -5.3369
+            },
+            "p50": {
+              "old": 0.81,
+              "new": 0.74,
+              "pct": -8.642
+            },
+            "p95": {
+              "old": 3.445,
+              "new": 3.346,
+              "pct": -2.8737
+            },
+            "slower": 1566
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13324.408,
+              "new": 12540.371,
+              "pct": -5.8842
+            },
+            "p50": {
+              "old": 0.837,
+              "new": 0.765,
+              "pct": -8.6022
+            },
+            "p95": {
+              "old": 3.495,
+              "new": 3.373,
+              "pct": -3.4907
+            },
+            "slower": 1539
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 12963.533,
+              "new": 12180.815,
+              "pct": -6.0378
+            },
+            "p50": {
+              "old": 0.812,
+              "new": 0.741,
+              "pct": -8.7438
+            },
+            "p95": {
+              "old": 3.433,
+              "new": 3.315,
+              "pct": -3.4372
+            },
+            "slower": 1486
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13525.013,
+              "new": 12749.885,
+              "pct": -5.7311
+            },
+            "p50": {
+              "old": 0.84,
+              "new": 0.771,
+              "pct": -8.2143
+            },
+            "p95": {
+              "old": 3.548,
+              "new": 3.454,
+              "pct": -2.6494
+            },
+            "slower": 1700
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 13149.532,
+              "new": 12373.408,
+              "pct": -5.9023
+            },
+            "p50": {
+              "old": 0.815,
+              "new": 0.746,
+              "pct": -8.4663
+            },
+            "p95": {
+              "old": 3.486,
+              "new": 3.369,
+              "pct": -3.3563
+            },
+            "slower": 1630
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13282.647,
+              "new": 12567.104,
+              "pct": -5.3871
+            },
+            "p50": {
+              "old": 0.83,
+              "new": 0.76,
+              "pct": -8.4337
+            },
+            "p95": {
+              "old": 3.591,
+              "new": 3.438,
+              "pct": -4.2607
+            },
+            "slower": 1614
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 12915.427,
+              "new": 12212.649,
+              "pct": -5.4414
+            },
+            "p50": {
+              "old": 0.806,
+              "new": 0.736,
+              "pct": -8.6849
+            },
+            "p95": {
+              "old": 3.519,
+              "new": 3.375,
+              "pct": -4.0921
+            },
+            "slower": 1553
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13017.987,
+              "new": 12282.235,
+              "pct": -5.6518
+            },
+            "p50": {
+              "old": 0.822,
+              "new": 0.751,
+              "pct": -8.6375
+            },
+            "p95": {
+              "old": 3.447,
+              "new": 3.342,
+              "pct": -3.0461
+            },
+            "slower": 1511
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 12665.703,
+              "new": 11943.956,
+              "pct": -5.6984
+            },
+            "p50": {
+              "old": 0.799,
+              "new": 0.728,
+              "pct": -8.8861
+            },
+            "p95": {
+              "old": 3.382,
+              "new": 3.271,
+              "pct": -3.2821
+            },
+            "slower": 1434
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13090.997,
+              "new": 12364.699,
+              "pct": -5.5481
+            },
+            "p50": {
+              "old": 0.821,
+              "new": 0.751,
+              "pct": -8.5262
+            },
+            "p95": {
+              "old": 3.444,
+              "new": 3.294,
+              "pct": -4.3554
+            },
+            "slower": 1484
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 12756.715,
+              "new": 12027.565,
+              "pct": -5.7158
+            },
+            "p50": {
+              "old": 0.799,
+              "new": 0.728,
+              "pct": -8.8861
+            },
+            "p95": {
+              "old": 3.391,
+              "new": 3.235,
+              "pct": -4.6004
+            },
+            "slower": 1441
+          }
+        },
+        {
+          "wallMs": {
+            "sum": {
+              "old": 13472.705,
+              "new": 12763.065,
+              "pct": -5.2672
+            },
+            "p50": {
+              "old": 0.821,
+              "new": 0.75,
+              "pct": -8.648
+            },
+            "p95": {
+              "old": 3.594,
+              "new": 3.532,
+              "pct": -1.7251
+            },
+            "slower": 1812
+          },
+          "cpuMs": {
+            "sum": {
+              "old": 13107.066,
+              "new": 12399.042,
+              "pct": -5.4018
+            },
+            "p50": {
+              "old": 0.798,
+              "new": 0.728,
+              "pct": -8.7719
+            },
+            "p95": {
+              "old": 3.522,
+              "new": 3.467,
+              "pct": -1.5616
+            },
+            "slower": 1748
+          }
+        }
+      ],
+      "wallMs": {
+        "medianTotal": {
+          "old": 13324.408,
+          "new": 12567.104
+        },
+        "medianChangePct": -5.5481,
+        "fewerTotal": 7
+      },
+      "cpuMs": {
+        "medianTotal": {
+          "old": 12963.533,
+          "new": 12212.649
+        },
+        "medianChangePct": -5.6984,
+        "fewerTotal": 7
+      }
+    }
+  },
+  "layouts": {
+    "scope": "Common primary certificates, unique by runtime hash, selector and head position. The new primary certificate is counted separately in the full summaries. Counts of linked uses refer to observed operations. A candidate is a hint.",
+    "common": {
+      "selectors": {
+        "gained": 0,
+        "lost": 0,
+        "before": 112221,
+        "after": 112221
+      },
+      "words": {
+        "gained": 52,
+        "lost": 0,
+        "before": 109394,
+        "after": 109446
+      },
+      "fields": {
+        "gained": 82,
+        "lost": 0,
+        "before": 3612,
+        "after": 3694
+      },
+      "indexedFields": {
+        "gained": 0,
+        "lost": 0,
+        "before": 17,
+        "after": 17
+      },
+      "conditionalWords": {
+        "gained": 16,
+        "lost": 0,
+        "before": 2595,
+        "after": 2611
+      },
+      "lengths": {
+        "gained": 12,
+        "lost": 0,
+        "before": 9258,
+        "after": 9270
+      },
+      "arrays": {
+        "gained": 10,
+        "lost": 0,
+        "before": 4504,
+        "after": 4514
+      },
+      "singleCandidate": {
+        "gained": 76,
+        "lost": 2,
+        "before": 81444,
+        "after": 81518
+      },
+      "scalarCandidates": {
+        "gained": 63,
+        "lost": 2,
+        "before": 73754,
+        "after": 73815
+      },
+      "conflicting": {
+        "gained": 0,
+        "lost": 0,
+        "before": 0,
+        "after": 0
+      },
+      "uses": {
+        "gained": 363,
+        "lost": 8,
+        "before": 107869,
+        "after": 108224
+      }
+    },
+    "summaries": {
+      "old": {
+        "selectors": 112221,
+        "words": 109394,
+        "fields": 3612,
+        "indexedFields": 17,
+        "conditionalWords": 2595,
+        "lengths": 9258,
+        "arrays": 4504,
+        "singleCandidate": 81444,
+        "scalarCandidates": 73754,
+        "conflicting": 0,
+        "links": 75451655,
+        "steps": 71006290,
+        "missingSteps": 0,
+        "artifactBytes": 36136871815,
+        "layoutCount": 112306,
+        "inputs": 7936,
+        "certified": 7880,
+        "structured": 7599,
+        "branchLinks": 112306,
+        "sharedBranchLinks": 33,
+        "headLinks": 109578,
+        "lengthLinks": 9258,
+        "fieldLinks": 3629,
+        "linear": 281,
+        "hir-only": 56
+      },
+      "new": {
+        "selectors": 112265,
+        "words": 109461,
+        "fields": 3697,
+        "indexedFields": 17,
+        "conditionalWords": 2626,
+        "lengths": 9275,
+        "arrays": 4517,
+        "singleCandidate": 81525,
+        "scalarCandidates": 73820,
+        "conflicting": 0,
+        "links": 75146952,
+        "steps": 70623003,
+        "missingSteps": 0,
+        "artifactBytes": 35981318134,
+        "layoutCount": 112350,
+        "inputs": 7936,
+        "certified": 7881,
+        "structured": 7600,
+        "branchLinks": 112350,
+        "sharedBranchLinks": 41,
+        "headLinks": 109645,
+        "lengthLinks": 9275,
+        "fieldLinks": 3714,
+        "linear": 281,
+        "hir-only": 55
+      }
+    },
+    "withdrawnExamples": [
+      {
+        "selector": "0x695ef6bf",
+        "offset": 100,
+        "old": "uint256",
+        "new": "unknown",
+        "exclusiveUpperBound": "18446744073709551616"
+      },
+      {
+        "selector": "0x76203b48",
+        "offset": 100,
+        "old": "uint256",
+        "new": "unknown",
+        "exclusiveUpperBound": "18446744073709551616"
+      }
+    ]
+  },
+  "catalog": {
+    "catalogSha256": "98cf655d3687ee72cf1f27192f3ed19c20fe2015de73389d99d45c2de8906143",
+    "selectorValues": 31147,
+    "cohort": {
+      "runtimes": 7880,
+      "selectorPositions": 112221,
+      "eligible": 94248,
+      "expectedHeads": 85710,
+      "absent": 17907,
+      "nonSimple": 66
+    },
+    "counts": {
+      "baseline": {
+        "selectors": 94248,
+        "surplusWords": 82,
+        "unresolved": 18872,
+        "same": 65003,
+        "different": 1666,
+        "unobserved": 169,
+        "classified": 66669,
+        "observed": 85541
+      },
+      "candidate": {
+        "selectors": 94248,
+        "surplusWords": 82,
+        "unresolved": 18849,
+        "same": 65026,
+        "different": 1666,
+        "unobserved": 169,
+        "classified": 66692,
+        "observed": 85541
+      }
+    },
+    "changes": [
+      {
+        "baseline": "same",
+        "candidate": "same",
+        "count": 65003
+      },
+      {
+        "baseline": "unresolved",
+        "candidate": "unresolved",
+        "count": 18849
+      },
+      {
+        "baseline": "different",
+        "candidate": "different",
+        "count": 1666
+      },
+      {
+        "baseline": "unobserved",
+        "candidate": "unobserved",
+        "count": 169
+      },
+      {
+        "baseline": "unresolved",
+        "candidate": "same",
+        "count": 23
+      }
+    ],
+    "disagreement": {
+      "baseline": [
+        {
+          "catalog": "string",
+          "inferred": "bytes",
+          "count": 1074
+        },
+        {
+          "catalog": "uint160",
+          "inferred": "address",
+          "count": 395
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint128",
+          "count": 53
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint8",
+          "count": 37
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint48",
+          "count": 12
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint32",
+          "count": 10
+        },
+        {
+          "catalog": "address[]",
+          "inferred": "tuple",
+          "count": 10
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint64",
+          "count": 10
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "bool",
+          "count": 10
+        },
+        {
+          "catalog": "bytes[]",
+          "inferred": "tuple",
+          "count": 7
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint16",
+          "count": 6
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint96",
+          "count": 6
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint40",
+          "count": 5
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint208",
+          "count": 5
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint8[]",
+          "count": 4
+        },
+        {
+          "catalog": "string",
+          "inferred": "tuple",
+          "count": 4
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "address",
+          "count": 3
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint104",
+          "count": 2
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "bool[]",
+          "count": 2
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint56",
+          "count": 2
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint120",
+          "count": 2
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint128[]",
+          "count": 1
+        },
+        {
+          "catalog": "bytes32[]",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint80",
+          "count": 1
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "bytes",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "bytes32[]",
+          "inferred": "address[]",
+          "count": 1
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint88[]",
+          "count": 1
+        }
+      ],
+      "candidate": [
+        {
+          "catalog": "string",
+          "inferred": "bytes",
+          "count": 1074
+        },
+        {
+          "catalog": "uint160",
+          "inferred": "address",
+          "count": 395
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint128",
+          "count": 53
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint8",
+          "count": 37
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint48",
+          "count": 12
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint32",
+          "count": 10
+        },
+        {
+          "catalog": "address[]",
+          "inferred": "tuple",
+          "count": 10
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint64",
+          "count": 10
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "bool",
+          "count": 10
+        },
+        {
+          "catalog": "bytes[]",
+          "inferred": "tuple",
+          "count": 7
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint16",
+          "count": 6
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint96",
+          "count": 6
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint40",
+          "count": 5
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint208",
+          "count": 5
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint8[]",
+          "count": 4
+        },
+        {
+          "catalog": "string",
+          "inferred": "tuple",
+          "count": 4
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "address",
+          "count": 3
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint104",
+          "count": 2
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "bool[]",
+          "count": 2
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint56",
+          "count": 2
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint120",
+          "count": 2
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint128[]",
+          "count": 1
+        },
+        {
+          "catalog": "bytes32[]",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "uint256",
+          "inferred": "uint80",
+          "count": 1
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "bytes",
+          "inferred": "tuple",
+          "count": 1
+        },
+        {
+          "catalog": "bytes32[]",
+          "inferred": "address[]",
+          "count": 1
+        },
+        {
+          "catalog": "uint256[]",
+          "inferred": "uint88[]",
+          "count": 1
+        }
+      ]
+    },
+    "limitations": "A verified four-byte hash prefix is not proof of a source signature. Analyze only unique catalog matches with simple single-head parameters. Ignore tuples, nested arrays and static arrays. A different spelling includes aliases such as uint160 vs address or bytes vs string. Unknown words stay in the denominator. No catalog entry affects the generated document.",
+    "byUseOnCommon": {
+      "baseline": {
+        "total": 13205,
+        "same": 11519,
+        "unavailable": 1686
+      },
+      "candidate": {
+        "total": 13248,
+        "same": 11540,
+        "unavailable": 1708
+      }
+    },
+    "changed": [
+      {
+        "catalog": "uint256",
+        "baseline": "unknown",
+        "candidate": "uint256",
+        "count": 21
+      },
+      {
+        "catalog": null,
+        "baseline": "unknown",
+        "candidate": "uint256",
+        "count": 15
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "unknown",
+        "count": 10
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "uint256",
+        "count": 9
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "address",
+        "count": 9
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "unknown[]",
+        "count": 8
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "uint32",
+        "count": 4
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "uint64",
+        "count": 4
+      },
+      {
+        "catalog": null,
+        "baseline": "unknown",
+        "candidate": "tuple",
+        "count": 3
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "tuple",
+        "count": 3
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "bytes",
+        "count": 2
+      },
+      {
+        "catalog": "address[]",
+        "baseline": "unknown[]",
+        "candidate": "address[]",
+        "count": 2
+      },
+      {
+        "catalog": null,
+        "baseline": "uint256",
+        "candidate": "unknown",
+        "count": 2
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "address[]",
+        "count": 2
+      },
+      {
+        "catalog": null,
+        "baseline": "unknown[]",
+        "candidate": "address[]",
+        "count": 1
+      },
+      {
+        "catalog": null,
+        "baseline": null,
+        "candidate": "bool",
+        "count": 1
+      }
+    ]
+  },
+  "artifacts": {
+    "scope": "Raw evm64 JSON plus parsed verify and canonical verify-exact with external source. Static display counts use the post-release reader with conditional charges, array links and shared jump validation. The original viewer is reported separately. Counts include HIR-only records. Regions without incoming records are counted separately from empty ranges.",
+    "initialReader": {
+      "scope": "Static validation with the reader on the original web commit. Optional links missing from accepted packets are counted separately from rejected packets.",
+      "validatorSha256": "f75f549d21c819c413a618daf3bc126128acd221911d2717a8395e9c4cd8a960",
+      "checked": 36608,
+      "accepted": 36607,
+      "rejected": 1,
+      "rejection": "A helper had three calls. Its two jump locations each appeared three times.",
+      "acceptedPacketsWithMissingLinks": 16,
+      "missingVisibleLinks": {
+        "bounds": 26,
+        "uses": 1
+      }
+    },
+    "replayNotes": "The first pass over three shards was incomplete, including an external verify timeout. These inputs were replayed separately and the remaining receipts were reconciled by source and packet digest. No timing is inferred from this gate.",
+    "cohorts": {
+      "primary": {
+        "inputs": 7936,
+        "certified": 7881,
+        "hirOnly": 55,
+        "steps": 70623003,
+        "links": 75146952,
+        "layoutCount": 112350,
+        "artifactBytes": 35981318134,
+        "regions": 27988,
+        "regionsWithoutIncomingRecords": 186,
+        "samplesWithUnreferencedRegions": 25,
+        "heads": 109645,
+        "uses": 108375,
+        "bounds": 10014,
+        "branches": 112350,
+        "visibleLayouts": 112350,
+        "visibleHeads": 109645,
+        "visibleUses": 108375,
+        "visibleBounds": 10014,
+        "visibleBranches": 112350,
+        "comparisonOnly": 5,
+        "paidVisible": 94,
+        "conditional": 94,
+        "swaps": 0
+      },
+      "all": {
+        "inputs": 36608,
+        "certified": 36347,
+        "hirOnly": 261,
+        "steps": 330739852,
+        "links": 351941321,
+        "layoutCount": 520969,
+        "artifactBytes": 168509710959,
+        "regions": 126416,
+        "regionsWithoutIncomingRecords": 895,
+        "samplesWithUnreferencedRegions": 128,
+        "heads": 508791,
+        "uses": 508653,
+        "bounds": 48729,
+        "branches": 520969,
+        "visibleLayouts": 520969,
+        "visibleHeads": 508791,
+        "visibleUses": 508653,
+        "visibleBounds": 48729,
+        "visibleBranches": 520969,
+        "comparisonOnly": 8,
+        "paidVisible": 416,
+        "conditional": 416,
+        "swaps": 0
+      },
+      "confirmation": {
+        "inputs": 16384,
+        "certified": 16272,
+        "hirOnly": 112,
+        "steps": 147049095,
+        "links": 156528194,
+        "layoutCount": 233335,
+        "artifactBytes": 75175535241,
+        "regions": 68758,
+        "regionsWithoutIncomingRecords": 431,
+        "samplesWithUnreferencedRegions": 64,
+        "heads": 229196,
+        "uses": 228936,
+        "bounds": 22328,
+        "branches": 233335,
+        "visibleLayouts": 233335,
+        "visibleHeads": 229196,
+        "visibleUses": 228936,
+        "visibleBounds": 22328,
+        "visibleBranches": 233335,
+        "comparisonOnly": 2,
+        "paidVisible": 169,
+        "conditional": 169,
+        "swaps": 0
+      },
+      "repeat": {
+        "inputs": 4096,
+        "certified": 4062,
+        "hirOnly": 34,
+        "steps": 37308704,
+        "links": 39692831,
+        "layoutCount": 58897,
+        "artifactBytes": 19039421732,
+        "regions": 9939,
+        "regionsWithoutIncomingRecords": 70,
+        "samplesWithUnreferencedRegions": 11,
+        "heads": 57678,
+        "uses": 58440,
+        "bounds": 5724,
+        "branches": 58897,
+        "visibleLayouts": 58897,
+        "visibleHeads": 57678,
+        "visibleUses": 58440,
+        "visibleBounds": 5724,
+        "visibleBranches": 58897,
+        "comparisonOnly": 1,
+        "paidVisible": 49,
+        "conditional": 49,
+        "swaps": 0
+      },
+      "newSample": {
+        "inputs": 8192,
+        "certified": 8132,
+        "hirOnly": 60,
+        "steps": 75759050,
+        "links": 80573344,
+        "layoutCount": 116387,
+        "artifactBytes": 38313435852,
+        "regions": 19731,
+        "regionsWithoutIncomingRecords": 208,
+        "samplesWithUnreferencedRegions": 28,
+        "heads": 112272,
+        "uses": 112902,
+        "bounds": 10663,
+        "branches": 116387,
+        "visibleLayouts": 116387,
+        "visibleHeads": 112272,
+        "visibleUses": 112902,
+        "visibleBounds": 10663,
+        "visibleBranches": 116387,
+        "comparisonOnly": 0,
+        "paidVisible": 104,
+        "conditional": 104,
+        "swaps": 0
+      }
+    },
+    "validatorSha256": "70b9f6b53181eeaa23116762e58fcc430b6375dcfa72ce735ed7107239ee4d2e",
+    "missingStepCount": 0,
+    "emptySpans": 0,
+    "visibleAnchorDisagreements": 0
+  },
+  "concreteExecutions": {
+    "scope": "For each certified source, verify-text in evm64 and unrestricted. For evm64 only, compare the native high-level interpreter with the reference on a fixed local account fixture. Four base probes and three per syntactically recovered selector. Some probes revert before dispatch.",
+    "observations": "Halt and return data, remaining gas, selected event fields in order, touched storage, logs, selected account and transaction fields. Attempt input comparison uses the full length and at most 262,144 bytes. All larger windows have separate witnesses for complete payload equality. These are finite checks.",
+    "replaysPerMode": 36347,
+    "perCohort": {
+      "all": {
+        "selectors": 520533,
+        "inputs": 1706987,
+        "normal": 838226,
+        "reverted": 772402,
+        "exceptional": 96359,
+        "events": 3498186,
+        "storage": 1490657,
+        "calls": 54843,
+        "entered": 51309,
+        "logs": 55889,
+        "gasReads": 86521,
+        "largePayloads": 2,
+        "activeWordDifferences": 0
+      },
+      "primary": {
+        "selectors": 112204,
+        "inputs": 368136,
+        "normal": 181324,
+        "reverted": 165789,
+        "exceptional": 21023,
+        "events": 756767,
+        "storage": 320598,
+        "calls": 12519,
+        "entered": 11734,
+        "logs": 12176,
+        "gasReads": 19865,
+        "largePayloads": 0,
+        "activeWordDifferences": 0
+      },
+      "confirmation": {
+        "selectors": 233170,
+        "inputs": 764598,
+        "normal": 374371,
+        "reverted": 347118,
+        "exceptional": 43109,
+        "events": 1567743,
+        "storage": 667627,
+        "calls": 24576,
+        "entered": 22990,
+        "logs": 25140,
+        "gasReads": 39582,
+        "largePayloads": 1,
+        "activeWordDifferences": 0
+      },
+      "repeat": {
+        "selectors": 58852,
+        "inputs": 192804,
+        "normal": 94277,
+        "reverted": 87585,
+        "exceptional": 10942,
+        "events": 392279,
+        "storage": 169399,
+        "calls": 5347,
+        "entered": 4990,
+        "logs": 6372,
+        "gasReads": 8369,
+        "largePayloads": 0,
+        "activeWordDifferences": 0
+      },
+      "newSample": {
+        "selectors": 116307,
+        "inputs": 381449,
+        "normal": 188254,
+        "reverted": 171910,
+        "exceptional": 21285,
+        "events": 781397,
+        "storage": 333033,
+        "calls": 12401,
+        "entered": 11595,
+        "logs": 12201,
+        "gasReads": 18705,
+        "largePayloads": 1,
+        "activeWordDifferences": 0
+      }
+    },
+    "largeWindowWitnesses": [
+      {
+        "runtimeHash": "c945134304da7c0977613846670a00c7418fd2ab698ed4be35def5422d96511a",
+        "scope": "confirmation",
+        "operation": "evm.delegatecall_into",
+        "offset": 192,
+        "length": "455867355791650197326412238127320156238370893269403892517329811920608296960",
+        "memoryBytes": 196,
+        "gas": 50000
+      },
+      {
+        "runtimeHash": "83941bb48a3e3302a6e502e61513981ad02f3870f2d15e6d9cd301d616a0ba38",
+        "scope": "newSample",
+        "operation": "evm.delegatecall_into",
+        "offset": 192,
+        "length": "455867355791650197326412238127320156238370893269403892517329811920608296960",
+        "memoryBytes": 196,
+        "gas": 50000
+      }
+    ]
+  },
+  "focusedPerMode": {
+    "weth9": {
+      "cases": 66,
+      "priceCuts": 1852,
+      "checks": 6426,
+      "successful": 252,
+      "storageReads": 23464,
+      "storageWrites": 653,
+      "logs": 81,
+      "activeWordDifferences": 0
+    },
+    "router02": {
+      "cases": 56,
+      "checks": 1176,
+      "successful": 60,
+      "reverted": 378,
+      "calls": 602,
+      "entered": 602,
+      "resumed": 602,
+      "gasReads": 602,
+      "activeWordDifferences": 0
+    },
+    "scope": "Two profiles using each delivered file. WETH9 storage-backed getters, transfer and deposit at boundary budgets. Router02 read-only requests in a synthetic world with local responses including success, short replies and reverts."
+  },
+  "additionalGasBudgets": {
+    "scope": "Three straight-line evm64 programs with every gas budget from 0 through the complete charge plus one, plus two large budgets.",
+    "checks": 770,
+    "activeWordDifferences": 0
+  }
+}
