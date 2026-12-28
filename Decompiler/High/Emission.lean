@@ -67,21 +67,58 @@ private theorem visit_cons (x : EvmLang.High.Tape) (xs : List EvmLang.High.Tape)
 private theorem visit_eq (t : EvmLang.High.Tape) : visit [t] [] = EvmLang.High.flatten t := by
   rw [visit_cons,visit,pieces_eq]
 
+/-- Share the codec's two-digit spellings across all code images. -/
+private def byteHex := Array.ofFn fun i : Fin 256 =>
+  String.ofList (hexChars [UInt8.ofNat i])
+
+@[inline] private def appendHex (s : String) (b : UInt8) : String :=
+  s ++ byteHex[b.toNat]'(by simpa [byteHex] using b.toNat_lt)
+
+private theorem appendHex_eq (bs : List UInt8) (s : String) :
+    bs.foldl appendHex s = s ++ String.ofList (hexChars bs) := by
+  induction bs generalizing s with
+  | nil => simp [hexChars]
+  | cons b bs ih =>
+    have pair : hexChars (b::bs) = hexChars [b] ++ hexChars bs := rfl
+    rw [List.foldl_cons,ih,pair,String.ofList_append]
+    simp [appendHex,byteHex,String.append_assoc]
+
+/-- Write the hidden code literal directly into the header, avoiding a
+    character list and intermediate strings as large as the code image. -/
+private def prologue (d : Document) : String :=
+  let start := headerFor d.entryGas ++ "\n"
+  if d.code.isEmpty then start
+  else d.code.foldl appendHex (start ++ "@code(hex\"") ++ "\")\n"
+
+private theorem prologue_eq (d : Document) :
+    prologue d = headerFor d.entryGas ++ "\n" ++
+      (if d.code.isEmpty then "" else "@code(" ++ EvmLang.High.literal (.bytes d.code) ++ ")\n") := by
+  simp only [prologue]
+  split
+  · simp
+  · rw [appendHex_eq,EvmLang.High.literal]
+    simp only [show "@code(hex\"" = "@code(" ++ "hex\"" from rfl,
+      show "\")\n" = "\"" ++ ")\n" from rfl,String.append_assoc]
+
 private def tape (d : Document) :=
-  let data := if d.code.isEmpty then "" else "@code(" ++ EvmLang.High.literal (.bytes d.code) ++ ")\n"
   let start := if EvmLang.High.usesBuffer d.body || d.functions.any (fun f => EvmLang.High.usesBuffer f.body)
     then EvmLang.High.visibleText "mut buffer = hex\"\";\n" else EvmLang.High.Tape.chunk []
   EvmLang.High.Tape.pair (EvmLang.High.Tape.pair
-    (EvmLang.High.Tape.pair (EvmLang.High.Tape.chunk [.hidden (headerFor d.entryGas ++ "\n" ++ data)])
+    (EvmLang.High.Tape.pair (EvmLang.High.Tape.chunk [.hidden (prologue d)])
       (EvmLang.High.printFunctions 1 d.functions)) start)
     (EvmLang.High.printExpr [0] "" false d.body)
+
+private theorem plan_eq (d : Document) :
+    EvmLang.High.Document.plan d =
+      EvmLang.High.joinExpressions (EvmLang.High.flatten (tape d)) (Inline.candidates d) := by
+  rw [tape,prologue_eq]
+  rfl
 
 private def schedule (d : Document) :=
   EvmLang.High.joinExpressions (visit [tape d] []) (Inline.candidates d)
 
 private theorem schedule_eq (d : Document) : schedule d = EvmLang.High.Document.plan d := by
-  rw [schedule,visit_eq]
-  rfl
+  rw [schedule,visit_eq,plan_eq]
 
 open private EvmLang.High.Expression EvmLang.High.Expression.mk EvmLang.High.Expression.name
   EvmLang.High.Expression.offsets EvmLang.High.Expression.text EvmLang.High.Plan.mk
@@ -299,6 +336,7 @@ private theorem direct_eq (d : Document) (full : Bool) : direct d full = d.texts
   let census := Inline.candidates d
   let result := ((forIn (m := Id) ps initial (advance census)).run)
   have plan : EvmLang.High.Document.plan d = finishPlan result := by
+    rw [plan_eq]
     exact peel ps census
   have eq : traverse census full [tape d] {} = view full result := by
     rw [traverse_cons,traverse,← pieces_eq]

@@ -1,5 +1,6 @@
 import DecompilerBase.Formal.Contract
 import Decompiler.High.Scanned
+import Decompiler.High.FastCheck
 
 namespace Decompiler.High.Publication
 open DecompilerBase.Structured EvmLang.High
@@ -67,12 +68,12 @@ abbrev Typed (e : Evidence) := Option (PLift (e.document.valid = true))
 private def reuse (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (_printed : e.document.pretty = text) : Bool :=
   decide (e.source = src) && Scanned.roundtrips e.document text &&
-    (typed.isSome || e.document.valid)
+    (typed.isSome || FastCheck.valid e.document)
 
 private theorem reuse_eq (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (printed : e.document.pretty = text) :
     reuse src e typed text printed = bound src e text printed := by
-  rw [reuse,Scanned.roundtrips_eq _ _ printed]
+  rw [reuse,Scanned.roundtrips_eq _ _ printed,FastCheck.valid_eq]
   cases typed with
   | none => rfl
   | some proof => simp [bound,proof.down]

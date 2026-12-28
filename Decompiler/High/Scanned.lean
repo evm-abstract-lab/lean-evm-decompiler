@@ -1,3 +1,4 @@
+import Decompiler.High.Decoded
 import Decompiler.High.Emission
 
 /-!
@@ -5,12 +6,15 @@ Read the checked language directly from a string. The decoder in the
 pinned codec first allocates a list of every character. Here we fuse
 that list with its consumer. The proofs compare arbitrary input strings,
 including malformed ones and quoted strings containing punctuation.
+Compiled checks also specialize the pinned expression parser and compare
+the entire parsed document with borrowed tree and list traversals.
 -/
 namespace Decompiler.High.Scanned
 open EvmLang.High
 open private EvmLang.High.decode EvmLang.High.tokenize EvmLang.High.maxDocumentBytes
   EvmLang.High.maxTokens EvmLang.High.maxNesting EvmLang.High.readHex
   EvmLang.High.declarations EvmLang.High.expression from EvmLang.Codec
+open private EvmLang.hexHi EvmLang.hexLo from EvmLang.Hex
 
 private abbrev Cursor := List String × String × Bool
 
@@ -91,81 +95,314 @@ def tokenize (s : String) : List String := finish (s.toList.foldl step ([],"",fa
 theorem tokenize_eq (s : String) : tokenize s = EvmLang.High.tokenize s := by
   rw [peel,tokens_list,tokenize]
 
-/-- Pass the cursor fields separately so the hot loop does not allocate
-    a pair for every character. The suffix proof covers arbitrary UTF-8
-    text, including unterminated quoted literals. -/
-private def consume (s : String) (pos : s.Pos) (done : List String)
-    (current : String) (quoted : Bool) : List String :=
-  if h : pos = s.endPos then finish (done,current,quoted)
+private theorem extract_next {s : String} {first pos : s.Pos} (le : first ≤ pos)
+    (h : pos ≠ s.endPos) :
+    String.extract first (pos.next h) = (String.extract first pos).push (pos.get h) := by
+  apply String.toByteArray_inj.mp
+  rw [String.toByteArray_extract,String.toByteArray_push,String.toByteArray_extract,
+    pos.utf8Encode_get_eq_extract h,String.Pos.offset_next,String.Pos.Raw.byteIdx_add_char]
+  exact ByteArray.extract_eq_extract_append_extract _ le (Nat.le_add_right ..)
+
+private theorem extract_self {s : String} (pos : s.Pos) : String.extract pos pos = "" := by
+  rw [String.extract_eq_copy_slice pos pos (String.Pos.le_refl _),String.copy_slice_self]
+
+private theorem extract_isEmpty {s : String} {first pos : s.Pos} (le : first ≤ pos) :
+    (String.extract first pos).isEmpty = true ↔ first = pos := by
+  rw [String.extract_eq_copy_slice first pos le,String.Slice.isEmpty_copy,String.isEmpty_slice]
+
+private theorem ascii_eq {s : String} {first pos : s.Pos} (le : first ≤ pos) :
+    (s.slice first pos le == "ascii".toSlice) = (String.extract first pos == "ascii") := by
+  apply Bool.eq_iff_iff.mpr
+  simp [String.Slice.beq_eq_decide,String.extract_eq_copy_slice first pos le]
+
+@[inline] private def flush {s : String} (first pos : s.Pos) (done : List String) : List String :=
+  if first = pos then done else String.extract first pos :: done
+
+/-- Keep an unfinished token as a range of the input. Only copy its bytes
+    when it ends. Slice equality checks the five-byte prefix at quotes
+    without copying long or malformed tokens containing repeated quotes. -/
+private def consume (s : String) (pos first : s.Pos) (le : first ≤ pos)
+    (done : List String) (quoted : Bool) : List String :=
+  if h : pos = s.endPos then flush first pos done
   else
     let c := pos.get h
     let next := pos.next h
-    if quoted then consume s next done (current.push c) (if c == '"' then false else true)
-    else if c == '"' && current == "ascii" then consume s next done (current.push c) true
+    have keep := String.Pos.le_trans le (String.Pos.le_next (h := h))
+    if quoted then consume s next first keep done (if c == '"' then false else true)
+    else if c == '"' && (s.slice first pos le == "ascii".toSlice) then
+      consume s next first keep done true
     else if c.isWhitespace || punctuation c then
-      let done := if current.isEmpty then done else current::done
-      consume s next (if c.isWhitespace then done else mark c::done) "" false
-    else consume s next done (current.push c) false
+      let done := flush first pos done
+      consume s next next (String.Pos.le_refl _) (if c.isWhitespace then done else mark c::done) false
+    else consume s next first keep done false
 termination_by pos
 
-private theorem consume_eq (s : String) (pos : s.Pos) (done : List String)
-    (current : String) (quoted : Bool) :
-    consume s pos done current quoted =
-      finish ((s.sliceFrom pos).copy.toList.foldl step (done,current,quoted)) := by
+private theorem consume_eq (s : String) (pos first : s.Pos) (le : first ≤ pos)
+    (done : List String) (quoted : Bool) :
+    (consume s pos first le done quoted).reverse =
+      finish ((s.sliceFrom pos).copy.toList.foldl step (done,String.extract first pos,quoted)) := by
   rw [consume]
   split
-  · subst pos; simp
+  · subst pos
+    simp
+    simp only [finish,flush,extract_isEmpty le]
+    split <;> rfl
   · rename_i h
     rw [(pos.splits_next_right h).copy_sliceFrom_eq,String.toList_append,
       String.toList_singleton,List.singleton_append,List.foldl_cons]
-    simp only [step]
+    simp only [step,flush,ascii_eq le,extract_isEmpty le,← extract_next le h]
     split
-    · exact consume_eq s (pos.next h) _ _ _
+    · exact consume_eq s (pos.next h) _ _ _ _
     · split
-      · exact consume_eq s (pos.next h) _ _ _
-      · split <;> exact consume_eq s (pos.next h) _ _ _
+      · exact consume_eq s (pos.next h) _ _ _ _
+      · split
+        · simpa only [extract_self] using consume_eq s (pos.next h) (pos.next h)
+            (String.Pos.le_refl _) _ false
+        · exact consume_eq s (pos.next h) _ _ _ _
 termination_by pos
 
-def stream (s : String) : List String := consume s s.startPos [] "" false
+/-- Count the complete token list while restoring its original order. -/
+private def restore : List String → List String → Nat → List String × Nat
+  | [],ys,n => (ys,n)
+  | x::xs,ys,n => restore xs (x::ys) (n+1)
+
+private theorem restore_eq (xs ys : List String) (n : Nat) :
+    restore xs ys n = (xs.reverse ++ ys,n+xs.length) := by
+  induction xs generalizing ys n with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [restore,ih,List.reverse_cons,List.append_assoc,List.singleton_append,List.length_cons]
+    rw [show n + 1 + xs.length = n + (xs.length+1) by omega]
+
+@[inline] private def scan (s : String) : List String × Nat :=
+  restore (consume s s.startPos s.startPos (String.Pos.le_refl _) [] false) [] 0
+
+def stream (s : String) : List String := (scan s).1
 
 /-- Keep structural list recursion for reduction of concrete files in
     the kernel. The compiled traversal can consume the string directly.
     This compiler simplification is an equality on the entire function. -/
 @[csimp] theorem tokenize_eq_stream : tokenize = stream := by
   funext s
-  simp [stream,consume_eq,tokenize]
+  simp [stream,scan,restore_eq,consume_eq,extract_self,tokenize]
 
-/-- Factor out just the token supplier. Both declarations and expressions
-    go through the original grammar, with its size, nesting and token limits.
-    A change to this boundary must still pass `decode_eq`. -/
-private def decodeUsing (scan : String → List String) (text : String) : Option Document := do
+private def counted (s : String) : List String × Nat :=
+  let tokens := tokenize s
+  (tokens,tokens.length)
+
+@[csimp] private theorem counted_eq : counted = scan := by
+  funext s
+  simp [counted,tokenize_eq_stream,stream,scan,restore_eq]
+
+/-- Compare the literal body in place, consuming exactly two digits per
+    byte. The expected spelling is only materialized in the proof. -/
+private def matchesCode (s : String.Slice) (pos : s.Pos) : EvmLang.Octets → Bool
+  | [] => pos == s.endPos
+  | b::bs =>
+    if h : pos = s.endPos then false else
+      let lo := pos.next h
+      if h' : lo = s.endPos then false else
+        pos.get h == EvmLang.hexHi b && lo.get h' == EvmLang.hexLo b &&
+          matchesCode s (lo.next h') bs
+
+private theorem matchesCode_iff (s : String.Slice) (pos : s.Pos) (code : EvmLang.Octets) :
+    matchesCode s pos code = true ↔ (s.sliceFrom pos).copy.toList = EvmLang.hexChars code := by
+  induction code generalizing pos with
+  | nil => simp [matchesCode,EvmLang.hexChars]
+  | cons b bs ih =>
+    rw [matchesCode,EvmLang.hexChars]
+    split
+    · subst pos; simp
+    · rename_i h
+      rw [(pos.splits_next_right h).copy_sliceFrom_eq,String.toList_append,
+        String.toList_singleton,List.singleton_append]
+      dsimp only
+      split
+      · rename_i h'
+        rw [h']
+        simp
+      · rename_i h'
+        rw [((pos.next h).splits_next_right h').copy_sliceFrom_eq]
+        simp [ih,and_assoc]
+
+/-- Reuse the producer's code only on an exact spelling match. The size
+    check keeps the opening and closing quotes distinct. -/
+private def readKnownHex (code : EvmLang.Octets) (s : String) : Option EvmLang.Octets :=
+  let body := (s.drop 4).dropEnd 1
+  if s.startsWith "hex\"" && s.endsWith "\"" && 5 ≤ s.utf8ByteSize &&
+      matchesCode body body.startPos code then some code
+  else EvmLang.High.readHex s
+
+private theorem readKnownHex_eq (code : EvmLang.Octets) (s : String) :
+    readKnownHex code s = EvmLang.High.readHex s := by
+  simp only [readKnownHex]
+  split
+  · rename_i h
+    rw [Bool.and_eq_true,Bool.and_eq_true] at h
+    have body := (matchesCode_iff _ _ _).mp h.2
+    simp only [String.Slice.sliceFrom_startPos] at body
+    simp [EvmLang.High.readHex,h.1.1,guard,body,EvmLang.parse_hexChars]
+  · rfl
+
+/-- Preserve reduction of the pinned parser for kernel evaluation. Both
+    compiled replacements agree on the result and the unconsumed suffix,
+    including at zero fuel and on malformed token streams. -/
+private def declarations := EvmLang.High.declarations
+private def expression := EvmLang.High.expression
+
+@[csimp] private theorem declarations_eq : declarations = Decoded.declarations :=
+  Decoded.declarations_eq.symm
+
+@[csimp] private theorem expression_eq : expression = Decoded.expression :=
+  Decoded.expression_eq.symm
+
+/-- The limit applies to the suffix after the four header tokens.
+    Comparing the total with the adjusted limit saves a list traversal. -/
+@[specialize] private def decodeUsing (readCode : String → Option EvmLang.Octets)
+    (text : String) : Option Document := do
   guard (text.utf8ByteSize ≤ EvmLang.High.maxDocumentBytes)
-  let "evm-lang"::"osaka"::"message"::policy::rest := scan text | none
+  let (tokens,count) := counted text
+  let "evm-lang"::"osaka"::"message"::policy::rest := tokens | none
   let entryGas ← EntryGas.parse policy
-  guard (rest.length ≤ EvmLang.High.maxTokens)
+  guard (count ≤ EvmLang.High.maxTokens + 4)
   let (code, start) ← match rest with
-    | "@code"::"("::s::")"::tail => some (← EvmLang.High.readHex s, tail)
+    | "@code"::"("::s::")"::tail => some (← readCode s, tail)
     | _ => some ([], rest)
-  let (fs, tail) ← EvmLang.High.declarations 1025 start
+  let (fs, tail) ← declarations 1025 start
   let main := match tail with
     | "mut"::"buffer"::"="::"hex\"\""::";"::rest => rest
     | _ => tail
-  let (body, []) ← EvmLang.High.expression EvmLang.High.maxNesting true main | none
+  let (body, []) ← expression EvmLang.High.maxNesting true main | none
   return ⟨fs, body, code, entryGas⟩
 
-private def decode := decodeUsing tokenize
+private def decode := decodeUsing EvmLang.High.readHex
 
 private theorem decode_eq : decode = EvmLang.High.decode := by
-  have eq : tokenize = EvmLang.High.tokenize := funext tokenize_eq
-  rw [decode,eq]
+  funext text
+  simp only [decode,decodeUsing,counted,tokenize_eq,EvmLang.High.decode,declarations,expression]
+  split <;> simp [*,Nat.add_assoc]
   rfl
 
+private theorem decodeKnown_eq (code : EvmLang.Octets) :
+    decodeUsing (readKnownHex code) = EvmLang.High.decode := by
+  have eq : readKnownHex code = EvmLang.High.readHex := funext (readKnownHex_eq code)
+  rw [eq]
+  exact decode_eq
+
+/-- Specialize the loop at the element comparison so the code image,
+    fee lists, layouts and binder vectors need no per-element dispatch. -/
+@[specialize] private def sameList {α : Type} (test : α → α → Bool)
+    (xs ys : @& List α) : Bool :=
+  match xs, ys with
+  | [], [] => true
+  | x::xs, y::ys => test x y && sameList test xs ys
+  | _, _ => false
+
+private theorem sameList_iff {α : Type} (test : α → α → Bool)
+    (ok : ∀ x y, test x y = true ↔ x = y) (xs ys : List α) :
+    sameList test xs ys = true ↔ xs = ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [sameList]
+  | cons x xs ih => cases ys <;> simp [sameList,ok,ih]
+
+@[inline] private def items {α : Type} [DecidableEq α] (xs ys : @& List α) : Bool :=
+  sameList (fun a b => decide (a = b)) xs ys
+
+private theorem items_iff {α : Type} [DecidableEq α] (xs ys : List α) :
+    items xs ys = true ↔ xs = ys :=
+  sameList_iff _ (fun _ _ => decide_eq_true_iff) xs ys
+
+/- Borrow both trees and visit the continuation last. In particular a
+   binding checks its header and value before descending into the body. -/
+mutual
+private def sameExpr (x y : @& Expr) : Bool :=
+  match x,y with
+  | .literal a, .literal b => decide (a = b)
+  | .var i, .var j => i == j
+  | .buffer, .buffer => true
+  | .setBuffer a, .setBuffer b => sameExpr a b
+  | .bind m ns a b, .bind m' ns' a' b' =>
+    m == m' && items ns ns' && sameExpr a a' && sameExpr b b'
+  | .assign i a, .assign j b => i == j && sameExpr a b
+  | .seq a b, .seq a' b' => sameExpr a a' && sameExpr b b'
+  | .tuple xs, .tuple ys => sameArgs xs ys
+  | .branch c a b, .branch c' a' b' => sameExpr c c' && sameExpr a a' && sameExpr b b'
+  | .andThen a b, .andThen a' b' => sameExpr a a' && sameExpr b b'
+  | .orElse a b, .orElse a' b' => sameExpr a a' && sameExpr b b'
+  | .loop ks a, .loop ks' a' => items ks ks' && sameExpr a a'
+  | .whileDo a b, .whileDo a' b' => sameExpr a a' && sameExpr b b'
+  | .forIn i a b, .forIn j a' b' => i == j && sameExpr a a' && sameExpr b b'
+  | .exitLoop a, .exitLoop b => sameExpr a b
+  | .nextIter, .nextIter => true
+  | .builder i a b, .builder j a' b' => i == j && sameExpr a a' && sameExpr b b'
+  | .apply n fs xs, .apply n' fs' ys => n == n' && items fs fs' && sameArgs xs ys
+  | .invoke i xs, .invoke j ys => i == j && sameArgs xs ys
+  | .meter fs a, .meter fs' b => items fs fs' && sameExpr a b
+  | _, _ => false
+termination_by structural x
+
+private def sameArgs (xs ys : @& List Expr) : Bool :=
+  match xs,ys with
+  | [], [] => true
+  | x::xs, y::ys => sameExpr x y && sameArgs xs ys
+  | _, _ => false
+termination_by structural xs
+end
+
+set_option maxHeartbeats 1500000 in
+mutual
+private theorem sameExpr_iff (x y : Expr) : sameExpr x y = true ↔ x = y := by
+  cases x <;> cases y <;> first
+    | exact iff_of_false (by intro h; contradiction) (by intro h; contradiction)
+    | simp [sameExpr,sameExpr_iff,sameArgs_iff,items_iff,and_assoc]
+termination_by structural x
+
+private theorem sameArgs_iff (xs ys : List Expr) : sameArgs xs ys = true ↔ xs = ys := by
+  cases xs <;> cases ys <;> simp [sameArgs,sameExpr_iff,sameArgs_iff]
+termination_by structural xs
+end
+
+private def sameFunc (a b : @& Func) : Bool :=
+  a.name == b.name && items a.params b.params && items a.result b.result && sameExpr a.body b.body
+
+private theorem sameFunc_iff (a b : Func) : sameFunc a b = true ↔ a = b := by
+  cases a; cases b
+  simp [sameFunc,items_iff,sameExpr_iff,and_assoc]
+
+private def matchesDocument (decoded : Option Document) (d : @& Document) : Bool :=
+  match decoded with
+  | none => false
+  | some a => decide (a.entryGas = d.entryGas) && items a.code d.code &&
+    sameList sameFunc a.functions d.functions && sameExpr a.body d.body
+
+/-- Keep the kernel's original comparison and specialize only the compiled
+    traversal. The equality covers any decoded tree and parser failure. -/
+private def equal (decoded : Option Document) (d : Document) : Bool :=
+  decide (decoded = some d)
+
+@[csimp] private theorem equal_eq : equal = matchesDocument := by
+  funext decoded d
+  unfold equal
+  apply Bool.eq_iff_iff.mpr
+  cases decoded with
+  | none => simp [matchesDocument]
+  | some a =>
+    cases a; cases d
+    simp [matchesDocument,items_iff,sameList_iff sameFunc sameFunc_iff,sameExpr_iff,
+      and_assoc,and_left_comm,and_comm]
+
 def roundtrips (d : Document) (text : String) : Bool :=
-  decide (decode text = some d)
+  equal (decodeUsing (readKnownHex d.code) text) d
+
+/-- No printing hypothesis is required to preserve the decoder's result,
+    including rejection of any different document or failed parse. -/
+theorem roundtrips_decode (d : Document) (text : String) :
+    roundtrips d text = decide (EvmLang.High.decode text = some d) := by
+  rw [roundtrips,decodeKnown_eq,equal]
 
 theorem roundtrips_eq (d : Document) (text : String) (printed : d.pretty = text) :
     roundtrips d text = d.roundtrips text printed := by
-  rw [roundtrips,decode_eq]
+  rw [roundtrips_decode]
   rfl
 
 def parseRaw (text : String) : Option Document := do
