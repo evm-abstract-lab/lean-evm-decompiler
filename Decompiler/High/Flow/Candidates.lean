@@ -40,6 +40,9 @@ structure SourceInfo (src : ByteArray) where
   allowIndirect : Bool := false
   tableWindows : Std.HashMap Nat TableWindow := {}
   sharedReturns : Std.HashMap (Nat × Nat) (List Nat) := {}
+  /-- Keep operand refinements from changing the syntax of a shared
+      return body. Each caller still checks its own target set. -/
+  uniformReturns : Bool := false
   continuations : Std.HashSet Context.Key := {}
   joinAtBranch : Bool := false
 

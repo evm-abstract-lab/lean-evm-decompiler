@@ -151,10 +151,12 @@ theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
     rfl
 
 /-- The meter runs before evaluating the slice. A failed payment observes
-    the original gas and world and never allocates the requested data. -/
-theorem bindRead {src pc port id rest op result} (tail : Region src (pc+1) (result::rest) port)
+    the original gas and world and never allocates the requested data.
+    Paid expansion updates the word count while preserving the buffer. -/
+theorem bindReadFramed {src pc port id rest op result cells}
+    (tail : Framed src (pc+1) (result::rest) port cells)
     (fresh : Fresh id rest) (safe : floor port ≤ id) {d s env ks vs remaining e fee cost words value}
-    (r : Ready src s) (site : Dispatcher.Valid src pc op none)
+    (r : Ready src s) (facts : HoldsCells cells s.memory) (site : Dispatcher.Valid src pc op none)
     (quiet : ∀ a b, operationEvents op a b = []) (kept : arguments env rest = some remaining)
     (price : Fee.quote env s.activeWords.toNat fee = some (cost,words))
     (source : Osaka.next (raw s pc vs) =
@@ -182,13 +184,28 @@ theorem bindRead {src pc port id rest op result} (tail : Region src (pc+1) (resu
     exact Open.join ⟨0,Steps.one low⟩
       (scopes enter (scopes meter (scopes (afterFee ready) ((read _).finish ⟨0,Steps.one bind⟩))))
       (tail.closes d t _ (.pop 1::ks) _ ready
-        (by rw [arguments_cons,assigned,arguments_extend fresh,kept]; rfl) sc
+        (by rw [arguments_cons,assigned,arguments_extend fresh,kept]; rfl) facts sc
         (sc.push (.uint value) inside safe))
   · have unpaid : pay s cost words = fault s := by rw [pay,if_neg enough]; rfl
     rw [if_neg enough] at low
     rw [unpaid] at meter
     exact Open.join ⟨0,Steps.one low⟩ (scopes enter ⟨0,Steps.one meter⟩)
       (Open.done (r.raw pc vs).faultDone r.faultDone)
+
+theorem bindRead {src pc port id rest op result} (tail : Region src (pc+1) (result::rest) port)
+    (fresh : Fresh id rest) (safe : floor port ≤ id) {d s env ks vs remaining e fee cost words value}
+    (r : Ready src s) (site : Dispatcher.Valid src pc op none)
+    (quiet : ∀ a b, operationEvents op a b = []) (kept : arguments env rest = some remaining)
+    (price : Fee.quote env s.activeWords.toNat fee = some (cost,words))
+    (source : Osaka.next (raw s pc vs) =
+      if cost ≤ s.gasAvailable then raw (paidRead s cost words) (pc+1) (value::remaining)
+      else fault (raw s pc vs))
+    (read : Eval d (paidRead s cost words) env e (.uint value))
+    (assigned : result.word ((id,.uint value)::env) = some value)
+    (sc : Scope src port d) (inside : sc.valid env ks) :
+    Open d sc.cut (raw s pc vs)
+      (machine s env ks (.eval (.bind false [some id] (.meter [fee] e) tail.body))) :=
+  bindReadFramed (tail.frame []) fresh safe r (emptyCells _) site quiet kept price source read assigned sc inside
 
 /-- Read a single big-endian word from the current bytes value. -/
 def readWord {src pc port} (p : Arg) (rest : List Arg) (site : Dispatcher.Valid src pc .MLOAD none)
@@ -211,14 +228,14 @@ def readWord {src pc port} (p : Arg) (rest : List Arg) (site : Dispatcher.Valid 
       source (load_eval (paidReady r _ _) pos) (by simp [Arg.word,List.lookup]) sc inside
 
 /-- Hash exactly the requested bytes, including zero padding beyond the
-    materialized buffer. The digest is unpacked as one unsigned word. -/
-def hash {src pc port} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid src pc .KECCAK256 none)
+    materialized buffer. Even a slice overlapping protected words only reads them. -/
+def hashFramed {src pc port cells} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid src pc .KECCAK256 none)
     (cap : rest.length+2 ≤ 1024) (id : Nat) (fresh : Fresh id rest) (safe : floor port ≤ id)
-    (tail : Region src (pc+1) (.local id::rest) port) (layout : List Field := []) :
-    Region src pc (p::n::rest) port where
+    (tail : Framed src (pc+1) (.local id::rest) port cells) (layout : List Field := []) :
+    Framed src pc (p::n::rest) port cells where
   body := .bind false [some id] (.meter [.memory 30 (operand p) (operand n) 6] (hashWord p n layout)) tail.body
   closes := by
-    intro d s env ks vs r vals sc inside
+    intro d s env ks vs r vals facts sc inside
     have fits : vs.length+Operation.KECCAK256.pushArity ≤ 1024+Operation.KECCAK256.popArity := by
       rw [argLength vals]; exact Nat.le.step (Nat.add_le_add_right cap 1)
     rw [arguments_cons,arguments_cons] at vals
@@ -228,7 +245,13 @@ def hash {src pc port} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid sr
     rename_i off count remaining
     subst vs
     have source := (instruction r site fits).trans (sourceHash s pc off count remaining)
-    exact bindRead tail fresh safe r site (fun _ _ => rfl) kept (quoteRead s 30 6 pos len)
+    exact bindReadFramed tail fresh safe r facts site (fun _ _ => rfl) kept (quoteRead s 30 6 pos len)
       source (hash_eval (paidReady r _ _) pos len layout) (by simp [Arg.word,List.lookup]) sc inside
+
+def hash {src pc port} (p n : Arg) (rest : List Arg) (site : Dispatcher.Valid src pc .KECCAK256 none)
+    (cap : rest.length+2 ≤ 1024) (id : Nat) (fresh : Fresh id rest) (safe : floor port ≤ id)
+    (tail : Region src (pc+1) (.local id::rest) port) (layout : List Field := []) :
+    Region src pc (p::n::rest) port :=
+  (hashFramed p n rest site cap id fresh safe (tail.frame []) layout).region
 
 end Decompiler.High.Flow.Bytes

@@ -202,9 +202,11 @@ private def flagExpr (id : Nat) : Expr := .apply "bool.word" [] [.var id]
 private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
   (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
 
-private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n::rest) port) (d : Document)
+private theorem resumeCode {src pc rest n port cells} (tail : Framed src pc (.local n::rest) port cells)
+    (d : Document)
     (s : State) (env : Locals) (ks : List Kont) (remaining : List UInt256) (r : Ready src s)
-    (h : arguments env rest = some remaining) (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest) (safe : floor port ≤ n)
+    (h : arguments env rest = some remaining) (facts : HoldsCells cells s.memory)
+    (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest) (safe : floor port ≤ n)
     (v : UInt256) (flag : v = 0 ∨ v = 1) (sc : Scope src port d) (inside : sc.valid env ks) :
     let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
     let save := Kont.bind [some (n+1),none] convert
@@ -240,7 +242,7 @@ private theorem resumeCode {src pc rest n port} (tail : Region src pc (.local n:
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
   have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
-    (pushLocal fresh kept (v := v)) sc (sc.push (.uint v) (sc.push (n := n+1) (.boolean b) inside (Nat.le.step safe)) safe)
+    (pushLocal fresh kept (v := v)) facts sc (sc.push (.uint v) (sc.push (n := n+1) (.boolean b) inside (Nat.le.step safe)) safe)
   have live := (r.raw pc (v::remaining)).live
   exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live enter
     (Open.before live e (Open.before live f (Open.before live g (Open.before live bind linked)))))))
@@ -297,30 +299,6 @@ structure Reply (src : ByteArray) (pc : UInt256) (rest : List Arg) (port : Optio
       Open d sc.cut (raw s pc (v::remaining))
         (machine s env (replyKont id body::ks) (.values (resultValues s v)))
 
-def Reply.numeric {src pc rest port n}
-    (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
-    (tail : Region src pc (.local n::rest) port) : Reply src pc rest port where
-  id := some (n+1)
-  body := .bind false [some n] (flagExpr (n+1)) tail.body
-  resume d s env ks remaining live read :=
-    resumeCode tail d s env ks remaining live read free flagFree safe
-
-/-- A POP of the success word needs no variable. The call still runs,
-    including the child, returndata and buffer effects. POP can still
-    fail if no gas remains when the parent resumes. -/
-def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
-    (room : List.length rest ≤ 1024) (tail : Region src (pc+1) rest port) : Reply src pc rest port where
-  id := none
-  body := meterFirst (.fixed 2) tail.body
-  resume := by
-    intro d s env ks ws r read v _ sc inside
-    have size : ws.length ≤ 1024 := argLength read ▸ room
-    have enter : d.step (machine s env (.next (meterFirst (.fixed 2) tail.body)::ks) (.values (resultValues s v))) =
-        some (machine s env ks (.eval (meterFirst (.fixed 2) tail.body)),[]) := liveStep r rfl
-    exact Open.before (r.raw pc _).live enter
-      (enterValues r sc site (Nat.succ_le_succ size) (fun _ _ => rfl) (pc+1) ws
-        (fun _ _ => rfl) (tail.closes d _ env ks ws (r.deduct 2) read sc inside))
-
 /-- Protected cells are checked against the requested output interval.
     The child can return fewer bytes, including none. -/
 def Outside (cells : Cells) (window : Nat × Nat) : Prop :=
@@ -350,6 +328,46 @@ structure FrameReply (src : ByteArray) (pc : UInt256) (rest : List Arg)
       ∀ sc : Scope src port d, sc.valid env ks →
       Open d sc.cut (raw s pc (v::remaining))
         (machine s env (replyKont id body::ks) (.values (resultValues s v)))
+
+def FrameReply.numeric {src pc rest port n cells}
+    (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
+    (tail : Framed src pc (.local n::rest) port cells) : FrameReply src pc rest port cells where
+  id := some (n+1)
+  body := .bind false [some n] (flagExpr (n+1)) tail.body
+  resume d s env ks remaining live read facts :=
+    resumeCode tail d s env ks remaining live read facts free flagFree safe
+
+/-- A POP of the success word needs no variable. The call still runs,
+    including the child, returndata and buffer effects. POP can still
+    fail if no gas remains when the parent resumes. -/
+def FrameReply.discard {src pc rest port cells} (site : Dispatcher.Valid src pc .POP none)
+    (room : List.length rest ≤ 1024) (tail : Framed src (pc+1) rest port cells) :
+    FrameReply src pc rest port cells where
+  id := none
+  body := meterFirst (.fixed 2) tail.body
+  resume := by
+    intro d s env ks ws r read facts v _ sc inside
+    have size : ws.length ≤ 1024 := argLength read ▸ room
+    have enter : d.step (machine s env (.next (meterFirst (.fixed 2) tail.body)::ks) (.values (resultValues s v))) =
+        some (machine s env ks (.eval (meterFirst (.fixed 2) tail.body)),[]) := liveStep r rfl
+    exact Open.before (r.raw pc _).live enter
+      (enterValues r sc site (Nat.succ_le_succ size) (fun _ _ => rfl) (pc+1) ws
+        (fun _ _ => rfl) (tail.closes d _ env ks ws (r.deduct 2) read facts sc inside))
+
+def FrameReply.plain {src pc rest port} (p : FrameReply src pc rest port []) : Reply src pc rest port :=
+  ⟨p.id,p.body,fun d s env ks ws r h => p.resume d s env ks ws r h (emptyCells _)⟩
+
+def Reply.numeric {src pc rest port n}
+    (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
+    (tail : Region src pc (.local n::rest) port) : Reply src pc rest port :=
+  (FrameReply.numeric free flagFree safe (tail.frame [])).plain
+
+def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
+    (room : List.length rest ≤ 1024) (tail : Region src (pc+1) rest port) : Reply src pc rest port :=
+  (FrameReply.discard site room (tail.frame [])).plain
+
+def Reply.framed {src pc rest port} (p : Reply src pc rest port) : FrameReply src pc rest port [] :=
+  ⟨p.id,p.body,fun doc t locals stack ws ready read _ => p.resume doc t locals stack ws ready read⟩
 
 /-- The call starts with explicit values. The preparation may be an
     ordinary operand list or the continuation of an immediately preceding
@@ -479,10 +497,7 @@ theorem preparedMessage {src pc port rest} {d : Document} {s : State} {env ks} {
       (machine s env (replyKont reply.id reply.body::ks)
         (.args (.prim k.name []) ((inputShape k.op).values xs).reverse []))) :
     Open d sc.cut (raw s pc (xs++remaining)) start := by
-  let plain : FrameReply src (pc+1) rest port [] :=
-    ⟨reply.id,reply.body,fun doc t locals stack ws ready read _ =>
-      reply.resume doc t locals stack ws ready read⟩
-  exact preparedFrame k site plain (emptyCells _) (by simp [Outside]) r restOK sc inside len cap prepare
+  exact preparedFrame k site reply.framed (emptyCells _) (by simp [Outside]) r restOK sc inside len cap prepare
 
 /-- Only cells proved disjoint from the actual output operands are
     available after this interaction. -/
@@ -516,9 +531,6 @@ def message {src pc port} (k : Message) (site : Dispatcher.Valid src pc k.op non
     (arity : args.length = k.op.popArity)
     (cap : (args++rest).length+k.op.pushArity ≤ 1024+k.op.popArity)
     (reply : Reply src (pc+1) rest port) : Region src pc (args++rest) port :=
-  let plain : FrameReply src (pc+1) rest port [] :=
-    ⟨reply.id,reply.body,fun doc t locals stack ws ready read _ =>
-      reply.resume doc t locals stack ws ready read⟩
-  (messageFramed k site args rest arity cap (fun _ => by simp [Outside]) plain).region
+  (messageFramed k site args rest arity cap (fun _ => by simp [Outside]) reply.framed).region
 
 end Decompiler.High.Flow

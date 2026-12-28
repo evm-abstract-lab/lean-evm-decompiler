@@ -24,7 +24,7 @@ private def sameOrigins : SiteTree → SiteTree → Bool
   | .shared a b, .shared c d | .choice a b, .choice c d | .multiEntry a b, .multiEntry c d =>
     sameOrigins a c && sameOrigins b d
   | .routed r t k a, .routed s u l b => r == s && t == u && k == l && sameOrigins a b
-  | .loop m r a, .loop n s b | .message m r a, .message n s b =>
+  | .loop m r a, .loop n s b | .action m r a, .action n s b =>
     m == n && r == s && sameOrigins a b
   | .wordResult a b c d, .wordResult e f g h => a == e && b == f && c == g && d == h
   | .immutable xs, .immutable ys => xs == ys
@@ -143,18 +143,27 @@ private def check {src} (graph : SourceInfo src) (g : Group) (p : Plan) (budget 
 /-- Keep the independent return search within the existing recovery
     envelope. Local joins are omitted so each boundary is checked against
     the menu. A failed check leaves the original diagnosis available. -/
-def attempt {src} (graph : SourceInfo src) (plan : Plan) : Attempt (Block src 0 []) := do
+private def attempt {src} (graph : SourceInfo src) (plan : Plan) (budget : Nat) : Attempt (Block src 0 []) := do
   let some g := group? plan | throw {pc := 0,reason := "invalid return menu"}
   let input : SourceInfo src := {
     targets := graph.targets, compiled := graph.compiled, contexts := {},
-    allowIndirect := true, sharedReturns := plan.calls}
-  check input g plan 131072
+    allowIndirect := true, sharedReturns := plan.calls, uniformReturns := plan.uniform}
+  check input g plan budget
 
 def recover {src} (graph : SourceInfo src) (points : Context.Points) : Option (Block src 0 []) := do
-  guard (points.states.size == Context.graphLimit src)
   guard (points.within 96)
   let plan ← ReturnPlan.propose src graph.targets
-  let .ok block _ := attempt graph plan 786432 | none
+  let .ok block _ := attempt graph plan 131072 786432 | none
+  return block
+
+/-- Last chance for a large, finite family. Do not spend the extra
+    budget on an observed growing stack. Even with the larger set of
+    proposed cuts, every interface is checked by the same builder. -/
+def extended {src} (graph : SourceInfo src) (points : Context.Points)
+    (budget work : Nat) : Option (Block src 0 []) := do
+  guard (budget > 131072 && points.within 128)
+  let plan ← ReturnPlan.propose src graph.targets true
+  let .ok block _ := attempt graph plan budget work | none
   return block
 
 end Decompiler.High.Flow.Routes.SharedReturns

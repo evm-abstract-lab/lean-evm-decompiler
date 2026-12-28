@@ -325,6 +325,13 @@ private structure FieldRead where
   hint : Narrow := {}
   nested : Option Nat := none
 
+private abbrev Resolve := Path → Option (Span × Span)
+
+/-- A link needs the same occurrence in both projections. In particular,
+    a surviving charge is not a position for its deleted operand. -/
+private def visibleSpans (loc : Resolve) (path : Path) : Option (Span × Span) :=
+  (loc path).filter fun (a,b) => a.first < a.past && b.first < b.past
+
 private structure Use where
   role : String
   operation : String
@@ -332,6 +339,35 @@ private structure Use where
   comparesZero : Bool := false
   factor : Option (Nat × Path) := none
   signBranch : Bool := false
+
+private abbrev LocatedUse := Use × Span × Span
+
+private def Use.locate (u : Use) (loc : Resolve) : Option LocatedUse :=
+  (visibleSpans loc u.path).map (u,·)
+
+private theorem Use.locate_iff (u v : Use) (loc : Resolve) (a b : Span) :
+    u.locate loc = some (v,a,b) ↔
+      u = v ∧ loc u.path = some (a,b) ∧ a.first < a.past ∧ b.first < b.past := by
+  simp [locate,visibleSpans,Option.map_eq_some_iff,Option.filter_eq_some_iff,and_assoc]
+  constructor
+  · rintro ⟨_,_,found,formal,reading,rfl,rfl,rfl⟩
+    exact ⟨rfl,found,formal,reading⟩
+  · rintro ⟨rfl,found,formal,reading⟩
+    exact ⟨_,_,found,formal,reading,rfl,rfl,rfl⟩
+
+/-- Keep the source observation even if no witness survives. Resolve
+    only on a tie or at publication, caching misses as well as hits. -/
+private inductive Placement where
+  | pending
+  | resolved (site : Option LocatedUse)
+
+private structure Anchor extends Use where
+  placement : Placement := .pending
+
+private def Anchor.locate (a : Anchor) (loc : Resolve) : Option LocatedUse :=
+  match a.placement with
+  | .pending => a.toUse.locate loc
+  | .resolved site => site
 
 private structure CheckedBound where
   path : Path
@@ -360,7 +396,7 @@ private structure Param where
   indexed : Bool := false
   lengthUse : Bool := false
   conflict : Bool := false
-  uses : List Use := []
+  uses : List Anchor := []
   bound : Option CheckedBound := none
   smallComparison : Option CheckedBound := none
   limitConflict : Bool := false
@@ -476,9 +512,12 @@ private structure Link where
   slots : List Saved
   deriving BEq, Hashable
 
-private def link : List Value → Option Link
+/-- A later region may reload an already decoded head directly from
+    calldata. In that case the transfer need not carry the word. Keep
+    the same literal tag, register order and per-caller visit limits. -/
+private def link (reload : Bool) : List Value → Option Link
   | .num tag::args =>
-    if args.any (· matches .raw (.head _)) then some ⟨tag,args.map save⟩ else none
+    if reload || args.any (· matches .raw (.head _)) then some ⟨tag,args.map save⟩ else none
   | _ => none
 
 private def Link.environment (jump : Link) : Env Value :=
@@ -487,8 +526,8 @@ private def Link.environment (jump : Link) : Env Value :=
 /-- A retained operand goes back in its original register even when
     interleaved with unknowns. This applies directly to the full tuple
     rebuilt by `carried`, including the saved prefix. -/
-private theorem link_slot {tag args jump i v}
-    (ok : link (.num tag::args) = some jump) (seen : args[i]? = some v) :
+private theorem link_slot {reload tag args jump i v}
+    (ok : link reload (.num tag::args) = some jump) (seen : args[i]? = some v) :
     jump.environment[i+1]? = some (save v).value := by
   simp only [link] at ok
   split at ok
@@ -568,6 +607,7 @@ private structure Facts where
   guarded : Bool := false
   redirected : Bool := false
   branchUses : Bool := false
+  resolveUses : Option Resolve := none
   inventoried : Bool := false
   scope : Path := []
   signBranch : Bool := false
@@ -640,6 +680,41 @@ private def cursorRead : Scan Value := do
 
 private def quotient (op : String) : Bool := op == "/" || op == "%"
 
+private def Use.stronger (u prev : Use) : Bool :=
+  (prev.signBranch && !u.signBranch) || (prev.signBranch == u.signBranch &&
+    ((u.comparesZero && !prev.comparesZero) || (quotient u.operation && !quotient prev.operation)))
+
+/-- Keep the strongest source observation for conflict checks, and the
+    strongest visible occurrence separately. Folding away a division
+    must not hide a surviving order test. Never transfer an operation's
+    classification to a different span. -/
+private def Anchor.replacement? (prev : Anchor) (u : Use) (resolve : Option Resolve) :
+    Option Anchor := do
+  let better := u.stronger prev.toUse
+  let some loc := resolve | if better then some ⟨u,.pending⟩ else none
+  let source := if better then u else prev.toUse
+  let prior := prev.locate loc
+  if prior.any (fun site => !u.stronger site.1) then
+    if !better && (prev.placement matches .resolved _) then return ← none
+    return ⟨source,.resolved prior⟩
+  return ⟨source,.resolved (u.locate loc <|> prior)⟩
+
+private theorem Anchor.replacement_spec (prev : Anchor) (u : Use) (loc : Resolve) :
+    let next := (prev.replacement? u (some loc)).getD prev
+    next.toUse = (if u.stronger prev.toUse then u else prev.toUse) ∧
+      next.locate loc = (if (prev.locate loc).any (fun site => !u.stronger site.1)
+        then prev.locate loc else u.locate loc <|> prev.locate loc) := by
+  cases prev with
+  | mk source placement =>
+    cases placement with
+    | pending =>
+      cases used : (source.locate loc).any (fun site => !u.stronger site.1) <;>
+        simp [replacement?,locate,used]
+    | resolved site =>
+      cases better : u.stronger source <;>
+        cases used : site.any (fun found => !u.stronger found.1) <;>
+        simp [replacement?,locate,better,used]
+
 private def update (i : Nat) (f : Param → Param) : Scan Unit := do
   modify fun s =>
     match s.params[i]? with
@@ -658,22 +733,30 @@ private def role (op : String) (path : Path) (kind : String) (zero : Bool)
   let s ← get
   let signBranch := s.signBranch
   let factor := factor.map (·,s.scope)
+  let resolve := s.resolveUses
   update i fun a =>
     let use : Use := ⟨kind,op,path,zero,factor,signBranch⟩
     match a.uses.find? (·.role == kind) with
-    | none => {a with uses := use::a.uses}
+    | none => {a with uses := ⟨use,.pending⟩::a.uses}
     | some prev =>
-      -- Preserve one anchor per role, preferring the operation that
-      -- actually distinguishes signed order or unsigned division.
-      let stronger := (zero && !prev.comparesZero) ||
-        (quotient op && !quotient prev.operation)
-      if (prev.signBranch && !signBranch) || (prev.signBranch == signBranch && stronger) then
-        {a with uses := a.uses.map fun u => if u.role == kind then use else u}
-      else a
+      match prev.replacement? use resolve with
+      | none => a
+      | some chosen => {a with uses := a.uses.map fun u => if u.role == kind then chosen else u}
 
 private def roles (op : String) (path : Path) (args : List Value) : Scan Unit := do
   let record := fun kind v => role op path kind false v
   match op,args with
+  | "==",[.truncated (.head i) w .low,.num 0] | "==",[.num 0,.truncated (.head i) w .low]
+  | "!=",[.truncated (.head i) w .low,.num 0] | "!=",[.num 0,.truncated (.head i) w .low] =>
+    -- A continuation may mask a register which the decoder has
+    -- already validated. Only a known low encoding that fits the
+    -- mask makes this a zero test on the complete input word.
+    let s ← get
+    if s.branchUses && w > 1 then
+      if let some p := s.params[i]? then
+        let h := p.hint
+        if !p.conflict && !h.conflict && h.checkedWidth && h.encoding == .low && h.bits.any (· ≤ w) then
+          record "zero" (.raw (.head i))
   | "==",[a,.num 0] | "==",[.num 0,a] | "!=",[a,.num 0] | "!=",[.num 0,a] =>
     if (← get).branchUses then record "zero" a
   | "evm.slt",[a,.num 0] | "evm.sgt",[.num 0,a] | "evm.slt",[.num 0,a] | "evm.sgt",[a,.num 0] =>
@@ -681,6 +764,9 @@ private def roles (op : String) (path : Path) (args : List Value) : Scan Unit :=
   | "evm.slt",[a,b] | "evm.sgt",[a,b] | "evm.sdiv",[a,b] | "evm.smod",[a,b] =>
     record "signed" a
     record "signed" b
+  -- Distinct expressions may preserve one input word. In particular a
+  -- loop counter that starts at zero can make (x + i) share x's origin
+  -- on entry, without making the source order comparison disappear.
   | "<",[a,b] | ">",[a,b] | "<=",[a,b] | ">=",[a,b] | "/",[a,b] | "%",[a,b] =>
     record "unsigned" a
     record "unsigned" b
@@ -930,6 +1016,12 @@ private def binary (name : String) (a b : Value) : Scan Value := do
   | "|",.boundary i false,_ | "|",_,.boundary i false => return .boundary i false
   | "==",.boundary i success,.num 0 | "==",.num 0,.boundary i success => return .boundary i (!success)
   | "!=", .boundary i success,.num 0 | "!=", .num 0,.boundary i success => return .boundary i success
+  -- The tracker can leave a plain input where arithmetic used to
+  -- compute the same word. Carry the origin to its surviving uses.
+  | "%",_,.num 1 | "evm.smod",_,.num 1 => return .num 0
+  | "-",.raw src,.num 0 | "|",.raw src,.num 0 | "|",.num 0,.raw src
+  | "^",.raw src,.num 0 | "^",.num 0,.raw src | ">>",.raw src,.num 0 | "<<",.raw src,.num 0
+  | "/",.raw src,.num 1 | "evm.sdiv",.raw src,.num 1 => return .raw src
   | "-",.copiedSize i true,.num 1 => return .scaled (some i) 1 (EvmSemantics.UInt256.size-1)
   | "-",.size 0,.num n => return .size n
   | "-",.num x,.num y => return .num ((x + EvmSemantics.UInt256.size - y) % EvmSemantics.UInt256.size)
@@ -1348,7 +1440,8 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
   | .literal v =>
     let result := [(v.numeric.map (Value.num ∘ EvmSemantics.UInt256.toNat)).getD .unknown]
     if handoff then
-      if let some hop := link (carried (← get).preserved result) then
+      let s ← get
+      if let some hop := link (s.branchUses && !s.params.isEmpty) (carried s.preserved result) then
         modify fun s => {s with links := hop::s.links}
     return result
   | .var i => return [env[i]?.getD .unknown]
@@ -1356,7 +1449,8 @@ private def scan (env : Env Value) (path : Path) (target : Option Nat) (e : Expr
   | .tuple vs =>
     let values ← arguments env path 0 vs
     if handoff then
-      if let some hop := link (carried (← get).preserved values) then
+      let s ← get
+      if let some hop := link (s.branchUses && !s.params.isEmpty) (carried s.preserved values) then
         modify fun s => {s with links := hop::s.links}
     return values
   | .bind _ ns v body =>
@@ -1515,7 +1609,6 @@ private def fieldCandidate (f : FieldRead) : String :=
     | some _ => "unknown[]"
 
 private abbrev Locations := Std.HashMap Path (Span × Span)
-private abbrev Resolve := Path → Option (Span × Span)
 
 private def range (whereAt : Span × Span) : List (String × Lean.Json) :=
   [("start", Lean.toJson whereAt.1.first), ("end", Lean.toJson whereAt.1.past),
@@ -1524,10 +1617,7 @@ private def range (whereAt : Span × Span) : List (String × Lean.Json) :=
 /-- Some nodes, including unit arms, need no printed text. Link only
     occurrences that have a nonempty interval in both projections. -/
 private def visibleRange (loc : Resolve) (path : Path) : List (String × Lean.Json) :=
-  match loc path with
-  | some spans =>
-    if spans.1.first < spans.1.past && spans.2.first < spans.2.past then range spans else []
-  | none => []
+  (visibleSpans loc path).elim [] range
 
 /-- A field may be inlined. Its local number alone cannot identify
     the exact load in both views. -/
@@ -1576,17 +1666,26 @@ private def classify (a : Param) : Classification :=
 private def scaleWitness (check : CheckedBound) (u : Use) : Bool :=
   u.factor.any fun (k,scope) => scope == check.scope && productLimit check.test.exclusive k
 
+/-- An overflow comparison has its own position. If it vanished, an
+    ordinary unsigned link may still be shown, but cannot discharge the
+    exact comparison-path requirement in inferredWord. -/
+private def Anchor.forCheck (u : Anchor) (check : CheckedBound) (resolve : Option Resolve) : Anchor :=
+  let test : Use := {u.toUse with operation := check.op, path := check.path, signBranch := check.signBranch}
+  match resolve with
+  | none => ⟨test,.pending⟩
+  | some loc => ⟨test,.resolved (test.locate loc <|> u.locate loc)⟩
+
 /-- A materialized nonzero flag can be part of an overflow check.
     Keep the flag evidence without mistaking it for a validated width. -/
-private def observed (a : Param) : Param :=
+private def observed (a : Param) (resolve : Option Resolve := none) : Param :=
   -- Publish the actual limit comparison when it corroborates a
   -- constant product. An unrelated comparison cannot stand in for it.
   let a := match a.smallComparison with
     | some check =>
       if !a.limitConflict && a.bound.isNone &&
-          a.uses.any (scaleWitness check) then
+          a.uses.any (fun u => scaleWitness check u.toUse) then
         {a with uses := a.uses.map fun u =>
-          if u.role == "unsigned" then {u with operation := check.op, path := check.path, signBranch := check.signBranch} else u}
+          if u.role == "unsigned" then u.forCheck check resolve else u}
       else a
     | none => a
   let numeric := a.uses.any (fun u => u.role == "arithmetic" ||
@@ -1659,14 +1758,12 @@ private def describe (loc : Resolve) (a : Param) : Option Lean.Json := do
           ("exclusive",Lean.toJson (toString bound.test.exclusive)),
           ("below",Lean.toJson bound.test.below)]))::extra
     | none => extra
-  let located := a.uses.reverse.filterMap fun u =>
-    let witness := visibleRange loc u.path
-    if witness.isEmpty then none else some (u,witness)
+  let located := a.uses.reverse.filterMap (·.locate loc)
   let numeric := if kind == "word" && candidate == "unknown" then
       inferredWord a (located.map Prod.fst) else none
   let byUse := numeric.isSome
   let candidate := numeric.getD candidate
-  let uses := located.map fun (u,witness) => Lean.Json.mkObj (witness ++
+  let uses := located.map fun (u,site) => Lean.Json.mkObj (range site ++
       [("role",Lean.toJson u.role), ("operation",Lean.toJson u.operation)])
   let extra := if uses.isEmpty then extra else ("uses",Lean.toJson uses)::extra
   let extra := match a.ifLengthsFit64 with
@@ -1766,33 +1863,66 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
   -- decoder. A continuation can still consume a word after that split.
   return ({initial with params,conditional := reads.conditional,links := state.links},decoder)
 
-/-- A tag may be reached through more than one branch. Evaluate the
-    roles of the surviving original words for each distinct input
-    pattern. Revisited edges and states are bounded independently of
-    the compiler. No inferred types, pointer facts or stores escape. -/
+private def Link.carriesHead (jump : Link) :=
+  jump.slots.any (· matches .head _)
+
+/-- First follow the direct uses of transferred words in source order.
+    A long backedge can exhaust that search before a sibling is visited.
+    When this occurs, or a continuation might reload a decoded input,
+    give fresh destinations priority in a second bounded traversal.
+    Cache successors by the complete incoming tuple. Each such tuple
+    is scanned at most once. Only uses of existing heads escape. -/
 private def followUses (table : Menu) (start : Facts) : Facts := Id.run do
   if start.links.isEmpty then return start
-  let mut seen : Std.HashSet Link := {}
-  let mut todo := start.links.reverse
   let mut known := start.params
-  -- Bound repeated edges separately from distinct caller contexts.
-  for _ in [:512] do
-    if seen.size ≥ 128 then break
-    let jump::later := todo | break
-    todo := later
-    if seen.contains jump then continue
-    seen := seen.insert jump
-    let some dest := table[jump.tag]? | continue
-    let env := jump.environment
-    let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
-    let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
-      {params := known,redirected := true,guarded := true,preserved,
-       branchUses := start.branchUses,scope := dest.path}
-    known := known.map fun i p =>
-      match more.params[i]? with
-      | some next => retainUses p next
-      | none => p
-    if dest.kept.isSome then todo := more.links.reverse ++ todo
+  let mut explored : Std.HashMap Link (List Link) := {}
+  let mut retry := false
+  for fair in [false,true] do
+    if fair && !(start.branchUses && retry) then break
+    let mut todo := start.links.reverse
+    let mut seen : Std.HashSet Link := {}
+    let mut deferred := []
+    let mut queued : Std.HashSet Nat := {}
+    for _ in [:512] do
+      if seen.size ≥ 128 then break
+      if todo.isEmpty then
+        todo := deferred.reverse
+        deferred := []
+      let jump::later := todo | break
+      todo := later
+      if !fair && !jump.carriesHead then
+        retry := true
+        continue
+      let (dup,fresh) := seen.containsThenInsert jump
+      if dup then continue
+      seen := fresh
+      let mut edges := []
+      if let some old := explored[jump]? then
+        edges := old
+      else
+        let some dest := table[jump.tag]? | continue
+        let env := jump.environment
+        let preserved := (List.range' 1 (dest.kept.getD 0)).map (fun i => env.getD i .unknown)
+        let (_,more) := (scan env dest.path none dest.term dest.kept.isSome).run
+          {params := known,redirected := true,guarded := true,preserved,
+           branchUses := start.branchUses,resolveUses := start.resolveUses,scope := dest.path}
+        known := known.map fun i p =>
+          match more.params[i]? with
+          | some next => retainUses p next
+          | none => p
+        if dest.kept.isSome then edges := more.links.reverse
+        if !fair then explored := explored.insert jump edges
+      if fair then
+        let mut first := []
+        for edge in edges do
+          if seen.contains edge then continue
+          let (prior,tags) := queued.containsThenInsert edge.tag
+          queued := tags
+          if prior then deferred := edge::deferred
+          else first := edge::first
+        todo := first.reverse ++ todo
+      else todo := edges ++ todo
+    retry := retry || !todo.isEmpty
   return {start with params := known,links := []}
 
 /-- A second scan may clarify an element type, never a different
@@ -1821,11 +1951,13 @@ private theorem classify_conditional (words : List Nat) (strict guess : Param) :
   split <;> rfl
 
 private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : Bool)
-    (profile : EntryGas) : List Param × Option Path := Id.run do
+    (profile : EntryGas) (resolve : Option Resolve) : List Param × Option Path := Id.run do
   let arena : Copies.Arena := if e.ready then .initial else .lost
   let read : List Nat → Bool → Std.HashMap Nat Param × Option Path := fun capped checkCharges =>
+    -- Alternate scans can refine an array element, never a use site.
+    let resolveUses := if capped.isEmpty && !checkCharges then resolve else none
     let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run
-      {masks,branchUses,memory := {arena,capped,checkCharges}}
+      {masks,branchUses,resolveUses,memory := {arena,capped,checkCharges}}
     let (first,decoder) := propagate table xs initial
     let s := followUses table first
     (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
@@ -1859,14 +1991,14 @@ private def parameters (masks : Masks) (table : Menu) (e : Entry) (branchUses : 
 /-- Analyze a shared continuation once, using its actual syntax path
     as the key. The selector comparisons keep their own positions. -/
 private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses := false)
-    (profile : EntryGas := .unrestricted) : List FunctionLayout := Id.run do
+    (profile : EntryGas := .unrestricted) (resolve : Option Resolve := none) : List FunctionLayout := Id.run do
   let mut cached : Std.HashMap Path (List Param × Option Path) := {}
   let mut out := []
   for entry in dispatch {} [0] none false body do
     let previous := if entry.shared then cached[entry.path]? else none
     let found := match previous with
       | some seen => seen
-      | none => parameters masks table entry branchUses profile
+      | none => parameters masks table entry branchUses profile resolve
     if entry.shared && previous.isNone then
       cached := cached.insert entry.path found
     let (params,decoder) := found
@@ -1906,7 +2038,7 @@ private def requirements (k : Nat) (p : Param) : List Observation := Id.run do
   if shape.hint.checkedWidth && !shape.hint.conflict then out := .checked k i :: out
   if let some bound := p.bound then out := .upper k i bound.test.exclusive :: out
   if shape.kind == "word" && shape.candidate == "unknown" then
-    if let some hint := inferredWord p p.uses then out := .encoding k i hint :: out
+    if let some hint := inferredWord p (p.uses.map Anchor.toUse) then out := .encoding k i hint :: out
   if shape.isArray then out := .stride k i (p.stride.getD 0) :: out
   for f in shape.fields do out := .field k i false f.offset (fieldCandidate f) :: out
   for f in shape.indexed do out := .field k i true f.offset (fieldCandidate f) :: out
@@ -1958,9 +2090,12 @@ private def positions (requests : List Path) (formal reading : List Span) : Loca
       paths := ps.dropWhile (· == p)
   return result
 
-/-- Choose the actual use before looking up its position. -/
-private def publish (body : Expr) (masks : Masks) (table : Menu) (profile : EntryGas) : List FunctionLayout :=
-  (functions masks table body true profile).map fun f => {f with params := f.params.map observed}
+/-- Only the pre-rewrite tree needs occurrence lookups during the scan.
+    Direct document spans are still indexed in one batch. -/
+private def publish (body : Expr) (masks : Masks) (table : Menu) (profile : EntryGas)
+    (resolve : Option Resolve := none) : List FunctionLayout :=
+  (functions masks table body true profile resolve).map fun f =>
+    {f with params := f.params.map (observed · resolve)}
 
 /-- Project candidate layouts onto an existing pair of checked projections.
     Offsets always come from the two distinct spans of the same AST node. -/
@@ -1981,7 +2116,7 @@ def analyzeOccurrences (body : Expr) (masks : Masks) (resolve : Path → Option 
     (routes : List RegionPath := []) (profile : EntryGas := .unrestricted) : Lean.Json :=
   -- The supplied syntax index already resolves paths. Use it directly
   -- instead of building and looking up a second hash table of deep paths.
-  let layouts := publish body masks (menu body routes) profile
+  let layouts := publish body masks (menu body routes) profile (some resolve)
   Lean.toJson (layouts.filterMap (render resolve))
 
 /-- Standalone replay for a parsed document without cached positions. -/

@@ -1,6 +1,7 @@
 import Decompiler.High.Flow.Frame
 import EvmIR.IR.Targets
 import Std.Data.HashSet.Lemmas
+import Std.Data.TreeMap.Lemmas
 
 /-!
 An active path contains one stack of operands per jump destination in
@@ -44,7 +45,10 @@ inductive Stacks where
   | first (slots : List Arg)
   | many (keys : Std.HashSet (List Nat))
 
-abbrev Visited := Std.HashMap (Nat × Nat) Stacks
+/-- Sibling arms and retries retain the incoming path. Inserting a new
+    destination into a shared tree copies only the search path, avoiding
+    a copy of the entire hash bucket array. -/
+abbrev Visited := Std.TreeMap (Nat × Nat) Stacks lexOrd.compare
 
 private def keysAt (targets : IR.Targets) : Option Stacks → Std.HashSet (List Nat)
   | none => {}
@@ -81,6 +85,21 @@ def record (targets : IR.Targets) (path : Visited) (pc : Nat) (slots : List Arg)
   let entry := visit targets slots path[k]?
   (entry.1,path.insert k entry.2)
 
+private theorem empty_matches (k : Nat × Nat) :
+    ({} : Visited)[k]? = ({} : Std.HashMap (Nat × Nat) Stacks)[k]? := by
+  simp
+
+/-- The old hash table and the tree give the same recurrence decision and
+    retain identical buckets for every subsequent visit on either arm. -/
+private theorem record_matches (targets : IR.Targets) (path : Visited)
+    (old : Std.HashMap (Nat × Nat) Stacks) (same : ∀ k : Nat × Nat, path[k]? = old[k]?)
+    (pc : Nat) (slots : List Arg) :
+    let k := (pc,slots.length)
+    let entry := visit targets slots old[k]?
+    (record targets path pc slots).1 = entry.1 ∧
+      ∀ q : Nat × Nat, (record targets path pc slots).2[q]? = (old.insert k entry.2)[q]? := by
+  simp [record,Std.TreeMap.getElem?_insert,Std.HashMap.getElem?_insert,same]
+
 /-- Every visit returns the result of testing the exact pair
     (PC, normalized stack), then inserts just that pair. -/
 theorem record_spec (targets : IR.Targets) (path : Visited) (pc : Nat) (slots : List Arg) :
@@ -90,10 +109,9 @@ theorem record_spec (targets : IR.Targets) (path : Visited) (pc : Nat) (slots : 
   constructor
   · simp only [record,contains,shapeKey_length,(visit_spec ..).1]
   intro q shape
-  simp only [contains, record, Std.HashMap.getElem?_insert]
+  simp only [contains, record, Std.TreeMap.getElem?_insert, Std.LawfulEqCmp.compare_eq_iff_eq]
   split
-  · rename_i h
-    have eq := eq_of_beq h
+  · rename_i eq
     obtain ⟨rfl, height⟩ := Prod.mk.inj eq
     simp only [← height, (visit_spec ..).2,Std.HashSet.contains_insert,beq_self_eq_true,Bool.true_and]
   · rename_i h
@@ -102,7 +120,7 @@ theorem record_spec (targets : IR.Targets) (path : Visited) (pc : Nat) (slots : 
       intro same
       obtain ⟨a,b⟩ := Bool.and_eq_true _ _ |>.mp same
       apply h
-      rw [eq_of_beq a, ← eq_of_beq b, shapeKey_length, beq_self_eq_true]
+      rw [eq_of_beq a, ← eq_of_beq b, shapeKey_length]
     rw [diff, Bool.false_or]
 
 end Decompiler.High.Flow.Recurrence

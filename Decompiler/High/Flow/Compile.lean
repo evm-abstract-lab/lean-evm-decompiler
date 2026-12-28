@@ -128,6 +128,30 @@ private def preferCalls (returns : Std.HashSet Context.Key) (joins exits : Conte
     (returns.size > 16 * (joins.exactKeys.size + exits.exactKeys.size) ||
      returns.any (fun (_,args) => args[127]?.isSome))
 
+/-- In a recursive arithmetic helper, merging at the division's own
+    backward return can discard the interval needed at the next test.
+    Prefer sharing forward calls from its callers. The return address,
+    argument layout and every returning arm are checked as usual. -/
+private def forwardCalls (src : ByteArray) (targets : IR.Targets)
+    (entries : Std.HashSet Context.Key) : Std.HashSet Context.Key := Id.run do
+  let mut checked : Std.HashSet Nat := {}
+  let mut forward : Std.HashSet Nat := {}
+  for (pc,_) in entries do
+    if checked.contains pc then continue
+    checked := checked.insert pc
+    if src[pc-1]? != some 0x56 then continue
+    for width in [1,2,3] do
+      if pc < width+2 then continue
+      let some (.Push k,some (dest,n)) := Fetch.decode src (pc-(width+2)) | continue
+      if k.width.val == width && n == width && dest.toNat > pc && targets.accepts dest.toNat then
+        forward := forward.insert pc
+        break
+  return entries.filter fun k => forward.contains k.1
+
+private def needsSharing (issue : Failure) : Bool :=
+  issue.blocked.isSome || issue.reason == "structured instruction budget exhausted" ||
+    issue.reason == "structured search work limit"
+
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   let targets := IR.Targets.compile src
   let (ratios,reloads) := Context.hints src
@@ -174,11 +198,46 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
           return block.selectShorter shorter
     -- Keep the ordinary tree whenever it fits without substantial
     -- path duplication. Try a local return before a whole dispatch loop.
-    if block.sites.weight > 384 && 2*block.sites.count > 5*src.size then
-      if let some regions := Routes.demand graph points (some block.sites.weight) then
-        if 3 * regions.sites.weight < 2 * block.sites.weight then
-          return block.preferShared regions
+    let n := block.sites.count
+    let w := block.sites.weight
+    -- Even a modest input expansion can be dominated by a few heavily
+    -- duplicated blocks. A small context graph and a high number of
+    -- instructions per node justify a bounded attempt in this case.
+    -- An invariant loop suffix shortens each frame without reducing
+    -- the number of callers. Also consider sharing when repeated call
+    -- contexts would still emit more than two sites per source byte.
+    let frequent := n > 8*points.states.size
+    let reused := continuations.size ≥ 1024 && frequent && n > 2*src.size
+    let compact := decide (2*n ≤ 5*src.size) && !reused
+    let dense := points.states.size ≤ 1536 && frequent
+    if w > 384 && (!compact || (2*n > 3*src.size && dense)) then
+      -- Try the flat menu first. A local join can prevent its enclosing
+      -- menu from closing, even when the flat search succeeds cheaply.
+      if let some regions := Routes.demand graph points (some w) compact then
+        let cheaper := if compact then 10*regions.sites.weight ≤ 7*w
+          else 3*regions.sites.weight < 2*w
+        if cheaper then return block.preferShared regions
+      -- A large flat menu can still duplicate a long successor at each
+      -- branch. Only retry that case, retaining the same coverage gate.
+      if points.states.size > 4096 && w > 32768 && n > 4*src.size then
+        if let some regions := Routes.demand graph points (some w) false true then
+          if 5*regions.sites.weight < 4*w then return block.preferShared regions
     return block
+  -- A small routine with as many return contexts as instructions
+  -- can expand the ordinary search before it reaches the first exit.
+  -- On larger images try the normal joins first. The split remains
+  -- available on a miss without changing an already closed body.
+  let canSplit := !ratios.tests.isEmpty && continuations.size ≥ 1024 &&
+    points.states.size < Context.graphLimit src
+  let earlySplit := canSplit && 2*continuations.size ≥ src.size
+  let splitCalls := fun _ : Unit => Id.run do
+    let forward := forwardCalls src targets continuations
+    if !forward.isEmpty && forward.size < continuations.size then
+      if let .ok block _ := refineJoins {graph with continuations := forward}
+          (min budget 65536) 2 (min work 393216) then return some block
+    return none
+  if earlySplit then
+    if let some block := splitCalls () then return .ok block
   let staged := budget > 65536 && preferCalls continuations contexts exits
   if staged then
     match refineJoins graph 65536 5 (min work 393216) with
@@ -188,11 +247,14 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
   match refineJoins graph budget 5 work with
   | .ok block _ => return .ok (if staged then block else choose block)
   | .error e _ =>
+    if canSplit && !earlySplit then
+      if let some block := splitCalls () then return .ok block
     -- Give literal returns priority. A sparse switch is a separate
     -- retry, never a guessed list of the most common destinations.
     if e.lost.isSome || e.reason == "unresolved conditional destination" then
-      if let .ok block _ := refineJoins {graph with allowIndirect := true}
-          (min budget 65536) 2 (min work 196608) then return .ok block
+      let sparse := refineJoins {graph with allowIndirect := true}
+        (min budget 65536) 2 (min work 196608)
+      if let .ok block _ := sparse then return .ok block
       if e.lost.isSome then
         let windows := MemoryTable.windows graph e.pc
         unless windows.isEmpty do
@@ -200,12 +262,26 @@ def analyze (src : ByteArray) : Except Failure (Block src 0 []) := Id.run do
               (min budget 65536) 2 (min work 196608) then return .ok block
         if early.isNone then
           if let some block := FrameCompile.recover graph e.pc then return .ok block
+      if let .error issue _ := sparse then
+        -- The sparse pass itself may reveal many distinct targets
+        -- sharing a large successor. Split that successor only once.
+        if needsSharing issue then
+          if let some block := Routes.tupleEntries graph points then return .ok block
     else if !staged && !continuations.isEmpty && e.reason == "structured instruction budget exhausted" then
       if let some block := compact work then return .ok block
-    if e.reason == "structured instruction budget exhausted" ||
-        e.reason == "structured search work limit" || e.blocked.isSome then
-      if let some block := Routes.demand graph points then return .ok block
-      if let some block := Routes.SharedReturns.recover graph points then return .ok block
+    if needsSharing e then
+      -- The size of the hint graph schedules the two checked alternatives.
+      -- Preserve the first successful layout. A truncated graph does not
+      -- preclude a small family of reachable interfaces, and a complete
+      -- one can still benefit from tracking internal returns separately.
+      let shared := fun _ : Unit => Routes.SharedReturns.recover graph points
+      let regions := fun _ : Unit => Routes.demand graph points
+      let candidate := if points.states.size == Context.graphLimit src then
+          shared () <|> regions ()
+        else regions () <|> shared ()
+      if let some block := candidate then return .ok block
+      if let some block := Routes.SharedReturns.extended graph points budget work then return .ok block
+      if let some block := Routes.demand graph points (splitCallers := true) then return .ok block
     return .error e
 
 def compile (src : ByteArray) : Option (Block src 0 []) := (analyze src).toOption

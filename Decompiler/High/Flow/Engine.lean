@@ -19,6 +19,7 @@ import Decompiler.High.Flow.PaidSize
 import Decompiler.High.Flow.Transfers
 import Decompiler.High.Flow.ZeroBranch
 import Decompiler.High.Flow.CodeTable
+import Decompiler.High.Flow.CodeTableShift
 import Decompiler.High.Flow.SignedBranch
 import Decompiler.High.Flow.BoundsCompile
 import Decompiler.High.Flow.BoundsArithmetic
@@ -60,7 +61,9 @@ inductive SiteTree where
   | calculate (row : Row) (tail : SiteTree)
   | decoded (leading : List Row) (row : Row) (tail : SiteTree)
   | firstInput (row : Row) (tail : SiteTree)
-  | message (numeric : Bool) (row : Row) (tail : SiteTree)
+  /-- The whole native application is the statement. Only a converted
+      message flag adds a second binding before the continuation. -/
+  | action (numeric : Bool) (row : Row) (tail : SiteTree)
   | branch (leading : List Row) (row : Row) (yes no : SiteTree)
   | choice (yes no : SiteTree)
 
@@ -102,7 +105,10 @@ def calculate (r : Row) := before (.calculate r)
 def decoded (leading : List Row) (r : Row) (t : Sites) : Sites :=
   {t with tree := .decoded leading r t.tree, count := t.count+leading.length+1, grouped := t.grouped+leading.length}
 def firstInput (r : Row) := before (.firstInput r)
-def message (numeric : Bool) (r : Row) := before (.message numeric r)
+def message (numeric : Bool) (r : Row) := before (.action numeric r)
+def effect : Result → Row → Sites → Sites
+  | .word, r => bind r
+  | .unit, r => before (.action false r)
 
 def outerExit (t : Sites) : Sites := ⟨.outerExit t.tree,t.count,false,t.returns,t.grouped⟩
 def loop (empty : Bool) (r : Row) (t : Sites) : Sites := ⟨.loop empty r t.tree,t.count+1,t.breaks,false,t.grouped⟩
@@ -132,7 +138,7 @@ def simplified (steps : List Packed.Site) (body : Expr) (tail : Sites) : Sites :
   (steps.foldr (fun step (atOperand,next) => match step with
     | .charge _ r mask => (atOperand,wired atOperand r mask next)
     | .value r | .intermediate r => (true,calculate r next)
-    | .update r => (true,buffer r next)
+    | .update r => (true,effect .unit r next)
     | .sample r => (true,bind r next)) (meterInOperand body,tail)).2
 
 end Sites
@@ -264,7 +270,7 @@ private def primitive? {src pc slots shape port} (o : Rule shape) (site : Valid 
   if arity : args.length = o.op.popArity then
     if free : Fresh fresh rest then
       let t ← next (shape.slots fresh rest) (fresh+1)
-      return ⟨partition ▸ applyRule o site args rest arity fits fresh free safe t.region,.bind (sourceRow src pc o.op) t.sites⟩
+      return ⟨partition ▸ applyRule o site args rest arity fits fresh free safe t.region,.effect shape (sourceRow src pc o.op) t.sites⟩
     else reject pc "conflicting live binding"
   else reject pc "operand stack underflow"
 
@@ -834,9 +840,13 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             return ⟨gate.build yes.region no.region,.wire true row (.wire true push read)⟩
         if branchCandidate op then
           if let some d := Predicate.recognize graph pc op slots then
-            -- Do not swallow a cut that belongs to an enclosing region.
+            -- A multi-entry menu stores its physical destinations in
+            -- the route index. Fusing across one can bypass the only
+            -- point where the stack and caller layout are checked.
             let reserved := d.leading.any fun r => r.opcode == 0x5b &&
-              (port.toList++barriers).any fun h => h.pc.toNat == r.pc || h.exit.any (·.pc.toNat == r.pc)
+              (port.toList++barriers).any fun h =>
+                h.pc.toNat == r.pc || h.exit.any (·.pc.toNat == r.pc) ||
+                (graph.uniformReturns && h.index.contains r.pc)
             unless reserved do return ← compileBranch d
         if loadCandidate op then
           if let some plan := Calldata.recognize src pc op slots fresh then
@@ -1083,6 +1093,15 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
                 let region := SignedBranch.negate id rest (sub ▸ checked) good.2.1 fresh good.2.2 safe t.region
                 return ⟨by rw [hs,good.1]; exact region,.calculate row t.sites⟩
             | _ => pure ()
+          if shl : operation = .SHL then
+            if graph.allowIndirect then
+              if let some plan := CodeTable.shifted? (port := port) (shl ▸ checked) slots fresh safe then
+                let extra := plan.beforeCopy.length + plan.beforeShift.length + 1
+                spend pc (plan.entries + extra * stepCost (slots.length+1))
+                let t ← compileAt graph path port barriers plan.jumpPC plan.args (fresh+1) (fuel-extra)
+                let read := plan.beforeShift.foldr (Sites.wire true) (Sites.calculate plan.shift t.sites)
+                let sites := plan.beforeCopy.foldr (Sites.wire true) (Sites.buffer plan.copy read)
+                return ⟨plan.lift t.region,sites⟩
           if copy : operation = .CODECOPY then
             match hs : slots with
             | .literal dst::.literal off::.literal len::rest =>
@@ -1156,10 +1175,16 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             let t ← compileAt graph path port barriers plan.next plan.args plan.fresh
               (fuel - (plan.count-1))
             return ⟨Packed.resume (plan.lift t.region),.simplified plan.sites t.region.body t.sites⟩
-          let range := if mask : operation = .AND then Bounds.mask? slots (mask ▸ checked) fresh safe
+          let range := if mask : operation = .AND then
+              Bounds.mask? slots (mask ▸ checked) fresh safe graph.uniformReturns
             else Bounds.arithmetic? slots checked fresh safe
           if let some step := range then
             if (operation == .MOD || operation == .AND) && Context.indexed src pc.toNat then
+              -- A shifted lookup needs the *bounded variable* at SHL.
+              -- Splitting it here into literal indices destroys that
+              -- evidence and duplicates the entire table lookup.
+              if src[pc.toNat+1]? == some 0x60 then
+                if let .ok block ← tried (boundedStep row fresh next step) then return block
               return ← indexedStep row fresh fuel
                 (fun args id left => compileAt graph path port barriers (pc+1) args id (min left fuel)) step
             return ← boundedStep row fresh next step

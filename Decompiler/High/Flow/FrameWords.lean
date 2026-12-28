@@ -69,6 +69,53 @@ def framed {src pc args port cells} (t : Code src pc args port cells) :
   closes := fun d s env ks vs live vals facts sc inside =>
     t.closes d s env ks vs s.memory live vals (reads.mpr ⟨rfl,facts⟩) sc ⟨rfl,inside⟩
 
+open private Immutable.advance Immutable.bind from Decompiler.High.Flow.Immutable
+
+/-- Metered scalar operations pay their operand-dependent fee without
+    changing memory. In particular an EXP need not abandon the protected
+    return words, even when its exponent is only known at runtime. -/
+def metered {src pc port cells} (o : Metered) (site : Valid src pc o.op none)
+    (args rest : List Arg) (arity : args.length = o.op.popArity)
+    (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
+    (body : EvmLang.High.Expr)
+    (resume : ∀ d s env ks xs ws, Ready src s → arguments env args = some xs →
+      arguments env rest = some ws → HoldsCells cells s.memory →
+      ∀ sc : Scope src port d, sc.valid env ks →
+        Open d sc.cut (raw s (pc+1) (o.value xs::ws)) (machine s env ks (.eval body))) :
+    Code src pc (args++rest) port cells :=
+  asCode {
+    body := meterFirst (o.fee args) body
+    closes := by
+      intro d s env ks vs r vals facts sc inside
+      have fits := argLength vals ▸ cap
+      rw [arguments_append] at vals
+      cases inputs : arguments env args <;> simp [inputs] at vals
+      cases kept : arguments env rest <;> simp [kept] at vals
+      rename_i xs ws
+      subst vs
+      have len := (argLength inputs).trans arity
+      have low := (instruction r site fits).trans (o.source s pc xs ws r len)
+      have paid : Bytes.paidRead s (o.cost xs) s.activeWords.toNat = deduct s (o.cost xs) := by
+        have eq : UInt256.ofNat s.activeWords.toNat = s.activeWords := by unfold UInt256.ofNat UInt256.toNat; simp
+        simp only [Bytes.paidRead,eq,deduct]
+      apply Immutable.advance (mem := s.memory) (out := s.memory) (stack := o.value xs::ws)
+        r site o.quiet (o.quote env args xs _ inputs len) _ sc
+      · exact resume d _ env ks xs ws (Bytes.paidReady r _ _) inputs kept facts sc inside
+      · dsimp only; rw [paid]; exact low }
+
+def calculate {src pc port cells} (o : Metered) (site : Valid src pc o.op none)
+    (args rest : List Arg) (arity : args.length = o.op.popArity)
+    (cap : (args++rest).length+o.op.pushArity ≤ 1024+o.op.popArity)
+    (n : Nat) (free : Fresh n rest) (safe : floor port ≤ n)
+    (tail : Code src (pc+1) (.local n::rest) port cells) :
+    Code src pc (args++rest) port cells :=
+  metered o site args rest arity cap (.bind false [some n] (o.expr args) tail.body) (by
+    intro d s env ks xs ws r inputs kept facts sc inside
+    apply Immutable.bind (mem := s.memory) r
+      (fun k => o.high d s env k args xs r inputs ((argLength inputs).trans arity)) sc
+    exact (framed tail).closes d s _ _ _ r (pushLocal free kept) facts sc
+      (sc.push (.uint (o.value xs)) inside safe))
+
 private def untouched (pos : UInt256) (cells : Cells) :=
   cells.filter fun (p,_) => p.toNat+32 ≤ pos.toNat || pos.toNat+32 ≤ p.toNat
 
@@ -114,15 +161,9 @@ def store {src pc port cells} (keep : Bool) (p v : Arg) (rest : List Arg)
     Code src pc (p::v::rest) port cells :=
   asCode (Bytes.storeFramed false p v rest site cap (update_holds keep) (framed tail))
 
-/-- Treat a loaded word as a literal only in the continuation whose
-    current memory establishes that exact equality. The body still has
-    the real MLOAD, expansion charge, and a fresh binding at the read. -/
-def loaded (cells : Cells) (p : Arg) (n : Nat) : Arg :=
-  match p with
-  | .literal q => match cells.lookup q with
-    | some v => .literal v
-    | none => .local n
-  | _ => .local n
+def stored? (cells : Cells) : Arg → Option UInt256
+  | .literal q => cells.lookup q
+  | _ => none
 
 private theorem lookup_mem {q v : UInt256} {cells : Cells} (ok : cells.lookup q = some v) :
     (q,v) ∈ cells := by
@@ -138,38 +179,48 @@ private theorem lookup_mem {q v : UInt256} {cells : Cells} (ok : cells.lookup q 
       exact List.mem_cons_self ..
     · exact List.mem_cons_of_mem _ (ih ok)
 
-private theorem load_word {src env mem cells p n orig off}
-    (h : Holds src orig env (.read (image cells) p (.local n)) mem)
-    (pos : p.word env = some off) :
-    (loaded cells p n).word env = some (MachineState.readWord mem off.toNat) := by
-  cases h with
-  | read before pe val =>
-    cases pe.symm.trans pos
-    cases p <;> try exact val
-    cases pos
-    simp only [loaded]
-    split
-    · rename_i v found
-      have eq := (reads.mp before).2 off v (lookup_mem found)
-      exact congrArg some eq.symm
-    · exact val
+/-- An exact word needs no unpack or local. The memory checkpoint
+    still charges expansion at the real address and can fault before
+    the continuation, even if the result is immediately discarded. -/
+def recall {src pc port cells v} (p : Arg) (rest : List Arg) (site : Valid src pc .MLOAD none)
+    (cap : (p::rest).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
+    (found : stored? cells p = some v)
+    (tail : Code src (pc+1) (.literal v::rest) port cells) :
+    Code src pc (p::rest) port cells :=
+  asCode {
+    body := meterFirst (.memory 3 (Bytes.operand p) (.const 32) 0) tail.body
+    closes := by
+      intro d s env ks vs r vals facts sc inside
+      have fits := argLength vals ▸ cap
+      rw [arguments_cons] at vals
+      cases pos : p.word env <;> simp [pos] at vals
+      cases kept : arguments env rest <;> simp [kept] at vals
+      rename_i off ws
+      subst vs
+      have same : MachineState.readWord s.memory off.toNat = v := by
+        cases p <;> try contradiction
+        cases pos
+        exact facts off v (lookup_mem found)
+      have low := (instruction r site fits).trans (Bytes.sourceLoad s pc off ws)
+      have len : Arg.word env (.literal 32) = some 32 := rfl
+      apply Immutable.advance (mem := s.memory) (out := s.memory) r site (fun _ _ => rfl)
+        (Bytes.quoteRead s 3 0 pos len) low sc
+      rw [same]
+      exact (framed tail).closes d _ env ks _ (Bytes.paidReady r _ _)
+        (by rw [arguments_cons,kept]; rfl) facts sc inside }
 
+/-- Other loads keep their explicit read and binding. -/
 def load {src pc port cells} (p : Arg) (rest : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::rest).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
     (n : Nat) (free : Fresh n (p::rest)) (safe : floor port ≤ n)
-    (tail : Code src (pc+1) (loaded cells p n::rest) port cells) :
+    (tail : Code src (pc+1) (.local n::rest) port cells) :
     Code src pc (p::rest) port cells :=
   Immutable.loadIn p rest site cap n free (fresh cells n) safe {
     body := tail.body
     closes := by
       intro q d s env ks vs mem r vals h sc inside
-      have full := h
       cases h with
-      | read before pos val =>
-        refine tail.closes d s env ks vs mem r ?_ before sc inside
-        rw [arguments_cons,val] at vals
-        rw [arguments_cons,load_word full pos]
-        exact vals }
+      | read before _ _ => exact tail.closes d s env ks vs mem r vals before sc inside }
 
 def hash {src pc port cells} (p n : UInt256) (rest : List Arg) (site : Valid src pc .KECCAK256 none)
     (cap : (Arg.literal p::.literal n::rest).length+Operation.KECCAK256.pushArity ≤

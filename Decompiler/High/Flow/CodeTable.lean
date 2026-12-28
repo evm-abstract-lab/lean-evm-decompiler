@@ -4,9 +4,9 @@ import Decompiler.High.Flow.Transfers
 import Decompiler.High.Flow.Faults
 import Decompiler.Proof.Segments
 
-/-! A bounded, two-byte dispatch table. The table index is computed by
-    ordinary scalar operations and the table is part of the code image.
-    The read still sees the original high 30 bytes of the buffer. -/
+/-! Two-byte dispatch tables in the code image. A partial write preserves
+    the other bytes of the buffer. Right-aligned entries need a check on
+    the high bytes. A right shift can discard an unknown suffix exactly. -/
 namespace Decompiler.High.Flow.CodeTable
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Dispatcher (Valid)
@@ -45,32 +45,64 @@ private theorem carry (xs : List UInt8) (a b : Nat) :
     rw [List.foldl_cons,step,ih,List.foldl_cons,List.length_cons,Nat.pow_succ',
       Nat.mul_assoc]
 
+private theorem decode_append (front suffix : ByteArray) :
+    Data.Bytes.bytesToBigEndianNat (front ++ suffix) =
+      Data.Bytes.bytesToBigEndianNat suffix + Data.Bytes.bytesToBigEndianNat front * 256^suffix.size := by
+  simp only [Data.Bytes.bytesToBigEndianNat,list_eq,ByteArray.data_append,Array.toList_append,
+    List.foldl_append]
+  have fold := carry suffix.data.toList (front.data.toList.foldl accumulate 0) 0
+  rw [Nat.add_zero,Array.length_toList] at fold
+  exact fold
+
 private theorem low_bytes (front suffix : ByteArray) :
     Data.Bytes.bytesToBigEndianNat (front ++ suffix) % 2^(8*suffix.size) =
       Data.Bytes.bytesToBigEndianNat suffix % 2^(8*suffix.size) := by
-  simp only [Data.Bytes.bytesToBigEndianNat,list_eq,ByteArray.data_append,Array.toList_append,
-    List.foldl_append,Nat.pow_mul]
-  have fold := carry suffix.data.toList (front.data.toList.foldl accumulate 0) 0
-  rw [Nat.add_zero,Array.length_toList] at fold
-  change suffix.data.toList.foldl accumulate (front.data.toList.foldl accumulate 0) % 256^suffix.size =
-    suffix.data.toList.foldl accumulate 0 % 256^suffix.size
-  rw [fold,show suffix.data.size = suffix.size from rfl,Nat.add_mul_mod_self_right]
+  rw [decode_append,Nat.pow_mul,show 2^8 = 256 from rfl,Nat.add_mul_mod_self_right]
+
+private theorem decode_lt (xs : List UInt8) : xs.foldl accumulate 0 < 256^xs.length := by
+  induction xs with
+  | nil => decide
+  | cons x xs ih =>
+    have fold := carry xs x.toNat 0
+    rw [Nat.add_zero] at fold
+    rw [List.foldl_cons,show accumulate 0 x = x.toNat by simp [accumulate],fold,List.length_cons,Nat.pow_succ']
+    have bound := Nat.mul_le_mul_right (256^xs.length) x.toNat_lt
+    rw [Nat.succ_mul] at bound
+    omega
+
+/-- The quotient of a word by the radix of its suffix depends only on
+    the prefix, including when the read is padded or the suffix is dirty. -/
+theorem read_prefix (mem : ByteArray) (dst n k : Nat) (width : n+k = 32) :
+    (MachineState.readWord mem dst).toNat / 2^(8*k) =
+      Data.Bytes.bytesToBigEndianNat (MachineState.readPadded mem dst n) % 2^(8*n) := by
+  have size : UInt256.size = 2^(8*k) * 2^(8*n) := by
+    rw [← Nat.pow_add,show 8*k+8*n = 256 by omega]; rfl
+  have small : Data.Bytes.bytesToBigEndianNat (MachineState.readPadded mem (dst+n) k) < 256^k := by
+    rw [Data.Bytes.bytesToBigEndianNat,list_eq]
+    have bound := decode_lt (MachineState.readPadded mem (dst+n) k).data.toList
+    rw [Array.length_toList,ByteArray.size_data,read_size] at bound
+    exact bound
+  change Data.Bytes.bytesToBigEndianNat (MachineState.readPadded mem dst 32) % UInt256.size / _ = _
+  rw [size,Nat.mod_mul_right_div_self,← width,split_slice,decode_append,read_size,
+    Nat.pow_mul,show 2^8 = 256 from rfl,Nat.add_mul_div_right _ _ (Nat.pow_pos (by decide)),
+    Nat.div_eq_of_lt small,Nat.zero_add]
+
+theorem read_written (old bytes : ByteArray) (dst : Nat) :
+    MachineState.readPadded (MachineState.writeBytes old bytes dst) dst bytes.size = bytes := by
+  rw [inside_slice _ _ _ _ _ (Nat.le_refl _) (Nat.le_refl _)]
+  apply bytes_ext (by simp)
+  intro i h
+  rw [read_size] at h
+  rw [read_byte _ _ _ _ h,Nat.sub_self,Nat.zero_add]
 
 /-- A right-aligned write determines the low bits of the loaded word
     for every previous buffer. Nothing requires the preceding bytes to be zero. -/
 theorem read_suffix (old bytes : ByteArray) (dst : Nat) (aligned : dst + bytes.size = 32) :
     (MachineState.readWord (MachineState.writeBytes old bytes dst) 0).toNat % 2^(8*bytes.size) =
       Data.Bytes.bytesToBigEndianNat bytes % 2^(8*bytes.size) := by
-  let m := MachineState.writeBytes old bytes dst
-  have written : MachineState.readPadded m dst bytes.size = bytes := by
-    rw [inside_slice _ _ _ _ _ (Nat.le_refl _) (Nat.le_refl _)]
-    apply bytes_ext (by simp)
-    intro i h
-    rw [read_size] at h
-    rw [read_byte _ _ _ _ h,Nat.sub_self,Nat.zero_add]
   have divides : 2^(8*bytes.size) ∣ UInt256.size := Nat.pow_dvd_pow 2 (show 8*bytes.size ≤ 256 by omega)
-  change Data.Bytes.bytesToBigEndianNat (MachineState.readPadded m 0 32) % UInt256.size % _ = _
-  rw [Nat.mod_mod_of_dvd _ divides,← aligned,split_slice,Nat.zero_add,written,low_bytes]
+  change Data.Bytes.bytesToBigEndianNat (MachineState.readPadded _ 0 32) % UInt256.size % _ = _
+  rw [Nat.mod_mod_of_dvd _ divides,← aligned,split_slice,Nat.zero_add,read_written,low_bytes]
 
 /-- Only the two bytes of the selected entry are known. Any other loaded
     value lies beyond the code image and must still take the bad jump. -/

@@ -17,7 +17,8 @@ private def maximum := 1536
 private def maxHeight := 96
 
 private structure Requests where
-  keys : Std.HashMap (Nat × Nat) Nat := {}
+  splitCallers : Bool := false
+  keys : Std.HashMap (Nat × Nat × Option Nat × List (Option UInt256)) Nat := {}
   entries : Array Route := #[]
   pending : Std.Queue Nat := ∅
   changed : Std.Queue Nat := ∅
@@ -41,6 +42,15 @@ private def signature (targets : IR.Targets) (slots : List Parameter) : Nat :=
     | .choices _ => 1
     | _ => 0) 1
 
+/-- Values occupying a full 20-byte immediate can distinguish entry
+    cases even if they are never used as code pointers. This is a
+    search hint. No ABI type or executable condition follows from it. -/
+private def wide (v : UInt256) : Bool := 2^152 ≤ v.toNat && v.toNat < 2^160
+
+private def literal20? : Parameter → Option UInt256
+  | .exactWord v => if wide v then some v else none
+  | _ => none
+
 private def includeLabel (vs : List Nat) (n : Nat) := if vs.contains n then vs else n::vs
 
 private def widen (targets : IR.Targets) (old other : Parameter) : Parameter :=
@@ -57,6 +67,81 @@ private def widen (targets : IR.Targets) (old other : Parameter) : Parameter :=
   | .exactWord a,.choices ys => .choices (includeLabel ys a.toNat)
   | .choices xs,.choices ys => .choices (ys.foldl includeLabel xs)
   | _,_ => .any
+
+/-- In a stack with three or more label slots, partition by the nearest
+    one. Deeper callers may still share the body via checked choices. -/
+private def caller? (targets : IR.Targets) (params : List Parameter) : Option Nat :=
+  let labels := params.filterMap (fun p => match p with
+    | .exactWord v => if targets.accepts v.toNat then some (v.toNat+1) else none
+    | .choices _ => some 0
+    | _ => none)
+  if let a::_::_::_ := labels then some a else none
+
+private def bucket (targets : IR.Targets) (splitCallers : Bool) (ps : List Parameter) :=
+  if splitCallers then (signature targets ps,caller? targets ps,ps.map literal20?)
+  else (signature targets ps,none,[])
+
+private theorem literal_widen (targets : IR.Targets) (a b : Parameter)
+    (h : literal20? a = literal20? b) :
+    literal20? (widen targets a b) = literal20? a := by
+  cases a <;> cases b <;> simp only [widen,literal20?] at h ⊢ <;>
+    split_ifs at * <;> simp_all
+
+private theorem widen_literals (targets : IR.Targets) (a b : List Parameter)
+    (h : a.map literal20? = b.map literal20?) :
+    (List.zipWith (widen targets) a b).map literal20? = a.map literal20? := by
+  induction a generalizing b with
+  | nil => rfl
+  | cons p ps ih =>
+    cases b with
+    | nil => contradiction
+    | cons q qs =>
+      obtain ⟨head,rest⟩ := List.cons.inj h
+      simp only [List.zipWith,List.map_cons,literal_widen targets p q head,ih qs rest]
+
+/-- Same-key widening leaves all selected literals at their exact positions.
+    This precision property cannot authorize a jump. -/
+theorem bucket_preserves (targets : IR.Targets) (a b : List Parameter)
+    (h : bucket targets true a = bucket targets true b) :
+    (List.zipWith (widen targets) a b).map literal20? = a.map literal20? :=
+  widen_literals targets a b (congrArg (fun k => k.2.2) h)
+
+private theorem accepted_slot {fs : List Parameter} {vs : List UInt256} {v : UInt256}
+    {i : Nat} {ns : List Nat} (valid : Port.accepts fs vs) (size : ns.length = Route.arity fs)
+    (mark : fs[i]?.bind literal20? = some v) :
+    vs[i]? = some v ∧ (Loops.slotNames ns fs)[i]? = some (.literal v) := by
+  induction fs generalizing i vs ns with
+  | nil => simp at mark
+  | cons p ps ih =>
+    cases vs with
+    | nil => contradiction
+    | cons w ws =>
+      cases i with
+      | zero =>
+        cases p <;> simp [literal20?] at mark
+        case exactWord x =>
+          have eq : w = x := valid.1
+          rw [eq,← mark.2]
+          exact ⟨rfl,rfl⟩
+      | succ i =>
+        have rest : ps[i]?.bind literal20? = some v := by simpa using mark
+        cases p with
+        | exactWord => simpa [Loops.slotNames] using ih valid.2 size rest
+        | _ =>
+          cases ns with
+          | nil => simp [Route.arity] at size
+          | cons n ns =>
+            have fit : ns.length = Route.arity ps := by simpa [Route.arity] using size
+            simpa [Loops.slotNames] using ih valid.2 fit rest
+
+/-- Each matching transfer supplies the exact word at the selected
+    position. The same literal occurs in the actual region parameters,
+    including after any number of projected or padded words. -/
+theorem literal_entry {r : Route} {i : Nat} {v : UInt256} {args env vs}
+    (mark : r.fixed[i]?.bind literal20? = some v)
+    (fits : Loops.fitsLayout r.fixed args = true) (read : arguments env args = some vs) :
+    vs[i]? = some v ∧ (parameters r)[i]? = some (.literal v) :=
+  accepted_slot (Loops.fitsLayout_words fits read) (by simp) mark
 
 /-- Revisit a widened interface before walking farther along a first
     approximation of its outgoing edges. Both queues share the pending
@@ -77,7 +162,7 @@ private def takeNext (state : Requests) : Option (Nat × Requests) := do
 private def record (targets : IR.Targets) (state : Requests) (pc : Nat)
     (slots : List Arg) : Requests := Id.run do
   let facts := slots.map meaning
-  let key := (pc,signature targets facts)
+  let key := (pc,bucket targets state.splitCallers facts)
   if let some id := state.keys[key]? then
     let some entry := state.entries[id]? | return state
     let state := {state with current := state.current.add id slots}
@@ -97,7 +182,7 @@ private def collect (targets : IR.Targets) (state : Requests) : SiteTree → Req
   | .forwarded pc _ slots => record targets state pc slots
   | .badIf _ next | .outerExit next | .loop _ _ next | .packed _ next
   | .routed _ _ _ next | .wire _ _ _ next | .bind _ next | .buffer _ next
-  | .calculate _ next | .decoded _ _ next | .firstInput _ next | .message _ _ next => collect targets state next
+  | .calculate _ next | .decoded _ _ next | .firstInput _ next | .action _ _ next => collect targets state next
   | .shared a b | .multiEntry a b | .branch _ _ a b | .choice a b =>
     collect targets (collect targets state a) b
   | _ => state
@@ -200,12 +285,12 @@ private def finalize (state : Requests) : Option Group := do
 /-- Track the cost of the most recent proposal for each entry. Replacing
     an outdated estimate refunds its size, never the search work already
     spent. An overlarge optional plan need not be rebuilt for publication. -/
-private def discover {src} (g : SourceInfo src) (initial : List Route) (budget : Nat) :
-    Attempt (Group × Array Sends) := do
+private def discover {src} (g : SourceInfo src) (initial : List Route) (budget : Nat)
+    (splitCallers := false) : Attempt (Group × Array Sends) := do
   let query := Port.many ⟨0,[],.empty⟩ initial
   let first ← compileAt g {} (some query) [] 0 [] 0 budget
   let mut left := budget-first.sites.weight
-  let mut state := collect g.targets {} first.sites.tree
+  let mut state := collect g.targets {splitCallers} first.sites.tree
   for _ in [:8192] do
     let some (i,rest) := takeNext state | break
     state := {rest with marked := rest.marked.erase i,current := {}}
@@ -227,25 +312,84 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
 /-- Limit optional speculation relative to the checked tree. A large
     number of small fragments rarely repays the transfers between them.
     A recovery attempt without an incumbent gets the full search budget. -/
-def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none) :
+def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
+    (compact := false) (localJoins := false) (splitCallers := false) :
     Option (Block src 0 []) := do
-  guard (points.states.size < Context.graphLimit src)
+  -- On a failed recovery the partial graph can still suggest useful
+  -- cuts. Discovery and final construction independently check the
+  -- transfers. Avoid the extra search when a complete tree exists.
+  guard (incumbent.isNone || points.states.size < Context.graphLimit src)
   guard (points.within maxHeight)
+  if splitCallers then
+    guard (points.states.any fun c => c.stack.any fun v => v.any wide)
   let cuts := stops graph points incumbent.isSome
   guard (!cuts.isEmpty)
-  guard (incumbent.all (fun size => cuts.length * maxHeight ≤ size))
+  let overhead := if compact then maxHeight + maxHeight/2 else maxHeight
+  guard (incumbent.all (fun size => cuts.length * overhead ≤ size))
   -- Allocate the operand lists only for a menu we can actually try.
   let initial := cuts.reverse.map fun (pc,size) => Route.mk (.ofNat pc) 0 (List.replicate size .any) 0 []
-  let budget := incumbent.elim cap (fun size => min cap (2*size/3 + 512))
-  let effort := incumbent.elim work (fun size => min work (3*size + 4096))
+  let budget := incumbent.elim cap (fun size =>
+    min cap (if localJoins then 4*size/5 + 512 else 2*size/3 + 512))
+  -- A narrower loop frame reduces the weighted tree size, but the
+  -- worklist can still revisit every incoming context. Reserve one
+  -- extra work unit per context on large graphs within the same cap.
+  let visits := max 4096 points.states.size
+  let effort := incumbent.elim work (fun size => min work (3*size + visits))
   -- On small graphs an early guard can keep the successful path flat.
   -- On large graphs bound the cost of repeatedly checking its other arm.
-  let guards := if incumbent.isSome && points.states.size ≤ 4096 then graph.guards else {}
+  let guards := if incumbent.isSome && (localJoins || points.states.size ≤ 4096) then graph.guards else {}
   let graph := {graph with
-      allowIndirect := true,contexts := {},guards,
+      allowIndirect := true,contexts := if localJoins then graph.contexts else {},guards,
       exits := if incumbent.isSome then graph.exits else {}}
-  let .ok (g,successors) _ := discover graph initial budget effort | none
-  let .ok block _ := build graph g successors budget effort | none
+  let .ok (g,successors) left := discover graph initial budget splitCallers effort | none
+  -- The more specific fallback pays for discovery and rebuilding
+  -- out of a single work allowance.
+  let .ok block _ := build graph g successors budget (if splitCallers then left else effort) | none
+  return block
+
+/-- A computed transfer can enter blocks absent from the context
+    graph. A physical label is worth considering as a join if two
+    PUSH instructions mention it, or if one mention is accompanied by
+    fallthrough. A literal can also be data. These are suggestions for
+    discovery, never a restriction on the set of possible jump targets. -/
+private def sharedLabels (src : ByteArray) (targets : IR.Targets) : List Nat := Id.run do
+  let mut pc := 0
+  let mut arrives := false
+  let mut seen : Std.HashSet Nat := {}
+  let mut shared : Std.HashSet Nat := {}
+  for _ in [:src.size] do
+    let some op := src[pc]? | break
+    let width := pushWidth op
+    let label := if arrives && op == 0x5b then some pc
+      else if width > 0 then match Fetch.decode src pc with
+        | some (.Push _,some (value,_)) => some value.toNat
+        | _ => none
+      else none
+    if let some n := label then
+      if n != 0 && targets.accepts n then
+        let (present,next) := seen.containsThenInsert n
+        seen := next
+        if present then shared := shared.insert n
+    arrives := !(op == 0 || op == 0x56 || op == 0xf3 || op ≥ 0xfd)
+    pc := pc + 1 + width
+  return targets.pcs.filter (shared.contains ·)
+
+/-- When a computed transfer crosses a proposed continuation the
+    context graph may be missing its incoming edges. Try the shared
+    labels at several heights, within the same 4096-interface bound as
+    the normal search. Every proposed layout is checked again with
+    its actual predecessors before the result can be used. -/
+def tupleEntries {src} (graph : SourceInfo src) (points : Context.Points) : Option (Block src 0 []) := do
+  guard (points.within maxHeight)
+  let labels := sharedLabels src graph.targets
+  let depths := min 32 (4096 / max 1 labels.length)
+  guard (!labels.isEmpty && depths > 0)
+  let initial := (List.range depths).flatMap fun n =>
+    let params := List.replicate n Parameter.any
+    labels.map fun pc => Route.mk (.ofNat pc) 0 params 0 []
+  let g := {graph with allowIndirect := true,contexts := {},guards := {},exits := {}}
+  let .ok (group,successors) _ := discover g initial.reverse cap false work | none
+  let .ok block _ := build g group successors cap work | none
   return block
 
 end Decompiler.High.Flow.Routes

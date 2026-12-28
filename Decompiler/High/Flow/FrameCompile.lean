@@ -49,7 +49,7 @@ private def send {src} (h : Port) (pc : UInt256) (args : List Arg) (cells : Cell
       {Sites.returnedWords with tree := .forwarded pc.toNat r.tag.toNat args}⟩
   else reject pc "inconsistent memory frame"
 
-private def scalar {src pc port args} (cells : Cells) (o : Operator) (site : Valid src pc o.op none)
+private def scalar {src pc port args} (cells : Cells) (o : Metered) (site : Valid src pc o.op none)
     (cap : args.length+o.op.pushArity ≤ 1024+o.op.popArity)
     (n budget : Nat) (safe : floor port ≤ n) (next : Next src port) :
     Attempt (Part src pc args port cells) := do
@@ -62,18 +62,17 @@ private def scalar {src pc port args} (cells : Cells) (o : Operator) (site : Val
     match fixed : constants input with
     | some vs =>
       let t ← next (pc+1) (.literal (o.value vs)::rest) cells n budget
-      let code := wire (slots := input++rest) site room o.quiet (fun s env xs _ vals paid => by
-        have inputs := constants_read fixed env
-        rw [arguments_append,inputs] at vals
-        cases kept : arguments env rest <;> simp [kept] at vals
-        subst xs
-        refine ⟨_,?_,o.source s pc vs _ ((argLength inputs).trans arity) _ paid⟩
-        rw [arguments_cons,kept]; rfl) t.code
+      let code := FrameWords.metered (port := port) (cells := cells) o site input rest arity room
+        t.code.body (by
+          intro d s env ks xs ws r inputs kept facts sc inside
+          cases (constants_read fixed env).symm.trans inputs
+          exact (FrameWords.framed t.code).closes d s env ks _ r
+            (by rw [arguments_cons,kept]; rfl) facts sc inside)
       return ⟨eq ▸ code,after t row⟩
     | none =>
       if free : Fresh n rest then
         let t ← next (pc+1) (.local n::rest) cells (n+1) budget
-        let code := Immutable.scalar (b := .resume port) o site input rest arity room n free (fresh cells n) safe t.code
+        let code := FrameWords.calculate o site input rest arity room n free safe t.code
         return ⟨eq ▸ code,.calculate row t.sites⟩
       else reject pc "frame binding in use"
   else reject pc "missing scalar operands"
@@ -89,20 +88,21 @@ private def effect {src pc port args} (cells : Cells) (a : Effect) (site : Valid
   let row := sourceRow src pc a.op
   if ok : input.length = a.op.popArity ∧ Fresh n rest then
     let t ← next (pc+1) (a.shape.slots n rest) cells (n+1) budget
+    let sites := Sites.effect a.shape row t.sites
     if independent : Packed.independent a = true then
       let code := Packed.effect a independent site input rest ok.1 room n ok.2 (fresh cells n) safe t.code
-      return ⟨eq ▸ code,.bind row t.sites⟩
+      return ⟨eq ▸ code,sites⟩
     if query : a.op = .BALANCE ∨ a.op = .GAS ∨ a.op = .EXTCODESIZE then
       let code := applyFramed a.rule site input rest ok.1 room n ok.2 safe (by
         intro s vs facts
         change HoldsCells cells (runOp a.op (raw s pc vs) none).memory
         rw [FrameCall.query_memory _ query]
         exact facts) (FrameWords.framed t.code)
-      return ⟨eq ▸ FrameWords.asCode code,.bind row t.sites⟩
+      return ⟨eq ▸ FrameWords.asCode code,sites⟩
     match logging : a.op with
     | .Log op =>
       let code := FrameWords.log a op logging site input rest ok.1 room n ok.2 safe t.code
-      return ⟨eq ▸ code,.bind row t.sites⟩
+      return ⟨eq ▸ code,sites⟩
     | _ => reject pc "untracked frame effect"
   else reject pc "missing effect operands"
 
@@ -141,6 +141,12 @@ private def transfer {src pc args port} (graph : SourceInfo src) (cells : Cells)
       return ⟨stack ▸ FrameWords.asCode code,.badIf row no.sites⟩
   | _ => reject pc "indirect conditional frame transfer"
 
+private def spend (pc : UInt256) (height : Nat) (cells : Cells) : Attempt Unit := do
+  let cost := 1 + height/16 + cells.length
+  let remain ← get
+  if cost > remain then reject pc "frame search work limit"
+  set (remain-cost)
+
 private def invoke {src pc port args} (cells : Cells) (k : Message) (site : Valid src pc k.op none)
     (cap : args.length+k.op.pushArity ≤ 1024+k.op.popArity)
     (n budget : Nat) (safe : floor port ≤ n) (next : Next src port) :
@@ -150,37 +156,32 @@ private def invoke {src pc port args} (cells : Cells) (k : Message) (site : Vali
   have eq : input++rest = args := List.take_append_drop ..
   have room : (input++rest).length+k.op.pushArity ≤ 1024+k.op.popArity := eq ▸ cap
   let row := sourceRow src pc k.op
-  let some w := FrameCall.output? input | reject pc "unknown frame call output"
-  if ok : input.length = k.op.popArity ∧ Fresh n rest ∧ FrameCall.output? input = some w then
-    let saved := FrameCall.retain cells w
+  if ok : input.length = k.op.popArity ∧ Fresh n rest then
+    let saved := FrameCall.callCells cells input
+    if src[pc.toNat+1]? == some 0x50 then
+      if pop : Valid src (pc+1) .POP none ∧ rest.length ≤ 1024 then
+        spend (pc+1) (rest.length+1) saved
+        let t ← next (pc+1+1) rest saved n (budget-1)
+        let resume := FrameReply.discard pop.1 pop.2 (FrameWords.framed t.code)
+        let code := FrameCall.invoke (cells := cells) k site input rest ok.1 room resume
+        return ⟨eq ▸ FrameWords.asCode code,.message false row (after t (sourceRow src (pc+1) .POP))⟩
+    if !FramePlan.splitReply src pc.toNat saved then
+      if free : Fresh (n+1) rest then
+        let t ← next (pc+1) (.local n::rest) saved (n+2) budget
+        let resume := FrameReply.numeric ok.2 free safe (FrameWords.framed t.code)
+        let code := FrameCall.invoke (cells := cells) k site input rest ok.1 room resume
+        return ⟨eq ▸ FrameWords.asCode code,.message true row t.sites⟩
+      else reject pc "frame reply binding in use"
     let yes ← next (pc+1) (.literal 1::rest) saved (n+1) budget
     let no ← next (pc+1) (.literal 0::rest) saved (n+1) (budget-yes.sites.weight)
-    let code := FrameCall.invoke (cells := cells) k site input rest ok.1 room ok.2.2 n ok.2.1 safe
-      (FrameWords.framed yes.code) (FrameWords.framed no.code)
+    let resume := FrameCall.reply n ok.2 safe (FrameWords.framed yes.code) (FrameWords.framed no.code)
+    let code := FrameCall.invoke (cells := cells) k site input rest ok.1 room resume
     let a := yes.sites
     let b := no.sites
     let branches := Sites.mk (.choice a.tree b.tree) (a.count+b.count) (a.returns || b.returns)
       (a.breaks || b.breaks) (a.grouped+b.grouped)
     return ⟨eq ▸ FrameWords.asCode code,.message false row branches⟩
   else reject pc "unverified frame call inputs"
-
-/-- When no protected word survives a call, forget the image, but
-    resume the checked frame walk at the very next source instruction.
-    This also keeps subsequent reads in the explicit MLOAD form. -/
-private def resumeCall {src pc port args} (cells : Cells) (k : Message) (site : Valid src pc k.op none)
-    (cap : args.length+k.op.pushArity ≤ 1024+k.op.popArity)
-    (n budget : Nat) (safe : floor port ≤ n) (next : Next src port) :
-    Attempt (Part src pc args port cells) := do
-  let input := args.take k.op.popArity
-  let rest := args.drop k.op.popArity
-  have eq : input++rest = args := List.take_append_drop ..
-  have room : (input++rest).length+k.op.pushArity ≤ 1024+k.op.popArity := eq ▸ cap
-  if ok : input.length = k.op.popArity ∧ Fresh n rest ∧ Fresh (n+1) rest then
-    let t ← next (pc+1) (.local n::rest) [] (n+2) budget
-    let reply := Reply.numeric ok.2.1 ok.2.2 safe (FrameWords.framed t.code).region
-    let code := message k site input rest ok.1 room reply
-    return ⟨eq ▸ FrameWords.asCode (code.frame cells),.message true (sourceRow src pc k.op) t.sites⟩
-  else reject pc "unverified call operands"
 
 private def build {src pc args port} (g : SourceInfo src) (policy : FramePlan.Policy)
     (cells : Cells) (n budget : Nat) (safe : floor port ≤ n) (next : Next src port) :
@@ -230,11 +231,12 @@ private def build {src pc args port} (g : SourceInfo src) (policy : FramePlan.Po
       else ordinary g port pc args cells n budget
     | _ => reject pc "missing checked return word"
   | .StackMemFlow .JUMPI,none,site,cap => transfer g cells site cap n budget next
+  | .StopArith .EXP,none,site,cap => scalar cells powerRule site cap n budget safe next
   | .StackMemFlow .MSTORE,none,site,_ => do
     match stack : args with
     | p::v::rest =>
       if room : rest.length+2 ≤ 1024 then
-        let keep := policy.keep g.targets p v
+        let keep := policy.keep g.targets pc.toNat p v
         let t ← next (pc+1) rest (FrameWords.update keep cells p v) n budget
         return ⟨stack ▸ FrameWords.store keep p v rest site (by omega) t.code,
           .buffer (sourceRow src pc .MSTORE) t.sites⟩
@@ -252,8 +254,16 @@ private def build {src pc args port} (g : SourceInfo src) (policy : FramePlan.Po
   | .StackMemFlow .MLOAD,none,site,cap => do
     match stack : args with
     | p::rest =>
+      match found : FrameWords.stored? cells p with
+      | some v =>
+        let t ← next (pc+1) (.literal v::rest) cells n budget
+        let code := FrameWords.recall p rest site (by subst args; exact cap) found t.code
+        -- Keep the memory price separate in the fixed-fee count.
+        let info := after t (sourceRow src pc .MLOAD)
+        return ⟨stack ▸ code,{info with grouped := t.sites.grouped}⟩
+      | none => pure ()
       if free : Fresh n args then
-        let t ← next (pc+1) (FrameWords.loaded cells p n::rest) cells (n+1) budget
+        let t ← next (pc+1) (.local n::rest) cells (n+1) budget
         return ⟨by subst args; exact FrameWords.load p rest site cap n free safe t.code,
           .calculate (sourceRow src pc .MLOAD) t.sites⟩
       else reject pc "frame load binding in use"
@@ -267,10 +277,10 @@ private def build {src pc args port} (g : SourceInfo src) (policy : FramePlan.Po
           .calculate (sourceRow src pc .KECCAK256) t.sites⟩
       else reject pc "frame digest binding in use"
     | p::len::rest =>
-      if ok : cells = [] ∧ rest.length+2 ≤ 1024 ∧ Fresh n rest then
-        let t ← next (pc+1) (.local n::rest) [] (n+1) budget
-        let region := Bytes.hash p len rest site ok.2.1 n ok.2.2 safe (FrameWords.framed t.code).region
-        return ⟨stack ▸ FrameWords.asCode (region.frame cells),
+      if ok : rest.length+2 ≤ 1024 ∧ Fresh n rest then
+        let t ← next (pc+1) (.local n::rest) cells (n+1) budget
+        let region := Bytes.hashFramed p len rest site ok.1 n ok.2 safe (FrameWords.framed t.code)
+        return ⟨stack ▸ FrameWords.asCode region,
           .calculate (sourceRow src pc .KECCAK256) t.sites⟩
       else ordinary g port pc args cells n budget
     | _ => ordinary g port pc args cells n budget
@@ -281,25 +291,21 @@ private def build {src pc args port} (g : SourceInfo src) (policy : FramePlan.Po
         return ⟨Packed.sample a (ok.1 ▸ site) args (by rw [ok.1]; exact cap) n ok.2 (fresh cells n) safe t.code,
           .bind (sourceRow src pc op) t.sites⟩
     if let some o := operator? op then
-      if same : o.op = op then return ← scalar cells o (same ▸ site) (same ▸ cap) n budget safe next
+      if same : o.metered.op = op then return ← scalar cells o.metered (same ▸ site) (same ▸ cap) n budget safe next
     if let some k := Message.ofOp op then
       if same : k.op = op then
-        if !cells.isEmpty then
-          if let some w := FrameCall.output? (args.take k.op.popArity) then
-            if !(FrameCall.retain cells w).isEmpty then
-              return ← invoke cells k (same ▸ site) (same ▸ cap) n budget safe next
-        return ← resumeCall cells k (same ▸ site) (same ▸ cap) n budget safe next
+        return ← invoke cells k (same ▸ site) (same ▸ cap) n budget safe next
     if op ∈ [Operation.MCOPY,.CALLDATACOPY,.CODECOPY,.RETURNDATACOPY,.EXTCODECOPY] then
-      let t ← next (pc+1) (args.drop op.popArity) [] n budget
-      let some region := Transfers.compile? op site cap (FrameWords.framed t.code).region |
+      let t ← next (pc+1) (args.drop op.popArity) (FrameCall.copyCells cells op args) n budget
+      let some region := Transfers.compileFramed? cells op site cap (FrameWords.framed t.code) |
         reject pc "invalid frame copy operands"
-      return ⟨FrameWords.asCode (region.frame cells),.buffer (sourceRow src pc op) t.sites⟩
+      return ⟨FrameWords.asCode region,.buffer (sourceRow src pc op) t.sites⟩
     if size : op = .MSIZE then
-      if free : cells = [] ∧ Fresh n args then
-        let t ← next (pc+1) (.local n::args) [] (n+1) budget
-        let region := Bytes.paidSize args (size ▸ site) (by subst op; exact cap)
-          n free.2 safe (FrameWords.framed t.code).region
-        return ⟨FrameWords.asCode (region.frame cells),.calculate (sourceRow src pc op) t.sites⟩
+      if free : Fresh n args then
+        let t ← next (pc+1) (.local n::args) cells (n+1) budget
+        let region := Bytes.paidSizeFramed args (size ▸ site) (by subst op; exact cap)
+          n free safe (FrameWords.framed t.code)
+        return ⟨FrameWords.asCode region,.calculate (sourceRow src pc op) t.sites⟩
     if let some a := Effect.ofOp op then
       let logging := match op with | .Log _ => true | _ => false
       if logging || Packed.independent a || op == .BALANCE || op == .GAS || op == .EXTCODESIZE then
@@ -312,14 +318,14 @@ private def walk {src} (g : SourceInfo src) (policy : FramePlan.Policy) (port : 
     Nat → Attempt (Part src pc args port cells)
   | 0 => reject pc "frame instruction budget exhausted"
   | budget+1 => do
-    let cost := 1 + args.length/16 + cells.length
-    let remain ← get
-    if cost > remain then reject pc "frame search work limit"
-    set (remain-cost)
-    if g.targets.accepts pc.toNat && !policy.inlineAt.contains (pc.toNat,args.length) then
+    spend pc args.length cells
+    if g.targets.accepts pc.toNat && !policy.guards.contains pc.toNat &&
+        !policy.inlineAt.contains (pc.toNat,args.length) then
       if FramePlan.shortExit src pc.toNat then return ← ordinary g port pc args cells n budget
       match hp : port with
-      | some h => return hp ▸ (← send h pc args cells)
+      | some h =>
+        let t ← send h pc args (policy.entryCells cells)
+        return hp ▸ ⟨policy.fromEntry cells t.code,t.sites⟩
       | none => return ← reject pc "unexpected frame successor"
     let some ⟨(op,imm),rd⟩ := fetch? src pc.toNat | ordinary g port pc args cells n budget
     if ok : floor port ≤ n ∧ args.length+op.pushArity ≤ 1024+op.popArity then
@@ -383,13 +389,16 @@ def check {src} (graph : SourceInfo src) (plan : FramePlan.Plan) (budget : Nat) 
     return ⟨program,{all with tree := .multiEntry first.sites.tree second.tree,returns := false}⟩
   else reject 0 "incomplete memory frame menu"
 
-def recover {src} (graph : SourceInfo src) (lost : Nat) : Option (Block src 0 []) := do
-  let plan ← FramePlan.discover src graph.targets lost
+private def rebuild {src} (graph : SourceInfo src) (plan : FramePlan.Plan) :
+    Option (Block src 0 []) := do
   let plain : SourceInfo src := {targets := graph.targets,compiled := graph.compiled,contexts := {}}
   let attempt := do
     if let .ok block ← tried (check plain plan.bundle 131072) then return block
     check plain plan 131072
   let .ok block _ := attempt 786432 | none
   return block
+
+def recover {src} (graph : SourceInfo src) (lost : Nat) : Option (Block src 0 []) :=
+  FramePlan.discover src graph.targets lost (rebuild graph)
 
 end Decompiler.High.Flow.FrameCompile

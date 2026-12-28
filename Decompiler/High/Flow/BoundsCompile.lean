@@ -12,7 +12,7 @@ structure Step (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Optio
   bind : Bool
   lift : Region src (pc+1) args port → Region src pc slots port
 
-private def maskStep {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (rest : List Arg)
+private def maskStep {src pc port} (uniform left : Bool) (mask : UInt256) (arg : Arg) (rest : List Arg)
     (site : Valid src pc .AND none) (cap : rest.length+1 ≤ 1024)
     (fresh : Nat) (free : Fresh fresh rest) (safe : floor port ≤ fresh) :
     let ab := maskArgs left mask arg
@@ -27,6 +27,11 @@ private def maskStep {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (r
           (fun read => Nat.le_of_lt_succ (Nat.lt_of_lt_of_le (Arg.bounded_word.mp read).2.2 ok.2)) t⟩
   | .choices id labels =>
     let width := mask.toNat.log2 + 1
+    -- A data word may happen to equal a label in one caller, but
+    -- remain unknown in another. A shared body must agree on the
+    -- assignment and price location. Keep the label rule at a return.
+    if uniform && src[pc.toNat+1]? != some 0x56 then
+      return ⟨.bounded fresh 0 (mask.toNat+1)::rest,true,recordMask left mask arg rest site cap fresh free safe⟩
     if ok : mask.toNat = 2^width-1 ∧ ∀ n ∈ labels, n ≤ mask.toNat then
       return ⟨.choices id labels::rest,false,fun t => by
         rw [h]
@@ -36,16 +41,16 @@ private def maskStep {src pc port} (left : Bool) (mask : UInt256) (arg : Arg) (r
   return ⟨.bounded fresh 0 (mask.toNat+1)::rest,true,recordMask left mask arg rest site cap fresh free safe⟩
 
 def mask? {src pc port} (slots : List Arg) (site : Valid src pc .AND none)
-    (fresh : Nat) (safe : floor port ≤ fresh) : Option (Step src pc slots port) := do
+    (fresh : Nat) (safe : floor port ≤ fresh) (uniform := false) : Option (Step src pc slots port) := do
   match h : slots with
   | .literal _::.literal _::_ => none
   | .literal m::a::rest =>
     if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
-      return h ▸ maskStep true m a rest site good.1 fresh good.2 safe
+      return h ▸ maskStep uniform true m a rest site good.1 fresh good.2 safe
     else none
   | a::.literal m::rest =>
     if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
-      return h ▸ maskStep false m a rest site good.1 fresh good.2 safe
+      return h ▸ maskStep uniform false m a rest site good.1 fresh good.2 safe
     else none
   | _ => none
 

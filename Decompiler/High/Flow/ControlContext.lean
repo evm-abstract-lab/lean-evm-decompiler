@@ -40,15 +40,24 @@ theorem slotKey_eq (targets : IR.Targets) (pc : Nat) (slots : List Arg) :
     slotKey targets pc slots = key targets ⟨pc,words slots⟩ := by
   simp only [slotKey, key, words, List.map_map]
 
-/-- Evaluate one instruction in the analysis domain. PUSH, DUP, SWAP and
-    arithmetic propagate constants. All world-dependent results are unknown. -/
-def next (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
-    (imm : DecompilerBase.Formal.Imm) : List Cursor := Id.run do
+/-- A scalar pattern checks for underflow and leaves the unconsumed
+    suffix in hand. An unknown operand still produces one unknown word. -/
+private def scalarNext (pc : Nat) (stk : Words) (scalar : IR.Scalar) : List Cursor :=
+  match scalar,stk with
+  | .unary f,x::rest => [⟨pc,x.map f.apply::rest⟩]
+  | .binary f,x::y::rest => [⟨pc,(do return f.apply (← x) (← y))::rest⟩]
+  | .ternary f,x::y::z::rest => [⟨pc,(do return f.apply (← x) (← y) (← z))::rest⟩]
+  | .power,x::y::rest => [⟨pc,(do return (← x).expFast (← y))::rest⟩]
+  | _,_ => []
+
+/-- General transfer with a supplied arithmetic result. The production
+    call handles non-scalar instructions and always supplies `none`. -/
+@[inline] private def nextWithWord (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
+    (imm : DecompilerBase.Formal.Imm) (pc : Nat) (word : Option UInt256) : List Cursor := Id.run do
   let stk := c.stack
   -- Most operations pop at most two values. Do not scan through every
   -- suspended caller just to check the top of a deep stack.
   if op.popArity != 0 && stk[op.popArity-1]?.isNone then return []
-  let pc := c.pc+1+pushWidth (src[c.pc]?.getD 0)
   let remaining := stk.drop op.popArity
   match op with
   | .Push p =>
@@ -69,20 +78,49 @@ def next (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
     if op == .JUMPI && (cond.isNone || cond == some 0) then
       edges := ⟨pc,remaining⟩::edges
     return edges
-  | .StopArith .EXP =>
-    let result := do
-      let some x::some y::_ := stk | none
-      return x.expFast y
-    return [⟨pc,result::remaining⟩]
   | .STOP | .RETURN | .REVERT | .INVALID | .SELFDESTRUCT => return []
   | _ =>
     let result := if op == .PC then some (UInt256.ofNat c.pc)
       else if op == .CODESIZE then some (UInt256.ofNat src.size)
-      else do
-        let algebra ← operator? op
-        let values ← (stk.take op.popArity).mapM id
-        return algebra.value values
+      else word
     return [⟨pc,if op.pushArity == 0 then remaining else result::remaining⟩]
+
+/-- Evaluate one instruction in the analysis domain. PUSH, DUP, SWAP and
+    arithmetic propagate constants. All world-dependent results are unknown. -/
+def next (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
+    (imm : DecompilerBase.Formal.Imm) : List Cursor :=
+  let pc := c.pc+1+pushWidth (src[c.pc]?.getD 0)
+  match op with
+  | .StopArith kind =>
+    match IR.Scalar.arith kind with
+    | some f => scalarNext pc c.stack f
+    | none => []
+  | .CompBit kind => scalarNext pc c.stack (IR.Scalar.compare kind)
+  | _ => nextWithWord src targets c op imm pc none
+
+/-- Reading scalar operands directly preserves the entire successor list,
+    including underflow, unknown values and the untouched stack suffix. -/
+private theorem next_eq (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
+    (imm : DecompilerBase.Formal.Imm) :
+    next src targets c op imm =
+      nextWithWord src targets c op imm (c.pc+1+pushWidth (src[c.pc]?.getD 0))
+        (if op = .EXP then do
+          let some x::some y::_ := c.stack | none
+          return x.expFast y
+        else do
+          let algebra ← operator? op
+          let values ← (c.stack.take op.popArity).mapM id
+          return algebra.value values) := by
+  obtain ⟨pc,stk⟩ := c
+  cases op <;> try rfl
+  case StopArith kind | CompBit kind =>
+    cases kind <;> try rfl
+    all_goals rcases stk with _|⟨x,xs⟩ <;> try rfl
+    all_goals cases x <;> try rfl
+    all_goals rcases xs with _|⟨y,ys⟩ <;> try rfl
+    all_goals cases y <;> try rfl
+    all_goals rcases ys with _|⟨z,_⟩ <;> try rfl
+    all_goals cases z <;> rfl
 
 private structure Edges where
   next : List Cursor
@@ -178,7 +216,16 @@ def negatedReturn? (src : ByteArray) (jump : Nat) : Option UInt256 := do
 def takenNegation? (src : ByteArray) (jump target : Nat) : Option UInt256 := do
   guard (src[target]? == some 0x5b)
   let (dest,move) ← literalAt src (target+1)
-  negatedCall? src jump dest move 0x90
+  negatedCall? src jump dest move 0x90 <|> do
+    -- A checked negation can split the return path. The inner call
+    -- resumes at the second label. The outer continuation then sends
+    -- the result back to the sign test through a literal jump.
+    let (resume,swap) ← literalAt src move
+    guard (src[swap]? == some 0x91 && callsBack src (swap+1) resume)
+    guard (src[dest]? == some 0x5b)
+    let (back,tail) ← literalAt src (dest+1)
+    guard (src[tail]? == some 0x56 && back < jump && src[back]? == some 0x5b)
+    return UInt256.ofNat resume
 
 /-- Detect a small-input case which divides a constant by the argument
     and calls the same helper again. The value range and division, including
@@ -231,7 +278,16 @@ private def reciprocal? (src : ByteArray) (pc : Nat) : Option Reciprocal := do
       guard (src[call]? == some 0x56 && call+1 == first)
       pure (label,first+1)
   let (back,call) ← literalAt src atCall
-  guard (back < pc && src[call]? == some 0x56 && call+1 == label && src[label]? == some 0x5b)
+  guard (back < pc && src[call]? == some 0x56 && src[label]? == some 0x5b)
+  if call+1 != label then
+    -- An out-of-line division can use a shared negating continuation
+    -- instead of placing that continuation after the recursive jump.
+    -- This filters proposals only. The checker still runs the actual
+    -- division and proves the comparison on every re-entry.
+    guard (!invert)
+    let (z,sub) ← literalAt src (label+1)
+    guard (z == 0 && src[sub]? == some 0x03 && src[sub+1]? == some 0x90 &&
+      src[sub+2]? == some 0x56)
   return ⟨jump,label,!invert⟩
 
 structure Divisions where
@@ -334,9 +390,10 @@ private def dispatchHints (src : ByteArray) (targets : IR.Targets) (initial : Cu
 /-- Also return the depth of the suffix that the block never inspected.
     This is separate from the count preserved across each outgoing edge:
     a DUP can read one of those preserved operands. -/
-private def block (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) (start : Cursor) : Edges × Nat := Id.run do
+private def block (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) (start : Cursor)
+    (initialHeight : Nat) (_ : initialHeight = start.stack.length) : Edges × Nat := Id.run do
   let mut c := start
-  let mut height := start.stack.length
+  let mut height := initialHeight
   let mut untouched := height
   let mut hidden := height
   let mut writes := 0
@@ -416,11 +473,14 @@ private structure Cached where
 
 private def trim {α : Type} (hidden : Nat) (ws : List α) := ws.take (ws.length-hidden)
 
-private def Cached.make (words : Words) (e : Edges) (hidden : Nat) : Cached :=
-  ⟨trim hidden words,{e with
+private def Cached.summary (inputs : Words) (e : Edges) (hidden : Nat) : Cached :=
+  ⟨inputs,{e with
     next := e.next.map (fun c => {c with stack := trim hidden c.stack})
     branch := e.branch.map (fun (pc,ns) => (pc,trim hidden ns))
     untouched := e.untouched-hidden}⟩
+
+private def Cached.make (words : Words) (e : Edges) (hidden : Nat) : Cached :=
+  Cached.summary (trim hidden words) e hidden
 
 private def stripInputs : Words → Words → Option Words
   | [],ws => some ws
@@ -472,7 +532,8 @@ private theorem Cached.restore_suffix (targets : IR.Targets) (e : Edges) (args o
       simpa only [List.length_map] using trim_append ns (old.map (label targets))
     cases e with
     | mk next site failure untouched status =>
-      cases site <;> simp [Cached.make,Edges.restore,List.map_map,Function.comp_def,trim_append,branch]
+      cases site <;> simp [Cached.make,Cached.summary,Edges.restore,List.map_map,Function.comp_def,
+        trim_append,branch]
   rw [eq,Cached.hit_iff]
   exact ⟨new,rfl,rfl⟩
 
@@ -554,11 +615,12 @@ abbrev Plans := Index (Cursor × Nat)
     incomplete subgraph gets the ordinary full layout. These heights
     are scheduling hints only. Each arrival checks the actual operands. -/
 private def untouchedSuffix (edges : Array Edges) (succ : Array (List Nat))
-    (start target : Nat) (height : Nat) : Nat := Id.run do
+    (start target : Nat) (height : Nat) (budget : Nat := 64) : Nat := Id.run do
+  if height == 0 then return 0
   let mut pending := succ[start]?.getD []
   let mut seen : Std.HashSet Nat := {}
   let mut kept := height
-  for _ in [:64] do
+  for _ in [:budget] do
     let i::rest := pending | return kept
     pending := rest
     if i == target || seen.contains i then continue
@@ -611,7 +673,10 @@ private def loopExits (targets : IR.Targets) (states : Array Cursor) (edges : Ar
     if latches.isEmpty then continue
     let hint (target : Nat) (after : Cursor) :=
       let bound := min (edges[h]?.map Edges.untouched |>.getD 0) after.stack.length
-      (after,untouchedSuffix edges succ h target bound)
+      -- Walk both arms of a loop, including calls that return to the
+      -- latch. The builder checks the actual values at each backedge
+      -- and exit before leaving the invariant suffix out of the tuple.
+      (after,untouchedSuffix edges succ h target bound 128)
     let mut members : Std.HashSet Nat := ({} : Std.HashSet Nat).insert h
     let mut pending := latches
     for _ in [:3*states.size+1] do
@@ -672,6 +737,16 @@ theorem Points.within_eq (g : Points) (limit : Nat) :
 
 def graphLimit (src : ByteArray) := min 32768 (max 128 (4*src.size))
 
+/-- Many branches may test the same join. Inspect just its first two
+    predecessors, even when every arm of a dispatcher reaches it. -/
+@[inline] private def multiple : List Nat → Bool
+  | _::_::_ => true
+  | _ => false
+
+private theorem multiple_eq (xs : List Nat) :
+    multiple xs = decide (xs.length > 1) ∧ (!multiple xs) = decide (xs.length < 2) := by
+  rcases xs with _ | ⟨_,_ | ⟨_,_⟩⟩ <;> simp [multiple]
+
 /-- Rebuild the prefix through the last filtered literal. The untouched
     suffix already consists of labels and unknowns and can be shared
     with the caller. Return none when the entire list can be reused. -/
@@ -698,11 +773,271 @@ private theorem labelWords_eq (targets : IR.Targets) (ws : Words) :
     | some v =>
       cases ok : targets.accepts v.toNat <;> cases changedWords targets ws <;> simp [ok,Option.filter]
 
-/-- Build a context-sensitive block graph first. In particular, the same
-    Solidity helper called from two return addresses has two successors.
-    Compute ordinary and normal immediate postdominators on this graph. -/
-def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
-    Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) × Points := Id.run do
+/-- A suspended caller has three views of its stack. The graph retains
+    the original words, uses destination labels for equality, and executes
+    blocks on parameters in place of non-label literals. Keep these views
+    together while searching. An unchanged stack needs no second list. -/
+private structure Layout (targets : IR.Targets) where
+  stack : Words
+  labels : List Nat
+  height : Nat
+  changed : Option Words
+  labels_eq : labels = stack.map (label targets)
+  height_eq : height = stack.length
+  changed_eq : changed.getD stack = labelWords targets stack
+
+variable {targets : IR.Targets}
+
+private def Layout.empty : Layout targets :=
+  ⟨[],[],0,none,rfl,rfl,rfl⟩
+
+/-- Classify each literal once for both the key and the next transfer. -/
+@[inline] private def Layout.cons (tail : Layout targets) (w : Option UInt256)
+    (ws : Words) (eq : ws = w :: tail.stack) : Layout targets :=
+  let kept := w.filter (fun v => targets.accepts v.toNat)
+  let changed := if w.isSome && kept.isNone then some (none::tail.changed.getD tail.stack)
+    else tail.changed.map (w::·)
+  ⟨ws,kept.elim 0 (fun v => v.toNat+1)::tail.labels,tail.height+1,changed,
+    by rw [eq,List.map_cons,tail.labels_eq]; rfl,
+    by rw [eq,tail.height_eq,List.length_cons],
+    by
+      rw [eq,labelWords_eq,List.map_cons,← labelWords_eq,← tail.changed_eq]
+      dsimp only [changed,kept]
+      cases w with
+      | none => cases tail.changed <;> rfl
+      | some v =>
+        cases ok : targets.accepts v.toNat <;> cases tail.changed <;> simp [ok,Option.filter]⟩
+
+/-- On a miss the whole successor list is already available. On a hit
+    rebuild only the local prefix, sharing even the caller's key suffix. -/
+private def Layout.extend (suffix : Layout targets) :
+    (front : Words) → {l : Layout targets // l.stack = front ++ suffix.stack}
+  | [] => ⟨suffix,rfl⟩
+  | all@(w::ws) =>
+    let tail := suffix.extend ws
+    let whole := if suffix.stack.isEmpty then all else w::tail.val.stack
+    have eq : whole = w::tail.val.stack := by
+      dsimp only [whole]
+      split
+      · rename_i same empty
+        simp [same,tail.property,List.isEmpty_iff.mp empty]
+      · rfl
+    ⟨tail.val.cons w whole eq,by change whole = _; rw [eq,tail.property]; rfl⟩
+
+private theorem labelWords_labels (ws : Words) :
+    (labelWords targets ws).map (label targets) = ws.map (label targets) := by
+  rw [labelWords_eq,List.map_map]
+  apply List.map_congr_left
+  intro w _
+  cases w with
+  | none => rfl
+  | some v => cases ok : targets.accepts v.toNat <;> simp [label,Option.filter,ok]
+
+private theorem labelWords_twice (ws : Words) :
+    labelWords targets (labelWords targets ws) = labelWords targets ws := by
+  simp only [labelWords_eq,List.map_map]
+  apply List.map_congr_left
+  intro w _
+  cases w with
+  | none => rfl
+  | some v => cases ok : targets.accepts v.toNat <;> simp [Option.filter,ok]
+
+private def retainHead (keep : Bool) (stack clean : Words) : Words :=
+  match stack with
+  | [] => []
+  | v::_ => if keep then v::clean.tail else clean
+
+private theorem retainHead_eq (keep : Bool) (ws : Words) :
+    retainHead keep ws (labelWords targets ws) =
+      match ws with
+      | v::tail => if keep then v::labelWords targets tail else labelWords targets ws
+      | [] => [] := by
+  cases ws <;> simp [retainHead,labelWords_eq]
+
+private theorem retainHead_spec (keep : Bool) (ws : Words) :
+    let stack := retainHead keep ws (labelWords targets ws)
+    stack.map (label targets) = ws.map (label targets) ∧ stack.length = ws.length ∧
+      labelWords targets stack = labelWords targets ws := by
+  have len (xs : Words) : (labelWords targets xs).length = xs.length := by simp [labelWords_eq]
+  have cons (v : Option UInt256) (xs : Words) :
+      labelWords targets (v::xs) = v.filter (fun w => targets.accepts w.toNat) :: labelWords targets xs :=
+    by simp [labelWords_eq]
+  rw [retainHead_eq]
+  cases ws with
+  | nil => exact ⟨rfl,rfl,rfl⟩
+  | cons v vs =>
+    cases keep
+    · exact ⟨labelWords_labels _,len _,labelWords_twice _⟩
+    · simp only [↓reduceIte, List.map_cons,labelWords_labels,List.length_cons,len,cons,
+        labelWords_twice,and_self]
+
+/-- The status exception is decided at dequeue time as before. It can
+    change the first word, but never the height or any destination label. -/
+private def Layout.input (l : Layout targets) (sites : Std.HashSet Nat) (pc : Nat) : Layout targets :=
+  match h : l.changed with
+  | none => l
+  | some clean =>
+    let keep := sites.contains pc
+    have hc : clean = labelWords targets l.stack := by simpa [h] using l.changed_eq
+    let stack := retainHead keep l.stack clean
+    have spec := retainHead_spec (targets := targets) keep l.stack
+    ⟨stack,l.labels,l.height,if keep then some clean else none,
+      by rw [l.labels_eq]; unfold stack; rw [hc,spec.1],
+      by rw [l.height_eq]; unfold stack; rw [hc,spec.2.1],
+      by
+        unfold stack
+        rw [hc,spec.2.2]
+        cases keep <;> cases l.stack <;> rfl⟩
+
+private theorem Layout.input_eq (l : Layout targets) (sites : Std.HashSet Nat) (pc : Nat) :
+    (l.input sites pc).stack =
+      match l.stack with
+      | v::tail => if sites.contains pc then v::labelWords targets tail else labelWords targets l.stack
+      | [] => [] := by
+  rw [← retainHead_eq,← l.changed_eq]
+  unfold input
+  split <;> rename_i h <;> (conv => rhs; rw [h])
+  · cases l.stack <;> cases sites.contains pc <;> rfl
+  · rfl
+
+/-- A hit already established the inspected prefix. Drop it from the
+    current caller's views without scanning or classifying the suffix. -/
+private def Layout.strip (l : Layout targets) (args tail : Words)
+    (ok : l.stack = args ++ tail) : Layout targets :=
+  ⟨tail,l.labels.drop args.length,l.height-args.length,l.changed.map (·.drop args.length),
+    by simp [l.labels_eq,ok],
+    by simp [l.height_eq,ok],
+    by
+      have drop : (l.changed.map (·.drop args.length)).getD tail =
+          (l.changed.getD l.stack).drop args.length := by
+        cases l.changed <;> simp [ok]
+      rw [drop,l.changed_eq,ok]
+      simp [labelWords_eq]⟩
+
+private def Cached.resume? (entry : Cached) (l : Layout targets) : Option (Edges × Layout targets) :=
+  match h : stripInputs entry.inputs l.stack with
+  | none => none
+  | some tail => some (entry.output,l.strip entry.inputs tail ((stripInputs_spec ..).mp h))
+
+private structure Arrival (targets : IR.Targets) where
+  pc : Nat
+  layout : Layout targets
+
+private def Arrival.cursor (a : Arrival targets) : Cursor := ⟨a.pc,a.layout.stack⟩
+
+private def Arrival.key (a : Arrival targets) : Key := (a.pc,a.layout.labels)
+
+private theorem Arrival.key_eq (a : Arrival targets) :
+    a.key = Context.key targets a.cursor ∧ a.layout.height = a.key.2.length := by
+  simp [Arrival.key,Context.key,cursor,a.layout.labels_eq,a.layout.height_eq]
+
+private def Layout.arrive (suffix : Layout targets) (c : Cursor) : Arrival targets :=
+  ⟨c.pc,(suffix.extend c.stack).val⟩
+
+private theorem Layout.arrive_eq (suffix : Layout targets) (c : Cursor) :
+    (suffix.arrive c).cursor = {c with stack := c.stack ++ suffix.stack} := by
+  simp only [arrive,Arrival.cursor,(suffix.extend c.stack).property]
+
+/-- Retain just the edge data needed after assigning the neighbor IDs.
+    In particular there is no intermediate list of restored cursors. -/
+private def Edges.finish (e : Edges) (suffix : Layout targets) : Edges :=
+  if suffix.stack.isEmpty then {e with next := []}
+  else {e with
+    next := []
+    branch := e.branch.map (fun (pc,ns) => (pc,ns ++ suffix.labels))
+    untouched := e.untouched+suffix.height}
+
+private theorem Edges.finish_eq (e : Edges) (suffix : Layout targets) :
+    e.finish suffix = {e.restore targets suffix.stack with next := []} := by
+  unfold finish
+  split
+  · rename_i empty
+    cases h : e.branch <;> simp [Edges.restore,List.isEmpty_iff.mp empty,h]
+  · simp [Edges.restore,suffix.labels_eq,suffix.height_eq]
+
+private def expanded (step : Edges × Layout targets) : Edges :=
+  let (e,suffix) := step
+  {e.finish suffix with next := e.next.map (fun c => (suffix.arrive c).cursor)}
+
+private theorem expanded_empty (e : Edges) : expanded (e,Layout.empty (targets := targets)) = e := by
+  cases e
+  simp [expanded,Edges.finish,Layout.arrive_eq,Layout.empty]
+
+private theorem Cached.resume_eq (entry : Cached) (l : Layout targets) :
+    (entry.resume? l).map expanded = entry.apply? targets l.stack := by
+  unfold resume? apply?
+  split <;> rename_i h <;> (conv => rhs; rw [h])
+  · rfl
+  · simp only [Option.map_some,expanded,Edges.finish_eq,Layout.arrive_eq,Layout.strip,Edges.restore]
+
+@[inline] private def visit (src : ByteArray) (ratios : Divisions) (pc : Nat)
+    (input : Layout targets) (memo : Array (Option Cached)) :
+    (Edges × Layout targets) × Array (Option Cached) :=
+  match memo[pc]?.join.bind (fun prior => prior.resume? input) with
+  | some step => (step,memo)
+  | none =>
+    let (facts,hidden) := block src targets ratios ⟨pc,input.stack⟩ input.height input.height_eq
+    let more := if hidden > 0 && pc > 0 && pc < memo.size then
+        memo.set! pc (some (Cached.summary (input.stack.take (input.height-hidden)) facts hidden))
+      else memo
+    ((facts,Layout.empty),more)
+
+/-- The actual cache selection, ordered successors, branch metadata and
+    replacement entry agree with restoring whole stacks on every hit. -/
+private theorem visit_eq (src : ByteArray) (ratios : Divisions) (pc : Nat)
+    (input : Layout targets) (memo : Array (Option Cached)) :
+    let result := visit src ratios pc input memo
+    (expanded result.1,result.2) =
+      match memo[pc]?.join.bind (fun prior => prior.apply? targets input.stack) with
+      | some facts => (facts,memo)
+      | none =>
+        let (facts,hidden) := block src targets ratios ⟨pc,input.stack⟩ input.stack.length rfl
+        let more := if hidden > 0 && pc > 0 && pc < memo.size then
+            memo.set! pc (some (Cached.make input.stack facts hidden))
+          else memo
+        (facts,more) := by
+  have hit : memo[pc]?.join.bind (fun prior => prior.apply? targets input.stack) =
+      (memo[pc]?.join.bind (fun prior => prior.resume? input)).map expanded := by
+    cases memo[pc]?.join with
+    | none => rfl
+    | some prior => exact (prior.resume_eq input).symm
+  rw [hit]
+  unfold visit
+  cases memo[pc]?.join.bind (fun prior => prior.resume? input) with
+  | some => rfl
+  | none =>
+    simp only [Option.map_none,expanded_empty,Cached.make,trim,input.height_eq]
+
+/-- The search queue owns the layouts. Only the original cursors and
+    their heights escape into the later graph passes. -/
+private def gather (queue : Array (Arrival targets)) : Points :=
+  ⟨queue.map Arrival.cursor,#[],#[],queue.map (fun a => a.layout.height),by
+    rw [Array.map_map]
+    apply Array.map_congr_left
+    intro a _
+    exact a.layout.height_eq⟩
+
+private theorem gather_eq (queue : Array (Arrival targets)) (i : Nat) :
+    (gather queue).states.size = queue.size ∧
+    (gather queue).states[i]? = queue[i]?.map Arrival.cursor := by
+  simp [gather,Array.getElem?_map]
+
+private theorem gather_push (queue : Array (Arrival targets)) (a : Arrival targets) :
+    gather (queue.push a) =
+      (gather queue).push a.cursor a.layout.height a.layout.height_eq := by
+  simp [gather,Points.push]
+
+private structure Discovery where
+  points : Points
+  edges : Array Edges
+  neighbors : Array (List Nat)
+  returns : Std.HashSet Key
+  parents : Std.HashMap Nat (List Nat)
+
+/-- On shallow graphs the additional layout per arrival costs more
+    than the scan it saves. Keep just the cursors on this path. -/
+private def shallow (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
+    Discovery := Id.run do
   let entry : Cursor := ⟨0,[]⟩
   let mut ids : Std.HashMap Key Nat := ({} : Std.HashMap Key Nat).insert (key targets entry) 0
   let mut points : Points := ⟨#[entry],#[],#[],#[0],by simp [entry]⟩
@@ -732,7 +1067,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
     let facts ← match hit with
       | some facts => pure facts
       | none => do
-        let (facts,hidden) := block src targets ratios {start with stack}
+        let (facts,hidden) := block src targets ratios {start with stack} stack.length rfl
         if hidden > 0 && start.pc > 0 && start.pc < memo.size then
           memo := memo.set! start.pc (some (Cached.make stack facts hidden))
         pure facts
@@ -761,6 +1096,71 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
             returns := returns.insert k
     edges := edges.push {facts with next := []}
     neighborIds := neighborIds.push neighbors.reverse
+  return ⟨points,edges,neighborIds,returns,parents⟩
+
+/-- Larger graphs reuse the suspended suffix on cache hits. -/
+private def shared (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
+    Discovery := Id.run do
+  let entry : Arrival targets := ⟨0,.empty⟩
+  let mut ids : Std.HashMap Key Nat := ({} : Std.HashMap Key Nat).insert entry.key 0
+  let mut queue := #[entry]
+  let mut edges : Array Edges := #[]
+  let mut neighborIds : Array (List Nat) := #[]
+  let mut statusSites : Std.HashSet Nat := {}
+  let mut memo : Array (Option Cached) := #[]
+  let mut returns : Std.HashSet Key := {}
+  let mut parents : Std.HashMap Nat (List Nat) := {}
+  let limit := graphLimit src
+  for i in [:limit] do
+    let some start := queue[i]? | break
+    -- A checked tuple layout retains jump labels but turns ordinary values
+    -- into parameters. Do not prune edges on a concrete first example of
+    -- such a parameter. Block-local constants still fold normally.
+    -- A PUSH1 1 before a label does not imply a retained call flag.
+    -- Only a recognized incoming zero test can propose retaining that
+    -- flag, and this exception never extends to the rest of the stack.
+    let input := start.layout.input statusSites start.pc
+    -- Avoid the dense table altogether for small context graphs.
+    -- At most one summary survives per physical start address.
+    if i == 512 then memo := Array.replicate (min 32768 src.size) none
+    let ((facts,suffix),updated) := visit src ratios start.pc input memo
+    memo := updated
+    if let some pc := facts.status then statusSites := statusSites.insert pc
+    let mut neighbors := []
+    for child in facts.next do
+      let after := suffix.arrive child
+      -- The frame scan needs physical predecessors, not one copy per
+      -- caller. Nine parents already disable its finite multi-arm case.
+      let ps := parents.getD after.pc []
+      if ps.length < 9 && !ps.contains start.pc then
+        parents := parents.insert after.pc (start.pc::ps)
+      let k := after.key
+      -- Assign the edge now, while its context key is still available.
+      -- The cap is a sentinel only for ineligible new states. Such a key
+      -- cannot later enter the graph, since its height is part of the key.
+      if queue.size ≥ limit || after.layout.height > 160 then
+        neighbors := ids.getD k limit :: neighbors
+      else
+        let (prior,more) := ids.getThenInsertIfNew? k queue.size
+        ids := more
+        neighbors := prior.getD queue.size :: neighbors
+        if prior.isNone then
+          queue := queue.push after
+          if after.pc > 0 && src[after.pc-1]? == some 0x56 then
+            returns := returns.insert k
+    edges := edges.push (facts.finish suffix)
+    neighborIds := neighborIds.push neighbors.reverse
+  let points := gather queue
+  return ⟨points,edges,neighborIds,returns,parents⟩
+
+/-- Build a context-sensitive block graph first. In particular, the same
+    Solidity helper called from two return addresses has two successors.
+    Compute ordinary and normal immediate postdominators on this graph. -/
+def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
+    Plans × Plans × Guards × Std.HashSet Key × Std.HashMap Nat (List Nat) × Points := Id.run do
+  let ⟨points,edges,neighborIds,returns,parents⟩ := if targets.index.size < 256 then
+      shallow src targets ratios
+    else shared src targets ratios
   let states := points.states
   let sink := states.size
   let mut succ := Array.replicate (sink+1) []
@@ -781,7 +1181,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
   let mut guards : Guards := {}
   for facts in edges, i in [:edges.size] do
     let some site := facts.branch | continue
-    if succ[i]!.length < 2 then continue
+    unless multiple succ[i]! do continue
     -- Context.next orders the fallthrough edge before the taken edge.
     if let [fall,taken] := succ[i]! then
       let fallClosed := decide (normalPost[fall]! > sink)
@@ -789,7 +1189,7 @@ def regions (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) :
       if fallClosed != takenClosed then guards := guards.insert site fallClosed
     let eligible (node : Nat) : Option (Nat × Cursor) := do
       let cursor ← states[node]?
-      guard ((pred[node]?.getD []).length > 1)
+      guard (multiple (pred[node]?.getD []))
       return (node,cursor)
     let ordinary := post[i]?.bind eligible
     let successful := if succ[i]!.any (fun t => normalPost[t]! > sink) then none

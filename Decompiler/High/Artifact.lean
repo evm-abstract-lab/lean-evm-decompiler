@@ -348,7 +348,7 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
   | .firstInput r tail =>
     let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites path (rows.push r) (direct.elim links links.push) tail operand
-  | .message numeric r tail =>
+  | .action numeric r tail =>
     let direct := mappedNode operand rows.size "statement" "direct" [siteOrigin r "operation"]
     let next := if numeric then path.down [1,1] else path.child 1
     flowSites next (rows.push r) (direct.elim links links.push) tail
