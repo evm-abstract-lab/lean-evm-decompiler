@@ -3,6 +3,7 @@ import Decompiler.High.Track.Compile
 import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
 import Decompiler.High.Track.Choice
+import Decompiler.High.Track.TailAssign
 import Decompiler.High.Track.CommonPass
 import Decompiler.High.ClosedCharges
 import Decompiler.High.Track.Initial
@@ -61,6 +62,7 @@ structure Plan where
       locations are still indexed on the specialized tree. -/
   layoutInput : Option EvmLang.High.Expr := none
   choices : Option (EvmLang.High.Expr × Track.Choice.Trace) := none
+  updates : Track.TailAssign.Trace := .same
 
 private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
   let reduced := match Track.Erase.optimize? p.evidence.document.body with
@@ -159,6 +161,21 @@ private def carriedLoops : Flow.SiteTree → Nat
   | .buffer _ t | .calculate _ t | .decoded _ _ t | .firstInput _ t | .action _ _ t => carriedLoops t
   | _ => 0
 
+/-- Install the assignment only on the final expression, after the
+    function table is fixed. The new document goes through the same
+    type checker as the other proposals. -/
+private def directUpdates (p : Plan) : Plan := Id.run do
+  let some (_,changed) := p.choices | return p
+  unless changed.hasCounter do return p
+  let some edit := Track.TailAssign.optimize? p.evidence.document.body | return p
+  let out := Track.TailAssign.publish p.evidence edit
+  if h : FastCheck.valid out.document then
+    return {p with
+      evidence := out
+      updates := edit.trace
+      typed := some ⟨by rw [← FastCheck.valid_eq]; exact h⟩}
+  return p
+
 private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count : Nat)
     (compact share : Bool) : Plan :=
   let base := initial.evidence
@@ -178,13 +195,14 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
     | some (fresh,trace) =>
       {plan with evidence := fresh,typed := none,choices := some (plan.evidence.document.body,trace)}
     | none => plan
-  match Outline.optimize? plan.evidence share with
-  | none => plan
-  | some compact =>
-    {plan with
-      evidence := compact.evidence
-      calls := some (plan.evidence.document.body,compact.edits)
-      typed := some ⟨compact.typed⟩}
+  let plan := match Outline.optimize? plan.evidence share with
+    | none => plan
+    | some compact =>
+      {plan with
+        evidence := compact.evidence
+        calls := some (plan.evidence.document.body,compact.edits)
+        typed := some ⟨compact.typed⟩}
+  directUpdates plan
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let writes := src.data.contains 0x52 || src.data.contains 0x53

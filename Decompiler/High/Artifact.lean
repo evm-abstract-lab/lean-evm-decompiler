@@ -769,9 +769,10 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput, choices⟩ =>
+  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput, choices, updates⟩ =>
     let tree := spanIndex e.document out
-    let index := expandCalls tree e.document.functions calls
+    let earlier := {tree with main := beforeUpdates [0] tree.main updates}
+    let index := expandCalls earlier e.document.functions calls
     let unshared := match choices with
       | none => index.root
       | some (_,trace) => beforeChoices [0] index.root trace

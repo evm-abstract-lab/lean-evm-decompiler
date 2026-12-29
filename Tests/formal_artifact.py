@@ -655,6 +655,80 @@ def check_storage_loop_sites(path, source, original):
         assert verify(path, packet, source=edited)["mapping"] == "replayed"
 
 
+def check_counter_updates(temp):
+    # Check the native file spelling, byte ranges and CLI replay. The
+    # simulation theorems cover the loop itself and every gas balance.
+    source = "5f5b60016040510381101561001957805f55600101610001565b5000"
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(source, profile)
+        doc = data["formal"]
+        text, view = doc["text"], doc["reading"]
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert "while (x1 < (abi.cursor(buffer) - 1)) {" in view
+        assert "let " not in view and "continue" not in view and "break" not in view
+        assert "while @gas(1) @gas(3, 3, memory(3, 64, 32, 0)) @gas(3, 3, 3, 3, 3, 10) " in text
+        assert "@gas(3, 3, 3, 8) x1 = (1 + x1)" in text
+        positions = {(rows[m["step"]]["pc"], m["role"]): m for m in data["mapping"]}
+        for pc, role, token in [
+            (6, "value", "abi.cursor(buffer)"),
+            (7, "value", "(abi.cursor(buffer) - 1)"),
+            (14, "statement", "(x1 < (abi.cursor(buffer) - 1))"),
+            (17, "statement", "evm.sstore(0, x1)"),
+            (20, "value", "(1 + x1)"),
+        ]:
+            m = positions[pc, role]
+            assert view[m["readingStart"]:m["readingEnd"]] == token
+            assert text[m["start"]:m["end"]] == token
+        back = positions[24, "resource"]
+        assert text[back["start"]:back["end"]] == "8"
+        assert view[back["readingStart"]:back["readingEnd"]] == "x1 = (1 + x1)"
+        path = temp / "counter.evm"
+        verify_text(path, source, text)
+        for before, after in [("x1 <", "x1 >="), ("64, 32", "65, 32"),
+                              ("3, 8) x1", "3, 7) x1"), ("(1 + x1)", "(2 + x1)")]:
+            assert text.count(before) == 1
+            verify_text(path, source, text.replace(before, after), 1)
+
+    # A test with a direct bound also loses its temporary. The second
+    # program explicitly consumes its exit index and keeps a value loop.
+    prefix = "345f5b8181101561001257600101610002565b"
+    dead = artifact(prefix + "505000")["formal"]["reading"]
+    assert "while (x2 < x0) {\n    x2 = (1 + x2)\n  }" in dead
+    used = artifact(prefix + "5f555000")["formal"]["reading"]
+    assert "loop -> uint256" in used and "evm.sstore(0, x1)" in used
+    assert "while " not in used
+
+
+def check_field_comparisons(temp):
+    # These reversed tests keep their intervening price list strictly
+    # after the timestamp read and before the comparison.
+    for src, op, fees in [
+        ("3642811161000b575f5ffd5b5f5500", "<", "3, 3, 3, 10"),
+        ("364281111561000c575f5ffd5b5f5500", ">=", "3, 3, 3, 3, 10"),
+    ]:
+        packet = artifact(src)
+        doc = packet["formal"]
+        rows = doc["certificate"]["rows"]
+        [jump] = [m for m in packet["mapping"] if rows[m["step"]]["opcode"] == 0x57]
+        term = f"(evm.timestamp() {op} @gas({fees}) x0)"
+        assert doc["text"][jump["start"]:jump["end"]] == term
+        assert doc["reading"][jump["readingStart"]:jump["readingEnd"]] == f"(evm.timestamp() {op} x0)"
+        verify_text(temp / "field.evm", src, doc["text"])
+        shifted = f"(@gas({fees}) evm.timestamp() {op} x0)"
+        verify_text(temp / "field.evm", src, doc["text"].replace(term, shifted), 1)
+
+    src = "365b34610015575b6020811015610019575b5f55005b5f5ffd5b5f5ffd"
+    packet = artifact(src)
+    doc = packet["formal"]
+    rows = doc["certificate"]["rows"]
+    assert 'if ((evm.callvalue() != 0) || (x0 >= 32)) { revert hex"" };' in doc["reading"]
+    assert "evm.callvalue() != @gas(3, 10) 0" in doc["text"]
+    assert [r["pc"] for r in rows if r["opcode"] == 0xfd] == [24, 28]
+    verify_text(temp / "or.evm", src, doc["text"])
+    verify_text(temp / "or.evm", src, doc["text"].replace(" != ", " == "), 1)
+
+
 def check_combined_guards(temp):
     # The Lean fragments cover every evaluation and gas failure. Check
     # the exact native projections, including the shared rejection, the
@@ -4906,6 +4980,8 @@ def main():
         check_reused_words(path.parent)
         check_paid_guards(path.parent)
         check_combined_guards(path.parent)
+        check_counter_updates(path.parent)
+        check_field_comparisons(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)

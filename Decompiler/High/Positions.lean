@@ -259,6 +259,33 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
     | .node f r _ => .node f r [next]
     | _ => .missing
 
+/-- Recover the operand of the old temporary and the exact assignment
+    that consumed it. Prices on the spine are still at their own tokens. -/
+private def resultSpans (path : EvmLang.High.Path) (pos : SpanIndex) :
+    Track.TailAssign.Spine → SpanIndex × SpanIndex
+  | .here => (pos.child 0,pos)
+  | .right rest =>
+    let (old,write) := resultSpans (1::path) (pos.child 1) rest
+    (group pos [pos.child 0,old],write)
+  | .price fees rest =>
+    let (old,write) := resultSpans (0::path) (pos.afterMeter fees) rest
+    (replaceAfter path pos old fees.length,write)
+
+def beforeUpdates (path : EvmLang.High.Path) (pos : SpanIndex) :
+    Track.TailAssign.Trace → SpanIndex
+  | .same => pos
+  | .assignment spine =>
+    let (old,write) := resultSpans (0::path) pos spine
+    group pos [old,group write [write]]
+  | .one t => group pos [beforeUpdates (0::path) (pos.child 0) t]
+  | .price fees t =>
+    replaceAfter path pos (beforeUpdates (0::path) (pos.afterMeter fees) t) fees.length
+  | .pair l r =>
+    group pos [beforeUpdates (0::path) (pos.child 0) l,beforeUpdates (1::path) (pos.child 1) r]
+  | .branch c a b =>
+    group pos [beforeUpdates (0::path) (pos.child 0) c,beforeUpdates (1::path) (pos.child 1) a,
+      beforeUpdates (2::path) (pos.child 2) b]
+
 /-- The second predicate was computed at the first site, while its
     jump and the charge for each arm remain on the second site. -/
 private def repeated (p : SpanIndex) (yes no : SpanIndex) : SpanIndex :=
