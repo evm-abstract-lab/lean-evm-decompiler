@@ -151,6 +151,54 @@ private def Write.encode (src : ByteArray) : Write → ErrorFrame.Patch
   | .word off v => ⟨off,IR.be32 v⟩
   | .copy off start count => ⟨off,MachineState.readPadded src start count⟩
 
+/-- Build a non-header word directly in big-endian order. Taking an
+    eight-bit result already discards the higher bits of the shifted word. -/
+private def directWord (word : UInt256) : ByteArray :=
+  ⟨Array.ofFn fun i : Fin 32 => UInt8.ofNat (word.toNat >>> (8 * (31-i.val)))⟩
+
+private theorem directWord_eq (word : UInt256) : directWord word = IR.be32 word := by
+  apply ByteArray.ext
+  apply Array.ext (by simp [directWord])
+  intro i hi hj
+  have bound : i < 32 := by simpa [directWord] using hi
+  have h := Proof.Memory.be32_byte word i bound
+  rw [getElem?_pos _ i (show i < (IR.be32 word).size from hj),Option.getD_some] at h
+  simp only [directWord,Array.getElem_ofFn]
+  change UInt8.ofNat (word.toNat >>> (8 * (31-i))) = (IR.be32 word)[i]
+  rw [h,Nat.shiftRight_eq_div_pow,Nat.pow_mul,show 256 = 2 ^ 8 by decide,UInt8.ofNat_mod_size]
+
+/-- Error frames often share the selector and short length words.
+    Cache only full values. No message byte or address is inferred. -/
+private def selector : UInt256 := .ofNat (0x08c379a0 * 2^224)
+private def smallWords : Thunk (Array (Thunk ByteArray)) := Thunk.mk fun _ =>
+  Array.ofFn fun i : Fin 257 => Thunk.mk fun _ => directWord (.ofNat i.val)
+
+private def encodedWord (word : UInt256) : ByteArray :=
+  if word = selector then directWord selector
+  else if h : word.toNat < 257 then
+    (smallWords.get[word.toNat]'(by simpa [smallWords,Thunk.get] using h)).get
+  else directWord word
+
+private theorem encodedWord_eq (word : UInt256) : encodedWord word = IR.be32 word := by
+  unfold encodedWord
+  split
+  · rename_i same
+    exact (directWord_eq selector).trans (congrArg IR.be32 same.symm)
+  · split
+    · have roundtrip : UInt256.ofNat word.toNat = word := by
+        apply congrArg UInt256.mk
+        exact Fin.ext (Nat.mod_eq_of_lt word.val.isLt)
+      simp only [smallWords,Thunk.get,Array.getElem_ofFn,roundtrip,directWord_eq]
+    · exact directWord_eq word
+
+private def Write.render (src : ByteArray) : Write → ErrorFrame.Patch
+  | .word off v => ⟨off,encodedWord v⟩
+  | .copy off start count => ⟨off,MachineState.readPadded src start count⟩
+
+@[csimp] private theorem Write.encode_eq : Write.encode = Write.render := by
+  funext src w
+  cases w <;> simp [Write.encode,Write.render,encodedWord_eq]
+
 private def ordered (src : ByteArray) (recent : List Write) : List ErrorFrame.Patch :=
   recent.foldl (fun acc w => w.encode src :: acc) []
 
