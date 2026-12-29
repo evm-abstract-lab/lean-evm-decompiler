@@ -51,8 +51,19 @@ def check(args, folder):
     sources, output = folder / "sources", folder / "objects"
     proofs = [HERE / "EthLibMemory.lean"]
     if not args.memory_only:
-        proofs.extend([HERE / "EthLibFrames.lean", HERE / "EthLibPush.lean"])
-    modules = load_modules(args.checkout, sources, proofs)
+        # Resume imports the memory lemmas. Exit also uses the frame witness.
+        proofs.extend(
+            HERE / filename
+            for filename in (
+                "EthLibFrames.lean",
+                "EthLibPush.lean",
+                "EthLibResume.lean",
+                "EthLibExit.lean",
+            )
+        )
+    example = HERE / "CallWindows.lean"
+    roots = proofs if args.call_windows is None else [*proofs, example]
+    modules = load_modules(args.checkout, sources, roots)
     print(f"Checking {len(modules)} unmodified modules at {REVISION}", flush=True)
     deps = TopologicalSorter(modules)
     deps.prepare()
@@ -97,6 +108,19 @@ def check(args, folder):
         subprocess.run(["lean", "--root", folder, "-o", obj, entry], env=env, check=True)
         subprocess.run(["leanchecker", "--fresh", "--verbose", entry.stem], env=env, check=True)
 
+    # The optional CSV exercises the Lean interpreters and serialization.
+    # Its rows do not participate in the kernel proof.
+    if args.call_windows is not None:
+        rows = subprocess.check_output(
+            ["lean", "-DautoImplicit=false", "-DwarningAsError=true", "--run", example],
+            env=env,
+        )
+        if not rows.startswith(b"op,p,n,") or len(rows.splitlines()) != 1321:
+            raise ValueError("unexpected CALL output")
+        with args.call_windows.open("xb") as handle:
+            handle.write(rows)
+        print(f"Wrote 1,320 CALL observations to {args.call_windows}")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -104,13 +128,22 @@ def main():
         "checkout", type=Path, help="local Ethereum EthLib repository with the pinned commit"
     )
     parser.add_argument("--jobs", type=int, default=2, help="concurrent EthLib module builds")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--call-windows",
+        type=Path,
+        metavar="CSV",
+        help="write a new CALL comparison file",
+    )
+    mode.add_argument(
         "--memory-only",
         action="store_true",
         help="check only the memory, buffer and quotation proofs",
     )
     parser.add_argument("--fresh", action="store_true", help="replay proofs with a fresh kernel")
     args = parser.parse_args()
+    if args.call_windows is not None and args.call_windows.exists():
+        parser.error(f"output already exists: {args.call_windows}")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if not os.environ.get("LEAN_PATH"):

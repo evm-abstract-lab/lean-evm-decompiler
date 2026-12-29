@@ -203,7 +203,8 @@ theorem writeInside (m v : ByteArray) (p : Nat) (room : p + v.size ≤ m.size) :
       congr 1
       omega
 
-private theorem zeroGrowth (m : ByteArray) (extra i : Nat) :
+/-- Growth alone preserves every zero-padded byte observation. -/
+theorem zeroGrowth (m : ByteArray) (extra i : Nat) :
     (memoryExtend m extra)[i]?.getD 0 = m[i]?.getD 0 := by
   unfold memoryExtend
   split
@@ -219,6 +220,29 @@ private theorem zeroGrowth (m : ByteArray) (extra i : Nat) :
     rfl
   · rw [getElem?_neg _ i later]
 
+/-- After a charge, the physical buffer holds the entire nonempty window.
+    For an empty window neither read nor write inspects its start. -/
+theorem windowCovered (m : ByteArray) (a n : U256) (w : Nat)
+    (aligned : m.size = 32 * w) (nz : n.toNat ≠ 0) :
+    let extra := (extendMemory m.size [(a,n)]).expandBy
+    a.toNat + n.toNat ≤ (memoryExtend m extra).size := by
+  intro extra
+  have size : (memoryExtend m extra).size = m.size + extra := by
+    unfold memoryExtend
+    split
+    · rename_i h
+      rw [h, Nat.add_zero]
+    · rw [ByteArray.size_append]
+      change m.size + (Array.replicate extra (0 : UInt8)).size = _
+      rw [Array.size_replicate]
+  rw [size]
+  dsimp only [extra]
+  rw [aligned, expansion]
+  simp only [touched, MachineState.activeWordsAfter, ite_eq_right nz]
+  have hi := Nat.le_max_right w ((a.toNat + n.toNat - 1) / 32 + 1)
+  change a.toNat + n.toNat ≤ 32 * w + 32 * (max w ((a.toNat + n.toNat - 1) / 32 + 1) - w)
+  omega
+
 /-- EthLib materializes entire paid words. The reference may store only
     the bytes up to the last write. They agree at every zero-padded index
     after charging and writing the same range. A zero-length write at a
@@ -233,27 +257,15 @@ theorem writeCharged (m v : ByteArray) (a n : U256) (w : Nat)
   · simp only [MachineState.writeBytes, memoryWrite, ite_eq_left empty, zeroGrowth]
   let extra := (extendMemory m.size [(a,n)]).expandBy
   have room : a.toNat + v.size ≤ (memoryExtend m extra).size := by
-    have size : (memoryExtend m extra).size = m.size + extra := by
-      unfold memoryExtend
-      split
-      · rename_i h
-        rw [h, Nat.add_zero]
-      · rw [ByteArray.size_append]
-        change m.size + (Array.replicate extra (0 : UInt8)).size = _
-        rw [Array.size_replicate]
-    rw [size]
-    dsimp only [extra]
-    rw [aligned, expansion]
-    have nz : n.toNat ≠ 0 := by omega
-    simp only [touched, MachineState.activeWordsAfter, ite_eq_right nz]
-    have hi := Nat.le_max_right w ((a.toNat + n.toNat - 1) / 32 + 1)
-    change a.toNat + v.size ≤ 32 * w + 32 * (max w ((a.toNat + n.toNat - 1) / 32 + 1) - w)
-    omega
+    rw [width]
+    exact windowCovered m a n w aligned (by omega)
   rw [← writeInside _ v _ room, MachineState.writeBytes_getElem?_getD,
     MachineState.writeBytes_getElem?_getD, zeroGrowth]
 
 run_cmd do
   for name in [``writeCharged,
+               ``windowCovered,
+               ``zeroGrowth,
                ``readPadded,
                ``writeInside,
                ``memory,
