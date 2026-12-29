@@ -2158,14 +2158,22 @@ private theorem supplemental_supported {a : Param} {loc : Resolve} {found : List
     exact ⟨⟨p,mem,source⟩,whereAt,List.any_eq_true.mp cond.1⟩
   · contradiction
 
-/-- Offset contraction can change the sign of a displayed displacement.
-    The arithmetic role and the two checked coordinates still belong to
-    the same use. Read its operator from the surviving expression. -/
+private def orderTest : String → Bool
+  | "<" | ">" | "<=" | ">=" => true
+  | _ => false
+
+/-- Contraction can change a displacement's sign. Moving a field read
+    into a test can put it on the left and reverse the comparison.
+    Keep the original evidence and coordinates. Only take the spelling
+    of the operation from the corresponding final syntax node. -/
 private def displayOp (finalOp : Span → Option String) (u : Use) (site : Span × Span) :
     String := Id.run do
   if u.operation == "+" || u.operation == "-" then
     if let some op := finalOp site.1 then
       if op == "+" || op == "-" then return op
+  else if orderTest u.operation then
+    if let some op := finalOp site.1 then
+      if orderTest op then return op
   return u.operation
 
 private def describe (loc : Resolve) (finalOp : Span → Option String) (a : Param) : Option Lean.Json := do

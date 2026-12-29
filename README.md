@@ -34,18 +34,18 @@ return evm.keccak256(bytes.zeros(32))
 汇合时省去的固定参数、显式缓冲区和函数调用。参数用途还会链接到对应运算。
 原始类型无法唯一确定时，候选和执行保证分别展示。
 
-以 Router02 的入口 `0x38ed1739` 为例，阅读器先展示 177 行的入口分支，
-完整正文有 3,236 行。比较第 5 个头部字和时间戳的代码为
+以 Router02 的入口 `0x38ed1739` 为例，阅读器先展示 138 行的入口分支，
+完整正文有 2,860 行。比较第 5 个头部字和时间戳的代码为
 
 ```text
 let x21 = abi.head(4);
-let x22 = evm.timestamp();
-((x21 >= x22) || revert f9(buffer));
+((evm.timestamp() <= x21) || revert f9(buffer));
 ```
 
 如果该字小于当前时间戳，右边的短路分支会构造 `UniswapV2Router: EXPIRED`
 并回滚。正文中的 `f9` 是这份程序局部的函数编号。多处失败分支可以调用同一段代码，
-每次调用仍有自己的计费位置。继续读[实际调用点和循环](ExecutableSimplification.md#怎样从一个调用点读懂复制循环)，
+每次调用仍有自己的计费位置。全文中有 17 个 `while` 循环。
+[从一段 22 字节的代码看循环条件和退出值](ExecutableSimplification.md#什么时候能把-loop-写成-while)，再读[实际调用点和循环](ExecutableSimplification.md#怎样从一个调用点读懂复制循环)，
 可以看到整字复制、尾字处理和返回数据校验分别发生在哪里。
 
 同一入口的 `let x54 = f3(buffer, x49, x25)` 从 `x25 + 32 + 32 × x49` 处
