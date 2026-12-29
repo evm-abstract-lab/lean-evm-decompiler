@@ -165,11 +165,13 @@ def recover {src} (graph : SourceInfo src) (points : Context.Points) : Option (B
     budget on an observed growing stack. Even with the larger set of
     proposed cuts, every interface is checked by the same builder. -/
 def extended {src} (graph : SourceInfo src) (points : Context.Points)
-    (budget work : Nat) : Option (Block src 0 []) := do
+    (budget work : Nat) : Option (Except (ReturnPlan.Saturation src) (Block src 0 [])) := do
   guard (budget > 131072 && points.within 128)
-  let plan ← ReturnPlan.propose src graph.targets true
-  let .ok block _ := attempt graph plan budget work | none
-  return block
+  match ← ReturnPlan.extended src graph.targets with
+  | .error count => return .error count
+  | .ok plan =>
+    let .ok block _ := attempt graph plan budget work | none
+    return .ok block
 
 /-- A signed normalization can return through a long run of balanced
     arithmetic branches. Keep their local joins separate from the
@@ -186,6 +188,16 @@ def series {src} (graph : SourceInfo src) (points : Context.Points)
     sharedReturns := plan.calls,uniformReturns := true
     excluded := ({} : Std.HashSet Nat).insertMany (graph.targets.pcs.filter (!joins.contains ·))}
   let .ok block _ := check input g plan budget (some hint) work | none
+  return block
+
+/-- Try a smaller set of call contexts only after all other recovery
+    attempts have failed on a saturated graph. Reuse the extended
+    builder and the same limits for work and output. -/
+def helpers {src} (graph : SourceInfo src) (count : ReturnPlan.Saturation src)
+    (budget work : Nat) : Option (Block src 0 []) := do
+  guard (graph.targets.index.size ≤ 4096)
+  let plan ← ReturnPlan.proposeHelpers src graph.targets count
+  let .ok block _ := attempt graph plan budget work | none
   return block
 
 end Decompiler.High.Flow.Routes.SharedReturns

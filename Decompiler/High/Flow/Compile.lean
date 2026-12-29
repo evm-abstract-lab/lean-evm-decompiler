@@ -445,6 +445,7 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           if let some block := Routes.tupleEntries graph points byteSwitch then return .ok (finish block)
     else if !staged && !continuations.isEmpty && e.reason == "structured instruction budget exhausted" then
       if let some block := compact work then return .ok (finish block)
+    let mut saturated := none
     if needsSharing e then
       -- The size of the hint graph schedules the two checked alternatives.
       -- Preserve the first successful layout. A truncated graph does not
@@ -456,7 +457,10 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           shared () <|> regions ()
         else regions () <|> shared ()
       if let some block := candidate then return .ok (finish block)
-      if let some block := Routes.SharedReturns.extended graph points budget work then return .ok (finish block)
+      match Routes.SharedReturns.extended graph points budget work with
+      | some (.ok block) => return .ok (finish block)
+      | some (.error count) => saturated := some count
+      | none => pure ()
       if let some block := Routes.SharedReturns.series graph points budget work then return .ok (finish block)
     -- A signed re-entry can grow the tentative stack without bound
     -- when an intervening rounded quotient has lost its sign.
@@ -482,6 +486,9 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
         if needsSharing issue then
           if let some shared := Routes.dispatchEntries strided points then
             return .ok (finish shared)
+    if let some count := saturated then
+      if let some block := Routes.SharedReturns.helpers graph count budget work then
+        return .ok (finish block)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=

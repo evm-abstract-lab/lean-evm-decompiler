@@ -46,6 +46,9 @@ private structure Summary where
   consumed : Nat
   output : List Source
   last : End
+  /-- Guarded targets omitted from the continuing path, with the net
+      stack change from block entry to the attempted transfer. -/
+  exits : List (Nat × Int)
   deriving Inhabited
 
 /-- Consume only as much caller stack as this block reads. Each DUP and
@@ -56,9 +59,9 @@ private def scan (src : ByteArray) (targets : IR.Targets) (start : Nat) : Option
   let mut stack : List Source := []
   let mut consumed := 0
   for i in [:512] do
-    if pc ≥ src.size then return ⟨consumed,stack,.halt false⟩
-    if pc != start && src[pc]? == some 0x5b then return ⟨consumed,stack,.flow pc⟩
-    let some (op,imm) := Fetch.decode src pc | return ⟨consumed,stack,.halt false⟩
+    if pc ≥ src.size then return ⟨consumed,stack,.halt false,[]⟩
+    if pc != start && src[pc]? == some 0x5b then return ⟨consumed,stack,.flow pc,[]⟩
+    let some (op,imm) := Fetch.decode src pc | return ⟨consumed,stack,.halt false,[]⟩
     let size := stack.length
     let extra := op.popArity-size
     if extra > 0 then
@@ -76,25 +79,125 @@ private def scan (src : ByteArray) (targets : IR.Targets) (start : Nat) : Option
       -- AND still needs a bound on all incoming words in the builder.
       if src.size ≤ 2^32 && src[pc+1]? == some 0x56 then
         match stack with
-        | .lowMask::v::_ | v::.lowMask::_ => return ⟨consumed,rest,.jump (pc+1) v true⟩
+        | .lowMask::v::_ | v::.lowMask::_ => return ⟨consumed,rest,.jump (pc+1) v true,[]⟩
         | _ => pure ()
       stack := .value 0::rest
     | .Dup k =>
       let x ← stack[k.idx.val]?
       stack := x::stack
     | .Swap k => stack ← stack.exchange 0 (k.idx.val+1)
-    | .StackMemFlow .JUMP => return ⟨consumed,rest,.jump pc (← stack.head?) false⟩
-    | .StackMemFlow .JUMPI => return ⟨consumed,rest,.branch (← stack.head?) (pc+1)⟩
-    | .STOP | .REVERT | .INVALID => return ⟨consumed,rest,.halt (i ≤ 3)⟩
-    | .RETURN | .SELFDESTRUCT => return ⟨consumed,rest,.halt false⟩
+    | .StackMemFlow .JUMP => return ⟨consumed,rest,.jump pc (← stack.head?) false,[]⟩
+    | .StackMemFlow .JUMPI => return ⟨consumed,rest,.branch (← stack.head?) (pc+1),[]⟩
+    | .STOP | .REVERT | .INVALID => return ⟨consumed,rest,.halt (i ≤ 3),[]⟩
+    | .RETURN | .SELFDESTRUCT => return ⟨consumed,rest,.halt false,[]⟩
     | _ => stack := List.replicate op.pushArity (.value 0) ++ rest
     pc := pc+1+pushWidth (src[pc]?.getD 0)
   -- A scan boundary is not a jump target. Resume the fallthrough in
   -- a fresh worklist item, with the output of this chunk as its input.
-  return ⟨consumed,stack,.resume pc⟩
+  return ⟨consumed,stack,.resume pc,[]⟩
 
 private def feed (stack : List Nat) (block : Summary) : List Nat :=
   block.output.map (Source.read stack) ++ stack.drop block.consumed
+
+/-- Substitute the values at a block exit for the next block's inputs.
+    Deeper references name the surviving suffix of the original stack. -/
+private def Summary.substitute (left : Summary) : Source → Source
+  | .input i => left.output[i]?.getD (.input (left.consumed + (i-left.output.length)))
+  | other => other
+
+private def Summary.followedBy (left right : Summary) : Summary :=
+  let last := match right.last with
+    | .jump site target mask => End.jump site (left.substitute target) mask
+    | .branch target next => End.branch (left.substitute target) next
+    | other => other
+  ⟨left.consumed + (right.consumed-left.output.length),
+    right.output.map left.substitute ++ left.output.drop right.consumed,last,
+    left.exits ++ right.exits.map fun (pc,n) => (pc,n+left.output.length-left.consumed)⟩
+
+/-- Composing summaries preserves stack wiring for every vector. Routing
+    the EVM itself still requires the checked instruction and transfer rules. -/
+private theorem read_substitute (stack : List Nat) (left : Summary) (src : Source) :
+    (left.substitute src).read stack = src.read (feed stack left) := by
+  cases src with
+  | value | lowMask => rfl
+  | input i =>
+    simp only [Summary.substitute]
+    by_cases inside : i < left.output.length
+    · rw [List.getElem?_eq_getElem inside]
+      change _ = ((left.output.map (Source.read stack) ++ stack.drop left.consumed)[i]?).getD 0
+      rw [List.getElem?_append_left (by simpa using inside),List.getElem?_map,List.getElem?_eq_getElem inside]
+      rfl
+    · rw [List.getElem?_eq_none (by omega)]
+      change _ = ((left.output.map (Source.read stack) ++ stack.drop left.consumed)[i]?).getD 0
+      rw [List.getElem?_append_right (by simpa using Nat.le_of_not_lt inside),List.length_map,List.getElem?_drop]
+      rfl
+
+private theorem feed_followedBy (stack : List Nat) (left right : Summary) :
+    feed stack (left.followedBy right) = feed (feed stack left) right := by
+  have eq : Source.read stack ∘ left.substitute = Source.read (feed stack left) := by
+    funext src
+    exact read_substitute stack left src
+  simp only [Summary.followedBy,feed,List.map_append,List.map_map,List.append_assoc]
+  rw [eq, List.drop_append, List.length_map, List.drop_drop, List.map_drop]
+  rfl
+
+/-- One arm may end locally or through a short chain of jumps. This is
+    only a hint for grouping callers. The builder checks both arms,
+    including the gas checkpoints of an actual exceptional halt. -/
+private def terminalPath (raw : Nat → Option Summary) (p : Nat) : Nat → Bool
+  | 0 => false
+  | n+1 => match (raw p).map Summary.last with
+    | some (.halt _) => true
+    | some (.flow dest) | some (.jump _ (.value (dest+1)) _) => terminalPath raw dest n
+    | some (.branch (.value (dest+1)) fall) => terminalPath raw dest n && terminalPath raw fall n
+    | _ => false
+
+/-- Keep the continuing arm in the summary. An explicit jump to a
+    shared failure or other terminal can still have its own menu entry. -/
+private def continuing (raw : Nat → Option Summary) (pc : Nat) : Option Summary := do
+  let b ← raw pc
+  let .branch (.value (dest+1)) fall := b.last | return b
+  if terminalPath raw fall 4 then return {b with last := .flow dest}
+  if terminalPath raw dest 4 then
+    return {b with last := .flow fall, exits := [(dest,Int.ofNat b.output.length-b.consumed)]}
+  return b
+
+/-- Summarize a bounded chain only when the final transfer reads an
+    input. A cyclic or unresolved chain simply has no summary. -/
+private def helper (next : Nat → Option Summary) (pc : Nat) : Option Summary := do
+  let mut out ← next pc
+  for _ in [:32] do
+    match out.last with
+    | .jump _ (.input _) _ => return out
+    | .flow dest | .jump _ (.value (dest+1)) _ =>
+      let b ← next dest
+      out := out.followedBy b
+    | _ => return ← none
+  none
+
+private def helpers (src : ByteArray) (targets : IR.Targets) : Std.HashMap Nat Summary := Id.run do
+  let step := continuing (scan src targets)
+  let mut entries := ({} : Std.HashMap Nat Summary)
+  for pc in targets.pcs do
+    if let some b := step pc then entries := entries.insert pc b
+  let mut calls := ({} : Std.HashMap Nat Summary)
+  for pc in targets.pcs do
+    if let some b := helper (fun p => entries[p]? <|> step p) pc then calls := calls.insert pc b
+  return calls
+
+/-- Contract only calls whose immediate caller supplied the return
+    label. Saved addresses belonging to deeper callers remain separate.
+    This changes the suggested cuts, never the checked code path. -/
+private def contracted (calls : Std.HashMap Nat Summary) (src : ByteArray) (targets : IR.Targets)
+    (pc : Nat) : Option Summary := do
+  let mut out ← continuing (scan src targets) pc
+  for _ in [:32] do
+    let .jump _ (.value (dest+1)) _ := out.last | break
+    let some b := calls[dest]? | break
+    let .jump _ (.input i) _ := b.last | break
+    let some (.value (_+1)) := out.output[i]? | break
+    out := out.followedBy b
+  return out
 
 private structure Vertex where
   inputs : List (List Nat) := []
@@ -102,6 +205,7 @@ private structure Vertex where
   join : Bool := false
   visits : Nat := 0
   successors : List Key := []
+  exits : List Key := []
   jump : Option Nat := none
   deriving Inhabited
 
@@ -123,15 +227,21 @@ private def terminal (blocks : Std.HashMap Nat Summary) (block : Summary) : Bool
   match block.last with
   | .halt _ => true
   | .jump _ (.value (n+1)) _ => match blocks[n]? with
-    | some ⟨_,_,.halt _⟩ => true
+    | some ⟨_,_,.halt _,_⟩ => true
     | _ => false
   | _ => false
+
+/-- Only an actual vector count beyond the extended limit requests a
+    retry. Unresolved transfers and growing stacks carry no such signal. -/
+abbrev Saturation (src : ByteArray) := {n : Nat // 2 * Context.graphLimit src < n}
 
 /-- The context limit counts distinct vectors entering a JUMPDEST. A
     separate counter charges all requests, including duplicates and
     fallthrough blocks. Exhaustion rejects the entire proposal. -/
 private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
-    (series : Option BranchSeries.Hint) : Option Graph := do
+    (series : Option BranchSeries.Hint) (contract : Bool) : Option (Except (Saturation src) Graph) := do
+  let calls := if contract then helpers src targets else {}
+  let lookup := if contract then contracted calls src targets else scan src targets
   let maxHeight := if expanded then 128 else 96
   let vectors := (if expanded then 2 else 1) * Context.graphLimit src
   let mut blocks : Std.HashMap Nat Summary := {}
@@ -154,10 +264,10 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
     let block ← match blocks[start]? with
       | some block => pure block
       | none => do
-        let block ← scan src targets start
+        let block ← lookup start
         blocks := blocks.insert start block
         if let .jump _ (.value (n+1)) _ := block.last then
-          if !blocks.contains n then blocks := blocks.insert n (← scan src targets n)
+          if !blocks.contains n then blocks := blocks.insert n (← lookup n)
         pure block
     let init := !nodes.contains key
     let mut v := nodes.getD key {}
@@ -173,9 +283,17 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       if dup then
         nodes := nodes.insert key v
         continue
-      guard (seen.size ≤ vectors)
+      if vectors < seen.size then
+        if over : 2 * Context.graphLimit src < seen.size then return .error ⟨seen.size,over⟩
+        return ← none
       v := {v with inputs := words::v.inputs}
     guard (block.consumed ≤ height)
+    if init then
+      for (pc,net) in block.exits do
+        let n := (Int.ofNat height+net).toNat
+        if !v.exits.contains (pc,n) then
+          v := {v with exits := (pc,n)::v.exits}
+          pending := ⟨pc,List.replicate n 0,some key⟩::pending
     let next := feed req.stack block
     let mut dests := []
     match block.last with
@@ -202,11 +320,11 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       pending := ⟨n,next,some key⟩::pending
     nodes := nodes.insert key v
   guard pending.isEmpty
-  return ⟨nodes,labels.reverse,blocks,resumed⟩
+  return .ok ⟨nodes,labels.reverse,blocks,resumed⟩
 
 /-- Select all successors of a shared return. Its label tests use the
     original source addresses. The chosen arm still pays the jump fee. -/
-private def cuts (g : Graph) (capacity : Nat) : Option (Std.HashSet Key × Std.HashMap Key (List Nat)) := do
+private def cuts (g : Graph) (capacity : Nat) (contract : Bool) : Option (Std.HashSet Key × Std.HashMap Key (List Nat)) := do
   let mut stops : Std.HashSet Key := {}
   let mut calls : Std.HashMap Key (List Nat) := {}
   for (_,v) in g.nodes do
@@ -223,7 +341,8 @@ private def cuts (g : Graph) (capacity : Nat) : Option (Std.HashSet Key × Std.H
     let small := match block.last with | .halt short => short | _ => false
     -- A frequently reached shared stub can have one abstract vector
     -- even when it occurs in many different suspended callers.
-    if (v.join && !small) || (v.visits ≥ 16 && v.inputs.length == 1 && !v.successors.isEmpty) then
+    if (v.join && (!small || (contract && v.visits ≥ 4))) ||
+        (v.visits ≥ 16 && v.inputs.length == 1 && !v.successors.isEmpty) then
       stops := stops.insert k
   guard (!stops.isEmpty && stops.size ≤ capacity && !calls.isEmpty)
   return (stops,calls)
@@ -293,6 +412,10 @@ private def window (g : Graph) (stops : Std.HashSet Key) (start : Key) :
     let node ← g.nodes[k]?
     let block ← g.blocks[k.1]?
     let outputs := forwarded inputs block
+    for dest in node.exits do
+      if stops.contains dest then
+        keep := min keep (min dest.2 (k.2-block.consumed))
+        if !exits.contains dest then exits := dest::exits
     for dest in node.successors do
       if stops.contains dest then
         keep := common outputs keep
@@ -358,10 +481,9 @@ private def combine (inputs : List (List Nat)) : List (List Parameter) := Id.run
     the normal region builder's instruction and work limits. Small menus
     can afford separate witnesses for forwarded labels. In a large menu,
     try to compress such witnesses along one common column at a time. -/
-private def plan? (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
-    (series : Option BranchSeries.Hint) : Option (Plan × Context.Plans) := do
-  let g ← graph src targets expanded series
-  let (original,calls) ← cuts g (if expanded then 6144 else 4096)
+private def plan? (g : Graph) (expanded : Bool) (series : Option BranchSeries.Hint)
+    (contract := false) : Option (Plan × Context.Plans) := do
+  let (original,calls) ← cuts g (if expanded then 6144 else 4096) contract
   let mut stops := original
   if let some hint := series then
     stops := stops.filter fun k => !hint.keepInline.contains k.1
@@ -371,7 +493,7 @@ private def plan? (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
   let masked := g.blocks.any (fun _ b => b.last matches .jump _ _ true)
   -- Replaying a long common body once per incoming vector duplicates
   -- the checked work. Merge one column at a time only for the new plans.
-  let merge := g.resumed || series.isSome || (if expanded then stops.size > 4096 else masked)
+  let merge := contract || g.resumed || series.isSome || (if expanded then stops.size > 4096 else masked)
   -- Dense tags follow traversal order. The route and every actual jump test
   -- retain the absolute source address.
   let mut ids : Std.HashMap Key Nat := {}
@@ -395,11 +517,38 @@ private def plan? (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
     | some hint => BranchSeries.localPlans hint.spans (fun pc h => g.nodes.contains (pc,h))
   return (⟨shapes,calls,edges,height,masked || expanded⟩,localPlans)
 
-def propose (src : ByteArray) (targets : IR.Targets) (expanded := false) : Option Plan :=
-  (plan? src targets expanded none).map Prod.fst
+def propose (src : ByteArray) (targets : IR.Targets) (expanded := false) : Option Plan := do
+  let .ok g ← graph src targets expanded none false | none
+  return (← plan? g expanded none).1
+
+/-- The extended attempt already observed the cardinality. Defer any
+    new work until the original alternatives have also failed. -/
+def extended (src : ByteArray) (targets : IR.Targets) : Option (Except (Saturation src) Plan) := do
+  match ← graph src targets true none false with
+  | .ok g => return .ok (← plan? g true none).1
+  | .error count => return .error count
+
+/-- Carrying the saturation signal never removes a previously available
+    extended plan or fabricates one from a failed attempt. -/
+theorem extended_eq (src : ByteArray) (targets : IR.Targets) :
+    (extended src targets).bind Except.toOption = propose src targets true := by
+  unfold extended propose
+  cases graph src targets true none false with
+  | none => rfl
+  | some g =>
+    cases g with
+    | error => rfl
+    | ok g =>
+      simp only [bind, Option.bind]
+      cases plan? g true none <;> rfl
+
+def proposeHelpers (src : ByteArray) (targets : IR.Targets) (_ : Saturation src) : Option Plan := do
+  let .ok g ← graph src targets true none true | none
+  return (← plan? g true none true).1
 
 def proposeSeries (src : ByteArray) (targets : IR.Targets) (hint : BranchSeries.Hint) :
-    Option (Plan × Context.Plans) :=
-  plan? src targets true (some hint)
+    Option (Plan × Context.Plans) := do
+  let .ok g ← graph src targets true (some hint) false | none
+  plan? g true (some hint)
 
 end Decompiler.High.Flow.ReturnPlan
