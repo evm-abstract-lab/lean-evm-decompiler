@@ -42,18 +42,4 @@ theorem back (live : s.isDone = false) (i : Nat) (e : Expr) (x : Locals)
   refine (move live (after := (i+1,w)::localWord i w x) w ?_ ?_).then (resume live)
   all_goals simp (disch := omega) [localWord,List.lookup,Simplify.update.cons,beq_eq_false_iff_ne.mpr]
 
-theorem backImage (live : s.isDone = false) (k : Nat) (e : Expr) (y : Locals)
-    (b : List Kont) (v w : Scalar) (m out : ByteArray) :
-    Silent d (machine s (locals k v m y) (newFrame k e b) (.values [w,contents out]))
-      (machine s (locals k w out y) b (.runLoop (.repeatBody (new k e)))) := by
-  let env (u : Scalar) (buf : ByteArray) := (k+2,w)::(k+3,contents out)::locals k u buf y
-  let ks := Kont.pop 2 :: .boundary (.repeatBody (new k e)) :: b
-  refine (Silent.one (b := machine s (env v m) ks (.eval (change k))) ?_).then ?_
-  · rw [step_live live]; rfl
-  unfold change
-  refine (move live (after := env w m) w ?_ ?_).then <|
-    (move live (after := env w out) (contents out) ?_ ?_).then (resume live)
-  all_goals
-    simp (disch := omega) [env,locals,List.lookup,Simplify.update.cons,beq_eq_false_iff_ne.mpr]
-
 end Decompiler.High.Outline.IndexLoop

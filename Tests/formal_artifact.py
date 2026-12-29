@@ -597,18 +597,20 @@ def check_shared_indices(data, expected, k, handoffs=None):
     text, view = doc["text"], doc["reading"]
     rows = doc["certificate"]["rows"]
     helpers = [fn for fn in doc["certificate"]["functions"]
-               if "loop -> bytes" in view[fn["body"]["readingStart"]:fn["body"]["readingEnd"]]]
+               if view[fn["body"]["readingStart"]:fn["body"]["readingEnd"]].startswith(f"mut (x{k+1}, x{k}) = ")]
     assert sorted(len(fn["calls"]) for fn in helpers) == expected
     for fn in helpers:
         body = fn["body"]
         raw = text[body["start"]:body["end"]]
         code = view[body["readingStart"]:body["readingEnd"]]
         assert code.startswith(f"mut (x{k+1}, x{k}) = (x0, 0);") and "buffer" not in code
-        assert f"break x{k+1}" in code and f"x{k} = x{k+2};\n    x{k+1} = x{k+3};" in code
+        advance = f"(x{k} + 32)" if k == 3 else f"(32 + x{k})"
+        assert code.endswith(f"x{k} = {advance};\n    x{k+1} = x{k+5}\n  }};\n  x{k+1}")
+        assert "continue" not in code and "break" not in code
         if k == 3:
             assert "slice_zero_padded(x4, (128 + x3), 32)" in code
         inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
-        for opcode, role, word in [(0x5b, "statement", "loop ->"), (0x57, "statement", f"(x{k} >= x1)"),
+        for opcode, role, word in [(0x5b, "statement", "while "), (0x57, "statement", f"(x{k} < x1)"),
                                    (0x51, "value", f"slice_zero_padded(x{k+1},"),
                                    (0x52, "statement", f"overlay(x{k+1},")]:
             links = [m for m in inside if m["role"] == role and rows[m["step"]]["opcode"] == opcode]
@@ -616,7 +618,15 @@ def check_shared_indices(data, expected, k, handoffs=None):
             for m in links:
                 assert word in text[m["start"]:m["end"]]
                 assert word in view[m["readingStart"]:m["readingEnd"]]
-        assert raw.index(f"memory(3, x{k+4}, 32, 0)") < raw.index(f"memory(3, x{k+6}, 32, 0)")
+        assert raw.index(f"memory(3, x{k+2}, 32, 0)") < raw.index(f"memory(3, x{k+4}, 32, 0)")
+        # The comparisons pay on every test. The back edge pays only
+        # on the taken body, at the step itself, before image assignment.
+        jumps = [m for m in inside if m["role"] == "resource" and rows[m["step"]]["opcode"] == 0x56]
+        assert len(jumps) == len({m["step"] for m in jumps}) == len(fn["calls"])
+        for charge in jumps:
+            assert text[charge["start"]:charge["end"]] == "8"
+            assert view[charge["readingStart"]:charge["readingEnd"]] == advance
+        assert raw.index("while @gas(") < raw.index(f"x{k} = @gas(") < raw.index(f"x{k+1} = x{k+5}")
         for m in fn["calls"]:
             args = view[m["readingStart"]:m["readingEnd"]]
             assert view[:m["readingStart"]].endswith("buffer = ")
@@ -741,17 +751,19 @@ def check_overlapping_loop(temp):
     data = artifact(code)
     doc = data["formal"]
     assert doc["status"] == "certified"
-    [helper] = [f for f in doc["certificate"]["functions"] if "loop ->" in
+    [helper] = [f for f in doc["certificate"]["functions"] if "while " in
                 doc["reading"][f["body"]["readingStart"]:f["body"]["readingEnd"]]]
-    assert len(helper["calls"]) == 9 and doc["reading"].count("loop ->") == 2
-    assert "loop -> bytes" in doc["reading"] and "break x3" in doc["reading"]
+    assert len(helper["calls"]) == 9 and doc["reading"].count("loop ->") == 1
+    assert doc["reading"].count("while (x2 < x1)") == 1
+    assert "x2 = (x2 + 32);\n    x3 = x6\n  };\n  x3\n}" in doc["reading"]
     assert doc["reading"].count("buffer = f0(buffer, ") == 9
     raw = doc["text"]
     assert "slice_zero_padded(x3, x2, 32)" in raw and "(16 + x2)" in raw
     assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
     verify_text(temp / "overlap.evm", code, raw)
     for old, new in [("slice_zero_padded(x3,", "slice_zero_padded(x0,"), ("(16 + x2)", "(15 + x2)"),
-                     ("(x2 + 32)", "(x2 + 31)"), ("memory(3, x7, 32, 0)", "memory(3, x2, 32, 0)")]:
+                     ("(x2 + 32)", "(x2 + 31)"), ("memory(3, x5, 32, 0)", "memory(3, x2, 32, 0)"),
+                     ("(x2 < x1)", "(x2 > x1)"), ("x3 = x6", "x3 = x4")]:
         assert old in raw
         verify_text(temp / "overlap.evm", code, raw.replace(old, new, 1), 1)
 
@@ -763,7 +775,8 @@ def check_overlapping_loop(temp):
         doc = data["formal"]
         assert doc["status"] == "certified"
         view = doc["reading"]
-        assert "loop -> (uint256, bytes)" in view and "break (x2, x3)" in view
+        assert view.startswith("fn f0(x0: bytes, x1: uint256) -> (uint256, bytes) {")
+        assert "while (x2 < x1)" in view and "x3 = x6\n  };\n  (x2, x3)\n}" in view
         assert len(doc["certificate"]["functions"][0]["calls"]) == 9
         assert view.count("let (_, ") == 9 - sum(i < 9 for i in live)
         assert view.count("evm.sstore(") == len(live)

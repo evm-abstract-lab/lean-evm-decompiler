@@ -224,6 +224,27 @@ private theorem popCons (n : Nat) (v : Scalar) (xs : Locals) (ks : List Kont) :
     popMany xs (.pop 1::ks) = popMany (xs++[(n,v)]) ks := by
   simp [popMany,popStep]
 
+/-- Local bindings made by this block cannot hide either loop register.
+    The caller may update those registers before popping the bindings. -/
+def FreshSlots (first count : Nat) (after before : Locals) : Prop :=
+  ∃ more : Locals, after = more ++ before ∧ more.length = count ∧
+    ∀ item ∈ more, first ≤ item.1
+
+private theorem FreshSlots.push {n k : Nat} {z y : Locals} {w : Scalar}
+    (ok : FreshSlots (n+1) k z ((n,w)::y)) : FreshSlots n (k+1) z y := by
+  obtain ⟨more,rfl,rfl,fresh⟩ := ok
+  refine ⟨more ++ [(n,w)],by simp,by simp,?_⟩
+  intro p mem
+  rcases List.mem_append.mp mem with l | r
+  · exact Nat.le_trans (Nat.le_succ _) (fresh p l)
+  · obtain rfl := List.mem_singleton.mp r
+    exact Nat.le_refl _
+
+private theorem FreshSlots.drop {n k : Nat} {z y : Locals} (ok : FreshSlots n k z y) :
+    z.drop k = y := by
+  obtain ⟨_,rfl,rfl,_⟩ := ok
+  exact List.drop_left
+
 /-- Returning to a loop also requires the previous local environment.
     Each translated line contributes exactly one slot, including a
     line that replaced the byte image and bound no source name. -/
@@ -233,7 +254,7 @@ private theorem framesAfter {ls rs out prev} (code : Lowering prev ρ ls out rs)
     (live : s.isDone = false) (h : Matches ρ x y m)
     (pre : Bool) (canEnter : pre = true → ls ≠ [])
     (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
-      z.drop rs.length = y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      FreshSlots ρ.next rs.length z y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
       Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
         (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
     Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
@@ -242,7 +263,7 @@ private theorem framesAfter {ls rs out prev} (code : Lowering prev ρ ls out rs)
   | nil =>
     cases pre with
     | true => exact (canEnter rfl rfl).elim
-    | false => exact done s live rfl [] y m (by simp) rfl (fun _ => rfl) h
+    | false => exact done s live rfl [] y m ⟨[],rfl,rfl,by simp⟩ rfl (fun _ => rfl) h
   | @cons prior names finalNames line ls rs t _ ih =>
     obtain ⟨name,fees,e⟩ := line
     cases name with
@@ -256,7 +277,7 @@ private theorem framesAfter {ls rs out prev} (code : Lowering prev ρ ls out rs)
       have unchanged : writes (⟨some n,fees,e⟩::ls) = false → mem = m := fun eq =>
         same (by simpa [writes] using eq)
       have next := done w active' (kept.trans preserved) (xs++[(n,val)]) zs mem
-        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add unchanged (by simpa using matched)
+        (FreshSlots.push restore) add unchanged (by simpa using matched)
       rw [popCons n val,popStep]
       simpa using next
     | none =>
@@ -266,9 +287,21 @@ private theorem framesAfter {ls rs out prev} (code : Lowering prev ρ ls out rs)
       intro w active' kept xs zs mem restore bound same matched
       have add : xs.map Prod.fst = boundNames (⟨none,fees,e⟩::ls) := bound
       have next := done w active' (kept.trans preserved) xs zs mem
-        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add (by simp [writes]) matched
+        (FreshSlots.push restore) add (by simp [writes]) matched
       rw [popStep]
       exact next
+
+theorem Lowers.freshFrames {ls rs out} (code : Lowers ρ ls out rs)
+    (live : s.isDone = false) (h : Matches ρ x y m)
+    (pre : Bool) (canEnter : pre = true → ls ≠ [])
+    (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
+      FreshSlots ρ.next rs.length z y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
+        (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
+      (machine s y b (.eval (block rs v))) := by
+  simpa only [blockWithEnd_none] using
+    framesAfter code (OffsetChain.empty _ _) EndOperand.absent live h pre canEnter done
 
 theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
     (live : s.isDone = false) (h : Matches ρ x y m)
@@ -279,8 +312,9 @@ theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
         (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
     Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
       (machine s y b (.eval (block rs v))) := by
-  simpa only [blockWithEnd_none] using
-    framesAfter code (OffsetChain.empty _ _) EndOperand.absent live h pre canEnter done
+  apply code.freshFrames live h pre canEnter
+  intro t active mem xs z buf fresh
+  exact done t active mem xs z buf fresh.drop
 
 /-- The caller's continuation receives just the results that were
     bound, in reverse execution order. All function-local bindings are

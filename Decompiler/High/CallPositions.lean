@@ -108,38 +108,46 @@ private def checkedBody (failure : SpanIndex) (path : Path) (index : SpanIndex) 
   | _ => index.child 0
 termination_by structural e => e
 
-private def indexLines (path : Path) (pos : SpanIndex) (fs : List Fee) : List Outline.Line → SpanIndex
+/-- The index update owns the back-edge prices. The last private
+    assignment installs the next image before the implicit repetition. -/
+private def indexLines (path : Path) (pos : SpanIndex) (fs : List Fee) :
+    List Outline.Line → SpanIndex × SpanIndex
   | [] =>
-    let pair := if fs.isEmpty then pos else pos.afterMeter fs
-    attach path pos (pair.child 0) fs.length
+    let update := pos.child 0
+    let paid := update.child 0
+    let value := if fs.isEmpty then paid else paid.afterMeter fs
+    (attach path paid value fs.length,group pos [group update [value],pos.child 1])
   | line::rest =>
     let first := pos.child 0
     let value := if line.fees.isEmpty then first else first.afterMeter line.fees
     let rhs := if line.name.isSome then value else group value [value]
-    group pos [attach (0::path) first rhs line.fees.length,indexLines (1::path) (pos.child 1) fs rest]
+    let (tail,update) := indexLines (1::path) (pos.child 1) fs rest
+    (group pos [attach (0::path) first rhs line.fees.length,tail],update)
 
-/-- A private image changes the seed, break and step tuples. Drop
-    just the synthesized slots and reconstruct the original updates.
-    The guard, operands and dynamic charges still belong to the body. -/
+/-- Rebuild the source branch under its while test. Inverted comparisons
+    keep the original operand paths. An explicit negation has one extra
+    layer, while a returned index now sits outside the loop. -/
 private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Expr)
     (imageOnly : Bool) : SpanIndex :=
   match Outline.IndexLoop.parse? source with
   | none => .missing
   | some ⟨p,_⟩ =>
-    let loop := head.child 1
-    let body := loop.child 0
-    let meter := body.child 0
-    let test := meter.afterMeter p.checks
+    let loop := head.down [1,0]
+    let meter := loop.child 0
+    let test := if p.checks.isEmpty then meter else meter.afterMeter p.checks
+    let condition := if (Outline.IndexLoop.gate p.onTrue p.test).wrapped then
+        match test.child 0 with
+        | .node _ _ children => group test children
+        | _ => test
+      else test
     let atTest := 0::0::1::path
-    let (ex,go) := if p.onTrue then (1,2) else (2,1)
-    let exit := test.child ex
-    let done := group exit [if imageOnly then .missing else exit.down [0,0]]
-    let step := indexLines (go::0::atTest) (test.child go) p.prices p.lines
+    let go := if p.onTrue then 2 else 1
+    let exit := head.down [1,1]
+    let done := group exit [if imageOnly then .missing else exit.child 0]
+    let (step,update) := indexLines (go::0::atTest) (loop.child 1) p.prices p.lines
     let arms := if p.onTrue then [done,step] else [step,done]
-    let check := attach atTest meter (group test (test.child 0::arms)) p.checks.length
-    let update := body.child 1
-    let set := group update [update.child 0,update.down [1,1]]
-    group head [head.down [0,1],group loop [group body [check,set]]]
+    let check := attach atTest meter (group test (condition::arms)) p.checks.length
+    group head [head.down [0,1],group loop [group loop [check,update]]]
 
 /-- Each source byte write has become a private binding in its
     original arm. Rebuild the setter node for the physical site walker.

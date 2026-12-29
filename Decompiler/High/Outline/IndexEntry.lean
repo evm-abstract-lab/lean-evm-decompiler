@@ -26,8 +26,8 @@ theorem prepare (withIndex : Bool) (plan : Lowered p ns) (id : Nat) (fees : List
         (machine t (localWord p.index (.uint p.seed) x) (.pop 1::a)
           (.runLoop (.repeatBody (old p.index p.rhs))))
         (machine t (locals (cursor ns) (.uint p.seed) t.memory env)
-          (.pop 2::.restore y::b)
-          (.runLoop (.repeatBody (new (cursor ns) (plan.rhs withIndex)))))) :
+          (afterLoop (cursor ns) withIndex (.restore y::b))
+          (.runLoop (.repeatBody plan.loopBody)))) :
     Pair d d' R (machine s x a (.eval (.meter fees p.source)))
       (machine s y b (.args (.fn id) [] (.meter fees .buffer::ns.map Expr.var))) := by
   let ks := b
@@ -44,7 +44,7 @@ theorem prepare (withIndex : Bool) (plan : Lowered p ns) (id : Nat) (fees : List
     simp [Lowered.declaration,Parameters.signature,Parameters.others,Function.comp_def]
   have path := Outline.invoke (b := ks) (f := plan.declaration id withIndex) running actual params found
   exact before (enterOld running p.index p.seed p.rhs x _)
-    (path.then (enterNew withIndex running (cursor ns) p.seed (plan.rhs withIndex) _ _ t.memory (inputs.buffer rfl)))
+    (path.then (enterNew withIndex running (cursor ns) p.seed plan.condition plan.payload _ _ t.memory (inputs.buffer rfl)))
     (done t running _ inputs)
 
 /-- Pay the caller's fees before capturing the buffer and entering both loops.
@@ -60,8 +60,8 @@ theorem enter (plan : Lowered p ns) (id : Nat) (fees : List Fee)
         (machine t (localWord p.index (.uint p.seed) x) (.pop 1::.bind [some j] u::a)
           (.runLoop (.repeatBody (old p.index p.rhs))))
         (machine t (locals (cursor ns) (.uint p.seed) t.memory env)
-          (.pop 2::.restore y::.bind outs v::b)
-          (.runLoop (.repeatBody (new (cursor ns) plan.rhs))))) :
+          (afterLoop (cursor ns) true (.restore y::.bind outs v::b))
+          (.runLoop (.repeatBody plan.loopBody)))) :
     Both d d' R (machine s x a (.eval (.bind false [some j] (.meter fees p.source) u)))
       (Prepared s y b (.bind false outs (invoke id fees ns) v) pre) := by
   let ks := Kont.bind outs v::b
