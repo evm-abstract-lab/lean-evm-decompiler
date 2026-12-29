@@ -2346,6 +2346,32 @@ def check_recovered_words(temp):
         assert any(op == 0x39 and role == "resource" for op, role, _, _ in links)
 
 
+def check_guard_exits(data, paired):
+    # A conjunction can share a single textual failure. Both jumps must
+    # still point to their own predicates, and each rejection keeps its PC.
+    doc = data["formal"]
+    rows = doc["certificate"]["rows"]
+    def sites(opcode):
+        return sorted((m for m in data["mapping"] if rows[m["step"]]["opcode"] == opcode
+                       and m["role"] == "statement"), key=lambda m: m["step"])
+
+    jumps, exits = sites(0x57), sites(0xfd)
+    assert len(exits) == len(jumps) == sum(row["opcode"] == 0xfd for row in rows)
+    assert len({rows[m["step"]]["pc"] for m in exits}) == len(exits)
+    for m in exits:
+        assert m["origins"][0]["pc"] == rows[m["step"]]["pc"]
+    for view, start, end in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+        spans = {(m[start], m[end]) for m in exits}
+        assert len(spans) == (1 if paired else len(exits))
+        assert doc[view].count("revert") == len(spans)
+        assert all(doc[view][lo:hi] == 'revert hex""' for lo, hi in spans)
+    if paired:
+        first, second = jumps
+        assert first["step"] < exits[0]["step"] < second["step"] < exits[1]["step"]
+        assert first["end"] < second["start"]
+        assert doc["reading"][first["readingEnd"]:second["readingStart"]] == " && "
+
+
 def check_repeated_checks(temp):
     # A forwarded native read has a distinct fee at its old position
     # and a reference to the earlier local. A state change still runs.
@@ -2509,15 +2535,16 @@ def check_repeated_checks(temp):
     # Same predicate, same pure computation under fresh names, and
     # the same unmodified memory word. A different mask or an intervening
     # write invalidates the inference, even when the read uses the same address.
-    for source, implied in [
-        ("5f3560203581811415610010575f5ffd5b8181141561001c575f5ffd5b505000", True),
-        ("5f3560203581811415610010575f5ffd5b908181141561001d575f5ffd5b505000", True),
-        ("5f356020358160ff168160ff161415610016575f5ffd5b8160ff168160ff161415610028575f5ffd5b505000", True),
-        ("5f356020358160ff168160ff161415610016575f5ffd5b8160ff168160fe161415610028575f5ffd5b505000", False),
-        ("5f356020355f525f518114610012575f5ffd5b5f51811461001e575f5ffd5b5000", True),
-        ("5f356020355f525f518114610012575f5ffd5b60015f525f518114610022575f5ffd5b5000", False),
-        ("5f358054811461000d575f5ffd5b335f558054811461001c575f5ffd5b5000", False),
+    for source, expected in [
+        ("5f3560203581811415610010575f5ffd5b8181141561001c575f5ffd5b505000", "implied"),
+        ("5f3560203581811415610010575f5ffd5b908181141561001d575f5ffd5b505000", "implied"),
+        ("5f356020358160ff168160ff161415610016575f5ffd5b8160ff168160ff161415610028575f5ffd5b505000", "implied"),
+        ("5f356020358160ff168160ff161415610016575f5ffd5b8160ff168160fe161415610028575f5ffd5b505000", "paired"),
+        ("5f356020355f525f518114610012575f5ffd5b5f51811461001e575f5ffd5b5000", "implied"),
+        ("5f356020355f525f518114610012575f5ffd5b60015f525f518114610022575f5ffd5b5000", "paired"),
+        ("5f358054811461000d575f5ffd5b335f558054811461001c575f5ffd5b5000", "separate"),
     ]:
+        implied = expected == "implied"
         data = artifact(source)
         doc = data["formal"]
         rows = doc["certificate"]["rows"]
@@ -2526,7 +2553,7 @@ def check_repeated_checks(temp):
                                  key=lambda m: m["step"])
         assert first["role"] == "statement"
         assert second["role"] == ("resource" if implied else "statement")
-        assert doc["reading"].count("revert") == (1 if implied else 2)
+        check_guard_exits(data, paired=expected == "paired")
         if implied:
             assert payment_spans(doc["text"])[second["start"], second["end"]] == "10"
         verify_text(temp / "guards.evm", source, doc["text"])
@@ -2585,7 +2612,7 @@ def check_bounded_words(temp):
         jumps = sorted((m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x57),
                        key=lambda m: m["step"])
         assert [m["role"] for m in jumps] == roles
-        assert doc["reading"].count("revert") == roles.count("statement")
+        check_guard_exits(data, paired=True)
         verify_text(temp / "bounds.evm", source, doc["text"])
         for m in jumps:
             if m["role"] == "resource":
