@@ -47,6 +47,87 @@ private def errorExits (img : Graph.Image)
       if target != frame.entry then exits := exits.insert frame.entry target
   return exits
 
+/-- Arithmetic needs three references to one wide PUSH before the
+    naming pass can save a binding. Between block boundaries, only DUP
+    can increase the number of copies. This count is an upper bound for
+    scheduling and never authorizes a name or a value. -/
+private def sameBlock (i : Instr) : Bool :=
+  i.opcode != 0x5b && !IndexedSSA.boundaryAfter i
+
+private def widePush (i : Instr) : Bool :=
+  0x70 ≤ i.opcode && i.opcode ≤ 0x7f
+
+private def duplicate (i : Instr) : Bool :=
+  0x80 ≤ i.opcode && i.opcode ≤ 0x8f
+
+private def arithmetic (i : Instr) : Bool :=
+  1 ≤ i.opcode && i.opcode ≤ 9
+
+@[inline] private def advance (n : Nat) (i : Instr) :=
+  if sameBlock i then
+    if n == 0 then (widePush i).toNat else if duplicate i then n+1 else n
+  else 0
+
+private def reachesUse (n : Nat) : List Instr → Bool
+  | [] => false
+  | i::ops => (3 ≤ n && arithmetic i) || reachesUse (advance n i) ops
+
+private theorem reachesUse_before (a b : List Instr) (n : Nat)
+    (hit : reachesUse (a.foldl advance n) b = true) :
+    reachesUse n (a ++ b) = true := by
+  induction a generalizing n with
+  | nil => exact hit
+  | cons i a ih =>
+    rw [List.cons_append,reachesUse]
+    exact (Bool.or_eq_true ..).mpr (.inr (ih (advance n i) hit))
+
+private theorem across {a : List Instr} (same : a.all sameBlock = true) (n : Nat) :
+    n ≤ a.foldl advance n := by
+  induction a generalizing n with
+  | nil => exact Nat.le_refl _
+  | cons i a ih =>
+    simp only [List.all_cons,Bool.and_eq_true] at same
+    refine Nat.le_trans ?_ (ih same.2 (advance n i))
+    unfold advance
+    rw [ite_eq_left same.1]
+    split <;> (try split) <;> simp_all only [beq_iff_eq] <;> omega
+
+/-- Any wide producer followed by two duplications and arithmetic in
+    the same decoded block is considered, even with unrelated intervening
+    instructions. The graph still checks the actual operand provenance. -/
+private theorem reachesUse_of_window (pre a b c post : List Instr) (start d e op : Instr)
+    (wide : widePush start = true) (one : duplicate d = true) (two : duplicate e = true)
+    (use : arithmetic op = true)
+    (same : (start :: (a ++ d :: (b ++ e :: c))).all sameBlock = true) :
+    reachesUse 0 (pre ++ start :: (a ++ d :: (b ++ e :: (c ++ op :: post)))) = true := by
+  simp only [List.all_cons,List.all_append,Bool.and_eq_true] at same
+  obtain ⟨hs,ha,hd,hb,he,hc⟩ := same
+  let s := advance (pre.foldl advance 0) start
+  let p := a.foldl advance s
+  let q := b.foldl advance (advance p d)
+  have positive : 1 ≤ s := by
+    unfold s advance
+    rw [ite_eq_left hs]
+    split <;> (try split) <;> simp_all only [beq_iff_eq,Bool.toNat_true] <;> omega
+  have aEnough : 1 ≤ p := Nat.le_trans positive (across ha s)
+  have bumped : advance p d = p+1 := by simp [advance,hd,one,show p ≠ 0 by omega]
+  have bEnough : 2 ≤ q := Nat.le_trans (by rw [bumped]; omega) (across hb (advance p d))
+  have last : advance q e = q+1 := by simp [advance,he,two,show q ≠ 0 by omega]
+  have bound : 3 ≤ c.foldl advance (advance q e) :=
+    Nat.le_trans (by rw [last]; omega) (across hc (advance q e))
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  exact .inl ((Bool.and_eq_true ..).mpr ⟨decide_eq_true bound,use⟩)
+
 /-- Check decoded instructions, including the possibility of a second
     cursor load in another block. A named wide word needs repeated uses
     of its SSA definition in arithmetic, and every frame needs both a
@@ -63,7 +144,7 @@ private def withFrames {src} (base : SourceInfo src) (parents : Std.HashMap Nat 
   let twoLoads := hasStores && ((ops.dropWhile (·.opcode != 0x51)).drop 1).any (·.opcode == 0x51)
   let calls := twoLoads && ops.any (fun i => (Graph.callOutputIndex? i.opcode).isSome)
   let reverts := twoLoads && ops.any (·.opcode == 0xfd)
-  unless wide || keyed || calls || reverts do return base
+  unless keyed || calls || reverts || (wide && reachesUse 0 ops) do return base
   let img := Graph.index src ops
   let nameWords := if wide then WordNames.analyze img else {}
   let errors := if reverts then MemoryPresentation.ErrorFrame.structured img else {}

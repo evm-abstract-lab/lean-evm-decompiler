@@ -1,5 +1,6 @@
 import Decompiler.High.Artifact
 import Decompiler.High.KernelReplay
+import Decompiler.High.Flow.WordNameFacts
 import Decompiler.Contract
 import Decompiler.Render
 import Decompiler.Statistics
