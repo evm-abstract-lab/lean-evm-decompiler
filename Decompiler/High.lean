@@ -11,6 +11,7 @@ import Decompiler.High.Simplify.Rewrite
 import Decompiler.High.Outline.Rewrite
 import Decompiler.High.Publication
 import Decompiler.High.Entry
+import Decompiler.High.ObservationLimits.Entry
 import Decompiler.Soundness
 import Decompiler.High.Recovery
 import DecompilerBase.Formal.Contract
@@ -344,7 +345,7 @@ private theorem offer_preserves (src : ByteArray) (candidate : Offer) (prior : U
   simp only [offer,choose,admissible_iff]
   split <;> assumption
 
-private def propose (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Offer :=
+private def search (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Offer :=
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
@@ -372,6 +373,14 @@ private def propose (profile : Reading.Profile) (src : ByteArray) : Except Diagn
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
     .ok ⟨closed e a.rows,none⟩
+
+/-- The ordinary bytecode entry has an empty stack. A missing operand
+    of an observable instruction cannot be supplied by a generic stack
+    fault. Keep the diagnostic and skip graph discovery in this case. -/
+private def propose (p : Reading.Profile) (src : ByteArray) : Except Diagnostic Offer :=
+  match ObservationLimits.atEntry? src with
+  | some _ => .error ⟨some 0,none,"operand stack underflow in effectful instruction"⟩
+  | none => search p src
 
 def prepare (p : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   choose src (propose p src)
@@ -436,6 +445,24 @@ theorem generateWith_eq (p : Reading.Profile) (src : ByteArray) :
   simp only [Decompiler.decompile,Pass.pipeline,List.foldl_cons,List.foldl_nil,
     simplify_hir,Publication.output_eq]
   rfl
+
+/-- Skipping the impossible cases preserves the exact successful output
+    of running the full search, including both text projections. -/
+theorem entry_filter_preserves (p : Reading.Profile) (src : ByteArray) :
+    (generateWith p src).high.toOption =
+      (DecompilerBase.Structured.decompile
+        (fun s => (choose s (search p s)).map Plan.evidence) src).toOption := by
+  rw [generateWith_eq]
+  change (DecompilerBase.Structured.decompile (producerWith p) src).toOption = _
+  cases h : ObservationLimits.atEntry? src with
+  | none =>
+    simp [DecompilerBase.Structured.decompile,producerWith,prepare,propose,h]
+  | some hit =>
+    obtain ⟨a,first⟩ := ObservationLimits.producer_refuses hit.down (producerWith p)
+    obtain ⟨b,second⟩ := ObservationLimits.producer_refuses hit.down
+      (fun s => (choose s (search p s)).map Plan.evidence)
+    rw [first,second]
+    rfl
 
 theorem generate_eq (src : ByteArray) :
     generate src = ⟨(Decompiler.decompile fullTrace src).toHIR,
