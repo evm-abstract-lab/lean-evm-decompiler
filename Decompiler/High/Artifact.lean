@@ -405,7 +405,10 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     if atOperand then flowSites path rows links tail (operand.child 0)
     else flowSites (path.child 0) rows links tail
   | .bind r tail =>
-    flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail
+    -- Finish using the old row count before growing the checkpoint
+    -- array so the native push can reuse its storage.
+    let links := links.sample operand rows.size r
+    flowSites (path.child 1) (rows.push r) links tail
   | .buffer r tail =>
     let links := match operand.child 0 with
       | .wordStore _ _ _ field =>
@@ -428,7 +431,8 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       let cost := fixedCharge node rows.size op
       (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
     let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
-    flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail
+    let links := links.value node rows.size r origins
+    flowSites (path.child 1) (rows.push r) links tail
   | .firstInput r tail =>
     let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites path (rows.push r) (direct.elim links links.push) tail operand
@@ -461,6 +465,26 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       let condition := mappedNode (test.child 0) rows.size "statement" "direct" origins
       let (rows,links) := flowSites (test.child 1) (rows.push r) (condition.elim links links.push) yes
       flowSites (test.child 2) rows links no
+
+/-- Both native traversals retain the original step number and the
+    complete mapping, including a retired subtree and any moved uses. -/
+private theorem flowSites_bind (path operand : SpanIndex) (rows : Array Row)
+    (links : SiteMaps) (r : Row) (tail : Flow.SiteTree) :
+    flowSites path rows links (.bind r tail) operand =
+      if path matches .retired then (rows,links) else
+        flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail := by
+  cases path <;> rfl
+
+private theorem flowSites_decoded (path operand : SpanIndex) (rows : Array Row)
+    (links : SiteMaps) (leading : List Row) (r : Row) (tail : Flow.SiteTree) :
+    flowSites path rows links (.decoded leading r tail) operand =
+      if path matches .retired then (rows,links) else
+        let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
+          let cost := fixedCharge node rows.size op
+          (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
+        let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
+        flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail := by
+  cases path <;> rfl
 
 /-- A lower bound on cost can rule out a successful continuation. This is
     an occurrence in the document, with no assertion it is ever reached.
