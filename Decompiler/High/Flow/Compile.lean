@@ -342,6 +342,9 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     -- A signed re-entry can grow the tentative stack without bound
     -- when an intervening rounded quotient has lost its sign.
     if let some block := Routes.Scaled.recover graph withFrames then return .ok (finish block)
+    -- Only attempt a new menu after every earlier plan failed. Keep the
+    -- original diagnostic if the proposed transfers cannot all be proved.
+    if let some block := Routes.demandReturn graph points e then return .ok (finish block)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=

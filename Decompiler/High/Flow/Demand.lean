@@ -486,4 +486,70 @@ theorem tupleEntries_replay {src} (graph : SourceInfo src) (points : Context.Poi
   obtain ⟨x,hx,y,hy,_,_,rest⟩ := ok
   exact ⟨x,hx,y,hy,(),by simp [guard],rest⟩
 
+/-- A jump at the end of a stack shuffle can be a shared return whose
+    destination was lost at a merge. Stop at the first other byte. A
+    candidate marker inside PUSH data is rejected by the target index. -/
+private def shuffleEntry? (src : ByteArray) : Nat → Option Nat
+  | 0 => none
+  | pos+1 =>
+    let b := src[pos]?.getD 0
+    if b == 0x5b then some pos
+    else if b == 0x50 || (0x80 ≤ b && b ≤ 0x9f) then shuffleEntry? src pos
+    else none
+
+private theorem shuffleEntry_before {src : ByteArray} {pc start : Nat}
+    (found : shuffleEntry? src pc = some start) :
+    start < pc ∧ ∀ i, start < i → i < pc →
+      let b := src[i]?.getD 0
+      b = 0x50 ∨ (0x80 ≤ b ∧ b ≤ 0x9f) := by
+  induction pc with
+  | zero => contradiction
+  | succ pc ih =>
+    simp only [shuffleEntry?] at found
+    split at found
+    · cases found
+      exact ⟨Nat.lt_succ_self _, fun i lo hi => by omega⟩
+    split at found
+    · rename_i wire
+      obtain ⟨lt, moves⟩ := ih found
+      refine ⟨Nat.lt_succ_of_lt lt, fun i lo hi => ?_⟩
+      by_cases last : i = pc
+      · subst i
+        simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using wire
+      exact moves i lo (by omega)
+    contradiction
+
+/-- Retry only a failed computed jump. The graph must have recorded two
+    distinct incoming stacks at the same physical entry. These stacks are
+    hints, never an enumeration of the possible destinations. -/
+def demandReturn {src} (graph : SourceInfo src) (points : Context.Points)
+    (issue : Failure) : Option (Block src 0 []) := do
+  guard (issue.lost.isSome && points.states.size < Context.graphLimit src && src[issue.pc]? == some 0x56)
+  let start ← shuffleEntry? src issue.pc
+  guard (graph.targets.accepts start)
+  let first ← points.states.find? (fun c => c.pc == start)
+  guard (points.states.any fun c => c.pc == start && c.stack != first.stack)
+  demand graph points
+
+/-- The retry cannot synthesize a target or bypass the checked builder.
+    The two stacks witness a difference in the context graph. -/
+theorem demandReturn_replay {src} (graph : SourceInfo src) (points : Context.Points)
+    (issue : Failure) {block : Block src 0 []} (ok : demandReturn graph points issue = some block) :
+    demand graph points = some block ∧ src[issue.pc]? = some 0x56 ∧
+    ∃ start < issue.pc, Decode.isValidJumpDest src start = true ∧
+      (∀ i, start < i → i < issue.pc →
+        let b := src[i]?.getD 0
+        b = 0x50 ∨ (0x80 ≤ b ∧ b ≤ 0x9f)) ∧
+      ∃ a ∈ points.states, ∃ b ∈ points.states,
+        a.pc = start ∧ b.pc = start ∧ a.stack ≠ b.stack := by
+  unfold demandReturn at ok
+  simp only [bind, Option.bind_eq_some_iff] at ok
+  obtain ⟨_, candidate, start, found, _, label, a, first, _, others, result⟩ := ok
+  obtain ⟨lt, moves⟩ := shuffleEntry_before found
+  have entry := Array.find?_some first
+  simp [guard] at candidate label others
+  obtain ⟨i, seen, extra⟩ := others
+  exact ⟨result, candidate.2.2, start, lt, graph.target label, moves, a, Array.mem_of_find?_eq_some first,
+    points.states[i], Array.getElem_mem seen, eq_of_beq entry, extra.1, Ne.symm extra.2⟩
+
 end Decompiler.High.Flow.Routes

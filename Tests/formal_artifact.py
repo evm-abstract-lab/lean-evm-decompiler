@@ -2849,6 +2849,52 @@ class LabeledRuntime:
         return self.code.hex()
 
 
+def check_retained_length(temp):
+    # The theorem about overlap covers the cell lookup. Here the CLI must
+    # discover the length through a stack alias, remove the synthetic loop
+    # and still map every instruction, including the final physical label.
+    def program(reply, copied):
+        r = LabeledRuntime()
+        r.target("exit")
+        r.emit("600052")  # Save the destination at offset zero.
+        r.emit("6004608052")  # Four-byte payload at offset 160, length at 128.
+        r.push(0x12345678 << 224, 32)
+        r.emit("60a0526080600480")  # Retain the base below the CALL arguments.
+        r.push(reply, 1)
+        r.emit("600460a05f60045af1505051")
+        if copied:
+            r.emit("60c05260c05160e0525b60e051")  # Copy the count into a new entry.
+        r.emit("6020015f90525b60005156")  # A write at length + 32, then a saved jump.
+        r.emit("5b00" * 33)  # Too many valid destinations for the sparse fallback.
+        r.label("exit")  # Implicit STOP after the last JUMPDEST.
+        return r.finish()
+
+    views = []
+    for copied in (False, True):
+        source = program(160, copied)
+        packet = artifact(source)
+        doc = packet["formal"]
+        assert doc["status"] == "certified"
+        views.append(doc["reading"])
+        assert "loop" not in doc["reading"] and doc["reading"].endswith("stop")
+        assert doc["reading"].count("evm.call_into(") == 1
+        assert doc["text"].count("memory(3, 128, 32, 0)") == 2
+        assert "memory(3, 36, 32, 0)" in doc["text"]
+        assert ("memory(3, 224, 32, 0)" in doc["text"]) == copied
+        rows = doc["certificate"]["rows"]
+        assert {s["step"] for s in packet["mapping"]} == set(range(len(rows)))
+        assert (rows[-1]["pc"], rows[-1]["opcode"]) == (len(source) // 2 - 1, 0x5B)
+        assert sum(r["opcode"] == 0xF1 for r in rows) == 1
+        verify_text(temp / "length.evm", source, doc["text"])
+
+        # Moving the reply left by one byte can overwrite the length.
+        alias = program(159, copied)
+        verify_text(temp / "length.evm", alias, doc["text"], code=1)
+        other = artifact(alias)["formal"]
+        assert other["status"] == "hir-only" and other["reason"] == "unresolved jump destination"
+    assert views[0] == views[1]
+
+
 def check_closed_transfer(temp):
     # The address in the first store becomes the target of the second
     # JUMP. The first store grows memory to five words. The load and
@@ -4063,6 +4109,7 @@ def main():
         check_memory_labels(path.parent)
         check_shifted_table(path.parent)
         check_frame_continuations(path.parent)
+        check_retained_length(path.parent)
         check_closed_transfer(path.parent)
         check_repeated_pair(path.parent)
         check_reused_words(path.parent)

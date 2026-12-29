@@ -192,6 +192,92 @@ private def covers (p : Port) (pc : UInt256) (slots : List Arg) : Bool :=
   (p.pc == pc && fits p.toOutlet slots) ||
     p.exit.any (fun q => q.pc == pc && fits q slots)
 
+/-- A matching port fixes the complete stack height. An upper bound over
+    all enclosing ports lets a growing stack skip the entire search.
+    At or below the bound use the original ordered search. -/
+private def heightOf (p : Outlet) : Nat := p.fixed.length + p.saved.args.length
+
+private theorem fits_height {p : Outlet} {slots : List Arg} (ok : fits p slots = true) :
+    slots.length = heightOf p := by
+  unfold fits at ok
+  split at ok
+  · rename_i empty
+    have len {fs : List Parameter} {xs : List Arg} (h : Loops.fitsLayout fs xs = true) :
+        xs.length = fs.length := by
+      induction fs generalizing xs with
+      | nil => cases xs <;> first | rfl | contradiction
+      | cons f fs ih =>
+        cases xs with
+        | nil => contradiction
+        | cons x xs =>
+          rw [Loops.fitsLayout, Bool.and_eq_true] at h
+          exact congrArg Nat.succ (ih h.2)
+    simpa [heightOf, List.isEmpty_iff.mp empty] using len ok
+  · simp only [Bool.and_eq_true, beq_iff_eq] at ok
+    exact ok.1
+
+private def maxHeight (p : Port) : Nat :=
+  max (heightOf p.toOutlet) (p.exit.elim 0 heightOf)
+
+private theorem covers_height (p : Port) (pc : UInt256) (slots : List Arg)
+    (ok : covers p pc slots = true) : slots.length ≤ maxHeight p := by
+  simp only [covers, Bool.or_eq_true, Bool.and_eq_true] at ok
+  rcases ok with left | right
+  · rw [fits_height left.2]
+    exact Nat.le_max_left ..
+  · cases exit : p.exit with
+    | none => simp [exit] at right
+    | some q =>
+      simp only [exit, Option.any, Bool.and_eq_true] at right
+      rw [fits_height right.2, maxHeight, exit]
+      exact Nat.le_max_right ..
+
+private def ceiling : List Port → Nat
+  | [] => 0
+  | p :: ps => max (maxHeight p) (ceiling ps)
+
+private structure Barriers where
+  ports : List Port
+  limit : Nat
+  valid : limit = ceiling ports
+
+private def Barriers.enter (bs : Barriers) : Option Port → Barriers
+  | none => bs
+  | some p => ⟨p :: bs.ports, max (maxHeight p) bs.limit, by rw [bs.valid]; rfl⟩
+
+-- Inline the guard so the visit charge and the lookup share slots.length.
+@[inline] private def Barriers.find? (bs : Barriers) (pc : UInt256) (slots : List Arg) : Option Port :=
+  if bs.limit < slots.length then none else bs.ports.find? fun p => covers p pc slots
+
+private theorem Barriers.find?_eq (bs : Barriers) (pc : UInt256) (slots : List Arg) :
+    bs.find? pc slots = bs.ports.find? (fun p => covers p pc slots) := by
+  unfold find?
+  rw [bs.valid]
+  split
+  · rename_i past
+    generalize bs.ports = ps at past ⊢
+    induction ps with
+    | nil => rfl
+    | cons p ps ih =>
+      rw [ceiling] at past
+      have impossible : covers p pc slots = false := by
+        cases ok : covers p pc slots with
+        | false => rfl
+        | true => exact False.elim (Nat.not_le_of_lt past
+            (Nat.le_trans (covers_height p pc slots ok) (Nat.le_max_left ..)))
+      rw [List.find?, impossible]
+      exact ih (Nat.lt_of_le_of_lt (Nat.le_max_right ..) past)
+  · rfl
+
+/-- Entering a branch either keeps the current barriers or prepends
+    exactly the suspended port. This preserves first-match priority. -/
+private theorem Barriers.enter_find?_eq (bs : Barriers) (port : Option Port)
+    (pc : UInt256) (slots : List Arg) :
+    (bs.enter port).find? pc slots =
+      (port.toList ++ bs.ports).find? (fun p => covers p pc slots) := by
+  rw [Barriers.find?_eq]
+  cases port <;> rfl
+
 /-- A helper may keep its caller's return label while branching through
     multiple internal jumps. Try a shared result at this label only when
     the graph also reached its exact continuation. No destination or
@@ -365,11 +451,11 @@ private def active (args : List Arg) (saved : Saved) : List Arg :=
   if saved.args.isEmpty then args else args.take (args.length-saved.args.length)
 
 private abbrev Successor (src : ByteArray) :=
-  (port : Option Port) → List Port → (pc : UInt256) → (args : List Arg) →
+  (port : Option Port) → Barriers → (pc : UInt256) → (args : List Arg) →
     Nat → Nat → Attempt (Block src pc args port)
 
 private def resumeMessage {src pc start slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (k : Message) (rest : List Arg)
     (emit : Reply src (pc+1) rest port → Region src start slots port) :
     Attempt (Block src start slots port) := do
@@ -390,14 +476,14 @@ private def resumeMessage {src pc start slots} (graph : SourceInfo src) (port : 
         spend pc ((guard.leading.length+1) * stepCost (rest.length+3))
         let jump := sourceRow src guard.jumpPC .JUMPI
         if pass then
-          if let .ok failure ← tried (recur none (port.toList++barriers) (guard.jumpPC+1)
+          if let .ok failure ← tried (recur none (barriers.enter port) (guard.jumpPC+1)
               guard.noArgs (fresh+1) budget) then
             let success ← recur port barriers guard.addr guard.yesArgs (fresh+1) (budget-failure.sites.weight)
             let reply := guard.lift safe true success.region failure.region
             return ⟨emit reply,
               .message false row (.shared (.branch jump .returnedWords failure.sites guard.leading) success.sites)⟩
         else
-          if let .ok failure ← tried (recur none (port.toList++barriers) guard.addr
+          if let .ok failure ← tried (recur none (barriers.enter port) guard.addr
               guard.yesArgs (fresh+1) budget) then
             let success ← recur port barriers (guard.jumpPC+1) guard.noArgs (fresh+1) (budget-failure.sites.weight)
             let reply := guard.lift safe false failure.region success.region
@@ -409,7 +495,7 @@ private def resumeMessage {src pc start slots} (graph : SourceInfo src) (port : 
   else reject pc "conflicting live binding"
 
 private def message? {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (k : Message) (site : Valid src pc k.op none)
     (cap : slots.length+k.op.pushArity ≤ 1024+k.op.popArity) : Attempt (Block src pc slots port) := do
   let args := slots.take k.op.popArity
@@ -425,13 +511,13 @@ private def message? {src pc slots} (graph : SourceInfo src) (port : Option Port
     join or enclosing exit the ordinary walk must still see the boundary.
     The message uses one more EVM stack word even without a gas local. -/
 private def gasMessage? {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (head : Valid src pc .GAS none) (room : slots.length+1 ≤ 1024) :
     Option (Attempt (Block src pc slots port)) := do
   guard (fuel > 0)
   let some (op,none) := Fetch.decode src (pc+1).toNat | none
   let k ← Message.ofOp op
-  guard (!(port.toList++barriers).any (fun h => covers h (pc+1) (.local fresh::slots)))
+  guard (!(port.toList++barriers.ports).any (fun h => covers h (pc+1) (.local fresh::slots)))
   let n := k.op.popArity-1
   let args := slots.take n
   let rest := slots.drop n
@@ -449,7 +535,7 @@ private def gasMessage? {src pc slots} (graph : SourceInfo src) (port : Option P
 /-- Both a plain word and a consumed comparison use the same region
     search. A retained result may specialize the two live stacks differently. -/
 private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (d : Decision src pc slots) : Attempt (Block src pc slots port) := do
   -- The flag is consumed by JUMPI. The context key needs its stack
   -- position but does not require a new lexical binding.
@@ -458,7 +544,7 @@ private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Opti
   let budget := fuel - d.leading.length
   if !d.leading.isEmpty then
     spend pc ((d.leading.length-1) * stepCost (d.yesArgs.length+1) + stepCost (d.yesArgs.length+2))
-  let arms (scope : Option Port) (stopBefore : List Port) (start : Nat) : Attempt (Block src pc slots scope) := do
+  let arms (scope : Option Port) (stopBefore : Barriers) (start : Nat) : Attempt (Block src pc slots scope) := do
     let yes ← recur scope stopBefore d.addr d.yesArgs start budget
     let no ← recur scope stopBefore (d.jumpPC+1) d.noArgs start (budget-yes.sites.weight)
     return ⟨d.split yes.region no.region,
@@ -466,7 +552,7 @@ private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Opti
   let key := Context.slotKey graph.targets d.jumpPC.toNat inputs
   unless graph.guards.isEmpty do
     if let some continueOnTrue := graph.guards.lookup key then
-      let stopBefore := port.toList++barriers
+      let stopBefore := barriers.enter port
       if continueOnTrue then
         if let .ok no ← tried (recur none stopBefore (d.jumpPC+1) d.noArgs fresh budget) then
           let yes ← recur port barriers d.addr d.yesArgs fresh (budget-no.sites.weight)
@@ -477,7 +563,7 @@ private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Opti
           let no ← recur port barriers (d.jumpPC+1) d.noArgs fresh (budget-yes.sites.weight)
           return ⟨d.guardIf false yes.region no.region,
             .shared (.branch jumpRow yes.sites .returnedWords d.leading) no.sites⟩
-  if let some (target,guessed,kept) := proposal graph port barriers key d.yesArgs then
+  if let some (target,guessed,kept) := proposal graph port barriers.ports key d.yesArgs then
     -- A closed error frame can consume the entire shared REVERT tail.
     -- Proposing a join there causes an empty return and a second walk
     -- of both arms. Skip just this proposal, never either successor.
@@ -491,7 +577,7 @@ private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Opti
       let h := layout.1
       let p := layout.2
       let entry := {h with exit := port.bind Port.exit}
-      match ← tried (arms (some entry) (port.toList++barriers) (fresh+p.names.length)) with
+      match ← tried (arms (some entry) (barriers.enter port) (fresh+p.names.length)) with
       | .ok first =>
         if first.sites.returns then
           let resume := Loops.slotNames p.names h.fixed ++ h.saved.args
@@ -521,20 +607,20 @@ private def compileDecision {src pc slots} (graph : SourceInfo src) (port : Opti
     address. A proposed capture must be established independently by
     all returning paths, including the signed minimum case. -/
 private def oneResult {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (caller : List Arg)
-    (arms : (scope : Option Port) → List Port → Attempt (Block src pc slots scope)) :
+    (arms : (scope : Option Port) → Barriers → Attempt (Block src pc slots scope)) :
     Attempt (Block src pc slots port) := do
   if let .literal dest::suffix := caller then
     if graph.targets.accepts dest.toNat && !graph.excluded.contains dest.toNat &&
-        !(port.toList++barriers).any (fun h => h.pc == dest || h.exit.any (·.pc == dest)) then
+        !(port.toList++barriers.ports).any (fun h => h.pc == dest || h.exit.any (·.pc == dest)) then
       let saved := capture suffix suffix.length fresh
       let keep (held : Saved) (below : held.limit ≤ fresh) : Attempt (Option (Block src pc slots port)) := do
         let chosen := Loops.layoutAt graph.targets dest (.local fresh::active suffix held) fresh held
         let h := chosen.1
         let p := chosen.2
         let entry := {h with exit := port.bind Port.exit}
-        match ← tried (arms (some entry) (port.toList++barriers)) with
+        match ← tried (arms (some entry) (barriers.enter port)) with
         | .ok first =>
           if first.sites.returns then
             let args := Loops.slotNames p.names h.fixed ++ h.saved.args
@@ -549,12 +635,12 @@ private def oneResult {src pc slots} (graph : SourceInfo src) (port : Option Por
   arms port barriers
 
 private def compileSign {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (split : SignedBranch.Split src pc slots) : Attempt (Block src pc slots port) := do
   let extra := split.leading.length
   let budget := fuel-extra
   spend pc ((extra-1) * stepCost (slots.length-1) + stepCost slots.length)
-  let arms (scope : Option Port) (stopBefore : List Port) : Attempt (Block src pc slots scope) := do
+  let arms (scope : Option Port) (stopBefore : Barriers) : Attempt (Block src pc slots scope) := do
     let yes ← recur scope stopBefore split.positive split.yesArgs fresh budget
     let low ← recur scope stopBefore split.negative split.lowArgs fresh (budget-yes.sites.weight)
     let neg ← recur scope stopBefore split.negative split.negArgs fresh (budget-yes.sites.weight-low.sites.weight)
@@ -594,9 +680,9 @@ private def indexedStep {src pc slots port} (row : Row) (fresh fuel : Nat)
   boundedStep row fresh (fun args id => recur args id fuel) step
 
 private def compileBounds {src pc slots} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh) (recur : Successor src)
     (row : Row) (plan : Bounds.Plan src pc slots port) : Attempt (Block src pc slots port) := do
-  let arms (d : Decision src pc slots) (scope : Option Port) (stopBefore : List Port) :
+  let arms (d : Decision src pc slots) (scope : Option Port) (stopBefore : Barriers) :
       Attempt (Block src pc slots scope) := do
     let zero ← recur scope stopBefore d.addr d.yesArgs fresh fuel
     let one ← recur scope stopBefore (d.jumpPC+1) d.noArgs fresh (fuel-zero.sites.weight)
@@ -606,7 +692,7 @@ private def compileBounds {src pc slots} (graph : SourceInfo src) (port : Option
     boundedStep row fresh (fun args n => recur port barriers (pc+1) args n fuel) step
   | .split d caller => oneResult graph port barriers fresh fuel safe recur caller (arms d)
   | .guard onZero d =>
-    let bs := port.toList++barriers
+    let bs := barriers.enter port
     if onZero then
       if let .ok one ← tried (recur none bs (d.jumpPC+1) d.noArgs fresh fuel) then
         let zero ← recur port barriers d.addr d.yesArgs fresh (fuel-one.sites.weight)
@@ -620,7 +706,7 @@ private def compileBounds {src pc slots} (graph : SourceInfo src) (port : Option
 /-- A loop can carry just a changing prefix. Both the backedge and each
     exit are checked against the suffix visible at the original header. -/
 private def compileDestination {src pc} {slots : List Arg} (graph : SourceInfo src) (port : Option Port)
-    (barriers : List Port) (fresh fuel : Nat) (safe : floor port ≤ fresh)
+    (barriers : Barriers) (fresh fuel : Nat) (safe : floor port ≤ fresh)
     (checked : Valid src pc .JUMPDEST none) (cap : slots.length ≤ 1024)
     (recur : Successor src) : Attempt (Block src pc slots port) := do
   let row := sourceRow src pc .JUMPDEST
@@ -634,13 +720,13 @@ private def compileDestination {src pc} {slots : List Arg} (graph : SourceInfo s
     if good : slots = init ++ saved.args ∧ Loops.fitsLayout h.fixed init = true ∧
         h.fixed.length + saved.args.length ≤ 1024 ∧ floor (some (h.inLoop after)) ≤ start then
       let args := Loops.slotNames layout.names h.fixed ++ saved.args
-      let inner ← recur (some (h.inLoop after)) (port.toList++barriers) (pc+1) args
+      let inner ← recur (some (h.inLoop after)) (barriers.enter port) (pc+1) args
         (start+2*layout.names.length) fuel
       -- A propagated constant can remove the only latch. A body that only
       -- breaks or halts has type Never and cannot bind a next iteration.
       -- Recheck the ordinary path instead of inventing a returning edge.
       unless inner.sites.returns do
-        let t ← recur after (port.toList++barriers) (pc+1) slots start fuel
+        let t ← recur after (barriers.enter port) (pc+1) slots start fuel
         return ⟨destination checked cap t.region,.wire (meterInOperand t.region.body) row t.sites⟩
       let loop := Loops.wrap layout checked good.2.2.1 good.2.2.2 init good.2.1 inner.region
       return ⟨by rw [good.1]; exact loop,.loop layout.names.isEmpty row inner.sites⟩
@@ -787,7 +873,9 @@ private def indirectIf {src pc slots port} (graph : SourceInfo src)
     Attempt (PLift (floor port ≤ fresh)) :=
   if ok : floor port ≤ fresh then pure ⟨ok⟩ else reject pc "conflicting captured binding"
 
-def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (port : Option Port) (barriers : List Port) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
+namespace Search
+
+private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (port : Option Port) (barriers : Barriers) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
     Nat → Attempt (Block src pc slots port)
   | 0 => reject pc "structured instruction budget exhausted"
   | fuel+1 => do
@@ -797,7 +885,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
     | some h =>
       if let some returned ← atPort src pc slots h then return hp ▸ returned
     | none => pure ()
-    if let some outer := barriers.find? (fun h => covers h pc slots) then
+    if let some outer := barriers.find? pc slots then
       throw {pc := pc.toNat,reason := "candidate crosses an enclosing continuation",blocked := some outer}
     if done : src.size ≤ pc.toNat ∧ slots.length ≤ 1024 then
       return ⟨Faults.implicitStop slots done.1 done.2,.implicitStop⟩
@@ -844,7 +932,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
             -- the route index. Fusing across one can bypass the only
             -- point where the stack and caller layout are checked.
             let reserved := d.leading.any fun r => r.opcode == 0x5b &&
-              (port.toList++barriers).any fun h =>
+              (port.toList++barriers.ports).any fun h =>
                 h.pc.toNat == r.pc || h.exit.any (·.pc.toNat == r.pc) ||
                 (graph.uniformReturns && h.index.contains r.pc)
             unless reserved do return ← compileBranch d
@@ -926,14 +1014,14 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
           | .literal addr::rest =>
             if dest : graph.targets.accepts addr.toNat then
               if let some (layout,kept) := (if graph.joinAtBranch then none else graph.returnsAt (pc+1) rest) then
-                if !(port.toList++barriers).any (fun h => covers h (pc+1) layout) then
+                if !(port.toList++barriers.ports).any (fun h => covers h (pc+1) layout) then
                   let plan (held : Saved) (below : held.limit ≤ fresh) :
                       Attempt (Option (Block src pc slots port)) := do
                     let chosen := Loops.layoutAt graph.targets (pc+1) (active layout held) fresh held
                     let h := chosen.1
                     let p := chosen.2
                     let entry := {h with exit := port.bind Port.exit}
-                    match ← tried (compileAt graph path (some entry) (port.toList++barriers) addr rest fresh fuel) with
+                    match ← tried (compileAt graph path (some entry) (barriers.enter port) addr rest fresh fuel) with
                     | .ok first =>
                       if first.sites.returns then
                         let tail ← compileAt graph path port barriers h.pc (Loops.slotNames p.names h.fixed ++ h.saved.args)
@@ -1051,7 +1139,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
           | _ => reject pc "operand stack underflow"
         | .StackMemFlow .MSTORE,none,checked,_ => do
           if !graph.tableWindows.isEmpty then
-            if let some (packet,load) := Packed.table? graph barriers (visitCost src) pc slots fresh (fuel+1) port then
+            if let some (packet,load) := Packed.table? graph barriers.ports (visitCost src) pc slots fresh (fuel+1) port then
               spend pc (packet.work-stepCost slots.length)
               let t ← compileAt graph path port barriers packet.next packet.args packet.fresh
                 (fuel - (packet.count - 1))
@@ -1170,7 +1258,7 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
                 let t ← next (Packed.readArg a fresh::slots) (fresh+1)
                 return ⟨Packed.direct a (ok.1 ▸ checked) slots (by rw [ok.1]; exact cap) fresh ok.2 safe t.region,
                   .bind row t.sites⟩
-          if let some plan := Packed.simplify? graph barriers sourceRow (visitCost src) pc operation slots fresh (fuel+1) port then
+          if let some plan := Packed.simplify? graph barriers.ports sourceRow (visitCost src) pc operation slots fresh (fuel+1) port then
             spend pc (plan.work-stepCost slots.length)
             let t ← compileAt graph path port barriers plan.next plan.args plan.fresh
               (fuel - (plan.count-1))
@@ -1221,5 +1309,12 @@ def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (po
 
 termination_by fuel => fuel
 decreasing_by all_goals omega
+
+end Search
+
+/-- Seed the bound once. Recursion updates it only when a new port is suspended. -/
+def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visited) (port : Option Port) (barriers : List Port) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
+    Nat → Attempt (Block src pc slots port) :=
+  Search.compileAt graph visited port ⟨barriers, ceiling barriers, rfl⟩ pc slots fresh
 
 end Decompiler.High.Flow
