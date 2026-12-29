@@ -1,5 +1,6 @@
 import EvmLang.ErrorSyntax
 import Decompiler.High.LocalTable
+import Decompiler.High.Simplify.Reduction
 
 /-!
 A lexical use census. Siblings see the same enclosing dictionary,
@@ -16,6 +17,7 @@ structure Usage where
   reads : Nat := 0
   budget : Nat := 0
   priced : Bool := false
+  zeroTest : Option String := none
   literal : Option Nat := none
   deriving Inhabited
 
@@ -24,12 +26,13 @@ namespace Usage
 abbrev Census := Array Usage
 private abbrev Env := LocalTable Nat
 
-private def used (env : Env) (out : Census) (n budget : Nat) (price := false) : Census :=
+private def used (env : Env) (out : Census) (n budget : Nat) (price := false)
+    (zeroTest : Option String := none) : Census :=
   match (env.get? n) with
   | some i => out.modify i fun prev =>
     -- Mark a branch price, write or compact tuple even on a later
     -- use. Only replay a literal when every use can receive a value.
-    if prev.reads == 0 then {prev with reads := 1,budget,priced := price}
+    if prev.reads == 0 then {prev with reads := 1,budget,priced := price,zeroTest}
     else if prev.reads < 8 then {prev with reads := prev.reads+1, budget := min prev.budget budget, priced := price || prev.priced}
     else if budget == 0 then {reads := 8} else if price then {prev with priced := true} else prev
   | none => out
@@ -120,6 +123,10 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .forIn n a b | .builder n a b => scan (env.erase n) (scan env out budget a) budget b
   | .tuple xs => scanList env out (tupleBudget false xs) xs
   | .invoke _ xs => scanList env out budget xs
+  | .apply "==" [] [.var n,.literal (.uint k)] =>
+    used env out n (budget-2) false (if k == 0 then some "==" else none)
+  | .apply "!=" [] [.var n,.literal (.uint k)] =>
+    used env out n (budget-2) false (if k == 0 then some "!=" else none)
   | .apply op fs xs =>
     let left := budget - (fs.length + xs.length)
     -- One event topic can already take 66 columns. Preserve its
@@ -189,15 +196,32 @@ def specialize (uses : Census) : Bool := Id.run do
       once := shape::once
   return once.isEmpty
 
+/-- An unpriced, single use as a zero test can consume the predicate
+    directly. Preserve the zero budget on positions that forbid movement. -/
+private def fits (value : Expr) (budget : Nat) (zeroTest : Option String) : Bool :=
+  budget > 0 && (size value ≤ budget || zeroTest.any fun op =>
+    (Reduction.zeroPredicate? op value).any fun p => size p.val ≤ budget)
+
+/-- Extra room is available only for a specific, shorter comparison
+    whose value, including failure, agrees under every local environment. -/
+private theorem fits_larger {value : Expr} {budget : Nat} {test : Option String}
+    (ok : fits value budget test = true) (large : budget < size value) :
+    ∃ op p, test = some op ∧ 0 < budget ∧ size p ≤ budget ∧
+      ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p := by
+  simp only [fits,Bool.and_eq_true,Bool.or_eq_true,decide_eq_true_eq,Option.any_eq_true] at ok
+  obtain ⟨pos,small | ⟨op,key,r,_,bound⟩⟩ := ok
+  · omega
+  exact ⟨op,r.val,key,pos,bound,r.property⟩
+
 def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) : Bool :=
   match uses[i]? with
-  | some ⟨0,_,_,_⟩ => true
-  | some ⟨reads,budget,true,_⟩ => budget > 0 && match value with
+  | some ⟨0,_,_,_,_⟩ => true
+  | some ⟨reads,budget,true,_,_⟩ => budget > 0 && match value with
     | .var _ => true
     | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
     | _ => false
-  | some ⟨1,budget,_,_⟩ => budget > 0 && size value ≤ budget
-  | some ⟨reads,budget,_,_⟩ =>
+  | some ⟨1,budget,_,zeroTest,_⟩ => fits value budget zeroTest
+  | some ⟨reads,budget,_,_,_⟩ =>
     match value with
     -- Keep a heavily shared word base as one name. Substituting the
     -- address at every use can hide a repeated field or copy sequence.

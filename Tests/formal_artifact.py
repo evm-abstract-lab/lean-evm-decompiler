@@ -1710,6 +1710,28 @@ def check_storage_and_constants(temp):
     assert verify(temp / "inverted.json", data, source=source)["mapping"] == "replayed"
     verify_text(temp / "inverted.evm", source, formal["text"].replace(" >= ", " < "), 1)
 
+    # A four-byte constant used to keep a comparison in its own word.
+    # After eliminating that binding, the original comparison and the
+    # consuming jump still point at one complete predicate. Check both
+    # byte projections and every price, including PUSH0 and POP.
+    for opcode, positive, inverse in (("14", "==", "!="), ("10", "<", ">="), ("11", ">", "<=")):
+        for suffix, op, pc in (("15610013", inverse, 15), ("610012", positive, 14)):
+            source = "6004356312345678" + opcode + "5f50" + suffix + "575f5ffd5b602a5f5260205ff3"
+            data = artifact(source)
+            formal = data["formal"]
+            rows = formal["certificate"]["rows"]
+            assert "bool.word" not in formal["text"]
+            for site, role in [(8, "value"), (pc, "statement")]:
+                [link] = [m for m in data["mapping"]
+                          if rows[m["step"]]["pc"] == site and m["role"] == role]
+                for view, start, end, arg in (("text", "start", "end", "@use(x0)"),
+                                              ("reading", "readingStart", "readingEnd", "abi.head(0)")):
+                    assert formal[view].encode()[link[start]:link[end]].decode() == f"(0x12345678 {op} {arg})"
+            prices = ["3", "3", "3", "2", "2"] + (["3"] if pc == 15 else []) + ["3", "10"]
+            assert list(payment_spans(formal["text"]).values())[:len(prices)] == prices
+            assert verify(temp / "word-test.json", data, source=source)["mapping"] == "replayed"
+            verify_text(temp / "word-test.evm", source, formal["text"].replace("3, 2, 2", "3, 2", 1), 1)
+
     # Overwritten scratch words keep their charges and point to the
     # first key. Only the surviving writes point at the final assignment.
     first = "60243560043560076020525f5260405f20"

@@ -184,6 +184,15 @@ private def form? (name : String) :
     if zero : n = 0 then zero.symm ▸ atZero name x else none
   | _,_ => none
 
+/-- The usage census can budget the exact predicate that would replace
+    a comparison with zero. Ask the rewriter itself, so the supported
+    operators, arities and treatment of failed scalar reads cannot drift. -/
+def zeroPredicate? (op : String) (value : Expr) :
+    Option {p : Expr // ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p} := do
+  let r ← form? op [] [value,.literal (.uint 0)]
+  let .predicate := r.shape | none
+  return ⟨.apply r.name r.fields r.args,r.law⟩
+
 structure Result (q : Scope) (e : Expr) where
   value : Expr
   source : Nat
