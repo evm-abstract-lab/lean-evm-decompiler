@@ -1,0 +1,293 @@
+{
+  "baseline": "3978b4ee8fad738a9d185aedc6eab75b9cb97116",
+  "candidate": "6a9093027b645c54126768265f45c9b01499f0ea",
+  "binariesSha256": {
+    "baseline": "926209d5ea1506d14223d165c0e98ffec5d4ee1fde621967187671a95d79db47",
+    "candidate": "0367eaa8aaeed15a57cc765f1b96d0030a033db7b01a05cc7868ffad719f452b"
+  },
+  "method": {
+    "command": "batch-lang --jobs 1",
+    "profile": "evm64",
+    "replicatesPerSide": 1,
+    "order": "Shuffle the roster once with Python random.Random(703). Alternate the first executable by the original sample index.",
+    "conditions": "Both producers use the same single logical CPU. One outstanding request at a time. Other work ran on this host, on different logical CPUs. Native timing is outside the semantic theorem.",
+    "unit": "Milliseconds between writing the runtime and reading the complete JSON line. CPU time uses the clock of the corresponding producer process. No JSON parsing is timed.",
+    "warmup": "One unmeasured input per process before each block. Start a fresh pair of processes for each block.",
+    "pairsPerBlock": [
+      12373,
+      4096,
+      4096,
+      4096,
+      4096,
+      4096,
+      4096,
+      4096,
+      3755
+    ],
+    "percentiles": [
+      "p50",
+      "p95",
+      "p99"
+    ],
+    "roster": "The six groups in benchmarks/verified-simplification-3978b4e.json, each runtime counted once by Keccak-256. Hash the sorted lowercase hex hashes separated by LF without a trailing LF.",
+    "rosterSha256": "f47dd7cf517fd1921c6cc5107aebfe539f102adf04e39b4380ff1f3bf31b7812",
+    "resumption": "A separate incomplete parallel pass was discarded. The serial pass was interrupted after its first block. Complete pairs were revalidated before resuming the same shuffled roster."
+  },
+  "coverage": {
+    "inputs": 44800,
+    "baseline": 44483,
+    "candidate": 44483,
+    "lost": 0,
+    "wallPct": -13.573,
+    "cpuPct": -13.623,
+    "beforeMs": [
+      19.797,
+      280.716,
+      906.645
+    ],
+    "afterMs": [
+      16.316,
+      243.102,
+      797.572
+    ]
+  },
+  "transitions": {
+    "certified -> certified": 44483,
+    "hir-only -> hir-only": 317
+  },
+  "changedRuntimes": 0,
+  "differences": {},
+  "hirOnly": {
+    "structured instruction budget exhausted": 60,
+    "structured search work limit": 173,
+    "unresolved jump destination": 42,
+    "candidate crosses an enclosing continuation": 4,
+    "EVM stack capacity exceeded": 30,
+    "operand stack underflow in effectful instruction": 5,
+    "unresolved conditional destination": 3
+  },
+  "wallMs": {
+    "before": {
+      "sum": 3086153.042,
+      "p50": 19.797,
+      "p95": 280.716,
+      "p99": 906.645,
+      "max": 4933.178
+    },
+    "after": {
+      "sum": 2667258.505,
+      "p50": 16.316,
+      "p95": 243.102,
+      "p99": 797.572,
+      "max": 4495.808
+    },
+    "changePct": -13.573,
+    "faster": 36180,
+    "slower": 8580,
+    "equal": 40
+  },
+  "cpuMs": {
+    "before": {
+      "sum": 3068152.919,
+      "p50": 19.634,
+      "p95": 278.944,
+      "p99": 904.169,
+      "max": 4915.929
+    },
+    "after": {
+      "sum": 2650166.344,
+      "p50": 16.186,
+      "p95": 241.908,
+      "p99": 795.766,
+      "max": 4489.88
+    },
+    "changePct": -13.623,
+    "faster": 36307,
+    "slower": 8462,
+    "equal": 31
+  },
+  "commonWallMs": {
+    "before": {
+      "sum": 2801354.581,
+      "p50": 19.518,
+      "p95": 270.197,
+      "p99": 627.008,
+      "max": 4933.178
+    },
+    "after": {
+      "sum": 2412254.493,
+      "p50": 16.109,
+      "p95": 235.698,
+      "p99": 533.551,
+      "max": 4163.411
+    },
+    "changePct": -13.89,
+    "faster": 35879,
+    "slower": 8564,
+    "equal": 40
+  },
+  "commonProjections": {
+    "lines": {
+      "before": 46695581,
+      "after": 46695581,
+      "lower": 0,
+      "higher": 0
+    },
+    "readingBytes": {
+      "before": 1999855570,
+      "after": 1999855570,
+      "lower": 0,
+      "higher": 0
+    },
+    "formalBytes": {
+      "before": 4191387225,
+      "after": 4191387225,
+      "lower": 0,
+      "higher": 0
+    }
+  },
+  "groups": {
+    "primary": {
+      "inputs": 7936,
+      "baseline": 7881,
+      "candidate": 7881,
+      "lost": 0,
+      "wallPct": -14.133,
+      "cpuPct": -14.215,
+      "beforeMs": [
+        19.644,
+        279.687,
+        906.645
+      ],
+      "afterMs": [
+        16.227,
+        242.031,
+        804.896
+      ]
+    },
+    "confirmation": {
+      "inputs": 16384,
+      "baseline": 16272,
+      "candidate": 16272,
+      "lost": 0,
+      "wallPct": -13.381,
+      "cpuPct": -13.402,
+      "beforeMs": [
+        20.156,
+        276.529,
+        919.978
+      ],
+      "afterMs": [
+        16.602,
+        240.719,
+        808.941
+      ]
+    },
+    "repeat": {
+      "inputs": 4096,
+      "baseline": 4062,
+      "candidate": 4062,
+      "lost": 0,
+      "wallPct": -12.934,
+      "cpuPct": -13.026,
+      "beforeMs": [
+        20.331,
+        279.003,
+        887.241
+      ],
+      "afterMs": [
+        16.627,
+        244.69,
+        772.189
+      ]
+    },
+    "newSample": {
+      "inputs": 8192,
+      "baseline": 8132,
+      "candidate": 8132,
+      "lost": 0,
+      "wallPct": -13.549,
+      "cpuPct": -13.601,
+      "beforeMs": [
+        20.116,
+        287.662,
+        917.114
+      ],
+      "afterMs": [
+        16.535,
+        246.597,
+        791.244
+      ]
+    },
+    "post231": {
+      "inputs": 4096,
+      "baseline": 4064,
+      "candidate": 4064,
+      "lost": 0,
+      "wallPct": -13.859,
+      "cpuPct": -13.891,
+      "beforeMs": [
+        19.389,
+        287.007,
+        918.857
+      ],
+      "afterMs": [
+        15.969,
+        248.696,
+        812.425
+      ]
+    },
+    "holdout": {
+      "inputs": 4096,
+      "baseline": 4072,
+      "candidate": 4072,
+      "lost": 0,
+      "wallPct": -13.664,
+      "cpuPct": -13.749,
+      "beforeMs": [
+        18.518,
+        279.291,
+        856.086
+      ],
+      "afterMs": [
+        14.979,
+        243.006,
+        726.096
+      ]
+    }
+  },
+  "wallByLowerBoundInBytes": {
+    "0": {
+      "count": 13182,
+      "changePct": -6.614,
+      "faster": 7777,
+      "slower": 5369
+    },
+    "1024": {
+      "count": 19845,
+      "changePct": -14.236,
+      "faster": 17443,
+      "slower": 2399
+    },
+    "8192": {
+      "count": 11773,
+      "changePct": -13.42,
+      "faster": 10960,
+      "slower": 812
+    }
+  },
+  "wallByFirstProducer": {
+    "old": {
+      "count": 22400,
+      "changePct": -12.122,
+      "faster": 17105,
+      "slower": 5279
+    },
+    "new": {
+      "count": 22400,
+      "changePct": -15.023,
+      "faster": 19075,
+      "slower": 3301
+    }
+  }
+}
