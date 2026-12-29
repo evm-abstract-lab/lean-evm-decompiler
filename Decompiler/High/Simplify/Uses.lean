@@ -52,6 +52,7 @@ private def fee (env : Env) (out : Census) : Fee → Census
 /-- Do not destroy a checked compact message or a compact tuple range.
     Immediate cursor samples also read the mutable buffer. -/
 private def possible : Expr → Bool
+  | .apply "bool.word" [] [.var _] => true
   | .meter (_::_) (.apply _ _ args) => !args.any (fun a => match a with
       | .buffer | .apply "slice_zero_padded" .. => true
       | _ => false)
@@ -202,36 +203,44 @@ private def compares (n : Nat) : Expr → Bool
   | .apply _ [] [.var k,.literal _] | .apply _ [] [.literal _,.var k] => n == k
   | _ => false
 
-/-- Inspect only the next computation. Look through its charges without
-    dropping them or treating a later use as an immediate condition. -/
-private def nextTest (n : Nat) : Expr → Bool
-  | .meter _ e | .seq e _ | .bind _ _ e _ => nextTest n e
-  | .apply "bool.word" [] [c] | .branch c _ _ | .andThen c _ | .orElse c _ => compares n c
+/-- A direct result or a word being packed after literal setup can
+    consume the comparison locally. Only inspect the next expression,
+    never a later statement or a control-flow arm. -/
+private def atHead (n : Nat) : Expr → Bool
+  | .var k => n == k
+  | .bind false _ (.meter _ (.literal _)) tail => atHead n tail
+  | .meter _ e | .seq e _ | .bind _ _ e _ | .setBuffer e => atHead n e
+  | .branch c _ _ | .andThen c _ | .orElse c _ => atHead n c
+  | .apply _ _ xs | .tuple xs => any xs
   | _ => false
+where
+  any : List Expr → Bool
+    | [] => false
+    | h::t => atHead n h || any t
 
 /-- A paid RHS leaves 12 - 3 - 2 units inside bool.word(x == 0).
     A branch leaves 10 - 2. When eliminating the first conversion
     would let the next pass push the whole word through intervening
     statements, keep a variable for the shared suffix instead. -/
-private def keepParameter (n cost : Nat) : Expr → Bool
+private def keepParameter (n cost : Nat) (next : Option Usage) : Expr → Bool
   | .bind false [some k] (.meter _ (.apply "bool.word" [] [c])) tail =>
-    cost ≤ 10 - 2 && compares n c && !nextTest k tail
+    cost ≤ 10 - 2 && compares n c && !(next.any (·.reads == 1) && atHead k tail)
   | _ => false
 
 /-- Grant the extra room only at a full comparison. A smaller position
     inside another operator keeps the usual expression limit. -/
 private def fits (value : Expr) (budget : Nat) (zeroTest : Option String)
-    (n : Nat) (body : Expr) : Bool :=
+    (n : Nat) (body : Expr) (next : Option Usage) : Bool :=
   budget > 0 &&
     (size value ≤ budget || (budget ≥ 12 - 3 - 2 && zeroTest.any fun op =>
       (Reduction.zeroPredicate? op value).any fun p =>
-        size p.val ≤ budget && !keepParameter n (size value) body))
+        size p.val ≤ budget && !keepParameter n (size value) next body))
 
 /-- Extra room is available only for a specific, shorter comparison
     whose value, including failure, agrees under every local environment.
     This holds in either operand order. -/
 private theorem fits_larger {value : Expr} {budget : Nat} {test : Option String}
-    {n : Nat} {body : Expr} (ok : fits value budget test n body = true) (large : budget < size value) :
+    {n : Nat} {body : Expr} {next : Option Usage} (ok : fits value budget test n body next = true) (large : budget < size value) :
     ∃ op p, test = some op ∧ 7 ≤ budget ∧ size p ≤ budget ∧
       ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p ∧
         compute env (.apply op [] [.literal (.uint 0),value]) = compute env p := by
@@ -248,7 +257,7 @@ def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) (n : Nat
     | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
     | _ => false
   | some ⟨1,budget,_,zeroTest,_⟩ =>
-    fits value budget zeroTest n body
+    fits value budget zeroTest n body uses[i+1]?
   | some ⟨reads,budget,_,_,_⟩ =>
     match value with
     -- Keep a heavily shared word base as one name. Substituting the

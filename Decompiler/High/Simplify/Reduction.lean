@@ -228,6 +228,57 @@ structure Result (q : Scope) (e : Expr) where
   shape : Projection
   valid : Code q e value
 
+/-- A successful substitution installed an actual word in the old
+    environment. A missing or non-Boolean input would instead have
+    failed, so the current target still contains the original flag. -/
+private theorem savedFlag {q : Scope} {x y : Locals} {n flag : Nat} (ok : q.agree x y)
+    (hit : q.subst.get? n = some (flagWord flag)) :
+    ∃ b, y.lookup flag = some (.boolean b) ∧
+      x.lookup n = some (.uint (if b then 1 else 0)) := by
+  have known := ok n
+  rw [hit] at known
+  obtain ⟨_,_,read,present⟩ := known
+  simp only [compute,flagWord,readTerm,readTerms] at read
+  cases found : y.lookup flag with
+  | none => rw [found] at read; exact False.elim (present read)
+  | some v =>
+    rw [found] at read
+    cases v <;> try exact False.elim (present read)
+    rename_i bit
+    exact ⟨bit,rfl,by cases bit <;> exact read⟩
+
+private def flagAt (q : Scope) (n : Nat) :
+    Option {flag // q.subst.get? n = some (flagWord flag)} :=
+  match q.subst.get? n with
+  | some (.apply "bool.word" [] [.var k]) => some ⟨k,rfl⟩
+  | _ => none
+
+private def flagTest? (q : Scope) :
+    (op : String) → (fs : List Field) → (es : List Expr) → Option (Result q (.apply op fs es))
+  | "!=", [], [.var n,.literal (.uint z)] => do
+    let ⟨flag,hit⟩ ← flagAt q n
+    if zero : z = 0 then
+      return ⟨.var flag,n,.predicate,.flagTest (limit := n+1)
+        (by simp [simple,admissible,admissibleList,show unaryOutput "!=" [] = true from rfl]) (by
+          intro x y agree
+          obtain ⟨b,actual,word⟩ := savedFlag agree hit
+          refine ⟨b,?_,actual⟩
+          simp only [compute,readTerm,readTerms,word,zero]
+          cases b <;> rfl)⟩
+    else none
+  | "!=", [], [.literal (.uint z),.var n] => do
+    let ⟨flag,hit⟩ ← flagAt q n
+    if zero : z = 0 then
+      return ⟨.var flag,n,.predicate,.flagTest (limit := n+1)
+        (by simp [simple,admissible,admissibleList,show unaryOutput "!=" [] = true from rfl]) (by
+          intro x y agree
+          obtain ⟨b,actual,word⟩ := savedFlag agree hit
+          refine ⟨b,?_,actual⟩
+          simp only [compute,readTerm,readTerms,word,zero]
+          cases b <;> rfl)⟩
+    else none
+  | _,_,_ => none
+
 /-- A complemented mask can be a very large word even when the
     enclosing expression has a short literal result. Do not first
     materialize the complement in the visible program. -/
@@ -319,6 +370,7 @@ def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
   let some i := (match es with
     | [.var i,.literal _] | [.literal _,.var i] => some i
     | _ => none) | none
+  if let some flag := flagTest? q name fs es then return flag
   let t ← form? name fs xs
   let limit := 1048576
   if safe : simple limit (.apply name fs es) = true ∧

@@ -376,6 +376,14 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
           | .var source => useSite names source use pending true
           | _ => observeTerm names (id+1) use pending e
         (group pos [atUse (0::path) prices use fees.length,tail],next)
+      | [some n], e@(.apply "bool.word" [] [.var _]) =>
+        -- The call still owns its original statement. Restore the
+        -- numeric binding for its two-level continuation without
+        -- splitting any charges from the following statement.
+        let (tail,after) := restore (names.insert n id) (1::path) pos {st with todo := st.todo.tail} body
+        let use := (after.uses.getD id (.missing,false)).1
+        let pending := {after with uses := after.uses.erase id}
+        (group pos [.moved use,tail],observeTerm names (id+1) use pending e)
       | _, _ => (.missing,st)
     else
       let (first,st) := restore names (0::path) (pos.child 0) st rhs

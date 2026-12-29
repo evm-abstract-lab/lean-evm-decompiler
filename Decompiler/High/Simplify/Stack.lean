@@ -80,6 +80,9 @@ inductive Direct : Target → Prop where
 
 inductive Frame (q : Scope) : Kont → Kont → Prop where
   | bind {ns a b} : q.clear ns = true → Code (q.extend (ns.filterMap id)) a b → Frame q (.bind ns a) (.bind ns b)
+  | bindFlag {flag n a b} : q.limit ≤ flag → q.limit ≤ n → Code (q.withFlag flag n) a b →
+      Frame q (.bind [some flag,none] (.bind false [some n] (flagWord flag) a))
+        (.bind [some flag,none] b)
   | assign {n} : q.limit ≤ n → Frame q (.assign n) (.assign n)
   | setBuffer : Frame q .setBuffer .setBuffer
   | next {a b} : Code q a b → Frame q (.next a) (.next b)

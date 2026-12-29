@@ -28,11 +28,11 @@ private theorem prices {n f v} (ok : omits n f = true) (s : State) :
   have kept : (({} : Scope).define n (.literal v)).keepFee f = true := by
     have sameKeep (p : Operand) :
         (({} : Scope).define n (.literal v)).keep p = (({} : Scope).define n (.literal .unit)).keep p := by
-      cases p <;> simp [Scope.keep,Scope.retains,Scope.define,Scope.visible,Scope.tracks]
+      cases p <;> simp [Scope.keep,Scope.retains,Scope.define,Scope.defineAt,Scope.visible,Scope.tracks]
     unfold omits at ok
     cases f <;> simp only [Scope.keepFee,sameKeep] <;> first
       | exact ok
-      | simpa [Scope.keepFee,Scope.retains,Scope.define,Scope.visible,Scope.tracks] using ok
+      | simpa [Scope.keepFee,Scope.retains,Scope.define,Scope.defineAt,Scope.visible,Scope.tracks] using ok
   exact (same.define (n := n) (e := .literal v) (Nat.zero_le n) rfl rfl).fee s kept
 
 private theorem selected {base data : ByteArray} (n : Nat) (p len : UInt256)

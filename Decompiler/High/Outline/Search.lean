@@ -439,7 +439,11 @@ private def pairedRead (log : Log) (p : Proposal) : Bool := Id.run do
   let some index := a.line.name | return false
   let .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
       [.buffer,.var addr,.literal (.uint n)]] := b.line.value | return false
-  return index == addr && n == 32 && !b.mayInline && b.charges.contains index
+  let followsPointer := match a.line.value with
+    | .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
+        [.buffer,.var _,.literal (.uint width)]] => width == 32
+    | _ => false
+  return index == addr && n == 32 && (!b.mayInline || followsPointer) && b.charges.contains index
 
 /-- Once the next statement is a linear or payload call, the fixed
     codec no longer joins the preceding binding into its arguments. -/
