@@ -81,7 +81,7 @@ theorem firstStep {d src s env ks f e t es} (ready : Ready src s)
     d.step (machine s env ks (.eval (prependFee f e))) =
       some (machine t env ks (.eval (afterFirst e)),es) := by
   have notDone : (machine s env ks (.eval (.meter [f] e))).done = false := ready.live
-  rw [Document.step,if_neg (Bool.eq_false_iff.mp notDone)] at one
+  rw [Document.step,ite_eq_right (Bool.eq_false_iff.mp notDone)] at one
   change (do let v ← charge env s f
              some (machine v env ks (.eval (.meter [] e)),observeExit v)) = _ at one
   cases paid : charge env s f with
@@ -187,20 +187,20 @@ theorem enterWireAt {src pc next op imm port d s env ks} {vs : List UInt256}
       have live : Ready src s' := r.deduct cost
       have low : Osaka.next lo = raw (deduct lowState cost) next ws := by
         apply srcStep.trans
-        simp only [runOp,dif_pos (show Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
+        simp only [runOp,dite_eq_left (show Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
         rw [act]; rfl
       have head := lowStep rd low
       simp only [instructionEvents rd site,quiet,observeLive ((rd.deduct cost).raw next ws)] at head
-      rw [if_pos enough,observeLive (r.deduct cost)] at high
+      rw [ite_eq_left enough,observeLive (r.deduct cost)] at high
       exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩)
         (resumeFee live sc ((rd.deduct cost).raw next ws).live body resume)
     · have low : Osaka.next lo = fault lo := by
         apply srcStep.trans
-        simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
+        simp only [runOp,dite_eq_right (show ¬ Gas.baseCost .Osaka op ≤ (raw lowState pc vs).gasAvailable from enough)]
         rfl
       have head := lowStep rd low
       rw [instructionEvents rd site,quiet,List.nil_append,rawFault] at head
-      rw [if_neg enough] at high
+      rw [ite_eq_right enough] at high
       exact Open.join ⟨0,Steps.one head⟩ (enter.finish ⟨0,Steps.one high⟩) (Open.done (r.raw pc vs).faultDone r.faultDone)
 
 theorem enterWiring {src pc slots next after op imm port}

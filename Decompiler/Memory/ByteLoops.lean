@@ -423,7 +423,7 @@ theorem generatedWords_outside (memory : ByteMemory) (destination : Nat)
   | succ n ih =>
     have old : p < destination ∨ destination+32*n ≤ p := by omega
     have miss : ¬(destination+32*n ≤ p ∧ p < destination+32*n+32) := by omega
-    simp only [generatedWords,putWord,if_neg miss]
+    simp only [generatedWords,putWord,ite_eq_right miss]
     exact ih old
 
 theorem generatedWords_at (memory : ByteMemory) (destination : Nat)
@@ -438,11 +438,11 @@ theorem generatedWords_at (memory : ByteMemory) (destination : Nat)
       have hit : destination+32*n ≤ destination+32*n+byte ∧
           destination+32*n+byte < destination+32*n+32 := by omega
       have delta : destination+32*n+byte-(destination+32*n) = byte := by omega
-      simp only [generatedWords,putWord,if_pos hit,delta]
+      simp only [generatedWords,putWord,ite_eq_left hit,delta]
     · have prior : k < n := by omega
       have miss : ¬(destination+32*n ≤ destination+32*k+byte ∧
           destination+32*k+byte < destination+32*n+32) := by omega
-      simp only [generatedWords,putWord,if_neg miss]
+      simp only [generatedWords,putWord,ite_eq_right miss]
       exact ih prior
 
 /-- Each iteration reads the current memory. Overlapping forward copies can
@@ -459,9 +459,15 @@ theorem copyWords_outside (memory : ByteMemory) (source destination count p : Na
   induction count with
   | zero => rfl
   | succ n ih =>
-    have old : p < destination ∨ destination+32*n ≤ p := by omega
-    have miss : ¬(destination+32*n ≤ p ∧ p < destination+32*n+32) := by omega
-    simp only [copyWords,putWord,if_neg miss]
+    rw [Nat.mul_succ, ← Nat.add_assoc] at outside
+    have old : p < destination ∨ destination+32*n ≤ p :=
+      outside.imp_right fun h => Nat.le_trans (Nat.le_add_right ..) h
+    have miss : ¬(destination+32*n ≤ p ∧ p < destination+32*n+32) := by
+      intro hit
+      cases outside with
+      | inl left => exact Nat.not_le_of_lt left (Nat.le_trans (Nat.le_add_right ..) hit.1)
+      | inr right => exact Nat.not_le_of_lt hit.2 right
+    simp only [copyWords,putWord,ite_eq_right miss]
     exact ih old
 
 /-- The explicit non-clobber condition permits replacing an arbitrary number
@@ -473,15 +479,23 @@ theorem copyWords_disjoint (memory : ByteMemory) (source destination count : Nat
   induction count with
   | zero => rfl
   | succ n ih =>
-    have prior : source+32*n ≤ destination ∨ destination+32*n ≤ source := by omega
+    rw [Nat.mul_succ, ← Nat.add_assoc, ← Nat.add_assoc] at disjoint
+    have prior : source+32*n ≤ destination ∨ destination+32*n ≤ source :=
+      disjoint.imp (fun h => Nat.le_trans (Nat.le_add_right ..) h)
+        (fun h => Nat.le_trans (Nat.le_add_right ..) h)
     have previous := ih prior
     funext p
     dsimp only [copyWords,generatedWords,putWord]
     split
     · rename_i hit
-      have inWord : p-(destination+32*n) < 32 := by omega
+      have inWord := Nat.sub_lt_left_of_lt_add hit.1 hit.2
       have outside : source+32*n+(p-(destination+32*n)) < destination ∨
-          destination+32*n ≤ source+32*n+(p-(destination+32*n)) := by omega
+          destination+32*n ≤ source+32*n+(p-(destination+32*n)) := by
+        cases disjoint with
+        | inl left => exact .inl (Nat.lt_of_lt_of_le (Nat.add_lt_add_left inWord _) left)
+        | inr right =>
+          exact .inr (Nat.le_trans (Nat.le_add_right ..)
+            (Nat.le_trans right (Nat.le_trans (Nat.le_add_right ..) (Nat.le_add_right ..))))
       exact copyWords_outside memory source destination n _ outside
     · exact congrFun previous p
 

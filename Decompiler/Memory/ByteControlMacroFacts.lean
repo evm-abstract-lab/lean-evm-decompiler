@@ -66,7 +66,7 @@ theorem Plan.visited_location {blocks : Array Graph.Block} {successors : Array (
     refine ⟨block,rfl,?_⟩
     by_cases boundary : block.pc = upper
     · exact Or.inl boundary
-    · simp only [nodeValid,found,beq_iff_eq,if_neg boundary,Bool.and_eq_true,
+    · simp only [nodeValid,found,beq_iff_eq,ite_eq_right boundary,Bool.and_eq_true,
         decide_eq_true_eq] at valid
       exact Or.inr valid.1
 

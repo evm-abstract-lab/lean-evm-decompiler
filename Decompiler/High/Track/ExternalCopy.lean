@@ -281,7 +281,7 @@ private theorem skipCopy {pre : Need} {m n : ByteArray} {p : Nat} {data : ByteAr
   have width := size _ rfl
   unfold skips at literal
   rcases (Bool.or_eq_true _ _).mp literal with zero | apart
-  · rw [MachineState.writeBytes,if_pos (width.trans (eq_of_beq zero))]
+  · rw [MachineState.writeBytes,ite_eq_left (width.trans (eq_of_beq zero))]
     exact h
   split at apart <;> try contradiction
   exact Need.skip h data p (by rw [width,pos _ rfl]; exact apart)

@@ -57,7 +57,7 @@ private theorem read (env : Locals) (op : Op) (x : Expr) {c : Scalar} {n : UInt2
   cases op
   case' add left => cases left
   all_goals
-    simp only [Op.term,Op.args,Op.first,if_true,Bool.false_eq_true,if_false,compute,readTerm,readTerms]
+    simp only [Op.term,Op.args,Op.first,ite_true,Bool.false_eq_true,ite_false,compute,readTerm,readTerms]
     cases readTerm none env x with
     | none => rfl
     | some v =>

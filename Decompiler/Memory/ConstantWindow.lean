@@ -76,7 +76,7 @@ theorem write_zero {m bytes : ByteArray} {old address limit : Nat}
     (previous : ZeroAbove m old) (past : old ≤ limit) (fits : address+bytes.size ≤ limit) :
     ZeroAbove (MachineState.writeBytes m bytes address) limit := by
   intro i bound
-  rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+  rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
   exact previous i (by omega)
 
 theorem edge_bounds {parents : Array (List Nat)} {ends bounds : Array Nat}
@@ -95,7 +95,7 @@ theorem edge_zero {parents : Array (List Nat)} {ends bounds : Array Nat}
   have limit := edge_bounds closed exists_ edge
   by_cases empty : data.size = 0
   · intro i hi
-    rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+    rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
     exact old i (by omega)
   · exact write_zero old (by omega) (Nat.le_trans (writeBound empty) (by omega))
 

@@ -160,7 +160,7 @@ private theorem prepend_selected (base : Nat) (words : Bool) (data tail : Sequen
       simp [starts,first,misses,inside]
     · by_cases inside : address-base < data.size+tail.size
       · have hit : base+data.size ≤ address ∧ address-(base+data.size) < tail.size := by omega
-        simp only [if_pos hit,starts,inside,and_self,if_pos,if_neg first]
+        simp only [ite_eq_left hit,starts,inside,and_self,ite_eq_left,ite_eq_right first]
         congr 1
         omega
       · have misses : ¬ (base+data.size ≤ address ∧ address-(base+data.size) < tail.size) := by omega
@@ -200,10 +200,10 @@ private theorem clipped_selected (first last : EvaluatedBlock)
         else last.data.at (address-first.start-(last.start-first.start))
       by_cases before : address-first.start < last.start-first.start
       · have misses : ¬ (last.start ≤ address ∧ address-last.start < last.data.size) := by omega
-        rw [if_neg misses,if_pos before,Sequence.slice_at before]
+        rw [ite_eq_right misses,ite_eq_left before,Sequence.slice_at before]
         simp
       · have hit : last.start ≤ address ∧ address-last.start < last.data.size := by omega
-        rw [if_pos hit,if_neg before]
+        rw [ite_eq_left hit,ite_eq_right before]
         congr 1
         omega
     · have misses : ¬ (last.start ≤ address ∧ address-last.start < last.data.size) := by omega
@@ -612,7 +612,7 @@ theorem Candidate.tests_sound (env : Environment) (candidate : Candidate) (windo
           have hit : (blockValue env first).start ≤ (blockValue env first).start+i ∧
               (blockValue env first).start+i-(blockValue env first).start <
                 (packed candidate.clipTail ((first::rest).map (blockValue env))).size := by omega
-          rw [if_pos hit,Nat.add_sub_cancel_left]
+          rw [ite_eq_left hit,Nat.add_sub_cancel_left]
         · have outside : ¬ i < (packed candidate.clipTail ((first::rest).map (blockValue env))).size := by omega
           simp only [Sequence.slice,Sequence.at,inside,outside,↓reduceIte]
 

@@ -148,7 +148,7 @@ theorem matchesSource_iff (produce : Producer) (src : ByteArray) (contents : Str
       have spelling := canonical parsed
       have ok : bound src e e.document.pretty rfl = true := by
         simp [bound,same,Document.roundtrips_iff,reparse parsed,valid]
-      rw [if_pos ok,spelling]
+      rw [ite_eq_left ok,spelling]
     · split
       · rename_i yes
         intro eq

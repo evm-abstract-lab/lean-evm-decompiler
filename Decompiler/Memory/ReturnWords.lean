@@ -46,7 +46,8 @@ theorem Output.cursor_source (o : Output) (m out : ByteArray) (start : UInt256)
       intro i hi
       rw [←sample,ByteObservedWord.be32_readWord]
       exact Proof.Memory.read_byte _ _ _ _ hi)
-  rw [Output.cursor,h,returned]
+  dsimp only [Output.cursor]
+  rw [h, returned]
   rfl
 
 /-- Every original byte still has a value if the source cursor was overlaid
@@ -81,7 +82,8 @@ theorem covered_word (m out : ByteArray) (start cap at_ : Nat)
     (lo : start ≤ at_) (hi : at_+32 ≤ start+min out.size cap) :
     MachineState.readWord out (at_-start) = MachineState.readWord (EVM.State.writeReturn m out start cap) at_ := by
   unfold MachineState.readWord
-  congr 2
+  apply congrArg UInt256.ofNat
+  apply congrArg Data.Bytes.bytesToBigEndianNat
   apply Proof.Memory.bytes_ext (by simp)
   intro i hi'
   have i32 : i < 32 := by simpa using hi'
@@ -90,7 +92,7 @@ theorem covered_word (m out : ByteArray) (start cap at_ : Nat)
     ← Sequence.imageWrite_writeReturn (Sequence.ofBytes m) m out (Sequence.ofBytes_at m) start cap (at_+i),
     Sequence.imageWrite_contiguous]
   have within : start ≤ at_+i ∧ at_+i-start < ((Sequence.ofBytes out).slice 0 (min out.size cap)).size := ⟨by omega,hit⟩
-  rw [if_pos within,Sequence.slice_at hit,Sequence.ofBytes_at,Nat.zero_add,show at_-start+i = at_+i-start by omega]
+  rw [ite_eq_left within,Sequence.slice_at hit,Sequence.ofBytes_at,Nat.zero_add,show at_-start+i = at_+i-start by omega]
 
 theorem Output.decode_source (o : Output) {pre : Sequence} {m : ByteArray}
     (ok : PackedHash.Matches pre m) (start : UInt256) (out : ByteArray) (offset : UInt256)

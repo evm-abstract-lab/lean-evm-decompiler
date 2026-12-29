@@ -17,7 +17,7 @@ theorem Value.disjoint_write {env : Environment} {memory data : ByteArray}
   intro i inside
   have absent : ¬(destination ≤ offset+i ∧ offset+i < destination+data.size) := by
     rcases apart with empty | empty | left | right <;> omega
-  rw [MachineState.writeBytes_getElem?_getD,if_neg absent]
+  rw [MachineState.writeBytes_getElem?_getD,ite_eq_right absent]
   exact contents i inside
 
 theorem Segment.disjoint_write {env : Environment} {memory data : ByteArray}
@@ -77,7 +77,7 @@ theorem Segment.erase_sound {env : Environment} {memory data : ByteArray}
   · have same : result = segment := by simpa [Segment.erase,apart] using member
     rw [same]
     exact Segment.disjoint_write known hp hn dataSize apart
-  · simp only [Segment.erase,if_neg apart,List.mem_filterMap] at member
+  · simp only [Segment.erase,ite_eq_right apart,List.mem_filterMap] at member
     obtain ⟨⟨off,count⟩,_,hit⟩ := member
     obtain ⟨fragment,separate⟩ := Segment.survivor_valid known hit
     exact Segment.disjoint_write fragment hp hn dataSize separate
@@ -96,11 +96,11 @@ theorem Heap.erase_sound {env : Environment} {memory data : ByteArray} {heap : H
       have same : size = UInt256.ofNat 0 := by simpa [zero,numeral,Expr.eval] using hn.symm
       rw [same]
       rfl
-    simp only [Heap.erase,beq_iff_eq,if_pos zero] at member
+    simp only [Heap.erase,beq_iff_eq,ite_eq_left zero] at member
     obtain ⟨start,width,hs,hw,contents⟩ := valid result member
     refine ⟨start,width,hs,hw,?_⟩
     exact Value.disjoint_write contents (Or.inr (Or.inl (dataSize.trans sizeZero)))
-  · simp only [Heap.erase,beq_iff_eq,if_neg zero] at member
+  · simp only [Heap.erase,beq_iff_eq,ite_eq_right zero] at member
     obtain ⟨old,oldMember,piece⟩ := List.mem_flatMap.mp (List.mem_of_mem_take member)
     exact Segment.erase_sound (valid old oldMember) hp hn dataSize piece
 
@@ -115,10 +115,10 @@ theorem Heap.write_sound {env : Environment} {memory data : ByteArray} {heap : H
     (dataSize : data.size = size.toNat) :
     (heap.write p n value).Holds env (MachineState.writeBytes memory data destination.toNat) := by
   by_cases zero : n = numeral 0
-  · simpa only [Heap.write,Heap.erase,beq_iff_eq,if_pos zero] using
+  · simpa only [Heap.write,Heap.erase,beq_iff_eq,ite_eq_left zero] using
       (Heap.erase_sound valid hp hn dataSize)
   · intro result member
-    simp only [Heap.write,beq_iff_eq,if_neg zero] at member
+    simp only [Heap.write,beq_iff_eq,ite_eq_right zero] at member
     have member := List.mem_of_mem_take member
     rcases List.mem_cons.mp member with same | old
     · subst result
@@ -126,7 +126,7 @@ theorem Heap.write_sound {env : Environment} {memory data : ByteArray} {heap : H
       · rw [← Sequence.toBytes_size sequence,written,dataSize]
       · intro i inside
         have len : i < data.size := by simpa only [← written,Sequence.toBytes_size] using inside
-        rw [MachineState.writeBytes_getElem?_getD,if_pos (by omega)]
+        rw [MachineState.writeBytes_getElem?_getD,ite_eq_left (by omega)]
         have offset : destination.toNat+i-destination.toNat = i := by omega
         rw [offset,← written,Sequence.toBytes_at]
     · exact Heap.erase_sound valid hp hn dataSize result old

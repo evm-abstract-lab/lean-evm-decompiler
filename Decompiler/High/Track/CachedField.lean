@@ -23,16 +23,16 @@ private theorem readNative {src s} (r : Flow.Read) (ready : Ready src s) :
   dsimp only at call act ⊢
   rw [call,act]
   by_cases enough : fee ≤ s.gasAvailable
-  · rw [if_pos enough,if_pos enough]
+  · rw [ite_eq_left enough,ite_eq_left enough]
     change collect r.op paid (operationEvents r.op input paid ++ observeExit paid) = _
     have live : Ready src paid := ⟨ready.running,ready.top,ready.code,ready.osaka,ready.inactive⟩
     rw [r.quiet,observeLive live]
     exact r.collected s [] s.pc _ _ ready
-  · rw [if_neg enough,if_neg enough]
+  · rw [ite_eq_right enough,ite_eq_right enough]
     change collect r.op (fault input) (operationEvents r.op input (fault input) ++
       observeExit (fault input)) = _
     have no : (fault input).isRunning = false := rfl
-    simp only [collect,r.quiet,List.nil_append,no,Bool.and_false,Bool.false_eq_true,if_false]
+    simp only [collect,r.quiet,List.nil_append,no,Bool.and_false,Bool.false_eq_true,ite_false]
     rfl
 
 /-- Replace a stable getter by a local at its original gas checkpoint.
@@ -50,7 +50,7 @@ theorem Gives.cached {q : Names} {n : Nat} (r : Flow.Read) (ok : EnvNative.stabl
   have price := feeStep (d := d) (env := x) (ks := b) ready cost (.var n)
   dsimp only at call price
   by_cases enough : cost ≤ s.gasAvailable
-  · rw [if_pos enough] at call price
+  · rw [ite_eq_left enough] at call price
     rw [observeLive (ready.deduct cost)] at price
     apply Run.step (nativeStep ready r.rule.enters call ready.top) price
     let t := raw (deduct s cost) (s.pc+1) []
@@ -68,7 +68,7 @@ theorem Gives.cached {q : Names} {n : Nat} (r : Flow.Read) (ok : EnvNative.stabl
       cases eq
       exact congrArg Scalar.uint (EnvNative.stable_value (s := t) (t := s) rfl ok)
     exact Registers.replace d (next live (h.keep rfl) word) live.top s.pc s.stack
-  · rw [if_neg enough] at call price
+  · rw [ite_eq_right enough] at call price
     exact Run.step (nativeStep ready r.rule.enters call ready.top) price
       (Run.endAt (ready.raw s.pc []).faultDone ready.faultDone)
 

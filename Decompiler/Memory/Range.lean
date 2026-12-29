@@ -286,14 +286,14 @@ theorem lt_contains {a b : Range} {x y : Nat} (hx : a.contains x) (hy : b.contai
   simp only [contains] at hx hy
   by_cases actual : x < y <;> by_cases yes : a.hi < b.lo <;>
     by_cases no : b.hi ≤ a.lo <;>
-    simp only [lt,actual,yes,no,if_true,if_false,exact,boolean,contains] <;> omega
+    simp only [lt,actual,yes,no,ite_true,ite_false,exact,boolean,contains] <;> omega
 
 theorem le_contains {a b : Range} {x y : Nat} (hx : a.contains x) (hy : b.contains y) :
     (a.le b).contains (if x ≤ y then 1 else 0) := by
   simp only [contains] at hx hy
   by_cases actual : x ≤ y <;> by_cases yes : a.hi ≤ b.lo <;>
     by_cases no : b.hi < a.lo <;>
-    simp only [le,actual,yes,no,if_true,if_false,exact,boolean,contains] <;> omega
+    simp only [le,actual,yes,no,ite_true,ite_false,exact,boolean,contains] <;> omega
 
 theorem eq_contains {a b : Range} {x y : Nat} (hx : a.contains x) (hy : b.contains y) :
     (a.eq b).contains (if x = y then 1 else 0) := by
@@ -315,7 +315,7 @@ theorem isZero_contains {a : Range} {x : Nat} (hx : a.contains x) :
     a.isZero.contains (if x = 0 then 1 else 0) := by
   simp only [contains] at hx
   by_cases actual : x = 0 <;> by_cases nonzero : 0 < a.lo <;> by_cases zero : a.hi = 0 <;>
-    simp only [isZero,actual,nonzero,zero,beq_iff_eq,if_true,if_false,exact,boolean,contains] <;> omega
+    simp only [isZero,actual,nonzero,zero,beq_iff_eq,ite_true,ite_false,exact,boolean,contains] <;> omega
 
 private theorem toNat_one : (UInt256.ofNat 1).toNat = 1 := rfl
 private theorem toNat_zero : (UInt256.ofNat 0).toNat = 0 := rfl
@@ -324,19 +324,19 @@ theorem lt_sound {a b : Range} {x y : UInt256} (hx : a.holds x) (hy : b.holds y)
     (a.lt b).holds (UInt256.lt x y) := by
   have h := lt_contains hx hy
   unfold holds UInt256.lt
-  split <;> simpa only [*,if_true,if_false,toNat_one,toNat_zero] using h
+  split <;> simpa only [*,ite_true,ite_false,toNat_one,toNat_zero] using h
 
 theorem eq_sound {a b : Range} {x y : UInt256} (hx : a.holds x) (hy : b.holds y) :
     (a.eq b).holds (UInt256.eq x y) := by
   have h := eq_contains hx hy
   unfold holds UInt256.eq
-  split <;> simpa only [*,if_true,if_false,toNat_one,toNat_zero] using h
+  split <;> simpa only [*,ite_true,ite_false,toNat_one,toNat_zero] using h
 
 theorem isZero_sound {a : Range} {x : UInt256} (hx : a.holds x) :
     a.isZero.holds (UInt256.isZero x) := by
   have h := isZero_contains hx
   unfold holds UInt256.isZero
-  split <;> simpa only [*,if_true,if_false,toNat_one,toNat_zero] using h
+  split <;> simpa only [*,ite_true,ite_false,toNat_one,toNat_zero] using h
 
 theorem refineLt_sound {a b : Range} {x y : Nat} (hx : a.contains x) (hy : b.contains y)
     (less : x < y) : (refineLt a b).1.contains x ∧ (refineLt a b).2.contains y := by
@@ -374,7 +374,7 @@ theorem widen_contains {a b : Range} {n : Nat} (ts : List Nat)
   have upper := le_upper ts (a.join b).hi
   simp only [widen,contains,join] at *
   by_cases low : min a.lo b.lo < a.lo <;> by_cases high : a.hi < max a.hi b.hi <;>
-    simp only [low,high,if_true,if_false] <;> omega
+    simp only [low,high,ite_true,ite_false] <;> omega
 
 end Range
 

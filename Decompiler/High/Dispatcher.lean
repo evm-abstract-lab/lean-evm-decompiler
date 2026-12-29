@@ -115,8 +115,8 @@ private theorem silentSite {s k} (site : Site s k) (i : Invocation) (reg : ordin
     (g : Nat) (t : State) : observe (k.frame s i g) t = observeExit t := by
   have rd : (k.frame s i g).decoded = some (site.op.operation,site.imm) := site.instruction
   have inactive : precompileActive (k.frame s i g) = false := reg
-  simp only [observe,show (k.frame s i g).isRunning = true from rfl, if_true, inactive,
-    Bool.false_eq_true, if_false, State.decodedOp,rd, Option.map_some]
+  simp only [observe,show (k.frame s i g).isRunning = true from rfl, ite_true, inactive,
+    Bool.false_eq_true, ite_false, State.decodedOp,rd, Option.map_some]
   cases site.op <;> rfl
 
 theorem localPays {s : ByteArray} {a b : Local} {i : Invocation}
@@ -133,13 +133,13 @@ theorem localPays {s : ByteArray} {a b : Local} {i : Invocation}
   · intro paid
     refine ⟨0,Steps.one ?_⟩
     change some (Osaka.next (a.frame s i g),observe (a.frame s i g) _) = _
-    simp only [Effect.apply, if_pos paid] at step
+    simp only [Effect.apply, ite_eq_left paid] at step
     rw [step,quiet]
     rfl
   · intro low
     refine ⟨{a.frame s i g with halt := .Exception .OutOfGas},⟨0,Steps.one ?_⟩,rfl⟩
     change some (Osaka.next (a.frame s i g),observe (a.frame s i g) _) = _
-    simp only [Effect.apply, if_neg low] at step
+    simp only [Effect.apply, ite_eq_right low] at step
     rw [step,quiet]
     rfl
 
@@ -172,8 +172,8 @@ theorem extraPays {s : ByteArray} {a b : Local} {i : Invocation}
   have no : precompileActive t = false := reg
   have quiet : ∀ x, observe t x = observeExit x := by
     intro x
-    simp only [observe,show t.isRunning = true from rfl,if_true,no,Bool.false_eq_true,
-      if_false,State.decodedOp,rd,Option.map_some]
+    simp only [observe,show t.isRunning = true from rfl,ite_true,no,Bool.false_eq_true,
+      ite_false,State.decodedOp,rd,Option.map_some]
     cases op <;> rfl
   have step : Osaka.next t = finish t (if h : Gas.baseCost .Osaka op.op ≤ g
       then op.run t (t.consumeGas (Gas.baseCost .Osaka op.op) h) else .error .OutOfGas) := by
@@ -182,7 +182,7 @@ theorem extraPays {s : ByteArray} {a b : Local} {i : Invocation}
       Nat.sub_eq_zero_of_le ok.2.1
     have byte : t.executionEnv.code[t.pc.toNat]? = some c := ok.1
     unfold Osaka.next Osaka.padFinalPush
-    simp only [byte,full,beq_self_eq_true,Bool.true_or,if_true]
+    simp only [byte,full,beq_self_eq_true,Bool.true_or,ite_true]
     change finish t (stepFE t) = _
     congr 1
     unfold stepFE
@@ -192,18 +192,18 @@ theorem extraPays {s : ByteArray} {a b : Local} {i : Invocation}
       change precompileActive t = true at bad
       simp [no] at bad
     · have fits : t.stack.length + op.op.pushArity ≤ 1024 + op.op.popArity := cap
-      simp only [rd, if_neg (Nat.not_lt.mpr fits)]
+      simp only [rd, ite_eq_right (Nat.not_lt.mpr fits)]
       cases op <;> rfl
   constructor
   · intro paid
     refine ⟨0,Steps.one ?_⟩
     change some (Osaka.next t,observe t _) = _
-    rw [step, dif_pos paid, run g paid, quiet]
+    rw [step, dite_eq_left paid, run g paid, quiet]
     rfl
   · intro low
     refine ⟨{t with halt := .Exception .OutOfGas},⟨0,Steps.one ?_⟩,rfl⟩
     change some (Osaka.next t,observe t _) = _
-    rw [step,dif_neg low,quiet]
+    rw [step,dite_eq_right low,quiet]
     rfl
 
 def start : Local := {}
@@ -228,14 +228,14 @@ private theorem jumpOutcome (s : ByteArray) (q : Guard) (i : Invocation) (g : Na
   dsimp only [Extra.run,stepF.stackMemFlow]
   change (if (UInt256.lt (sizeOfInput i) q.limit).toNat = 0 then _ else
     if Decode.isValidJumpDest s q.dest.value.toNat then _ else _) = _
-  rw [if_pos valid]
+  rw [ite_eq_left valid]
   simp only [UInt256.lt, boundary,Guard.successor,Guard.short,decide_eq_true_eq]
   by_cases lt : (sizeOfInput i).toNat < q.limit.toNat
   · have yes : sizeOfInput i < q.limit := lt
-    simp only [if_pos lt,if_pos yes]
+    simp only [ite_eq_left lt,ite_eq_left yes]
     rfl
   · have no : ¬ sizeOfInput i < q.limit := lt
-    simp only [if_neg lt,if_neg no]
+    simp only [ite_eq_right lt,ite_eq_right no]
     rfl
 
 /-- Complete charge schedule, with independent prefix failure at every checkpoint. -/
@@ -252,7 +252,7 @@ theorem source_path {s q} (ok : Matches s q) (i : Invocation) (reg : ordinary i)
   refine ⟨(addressPush q).frame s i, localPays reg (.push offset.op) _ 3 p1 (by exact of_decide_eq_true rfl) rfl,?_⟩
   refine ⟨(stored q).frame s i, localPays reg .store _ 12 p2 (by exact of_decide_eq_true rfl) ?_,?_⟩
   · simp only [effect?,addressPush,stored,storeEffect,Local.advance,Local.expand,initialMemory]
-    simp only [show (64:UInt256).toNat = 64 from rfl, Bool.false_eq_true,if_false, if_pos (by decide : 64+32 ≤ 4096), expansion]
+    simp only [show (64:UInt256).toNat = 64 from rfl, Bool.false_eq_true,ite_false, ite_eq_left (by decide : 64+32 ≤ 4096), expansion]
     congr 3
   refine ⟨(limitPush q).frame s i, localPays reg (.push (threshold q).op) _ 3 p3 (by exact of_decide_eq_true rfl) rfl,?_⟩
   refine ⟨(sizeRead q i).frame s i, extraPays reg .size p4 (by exact of_decide_eq_true rfl) (fun _ _ => rfl),?_⟩
@@ -306,7 +306,7 @@ private theorem meter (d : Document) (i : Invocation) (k : Local)
     refine ⟨0,Steps.one ?_⟩
     change d.step (mk i k (.eval (.meter (.fixed cost :: fs) body)) ks g) = _
     rw [step]
-    simp only [t,pay,gas,if_pos paid]
+    simp only [t,pay,gas,ite_eq_left paid]
     have same : UInt256.ofNat k.words.toNat = k.words := by
       unfold UInt256.ofNat UInt256.toNat
       simp
@@ -316,7 +316,7 @@ private theorem meter (d : Document) (i : Invocation) (k : Local)
     refine ⟨⟨{s with halt := .Exception .OutOfGas},next,[],ks⟩,⟨0,Steps.one ?_⟩,rfl⟩
     change d.step (mk i k (.eval (.meter (.fixed cost :: fs) body)) ks g) = _
     rw [step]
-    simp only [t,pay,gas,if_neg low]
+    simp only [t,pay,gas,ite_eq_right low]
     rfl
 
 /-- CALLDATASIZE is the only native operation in the structured guard. -/
@@ -340,10 +340,10 @@ private theorem sizeCost (i : Invocation) (g : Nat) :
   dsimp only
   split
   · rename_i paid
-    rw [if_pos (show 2 ≤ g from paid)]
+    rw [ite_eq_left (show 2 ≤ g from paid)]
     rfl
   · rename_i low
-    rw [if_neg (show ¬2 ≤ g from low)]
+    rw [ite_eq_right (show ¬2 ≤ g from low)]
 
 set_option maxHeartbeats 1200000 in
 private theorem sizePays (d : Document) (q : Guard) (i : Invocation) (yes no : Expr) :
@@ -369,10 +369,10 @@ private theorem sizePays (d : Document) (q : Guard) (i : Invocation) (yes no : E
   rw [sizeCost] at step
   constructor
   · intro ok
-    rw [if_pos ok] at step
+    rw [ite_eq_left ok] at step
     exact ⟨0,Steps.one step⟩
   · intro low
-    rw [if_neg low] at step
+    rw [ite_eq_right low] at step
     exact ⟨⟨{s with halt := .Exception .OutOfGas},.values [],[],waiting⟩,
       ⟨0,Steps.one step⟩,rfl⟩
 
@@ -441,7 +441,7 @@ theorem high_path (q : Guard) (yes no : Expr) (i : Invocation) (reg : ordinary i
       let s := start.frame .empty i g
       have off : precompileActive s = false := reg
       change transition d ⟨s,.start d.body,[],[]⟩ = _
-      simp only [transition,off,Bool.false_eq_true,if_false]
+      simp only [transition,off,Bool.false_eq_true,ite_false]
       rfl
   refine ⟨_,meter d i _ _ _ _ _,?_⟩
   refine ⟨_,meter d i _ _ _ _ _,?_⟩
@@ -556,7 +556,7 @@ theorem precompileEntry (s : ByteArray) (d : Document)
   have eq : (post x,observeExit (post x)) = (EVM.stepF x,observe x (EVM.stepF x)) := by
     apply Option.some.inj
     have dispatch := dispatchPrecompile_eq x rfl active
-    rw [dispatchPrecompile,dif_pos active] at dispatch
+    rw [dispatchPrecompile,dite_eq_left active] at dispatch
     exact dispatch
   have next : Osaka.next x = EVM.stepF x := by
     have isPre : Precompile.isPrecompileWithConfig x.executionEnv.precompileConfig x.fork
@@ -572,8 +572,8 @@ theorem precompileEntry (s : ByteArray) (d : Document)
   · change some (Osaka.next x,observe x (Osaka.next x)) = _
     rw [next,← same.1,eq]
   · change transition d ⟨y,.start d.body,[],[]⟩ = _
-    simp only [transition,yesActive,if_true]
-    rw [dispatchPrecompile,dif_pos yesActive]
+    simp only [transition,yesActive,ite_true]
+    rw [dispatchPrecompile,dite_eq_left yesActive]
     rfl
 
 /-- A prefix by itself never suffices for publication. Supplying the two
@@ -730,9 +730,9 @@ private theorem nextJump_run {src k conditional next} (accepted : nextJump src k
       by_cases valid : Decode.isValidJumpDest src dest.toNat = true <;>
         simp [nextJump,st,valid] at accepted
       subst next
-      simp only [jumpOp,Bool.false_eq_true,if_false,Extra.run,stepF.stackMemFlow,
+      simp only [jumpOp,Bool.false_eq_true,ite_false,Extra.run,stepF.stackMemFlow,
         show (k.frame src i g).stack = k.stack from rfl,st,
-        show (k.frame src i g).executionEnv.code = src from rfl,valid,if_true]
+        show (k.frame src i g).executionEnv.code = src from rfl,valid,ite_true]
       rfl
     | true =>
       cases xs with
@@ -740,9 +740,9 @@ private theorem nextJump_run {src k conditional next} (accepted : nextJump src k
       | cons cond rest =>
         by_cases zero : cond.toNat = 0 <;> by_cases valid : Decode.isValidJumpDest src dest.toNat = true <;>
           simp [nextJump,st,zero,valid] at accepted <;> subst next <;>
-          simp only [jumpOp,if_true,Extra.run,stepF.stackMemFlow,
+          simp only [jumpOp,ite_true,Extra.run,stepF.stackMemFlow,
             show (k.frame src i g).stack = k.stack from rfl,st,
-            show (k.frame src i g).executionEnv.code = src from rfl,zero,valid,if_false] <;> rfl
+            show (k.frame src i g).executionEnv.code = src from rfl,zero,valid,ite_false] <;> rfl
 
 private def transfer? (src : ByteArray) (k : Local) : Option (Transfer src k) := do
   let some byte := src[k.pc.toNat]? | none
@@ -799,7 +799,7 @@ private def arm? (s : ByteArray) (entry k : Local) : Nat → Option (Arm s entry
             have step := (site.step i g reg).trans (effect_correct k s i g _ _ _ found)
             have dst := meter d i entry cost [] (exitExpr out) [] g
             by_cases ok : cost ≤ g
-            · simp only [Effect.apply, if_pos ok,form] at step
+            · simp only [Effect.apply, ite_eq_left ok,form] at step
               obtain ⟨y,right,done⟩ := highExit entry d i (g-cost) out
               let mark := out.mark (g-cost)
               refine ⟨_,{next.frame s i (g-cost) with halt := mark.halt, hReturn := mark.data},
@@ -807,7 +807,7 @@ private def arm? (s : ByteArray) (entry k : Local) : Nat → Option (Arm s entry
               change some (Osaka.next (k.frame s i g),observe (k.frame s i g) _) = _
               rw [step,silentSite site i reg]
               cases out <;> rfl
-            · simp only [Effect.apply,if_neg ok] at step
+            · simp only [Effect.apply,ite_eq_right ok] at step
               obtain ⟨y,right,done⟩ := dst.2 ok
               refine ⟨_,{k.frame s i g with halt := .Exception .OutOfGas},y,
                 ⟨0,Steps.one ?_⟩,right,rfl,done⟩
@@ -835,9 +835,9 @@ def entryWithRows? (src : ByteArray) : Option (Evidence × List Row) := do
     | false =>
       have inactive : precompileActive ((input i).start []) = false := active
       have start : d.step (d.start (input i)) = some (mk i {} (.eval a.body) [] i.gas,[]) := by
-        rw [Document.step,if_neg (Bool.eq_false_iff.mp (show (d.start (input i)).done = false from rfl))]
+        rw [Document.step,ite_eq_right (Bool.eq_false_iff.mp (show (d.start (input i)).done = false from rfl))]
         change transition d ⟨(input i).start [],.start d.body,[],[]⟩ = _
-        simp only [transition,inactive,Bool.false_eq_true,if_false]
+        simp only [transition,inactive,Bool.false_eq_true,ite_false]
         rfl
       obtain ⟨es,x,y,left,right,halt⟩ := a.closes i active i.gas d
       exact ⟨es,x,y,left,concat ⟨0,Steps.one start⟩ right,halt⟩)⟩,a.rows)
@@ -867,11 +867,11 @@ private def closeArms {s q}
     cases h : q.short i with
     | false =>
       obtain ⟨es,u,v,left,right,done⟩ := no.closes i reg g d
-      simp only [boundary,Guard.successor,resumeAt,h,Bool.false_eq_true,if_false]
+      simp only [boundary,Guard.successor,resumeAt,h,Bool.false_eq_true,ite_false]
       exact .inr ⟨es,u,v,left,right,.inl done⟩
     | true =>
       obtain ⟨es,u,v,left,right,done⟩ := yes.closes i reg g d
-      simp only [boundary,Guard.successor,resumeAt,h,if_true]
+      simp only [boundary,Guard.successor,resumeAt,h,ite_true]
       exact .inr ⟨es,u,v,left,right,.inl done⟩
 
 private structure Plan (s : ByteArray) (guard : Guard) where

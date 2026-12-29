@@ -41,7 +41,7 @@ theorem padRight32_suffix (bytes : Sequence) (index : Nat) (after : bytes.size �
     (padRight32 bytes).at index = 0 := by
   by_cases inside : index < (padRight32 bytes).size
   · rw [padRight32,Sequence.concat_right after inside,Sequence.zero_at]
-  · exact if_neg inside
+  · exact ite_eq_right inside
 
 /-- This is the minimum padding in the existing EVM word language. The final
     low-bit mask is essential: a zero remainder adds zero bytes, not 32. -/

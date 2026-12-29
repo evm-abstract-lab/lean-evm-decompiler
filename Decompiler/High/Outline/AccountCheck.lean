@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.Forwarded
 
 /-!
@@ -90,8 +91,8 @@ private theorem resultStack (s : State) (w : UInt256) :
   split
   · simp only [stepF.env,show input.stack = [w] from rfl]
     by_cases paid : Gas.extcodesizeTotal input w ≤ input.gasAvailable
-    · rw [dif_pos paid]; rfl
-    · rw [dif_neg paid]
+    · rw [dite_eq_left paid]; rfl
+    · rw [dite_eq_right paid]
   · rfl
 
 private theorem collected {t : State} {vs es} (top : s.callStack = [])
@@ -105,7 +106,7 @@ private theorem collected {t : State} {vs es} (top : s.callStack = [])
     cases got
     exact ⟨top,rfl,by simp [done]⟩
   | true =>
-    simp only [collect,show s.callStack.isEmpty = true by simp [top],running,Bool.true_and,if_true] at got
+    simp only [collect,show s.callStack.isEmpty = true by simp [top],running,Bool.true_and,ite_true] at got
     change (do let w ← s.stack.head?
                some ({s with stack := []},[Scalar.uint w],observeExit s)) = _ at got
     cases read : s.stack.head? <;> rw [read] at got <;> cases got

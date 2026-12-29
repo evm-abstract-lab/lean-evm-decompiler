@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Simplify.Bill
 
 namespace Decompiler.High.Simplify

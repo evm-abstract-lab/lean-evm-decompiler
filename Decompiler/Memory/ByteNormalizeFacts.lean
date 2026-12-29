@@ -336,16 +336,16 @@ private theorem partition_sequence (previous data written : Sequence) (query cou
         ((data.slice (first-destination) (last-first)).concat
           (previous.slice last (query+count-last))).at (i-(first-query))) = _
       by_cases leading : i < first-query
-      · rw [if_pos leading,Sequence.slice_at leading,if_neg (by omega)]
-      · rw [if_neg leading,concat_at]
+      · rw [ite_eq_left leading,Sequence.slice_at leading,ite_eq_right (by omega)]
+      · rw [ite_eq_right leading,concat_at]
         change (if i-(first-query) < last-first then
           (data.slice (first-destination) (last-first)).at (i-(first-query)) else
           (previous.slice last (query+count-last)).at (i-(first-query)-(last-first))) = _
         by_cases middle : i-(first-query) < last-first
-        · rw [if_pos middle,Sequence.slice_at middle,if_pos (by omega)]
+        · rw [ite_eq_left middle,Sequence.slice_at middle,ite_eq_left (by omega)]
           congr 1
           omega
-        · rw [if_neg middle,Sequence.slice_at (by omega),if_neg (by omega)]
+        · rw [ite_eq_right middle,Sequence.slice_at (by omega),ite_eq_right (by omega)]
           congr 1
           omega
     · have total : first-query+(last-first+(query+count-last)) = count := by omega
@@ -764,7 +764,7 @@ private theorem covered_sequence (previous data written : Sequence) (query count
   · rfl
   · intro i
     by_cases inside : i < count
-    · rw [Sequence.slice_at inside,Sequence.slice_at inside,linear,if_pos (by omega)]
+    · rw [Sequence.slice_at inside,Sequence.slice_at inside,linear,ite_eq_left (by omega)]
       congr 1
       omega
     · simp [Sequence.slice,Sequence.at,inside]
@@ -785,8 +785,8 @@ private theorem suffix_sequence (previous data written : Sequence) (query count 
       change (if i < offset then (previous.slice query offset).at i
         else (data.slice 0 (count-offset)).at (i-offset)) = _
       by_cases leading : i < offset
-      · rw [if_pos leading,Sequence.slice_at leading,if_neg (by omega)]
-      · rw [if_neg leading,Sequence.slice_at (by omega),if_pos (by omega)]
+      · rw [ite_eq_left leading,Sequence.slice_at leading,ite_eq_right (by omega)]
+      · rw [ite_eq_right leading,Sequence.slice_at (by omega),ite_eq_left (by omega)]
         congr 1
         omega
     · have total : offset+(count-offset) = count := by omega
@@ -808,10 +808,10 @@ private theorem prefix_sequence (previous data written : Sequence) (query count 
       change (if i < width then (data.slice offset width).at i
         else (previous.slice (query+width) (count-width)).at (i-width)) = _
       by_cases leading : i < width
-      · rw [if_pos leading,Sequence.slice_at leading,if_pos (by omega)]
+      · rw [ite_eq_left leading,Sequence.slice_at leading,ite_eq_left (by omega)]
         congr 1
         omega
-      · rw [if_neg leading,Sequence.slice_at (by omega),if_neg (by omega)]
+      · rw [ite_eq_right leading,Sequence.slice_at (by omega),ite_eq_right (by omega)]
         congr 1
         omega
     · have total : width+(count-width) = count := by omega
@@ -937,7 +937,7 @@ private theorem skippedUnder_sound {env : Environment} {facts : List Fact}
   · rfl
   · intro i
     by_cases inside : i < n.toNat
-    · rw [Sequence.slice_at inside,Sequence.slice_at inside,linear,if_neg (by omega)]
+    · rw [Sequence.slice_at inside,Sequence.slice_at inside,linear,ite_eq_right (by omega)]
     · simp [Sequence.slice,Sequence.at,inside]
 
 theorem windowUnder_sound {env : Environment} {facts : List Fact}

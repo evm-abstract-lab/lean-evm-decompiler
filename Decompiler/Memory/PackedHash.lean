@@ -231,7 +231,7 @@ private theorem store_byte (v : Sequence) (p : Nat) (w : UInt256) (i : Nat) :
   by_cases h : hits p i
   · have below : i-p < 32 := by unfold hits at h; omega
     simp [hits,h.1,below,h.2,Sequence.at]
-  · rw [if_neg h,if_neg (by unfold hits at h; omega)]
+  · rw [ite_eq_right h,ite_eq_right (by unfold hits at h; omega)]
 
 theorem slice_bytes (a b : Sequence) (start : Nat)
     (agree : ∀ i < 32, a.at (start+i) = b.at (start+i)) :
@@ -246,7 +246,7 @@ theorem read_store (m : Sequence) (p : Nat) (w : UInt256) : wordAt (store m p w)
     apply Proof.Memory.bytes_ext (by simp [Sequence.slice,Proof.Memory.be32_size])
     intro i bound
     have hi : i < 32 := by simpa [Sequence.slice] using bound
-    rw [Sequence.toBytes_at,Sequence.slice_at hi,store_byte,if_pos (by unfold hits; omega)]
+    rw [Sequence.toBytes_at,Sequence.slice_at hi,store_byte,ite_eq_left (by unfold hits; omega)]
     simp
   rw [wordAt,same,Proof.Memory.decode_be32]
 
@@ -296,7 +296,7 @@ theorem Packet.normal_data (f : Packet) (p : UInt256) (env : Ref → UInt256) (m
   let header := store fields (f.head p).toNat (UInt256.ofNat f.width)
   let after := store header f.slot (offsetWord p f.endOffset)
   have n : wordAt after (f.head p).toNat = UInt256.ofNat f.width := by
-    have same := slice_bytes after header (f.head p).toNat (by intro i hi; dsimp only [after]; rw [store_byte,if_neg (normal.header i hi)])
+    have same := slice_bytes after header (f.head p).toNat (by intro i hi; dsimp only [after]; rw [store_byte,ite_eq_right (normal.header i hi)])
     calc
       wordAt after (f.head p).toNat = wordAt header (f.head p).toNat := by simp only [wordAt,same]
       _ = _ := read_store ..
@@ -311,7 +311,7 @@ theorem Packet.normal_data (f : Packet) (p : UInt256) (env : Ref → UInt256) (m
   by_cases hi : i < f.width
   · obtain ⟨slotMiss,headerMiss,origin,present⟩ := normal.data i hi
     rw [Sequence.slice_at hi]; dsimp only [after,header,fields]
-    rw [store_byte,if_neg slotMiss,store_byte,if_neg headerMiss,field_byte,origin]
+    rw [store_byte,ite_eq_right slotMiss,store_byte,ite_eq_right headerMiss,field_byte,origin]
     rw [encoded,concatenate_at env _ _ (normal.total ▸ hi)]
     cases found : packedOrigin f.fields i <;> simp_all
   · have beyond : ¬i < (f.fields.map Field.width).sum := normal.total ▸ hi

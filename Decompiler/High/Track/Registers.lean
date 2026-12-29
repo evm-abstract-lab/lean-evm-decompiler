@@ -75,13 +75,13 @@ private theorem paidOp (op : Operation) (s : State)
     applyOperation op s =
       if handles op then Proof.finish s (callOperation op s (s.consumeGas _ paid) none)
       else {s with halt := .Exception .InvalidInstruction} := by
-  simp only [applyOperation,dif_pos paid]
+  simp only [applyOperation,dite_eq_left paid]
   cases op <;> try rfl
   case' Env e => cases e
   case' StackMemFlow o => cases o
   case' System k => cases k
   all_goals try rfl
-  all_goals dsimp only [handles,callOperation,if_true]
+  all_goals dsimp only [handles,callOperation,ite_true]
   all_goals split <;> rename_i hit <;> rw [hit] <;> rfl
 
 private theorem operation (op : Operation) (s : State) (pc : UInt256) (top : s.callStack = []) :
@@ -89,7 +89,7 @@ private theorem operation (op : Operation) (s : State) (pc : UInt256) (top : s.c
   by_cases paid : Gas.baseCost s.fork op ≤ s.gasAvailable
   · rw [paidOp op s paid,paidOp op {s with pc} paid]
     by_cases ok : handles op = true
-    · rw [if_pos ok,if_pos ok]
+    · rw [ite_eq_left ok,ite_eq_left ok]
       cases op <;> try contradiction
       case Env e =>
         simp only [callOperation,← Proof.env_eq]
@@ -106,9 +106,9 @@ private theorem operation (op : Operation) (s : State) (pc : UInt256) (top : s.c
       case System k =>
         simp only [callOperation,← Proof.system_eq]
         exact system s pc top _ _
-    · rw [if_neg ok,if_neg ok]
+    · rw [ite_eq_right ok,ite_eq_right ok]
       exact .here _ pc top
-  · simp only [applyOperation,dif_neg paid]
+  · simp only [applyOperation,dite_eq_right paid]
     exact .here _ pc top
 
 open private EvmLang.High.stage EvmLang.High.unstage EvmLang.High.invoke from EvmLang.Native
@@ -154,7 +154,7 @@ private theorem restore (s : State) (pc : UInt256) (ws : List UInt256)
   | true =>
     cases same with
     | here t p empty =>
-      simp only [if_true,EvmLang.High.unstage,empty]
+      simp only [ite_true,EvmLang.High.unstage,empty]
       exact .here _ p rfl
     | child t f p =>
       exact .child t {f with memory := s.memory, activeWords := s.activeWords} p
@@ -229,7 +229,7 @@ private theorem resumed (s : State) (f : Frame) (pc : UInt256)
   have frame (g : Frame) : (appendFrames s [g]).callStack = [g] := by
     simp [appendFrames,empty]
   have done (g : Frame) : (appendFrames s [g]).isRunning = false := ended
-  simp only [observe,done,Bool.false_eq_true,if_false,frame]
+  simp only [observe,done,Bool.false_eq_true,ite_false,frame]
   cases h : s.halt with
   | Running => simp [State.isRunning,h] at ended
   | Success | Returned | Reverted | Exception =>
@@ -328,8 +328,8 @@ private theorem charged (s : State) (pc : UInt256) (ws : List UInt256) (x : Loca
       cases quoted : (Fee.memory base dst n rate).quote x s.activeWords.toNat <;>
         simp [quoted] at hit ⊢
       split at hit <;> rename_i bounds <;> cases hit
-      · erw [if_pos bounds]; exact ⟨rfl,rfl⟩
-      · erw [if_neg bounds,Option.some.injEq]; exact paid _ _
+      · erw [ite_eq_left bounds]; exact ⟨rfl,rfl⟩
+      · erw [ite_eq_right bounds,Option.some.injEq]; exact paid _ _
     case accountRange base owner dst n rate =>
       cases a : owner.resolve x <;> simp [EvmLang.High.contextual,a,words] at hit ⊢
       cases quoted : (Fee.memory base dst n rate).quote x s.activeWords.toNat <;>
@@ -415,7 +415,7 @@ private theorem startAt (top : s.callStack = []) (body : EvmLang.High.Expr) :
   simp only [transition,machine,same]
   split
   · rename_i active
-    simp only [dispatchPrecompile,dif_pos active,dif_pos (same.trans active)]
+    simp only [dispatchPrecompile,dite_eq_left active,dite_eq_left (same.trans active)]
     simp only [raw]
     cases Precompile.runWithConfig s.executionEnv.precompileConfig s.fork
         s.executionEnv.codeAddr s.executionEnv.calldata s.gasAvailable active <;>

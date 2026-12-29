@@ -199,7 +199,7 @@ theorem Cell.disjoint_write {env : Environment} {facts : List Fact}
       MachineState.readWord memory address.toNat := by
     apply readWord_preserved
     intro i inside
-    rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+    rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
   simpa only [same] using predicate
 
 theorem erase_sound {env : Environment} {facts : List Fact}
@@ -233,7 +233,7 @@ private theorem readWord_after_writes (memory : ByteArray) (address : Nat)
       have apart := outside write (List.mem_cons_self ..)
       apply readWord_preserved
       intro i inside
-      rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+      rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
 
 /-- A completed word macro performs this actual sequence of natural byte
     writes at modular word starts. The shared fit gate establishes that each

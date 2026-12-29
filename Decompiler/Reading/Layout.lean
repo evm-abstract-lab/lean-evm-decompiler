@@ -260,7 +260,7 @@ theorem Exit.choose_sound (out : Exit) (targets : List Nat) (test : Bool) (word 
       subst cond
       simp [choose,arms,destination,Choice.resolve,fall]
     · by_cases mem : word ∈ targets
-      · simp only [choose,if_neg fall, List.contains_iff_mem.mpr mem,if_true,Choice.resolve,arms,
+      · simp only [choose,ite_eq_right fall, List.contains_iff_mem.mpr mem,ite_true,Choice.resolve,arms,
           List.getElem?_map,first_hit _ _ _ mem,Option.map_some,Option.join_some,destination]
       · simp [choose,destination,Choice.resolve,fall,mem]
 

@@ -33,7 +33,7 @@ theorem returned_holds {env : Environment} {site : Nat} {start capacity : Expr}
       p.toNat+index-p.toNat < ((Sequence.ofBytes out).slice 0 (min out.size n.toNat)).size := by
     simpa only [Sequence.slice,Nat.add_sub_cancel_left] using
       And.intro (Nat.le_add_right p.toNat index) inside
-  rw [Sequence.imageWrite_contiguous,if_pos hit]
+  rw [Sequence.imageWrite_contiguous,ite_eq_left hit]
   simp only [Nat.add_sub_cancel_left]
   rw [Sequence.slice_at inside,Sequence.ofBytes_at]
   simp
@@ -122,7 +122,7 @@ theorem erase_holds {windows : List ReturnedWindow} {window : ReturnedWindow}
         (List.mem_filter.mp kept).2 hbase hcapacity hp hn)
   refine ⟨base,capacity,hbase,hcapacity,lengths,?_⟩
   intro index inside
-  rw [MachineState.writeBytes_getElem?_getD,if_neg]
+  rw [MachineState.writeBytes_getElem?_getD,ite_eq_right]
   · exact contents index inside
   · rcases separated with empty | before | after <;> omega
 

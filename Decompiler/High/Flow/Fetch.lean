@@ -79,17 +79,17 @@ theorem decode_eq (src : ByteArray) (pc : Nat) :
     | none => simp [classify,DecompilerBase.Formal.decode,Decode.decodeAt,ok,op]
     | some op' =>
       cases op' <;> try rfl
-      all_goals simp only [classify,DecompilerBase.Formal.decode,Decode.decodeAt,dif_pos ok,op,
+      all_goals simp only [classify,DecompilerBase.Formal.decode,Decode.decodeAt,dite_eq_left ok,op,
         bind,Option.bind, pure]
       all_goals try rfl
       case Push p =>
         have yes : (Operation.Push p).availableInFork .Osaka = true := by
           simp only [Operation.availableInFork]
           split <;> decide
-        rw [if_pos yes,read_eq,Data.Bytes.bytesToBigEndianNat,Proof.Memory.list_eq]; rfl
+        rw [ite_eq_left yes,read_eq,Data.Bytes.bytesToBigEndianNat,Proof.Memory.list_eq]; rfl
   · rename_i past
     unfold DecompilerBase.Formal.decode Decode.decodeAt
-    rw [dif_neg past]
+    rw [dite_eq_right past]
     rfl
 
 end Decompiler.High.Flow.Fetch

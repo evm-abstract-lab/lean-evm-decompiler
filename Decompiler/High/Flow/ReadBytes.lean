@@ -88,22 +88,22 @@ theorem sourceLoad (s : State) (pc off : UInt256) (rest : List UInt256) :
   rw [show Gas.baseCost .Osaka .MLOAD = 3 from rfl]
   dsimp only
   by_cases base : 3 ≤ s.gasAvailable
-  · rw [dif_pos (show 3 ≤ lo.gasAvailable from base)]
+  · rw [dite_eq_left (show 3 ≤ lo.gasAvailable from base)]
     change DecompilerBase.Formal.finish lo (stepF.stackMemFlow lo (lo.consumeGas 3 base) .MLOAD) = _
     simp only [stepF.stackMemFlow,show lo.stack = off::rest from rfl,chargeMem]
     by_cases expand : (lo.consumeGas 3 base).canExpandMemory off.toNat 32
     · have enough : 3 + delta ≤ s.gasAvailable := by
         change delta ≤ s.gasAvailable-3 at expand
         omega
-      rw [dif_pos expand,if_pos enough]
+      rw [dite_eq_left expand,ite_eq_left enough]
       simp only [DecompilerBase.Formal.finish,MachineState.mload,State.consumeMemExp,State.consumeGas,
         raw,lo,paidRead,MachineState.memExpansionDelta,Nat.sub_sub]
       rfl
     · have short : ¬ 3 + delta ≤ s.gasAvailable := by
         change ¬ delta ≤ s.gasAvailable-3 at expand
         omega
-      rw [dif_neg expand,if_neg short]; rfl
-  · rw [dif_neg (show ¬ 3 ≤ lo.gasAvailable from base),if_neg (by omega)]
+      rw [dite_eq_right expand,ite_eq_right short]; rfl
+  · rw [dite_eq_right (show ¬ 3 ≤ lo.gasAvailable from base),ite_eq_right (by omega)]
     rfl
 
 theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
@@ -123,11 +123,11 @@ theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
   rw [show Gas.baseCost .Osaka .KECCAK256 = 30 from rfl]
   dsimp only
   by_cases base : 30 ≤ s.gasAvailable
-  · rw [dif_pos (show 30 ≤ lo.gasAvailable from base)]
+  · rw [dite_eq_left (show 30 ≤ lo.gasAvailable from base)]
     change DecompilerBase.Formal.finish lo (stepF.keccak lo (lo.consumeGas 30 base) .KECCAK256) = _
     simp only [stepF.keccak,show lo.stack = off::count::rest from rfl,chargeMem]
     by_cases expand : (lo.consumeGas 30 base).canExpandMemory off.toNat count.toNat
-    · rw [dif_pos expand]
+    · rw [dite_eq_left expand]
       dsimp only
       let expanded := (lo.consumeGas 30 base).consumeMemExp off.toNat count.toNat expand
       have covered : delta ≤ s.gasAvailable-30 := expand
@@ -135,19 +135,19 @@ theorem sourceHash (s : State) (pc off count : UInt256) (rest : List UInt256) :
       · have enough : 30 + delta + extra ≤ s.gasAvailable := by
           change extra ≤ s.gasAvailable-30-delta at hashFee
           omega
-        rw [dif_pos hashFee,if_pos enough]
+        rw [dite_eq_left hashFee,ite_eq_left enough]
         simp only [DecompilerBase.Formal.finish,State.consumeMemExp,State.consumeGas,raw,lo,paidRead,
           MachineState.memExpansionDelta,Nat.sub_sub]
         rfl
       · have short : ¬ 30 + delta + extra ≤ s.gasAvailable := by
           change ¬ extra ≤ s.gasAvailable-30-delta at hashFee
           omega
-        rw [dif_neg hashFee,if_neg short]; rfl
+        rw [dite_eq_right hashFee,ite_eq_right short]; rfl
     · have short : ¬ 30 + delta + extra ≤ s.gasAvailable := by
         change ¬ delta ≤ s.gasAvailable-30 at expand
         omega
-      rw [dif_neg expand,if_neg short]; rfl
-  · rw [dif_neg (show ¬ 30 ≤ lo.gasAvailable from base),if_neg (by omega)]
+      rw [dite_eq_right expand,ite_eq_right short]; rfl
+  · rw [dite_eq_right (show ¬ 30 ≤ lo.gasAvailable from base),ite_eq_right (by omega)]
     rfl
 
 /-- The meter runs before evaluating the slice. A failed payment observes
@@ -176,8 +176,8 @@ theorem bindReadFramed {src pc port id rest op result cells}
   have low := lowStep r source
   rw [instructionEvents r site,quiet,List.nil_append] at low
   by_cases enough : cost ≤ s.gasAvailable
-  · have payOk : pay s cost words = t := by rw [pay,if_pos enough]; rfl
-    rw [if_pos enough,observeLive (ready.raw _ _)] at low
+  · have payOk : pay s cost words = t := by rw [pay,ite_eq_left enough]; rfl
+    rw [ite_eq_left enough,observeLive (ready.raw _ _)] at low
     rw [payOk,observeLive ready] at meter
     have bind : d.step (machine t env (k::ks) (.values [.uint value])) =
         some (machine t ((id,.uint value)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep ready rfl
@@ -186,8 +186,8 @@ theorem bindReadFramed {src pc port id rest op result cells}
       (tail.closes d t _ (.pop 1::ks) _ ready
         (by rw [arguments_cons,assigned,arguments_extend fresh,kept]; rfl) facts sc
         (sc.push (.uint value) inside safe))
-  · have unpaid : pay s cost words = fault s := by rw [pay,if_neg enough]; rfl
-    rw [if_neg enough] at low
+  · have unpaid : pay s cost words = fault s := by rw [pay,ite_eq_right enough]; rfl
+    rw [ite_eq_right enough] at low
     rw [unpaid] at meter
     exact Open.join ⟨0,Steps.one low⟩ (scopes enter ⟨0,Steps.one meter⟩)
       (Open.done (r.raw pc vs).faultDone r.faultDone)

@@ -49,7 +49,7 @@ theorem project (e : ErrorFrame.Encoding) (m : ByteArray) (p : UInt256) (start c
   change _ = if i.val < count then
     (match ErrorFrame.newest p (start+i.val) e.writes with
       | some b => b | none => m[start+i.val]?.getD 0) else 0
-  rw [if_pos i.isLt]
+  rw [ite_eq_left i.isLt]
   cases ErrorFrame.newest p (start+i.val) e.writes <;> rfl
 
 private def name : ErrorFrame.Body → String

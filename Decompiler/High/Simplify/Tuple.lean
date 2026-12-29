@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import EvmLang.Inline
 import Decompiler.High.Simplify.Code
 import Decompiler.High.Outline.Payments

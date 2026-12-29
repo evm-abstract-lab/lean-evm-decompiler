@@ -31,11 +31,11 @@ private theorem Message.model (k : Message) (s : State) (pc : UInt256) (args res
       | delegate => exact (Proof.system_eq t .DELEGATECALL fee paid).symm
       | staticCall => exact (Proof.system_eq t .STATICCALL fee paid).symm
     rw [slice] at eq
-    simp only [runOp,kernel,dif_pos (show Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
-      dif_pos (show Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+    simp only [runOp,kernel,dite_eq_left (show Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
+      dite_eq_left (show Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
     exact congrArg (DecompilerBase.Formal.finish t) eq
-  · simp only [runOp,kernel,dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
-      dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+  · simp only [runOp,kernel,dite_eq_right (show ¬ Gas.baseCost .Osaka k.op ≤ (raw s pc (args++rest)).gasAvailable from paid),
+      dite_eq_right (show ¬ Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
     rfl
 
 private theorem six (xs : List UInt256) (len : xs.length = 6) :
@@ -67,8 +67,8 @@ private theorem Message.stage (k : Message) {src s} (r : Ready src s) (xs : List
     rw [show input.fork = .Osaka from r.osaka]
     dsimp only
     by_cases paid : Gas.baseCost .Osaka k.op ≤ input.gasAvailable
-    · simp only [dif_pos paid]; cases k <;> rfl
-    · simp only [dif_neg paid]; rfl
+    · simp only [dite_eq_left paid]; cases k <;> rfl
+    · simp only [dite_eq_right paid]; rfl
   dsimp only at nativeEq
   rw [same] at nativeEq; exact nativeEq
 
@@ -112,8 +112,8 @@ private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas de
   change (if plainCall kind = true ∧ ¬env.permitStateMutation ∧ val.toNat ≠ 0 then _ else _) = _ at ok
   by_cases restricted : plainCall kind = true ∧
       ¬env.permitStateMutation ∧ val.toNat ≠ 0
-  · rw [if_pos restricted] at ok; contradiction
-  rw [if_neg restricted] at ok
+  · rw [ite_eq_left restricted] at ok; contradiction
+  rw [ite_eq_right restricted] at ok
   change (paid.touchTwo i n o m >>= _) = .ok out at ok
   obtain ⟨mem,touch,ok⟩ := bind_ok (r := paid.touchTwo i n o m) ok
   obtain ⟨w,priced,ok⟩ := bind_ok (r := IR.World.charge mem _) ok
@@ -131,8 +131,8 @@ private theorem invokeAllowed (kind : CallKind) (before paid : IR.World) (gas de
   by_cases declined : before.executionEnv.depth ≥ 1024 ∨
       (pricedCall kind = true ∧
         (w.accountMap before.executionEnv.address).balance < val)
-  · rw [if_pos declined] at ok; cases ok; exact ⟨ww,rfl,bytes⟩
-  · rw [if_neg declined] at ok; cases kind <;> cases ok <;> exact ⟨bw,second.2.trans bytes,rfl⟩
+  · rw [ite_eq_left declined] at ok; cases ok; exact ⟨ww,rfl,bytes⟩
+  · rw [ite_eq_right declined] at ok; cases kind <;> cases ok <;> exact ⟨bw,second.2.trans bytes,rfl⟩
 
 private theorem Message.allowed {k : Message} {s : State} {xs out}
     (len : xs.length = k.op.popArity) (ok : kernel k s xs = .ok out) :
@@ -422,7 +422,7 @@ theorem preparedFrame {src pc port rest cells} {d : Document} {s : State} {env k
     have get : collect k.op y ev = some (y,[],ev) := by simp [collect,off]
     rw [get] at high
     have step : d.step hiArgs = some (machine y env (save::ks) (.values []),ev) := by
-      simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+      simpa only [afterResult,ytop,List.isEmpty_nil,ite_true] using high
     have doneX : x.isDone = true := by rw [lx]; simp [lo,raw,State.isDone,State.isHalted,State.isRunning,r.top]
     have doneY : y.isDone = true := by simp [State.isDone,State.isHalted,off,ytop]
     exact Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩) (Open.done doneX doneY)
@@ -447,7 +447,7 @@ theorem preparedFrame {src pc port rest cells} {d : Document} {s : State} {env k
       rw [get] at high
       have step : d.step hiArgs = some (machine st env (save::ks) (.values (resultValues st 0)),ev) := by
         change d.step hiArgs = some (machine {y with stack := []} env (save::ks) (.values (resultValues y 0)),ev)
-        simpa only [afterResult,ytop,List.isEmpty_nil,if_true] using high
+        simpa only [afterResult,ytop,List.isEmpty_nil,ite_true] using high
       apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
       have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,callerState]
       rw [eq]
@@ -471,7 +471,7 @@ theorem preparedFrame {src pc port rest cells} {d : Document} {s : State} {env k
       have pending : collect k.op y ev = some (y,[],ev) := by simp [collect,openY]
       rw [pending] at high
       have step : d.step hiArgs = some (machine y env (save::ks) (.child k.name),ev) := by
-        simpa only [afterResult,openY,Bool.false_eq_true,if_false] using high
+        simpa only [afterResult,openY,Bool.false_eq_true,ite_false] using high
       apply Open.join ⟨0,Steps.one low'⟩ (prepare.finish ⟨0,Steps.one step⟩)
       rw [lx,hy]
       apply k.child d f (pc+1) (s.pc+1) remaining env (save::ks) kind _ c

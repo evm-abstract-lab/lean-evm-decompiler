@@ -39,11 +39,11 @@ private def joins (entry : Invocation) : IO Unit := do
   check ((MemoryValue.compile b 1).val.isEmpty) "published a partial fixpoint"
 
 private def aliasesAndLoops (entry : Invocation) : IO Unit := do
-  let alias := program "36600c5760606040526015565b60075f35526015565b60405100"
-  check ((alias.memoryMode.ruleAt 24).word.isNone) "an unknown write address cannot justify a merged word"
+  let «alias» := program "36600c5760606040526015565b60075f35526015565b60405100"
+  check ((«alias».memoryMode.ruleAt 24).word.isNone) "an unknown write address cannot justify a merged word"
   for (data,w,fromSSA) in [(ByteArray.empty,96,true),(be32 64,7,false),(be32 128,0,false)] do
     let input := {entry with environment := {entry.environment with calldata := data}}
-    let fin ← Regression.MemorySSA.execute alias input (visit := fun a => do
+    let fin ← Regression.MemorySSA.execute «alias» input (visit := fun a => do
       if a.shell.running && a.pc == 24 then
         check ((bound a).isSome == fromSSA) "incorrect reaching definition after a may-alias store")
     check (fin.values.observe == [w]) "wrong value after a may-alias write"

@@ -93,13 +93,13 @@ theorem rawStep_related {a : IR.Optimized.Runtime} {b : IR.Runtime}
     simp only [Bool.not_true,Bool.false_eq_true,↓reduceIte]
     by_cases pre : Precompile.isPrecompileWithConfig b.world.executionEnv.precompileConfig
         b.world.executionEnv.fork b.world.executionEnv.codeAddr = true
-    · simp only [dif_pos pre]
+    · simp only [dite_eq_left pre]
       cases result : Precompile.runWithConfig b.world.executionEnv.precompileConfig
           b.world.executionEnv.fork b.world.executionEnv.codeAddr b.world.executionEnv.calldata
           b.world.gasAvailable pre with
       | outOfGas => exact replace_world_halt h _ _
       | success out used => exact replace_world_halt h _ _
-    · simp only [dif_neg pre]
+    · simp only [dite_eq_right pre]
       have ready : Related {a with body := a.active, flow := a.activeFlow}
           {b with body := b.active} := ⟨h.active,h.state,h.frames⟩
       simpa only [h.active,h.pc,h.world] using execute_related ready (b.active.atPC b.pc)

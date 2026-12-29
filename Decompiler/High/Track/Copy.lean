@@ -121,10 +121,10 @@ private theorem clipped (m data : ByteArray) (p dst : Nat) :
   rw [read_byte _ _ _ _ h,read_byte _ _ _ _ h,
     MachineState.writeBytes_getElem?_getD,MachineState.writeBytes_getElem?_getD,read_size]
   split
-  · rw [if_pos (by omega),read_byte _ _ _ _ (by omega)]
+  · rw [ite_eq_left (by omega),read_byte _ _ _ _ (by omega)]
     congr 2
     omega
-  · rw [if_neg (by omega)]
+  · rw [ite_eq_right (by omega)]
 
 /-- Patch at most 32 affected bytes of an old cell. A large copy may
     touch unknown data elsewhere. Whole cells already supplied by
@@ -172,7 +172,7 @@ theorem copyCells_ok {m image old source} (h : represents m old) (data : represe
   unfold copyCells
   split
   · rename_i zero
-    rw [MachineState.writeBytes,if_pos (by simpa using zero)]
+    rw [MachineState.writeBytes,ite_eq_left (by simpa using zero)]
     exact h
   · intro a v mem
     rcases List.mem_append.mp (List.mem_of_mem_take mem) with exactWord | kept

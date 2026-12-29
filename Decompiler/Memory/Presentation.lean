@@ -667,8 +667,8 @@ def Plan.flow (plan : Plan) (source : ByteArray) (lines : Array SSA.Line)
     -- Keep that source sample as a binding even when the old graph used to
     -- inline it only once: the new alias can survive another effect or a
     -- block interface. Pure/literal source values need no new sampling.
-    for (_,alias) in plan.content.scalarAliases.toList do
-      if let .ref ref := alias then
+    for (_,«alias») in plan.content.scalarAliases.toList do
+      if let .ref ref := «alias» then
         if let .word producer := result.original ref then
           result := {result with
             single := if DefUse.immutable (source[producer]?.getD 0) then result.single

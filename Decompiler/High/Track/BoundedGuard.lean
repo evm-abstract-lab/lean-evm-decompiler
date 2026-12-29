@@ -242,7 +242,7 @@ private theorem distinct {i j : Nat} (known : (q.get i).interval?.isSome)
 
 private theorem keep {i : Nat} (typed : q.get n = .unsigned) (k : UInt256)
     (known : (q.get i).interval?.isSome) : (refineInput q n k).get i = q.get i := by
-  rw [get_refine,if_neg]
+  rw [get_refine,ite_eq_right]
   rintro rfl
   rw [typed] at known
   contradiction
@@ -266,7 +266,7 @@ theorem step?_result {s : Step q e} (hit : step? q e = some s) :
     refine ⟨rfl,⟨n,k.toNat,typed,?_⟩,?_⟩
     · simp [afterOr,Context.get_push,second,first,get_refine]
     · intro i known
-      simp only [afterOr,Context.get_push,if_neg (distinct known newOut),if_neg (distinct known newFlag)]
+      simp only [afterOr,Context.get_push,ite_eq_right (distinct known newOut),ite_eq_right (distinct known newFlag)]
       exact keep typed _ known
   · split at hit <;> try contradiction
     rename_i c n k d tail typed
@@ -302,7 +302,7 @@ theorem step?_or {flag out l r : Nat} (typed : q.get n = .unsigned)
   obtain ⟨nf,no,lr,lo,ro⟩ := names
   have valid : fresh q n flag out l r = true := by simp [fresh,nf,no,lr,lo,ro,newFlag,newOut]
   dsimp only
-  rw [step?,dif_pos ⟨rfl,rfl,uses⟩,if_pos valid]
+  rw [step?,dite_eq_left ⟨rfl,rfl,uses⟩,ite_eq_left valid]
   split <;> try contradiction
   refine ⟨_,rfl,rfl,rfl,?_⟩
   simp [afterOr,Context.get_push,get_refine,nf,no]

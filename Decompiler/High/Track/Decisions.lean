@@ -20,7 +20,7 @@ open DecompilerBase.Structured EvmLang EvmLang.High EvmSemantics EVM Flow Simpli
 inductive History where
   | same
   | reused
-  | alias
+  | «alias»
   | closed (first : History)
   | inside (body : History)
   | pair (first tail : History)

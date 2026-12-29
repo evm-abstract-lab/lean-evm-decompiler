@@ -80,7 +80,7 @@ theorem command_eq (i : Instruction) (op : IR.WorldOp) (sel : IR.WorldOp.ofActio
   by_cases overflow : n+i.produced > 1024+i.required
   · simp [Instruction.localEval,IR.WorldOp.command,overflow,Except.map] <;> rfl
   · by_cases gas : i.fee ≤ w.gasAvailable
-    · simp only [Instruction.localEval,IR.WorldOp.command,overflow,gas,if_true,if_false,World.charge]
+    · simp only [Instruction.localEval,IR.WorldOp.command,overflow,gas,ite_true,ite_false,World.charge]
       change i.paid pc w (paid w (w.gasAvailable-i.fee)) n args = _
       rw [effect_eq _ _ sel]
       have eq : (empty w).gasAvailable = w.gasAvailable := rfl

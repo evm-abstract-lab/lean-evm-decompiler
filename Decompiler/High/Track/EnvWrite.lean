@@ -84,7 +84,7 @@ theorem Gives.emit (q : Names) {name args limit} (event : logging name = true)
   rw [collectLog _ _ _ empty] at hit
   cases active : y.isRunning with
   | false =>
-    simp only [active,Bool.false_eq_true,if_false,Option.some.injEq,Prod.mk.injEq] at hit
+    simp only [active,Bool.false_eq_true,ite_false,Option.some.injEq,Prod.mk.injEq] at hit
     rw [← hit.1]
     exact ⟨empty,.inl (by simp [State.isDone,State.isHalted,empty,active])⟩
   | true =>

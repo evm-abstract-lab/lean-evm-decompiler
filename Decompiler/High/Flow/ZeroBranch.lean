@@ -61,21 +61,21 @@ theorem advance {src s pc op imm} {vs : List UInt256} {doc cut env ks body endpo
   by_cases paid : cost ≤ s.gasAvailable
   · have low : Osaka.next lo = raw (deduct s cost) next ws := by
       apply (instruction r site cap).trans
-      simp only [runOp,dif_pos (show Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from paid)]
+      simp only [runOp,dite_eq_left (show Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from paid)]
       rw [exec]; rfl
     have live := r.deduct cost
     have step := lowStep r low
     rw [instructionEvents r site,quiet,observeLive (live.raw next ws)] at step
-    rw [if_pos paid,observeLive live] at high
+    rw [ite_eq_left paid,observeLive live] at high
     obtain ⟨n,steps⟩ := (resumeFirst live body).then select
     exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high steps⟩ tail
   · have low : Osaka.next lo = fault lo := by
       apply (instruction r site cap).trans
-      simp only [runOp,dif_neg (show ¬Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from paid)]
+      simp only [runOp,dite_eq_right (show ¬Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from paid)]
       rfl
     have step := lowStep r low
     rw [instructionEvents r site,quiet,List.nil_append] at step
-    rw [if_neg paid] at high
+    rw [ite_eq_right paid] at high
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc vs).faultDone r.faultDone)
 
 private def test (a : Arg) : Expr := .apply "==" [] [a.expr,.literal (.uint 0)]
@@ -126,11 +126,11 @@ def lift {src pc port} (b : Site src pc) (a : Arg) (rest : List Arg)
       ?_ (choose r₃ av yes.body no.body) ?_
     · intro paid
       have dest : Decode.isValidJumpDest s.executionEnv.code b.addr.toNat = true := r.code ▸ b.target
-      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,flag,UInt256.isZero,dest,if_true]
+      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,flag,UInt256.isZero,dest,ite_true]
       by_cases zero : v = 0
       · subst v; rfl
       · have ne : v.toNat ≠ 0 := fun h => zero (by cases v; exact congrArg UInt256.mk (Fin.ext h))
-        rw [if_neg ne,if_neg zero]; rfl
+        rw [ite_eq_right ne,ite_eq_right zero]; rfl
     · split
       · rename_i zero
         subst v

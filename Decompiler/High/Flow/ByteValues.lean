@@ -277,7 +277,7 @@ theorem strictSlice_eval {d src s env source data p n offset count} (r : Ready s
   have ok : Octets.InRange data.data.toList offset.toNat count.toNat := by
     simp only [Octets.InRange,Array.length_toList]
     exact ⟨start,avail⟩
-  rw [Octets.strict,if_pos ok]
+  rw [Octets.strict,ite_eq_left ok]
   have same : Octets.clamped data.data.toList offset.toNat count.toNat =
       (MachineState.readPadded data offset.toNat count.toNat).data.toList := by
     simp [Octets.clamped,MachineState.readPadded,Nat.min_eq_left start,Nat.min_eq_right avail]

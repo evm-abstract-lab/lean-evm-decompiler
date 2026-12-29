@@ -19,16 +19,16 @@ private theorem destroyResult (s : State) (pc beneficiary : UInt256) (rest : Lis
   have accounts (pc : UInt256) (xs : List UInt256) : (raw s pc xs).accountMap = s.accountMap := rfl
   simp only [runOp,callOperation,stepF.system,stack,gas,State.consumeGas,State.fork,env,accounts,cold]
   by_cases paid : Gas.baseCost .Osaka .SELFDESTRUCT ≤ s.gasAvailable
-  · simp only [dif_pos paid]
+  · simp only [dite_eq_left paid]
     by_cases forbidden : ¬s.executionEnv.permitStateMutation = true
-    · simp only [if_pos forbidden]; exact ⟨rfl,rfl,rfl⟩
-    · simp only [if_neg forbidden]
+    · simp only [ite_eq_left forbidden]; exact ⟨rfl,rfl,rfl⟩
+    · simp only [ite_eq_right forbidden]
       by_cases enough : Gas.selfDestructSurcharge s.executionEnv.fork (s.accountMap target).isEmpty
           ((s.accountMap s.executionEnv.address).balance.toNat != 0) +
           Gas.selfDestructColdSurcharge s target ≤ s.gasAvailable - Gas.baseCost .Osaka .SELFDESTRUCT
-      · dsimp only [target] at enough; simp only [dif_pos enough]; exact ⟨rfl,rfl,rfl⟩
-      · dsimp only [target] at enough; simp only [dif_neg enough]; exact ⟨rfl,rfl,rfl⟩
-  · simp only [dif_neg paid]; exact ⟨rfl,rfl,rfl⟩
+      · dsimp only [target] at enough; simp only [dite_eq_left enough]; exact ⟨rfl,rfl,rfl⟩
+      · dsimp only [target] at enough; simp only [dite_eq_right enough]; exact ⟨rfl,rfl,rfl⟩
+  · simp only [dite_eq_right paid]; exact ⟨rfl,rfl,rfl⟩
 
 private theorem destroyNative {src s} (r : Ready src s) (beneficiary : UInt256) :
     let input := raw s s.pc [beneficiary]
@@ -46,8 +46,8 @@ private theorem destroyNative {src s} (r : Ready src s) (beneficiary : UInt256) 
     rw [show input.fork = .Osaka from r.osaka]
     dsimp only
     by_cases paid : Gas.baseCost .Osaka .SELFDESTRUCT ≤ input.gasAvailable
-    · simp only [dif_pos paid]; rfl
-    · simp only [dif_neg paid]; rfl
+    · simp only [dite_eq_left paid]; rfl
+    · simp only [dite_eq_right paid]; rfl
   have halted : (runOp .SELFDESTRUCT input none).isRunning = false :=
     (destroyResult s s.pc beneficiary []).2.1
   dsimp only at staged

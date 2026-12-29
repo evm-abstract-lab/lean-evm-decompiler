@@ -222,14 +222,14 @@ theorem Context.add {q : Context} {m env v i} (h : q.holds m env) (n : Nat) (ok 
       rw [get_push]
       by_cases eq : k = n
       · subst k; simp [List.lookup] at found; cases found; simpa
-      · rw [if_neg eq]
+      · rw [ite_eq_right eq]
         exact h.2.1 k w (by simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using found)
     · intro k w hit
       rw [get_push] at hit
       by_cases eq : k = n
-      · subst k; rw [if_pos rfl] at hit
+      · subst k; rw [ite_eq_left rfl] at hit
         simp [List.lookup,Info.known ok hit]
-      · rw [if_neg eq] at hit
+      · rw [ite_eq_right eq] at hit
         simpa [List.lookup,beq_eq_false_iff_ne.mpr eq] using h.2.2 k w hit
   · intro p k present
     obtain ⟨old,other⟩ := List.mem_filter.mp present
@@ -273,7 +273,7 @@ private theorem Context.price {q : Context} {m x} (h : q.holds m x) (dead : Bool
   cases dead
   · cases f <;> try rfl
     all_goals
-      simp only [adjust,Bool.false_eq_true,if_false,charge,Fee.quote,Context.resolve h]
+      simp only [adjust,Bool.false_eq_true,ite_false,charge,Fee.quote,Context.resolve h]
       split <;> rfl
   · rfl
 

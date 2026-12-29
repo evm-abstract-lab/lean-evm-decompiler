@@ -24,7 +24,7 @@ private theorem choose {test yes no pass fail : Expr} (live : s.isDone = false)
   have branch {t : State} (doc env ks c l r) (alive : t.isDone = false) :
       Document.step doc (machine t env ks (.eval (.branch c l r))) =
         some (machine t env (.choose l r::ks) (.eval c),[]) := by rw [step_live alive]; rfl
-  cases leave <;> unfold decideArm <;> simp only [Bool.false_eq_true,if_false,if_true]
+  cases leave <;> unfold decideArm <;> simp only [Bool.false_eq_true,ite_false,ite_true]
   all_goals
     apply before (.one (branch _ _ _ _ _ _ active)) (.one (branch _ _ _ _ _ _ live))
     apply value live h term

@@ -12,8 +12,9 @@ open EvmSemantics Decompiler.IR
 
 theorem part_eq (f : Fragment) (p n : Nat) (within : p+n ≤ f.size) :
     f.part p n = MachineState.readPadded f.bytes p n := by
-  cases f <;> try rfl
-  case view src off len =>
+  cases f with
+  | word | byte | buffer => rfl
+  | view src off len =>
     change MachineState.readPadded src (off+p) n = MachineState.readPadded (MachineState.readPadded src off len) p n
     change p+n ≤ len at within
     apply bytes_ext (by simp)
@@ -27,14 +28,14 @@ theorem outside_slice (b d : ByteArray) (dst p n : Nat)
   apply bytes_ext (by simp)
   intro i h
   rw [read_size] at h
-  rw [read_byte _ _ _ _ h,read_byte _ _ _ _ h,MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+  rw [read_byte _ _ _ _ h,read_byte _ _ _ _ h,MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
 
 theorem inside_slice (b d : ByteArray) (dst p n : Nat) (start : dst ≤ p) (stop : p+n ≤ dst+d.size) :
     MachineState.readPadded (MachineState.writeBytes b d dst) p n = MachineState.readPadded d (p-dst) n := by
   apply bytes_ext (by simp)
   intro i h
   rw [read_size] at h
-  rw [read_byte _ _ _ _ h,read_byte _ _ _ _ h,MachineState.writeBytes_getElem?_getD,if_pos (by omega)]
+  rw [read_byte _ _ _ _ h,read_byte _ _ _ _ h,MachineState.writeBytes_getElem?_getD,ite_eq_left (by omega)]
   congr 2
   omega
 
@@ -148,7 +149,7 @@ private theorem filtered_outside (base : ByteArray) (ws : List MemoryWrite) (p n
     · simp only [List.filter_cons,dead,Bool.not_true,Bool.false_eq_true,↓reduceIte,IR.Memory.replay,
         MachineState.writeBytes_getElem?_getD,fragment_size]
       simp [IR.Memory.covered] at dead
-      rw [if_neg (by omega)]
+      rw [ite_eq_right (by omega)]
       exact ih
     · simp only [List.filter_cons, Bool.not_eq_true', dead, ↓reduceIte,
         IR.Memory.replay,MachineState.writeBytes_getElem?_getD,ih]
@@ -178,7 +179,7 @@ theorem define_eq (m : IR.Memory) (p : Nat) (f : Fragment) (site : Nat) :
     split
     · apply bytes_ext
       · simp only [IR.Memory.bytes,IR.Memory.replay,MachineState.writeBytes_size,fragment_size]
-        rw [if_neg (by simpa using ne),if_neg (by simpa using ne)]
+        rw [ite_eq_right (by simpa using ne),ite_eq_right (by simpa using ne)]
         exact filtered_size ..
       · intro i _
         simp only [IR.Memory.bytes,IR.Memory.replay,MachineState.writeBytes_getElem?_getD,fragment_size]

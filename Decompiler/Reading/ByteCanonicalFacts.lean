@@ -51,14 +51,14 @@ private theorem mask_byte (word : UInt256) (kept index : Nat)
   simp only [Nat.testBit_mod_two_pow,Nat.testBit_div_two_pow,Nat.testBit_and,
     mask_testBit kept _ keptBound]
   by_cases before : index < kept
-  · rw [if_pos before]
+  · rw [ite_eq_left before]
     simp only [Nat.testBit_mod_two_pow,Nat.testBit_div_two_pow]
     by_cases inside : bit < 8
     · have high : bit + 8*(31-index) < 256 := by omega
       have keptBit : ¬bit + 8*(31-index) < 8*(32-kept) := by omega
       simp [inside,high,keptBit]
     · simp [inside]
-  · rw [if_neg before]
+  · rw [ite_eq_right before]
     by_cases inside : bit < 8
     · have dropped : bit + 8*(31-index) < 8*(32-kept) := by omega
       simp [inside,dropped]
@@ -89,9 +89,9 @@ theorem prefixMask_sequence (word : UInt256) (kept : Nat) (bound : kept ≤ 32) 
     by_cases inside : index < 32
     · rw [Sequence.ofBytes_at,prefixMask_byte word kept index bound inside]
       by_cases before : index < kept
-      · rw [if_pos before,Sequence.concat_left before,Sequence.slice_at before]
+      · rw [ite_eq_left before,Sequence.concat_left before,Sequence.slice_at before]
         simp only [Nat.zero_add,Sequence.ofBytes_at]
-      · rw [if_neg before,Sequence.concat_right (by change kept ≤ index; omega)
+      · rw [ite_eq_right before,Sequence.concat_right (by change kept ≤ index; omega)
           (by change index < kept+(32-kept); omega)]
         exact (Sequence.zero_at _ _).symm
     · have sizeRight : kept+(32-kept)=32 := by omega

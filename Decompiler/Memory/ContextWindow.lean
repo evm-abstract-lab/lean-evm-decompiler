@@ -102,7 +102,7 @@ private theorem Table.walk_covers (t : Table) {edge dest pc start stop : Nat} {s
     cases fuel with
     | zero => contradiction
     | succ fuel =>
-      simp only [Table.walk,if_neg before,fall] at selected
+      simp only [Table.walk,ite_eq_right before,fall] at selected
       split at selected <;> try contradiction
       split at selected <;> try contradiction
       exact ih _ (step_covers t inside child located) _ selected

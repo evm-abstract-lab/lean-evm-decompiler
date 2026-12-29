@@ -314,14 +314,14 @@ theorem recoverWindow_sound (env : Environment) (context : Context)
         ?_ _ ?_
       · intro identity member state previous
         by_cases rejected : identity.when_.any (ByteLiftGuards.refuted context.ranges context.assumptions) = true
-        · simp only [if_pos rejected]
+        · simp only [ite_eq_left rejected]
           exact previous
-        · simp only [if_neg rejected]
+        · simp only [ite_eq_right rejected]
           by_cases unchanged : (aliasValue [(identity.read,identity.equals)] (aliasValue context.aliases input) ==
               aliasValue context.aliases input) = true
-          · simp only [if_pos unchanged]
+          · simp only [ite_eq_left unchanged]
             exact previous
-          · simp only [if_neg unchanged]
+          · simp only [ite_eq_right unchanged]
             cases loweredAlias : lower? (aliasValue [(identity.read,identity.equals)] (aliasValue context.aliases input)) with
             | none =>
               simp only
@@ -338,18 +338,18 @@ theorem recoverWindow_sound (env : Environment) (context : Context)
                     (ByteLiftGuards.simplifyUnder context.ranges context.assumptions identity.when_ ++ context.assumptions)
                     (candidate.tests window)).any (ByteLiftGuards.refuted context.ranges
                       (ByteLiftGuards.simplifyUnder context.ranges context.assumptions identity.when_ ++ context.assumptions)) = true
-                · simp only [if_pos rejectedTests]
+                · simp only [ite_eq_left rejectedTests]
                   exact previous
-                · simp only [if_neg rejectedTests]
+                · simp only [ite_eq_right rejectedTests]
                   by_cases cheaper : (state.2.1.isNone || state.2.1.any
                       ((ByteLiftGuards.simplifyUnder context.ranges context.assumptions identity.when_ ++
                         ByteLiftGuards.simplifyUnder context.ranges
                           (ByteLiftGuards.simplifyUnder context.ranges context.assumptions identity.when_ ++ context.assumptions)
                           (candidate.tests window)).length ≤ ·)) = true
-                  · simp only [if_pos cheaper]
+                  · simp only [ite_eq_left cheaper]
                     exact conditional_choice_sound env context valid input _ baseEqual _ fallbackSound
                       identity (valid.conditional identity member) window loweredAlias candidate selectedAlias
-                  · simp only [if_neg cheaper]
+                  · simp only [ite_eq_right cheaper]
                     exact previous
       · first
         | exact fallbackSound

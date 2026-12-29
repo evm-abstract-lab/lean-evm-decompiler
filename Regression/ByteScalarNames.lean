@@ -90,8 +90,8 @@ private def branches (entry : Invocation) : IO Unit := do
     let (p,plan) := planned fixture
     let first := fixture.sites.getD "first" 0
     let second := fixture.sites.getD "second" 0
-    let alias := plan.scalarAliases[second]?
-    check (if common then alias == some (.ref (.word first)) else alias.isNone)
+    let «alias» := plan.scalarAliases[second]?
+    check (if common then «alias» == some (.ref (.word first)) else «alias».isNone)
       "a scalar name was lost across both arms or leaked out of just one arm"
     for wei in [0,1] do executeBytes p plan (inputFor entry p 4 wei) 10
 

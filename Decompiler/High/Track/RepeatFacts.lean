@@ -367,7 +367,7 @@ private theorem known_reuse {ns js : List Nat} {e c d : Expr} {pass : Bool}
     ∃ r, bind? q ns e = some r ∧ (known? r.val d pass).isSome = true := by
   unfold bind?
   dsimp only
-  rw [dif_pos fresh]
+  rw [dite_eq_left fresh]
   refine ⟨_,rfl,?_⟩
   rw [known_iff] at known ⊢
   simpa only [record,earlier,same] using known

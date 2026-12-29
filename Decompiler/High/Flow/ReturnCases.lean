@@ -41,13 +41,13 @@ private theorem select {src rest h labels d s env ks cut a v x} (r : Ready src s
     by_cases empty : arms = []
     · subst arms
       exact hit arm (by simp) (by simpa using mem)
-    simp only [List.isEmpty_iff,empty,if_false]
+    simp only [List.isEmpty_iff,empty,ite_false]
     have pick := IndexCases.select (doc := d) (ks := ks) r (Bytes.word r read) arm.addr
       (meterFirst (.fixed 8) arm.text) (choose a arms)
     apply Loops.prepend live pick
     by_cases eq : v = arm.addr
-    · rw [if_pos eq]; exact hit arm (by simp) eq
-    · rw [if_neg eq]
+    · rw [ite_eq_left eq]; exact hit arm (by simp) eq
+    · rw [ite_eq_right eq]
       exact ih (by simpa [eq] using mem) (fun other incl => hit other (List.mem_cons_of_mem _ incl))
 
 def jump {src pc rest h id labels} (site : Valid src pc .JUMP none)

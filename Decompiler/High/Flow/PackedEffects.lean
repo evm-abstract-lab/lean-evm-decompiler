@@ -28,7 +28,7 @@ private theorem replaceMemory (a : Effect) (ok : independent a = true) (base : S
   unfold runOp
   dsimp only [raw]
   by_cases h : Gas.baseCost .Osaka a.op ≤ base.gasAvailable
-  · rw [dif_pos h,dif_pos h]
+  · rw [dite_eq_left h,dite_eq_left h]
     cases a <;> try contradiction
     case sload =>
       cases vs with
@@ -54,15 +54,15 @@ private theorem replaceMemory (a : Effect) (ok : independent a = true) (base : S
           Gas.sstoreColdSurcharge base key ≤
           base.gasAvailable - Gas.baseCost .Osaka .SSTORE
       · simp only [Gas.sstoreColdSurcharge] at fee
-        simp only [dif_pos fee]
+        simp only [dite_eq_left fee]
         rfl
       · simp only [Gas.sstoreColdSurcharge] at fee
-        simp only [dif_neg fee]
+        simp only [dite_eq_right fee]
         rfl
     case tstore =>
       simp only [Effect.op,callOperation,stepF.stackMemFlow]
       repeat' first | (split <;> try rfl) | rfl
-  · rw [dif_neg h,dif_neg h]
+  · rw [dite_eq_right h,dite_eq_right h]
     rfl
 
 theorem storageMemory (a : Effect) (ok : independent a = true) (base : State) (mem : ByteArray)

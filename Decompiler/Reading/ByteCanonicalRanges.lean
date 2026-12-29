@@ -139,7 +139,9 @@ private theorem pass_unchanged (facts : List Fact) (e : Expr) (no : mayRefine e 
     rw [pass,ih no.1.1,jh no.1.2,kh no.2]
   | binary op left right ih jh =>
     simp only [mayRefine,Bool.or_eq_false_iff,beq_eq_false_iff_ne] at no
-    rw [pass,ih no.1.2,jh no.2,if_neg no.1.1.1]
+    rw [pass,ih no.1.2,jh no.2]
+    dsimp only
+    rw [ite_eq_right no.1.1.1]
     exact tail_irrelevant _ _ no.1.1.2
 
 /-- Check ranges after the original scalar pass. If that pass needs no

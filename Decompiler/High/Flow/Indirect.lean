@@ -35,7 +35,7 @@ private theorem complete {src env a v} (g : SourceInfo src) (read : Arg.word env
   have range := Bounds.within read
   have test : possible a v.toNat = true := by
     unfold possible
-    simp only [range.1,range.2,decide_true,Bool.and_self,if_true]
+    simp only [range.1,range.2,decide_true,Bool.and_self,ite_true]
     cases a <;> try rfl
     · simp [(Arg.fragment_word.mp read).2]
     · exact List.contains_iff_mem.mpr (Arg.choices_word.mp read).2
@@ -74,8 +74,8 @@ private theorem select {src rest port d s env ks cut a v x} (r : Ready src s)
       (meterFirst (.fixed fee) arm.region.body) (choices a fee bad arms)
     apply Loops.prepend live pick
     by_cases eq : v = arm.addr
-    · rw [if_pos eq]; exact hit arm (by simp) eq
-    · rw [if_neg eq]
+    · rw [ite_eq_left eq]; exact hit arm (by simp) eq
+    · rw [ite_eq_right eq]
       exact ih (fun other mem => hit other (List.mem_cons_of_mem _ mem))
         (fun absent => miss (by simp [eq,absent]))
 
@@ -150,7 +150,7 @@ private theorem ifTaken {src pc a c rest port d s env ks vs}
   refine select r (r.raw pc _).live av 10 _ arms ?_ ?_
   · rintro arm _ rfl
     obtain ⟨next,eq⟩ : ∃ t : Region src (if cond.toNat = 0 then pc+1 else arm.addr) rest port,
-        t.body = arm.region.body := by rw [if_neg ne]; exact ⟨arm.region,rfl⟩
+        t.body = arm.region.body := by rw [ite_eq_right ne]; exact ⟨arm.region,rfl⟩
     rw [← eq]
     exact (knownIf (cond := cond) site cap (Or.inr arm.valid) next).closes d _ _ _ _ r
       (by rw [arguments_cons,arguments_cons,rv]; rfl) sc inside
@@ -206,7 +206,7 @@ def direct {src pc addr c rest port} (site : Valid src pc .JUMPI none)
     subst vs
     have ne := Nat.ne_of_gt (Nat.lt_of_lt_of_le positive (Bounds.within value).1)
     refine ⟨_,rfl,?_⟩
-    simp only [callOperation,stepF.stackMemFlow,raw,r.code,if_neg ne,if_pos target]
+    simp only [callOperation,stepF.stackMemFlow,raw,r.code,ite_eq_right ne,ite_eq_left target]
     rfl) yes
 
 def invalid {src pc addr c rest port} (site : Valid src pc .JUMPI none)
@@ -249,9 +249,9 @@ def conditional {src pc a c rest port} (g : SourceInfo src) (site : Valid src pc
       (meterFirst (.fixed 10) no.body) (taken a arms)
     apply Loops.prepend (r.raw pc vs).live pick
     by_cases ok : v = 0
-    · rw [if_pos ok]
+    · rw [ite_eq_left ok]
       exact ifSkipped site cap no r vals (ok ▸ cv) sc inside
-    · rw [if_neg ok]
+    · rw [ite_eq_right ok]
       refine ifTaken g site cap arms all r vals ?_ sc inside
       intro w h eq
       have same := Option.some.inj (cv.symm.trans h)

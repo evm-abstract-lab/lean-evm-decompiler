@@ -96,7 +96,7 @@ theorem skip_write (m bytes : ByteArray) {a p : Nat} (skip : p+32 ≤ a ∨ a+by
   intro i inside
   have bound : i < 32 := by simpa using inside
   rw [Proof.Memory.read_byte _ _ _ _ bound,Proof.Memory.read_byte _ _ _ _ bound,
-    MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+    MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
 
 structure Node where
   pc : Nat

@@ -36,9 +36,9 @@ theorem patchWord_eq (m data : ByteArray) (p dst : Nat) :
     rw [read_byte _ _ _ _ bound,read_byte _ _ _ _ bound,Nat.zero_add,
       MachineState.writeBytes_getElem?_getD,MachineState.writeBytes_getElem?_getD,read_size]
     split
-    · rw [if_pos (by omega),read_byte _ _ _ _ (by omega)]
+    · rw [ite_eq_left (by omega),read_byte _ _ _ _ (by omega)]
       congr 2
       omega
-    · rw [if_neg (by omega),read_byte _ _ _ _ bound]
+    · rw [ite_eq_right (by omega),read_byte _ _ _ _ bound]
 
 end Decompiler.High.Track

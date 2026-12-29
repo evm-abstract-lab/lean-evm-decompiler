@@ -15,7 +15,7 @@ private theorem seen_insert (seen : Std.HashMap Nat (List Expr)) (first expressi
       subst expression
       exact sameKey rfl
     simp only [Std.HashMap.getD_eq_getD_getElem?,Std.HashMap.getElem?_insert,
-      beq_iff_eq,if_neg sameKey,different,false_or]
+      beq_iff_eq,ite_eq_right sameKey,different,false_or]
 
 /-- Deduplication keeps the first occurrence of every as-yet-unseen source
     expression. The statement does not assume that duplicate expressions
@@ -101,12 +101,12 @@ private theorem distinct_filter (items : List Fact)
   | cons first rest ih =>
     by_cases inLeft : first.1 ∈ left.getD (sourceKey first.1) []
     · have inRight := (same first.1).mpr (Or.inl inLeft)
-      simpa only [distinct,List.contains_iff_mem,if_pos inLeft,if_pos inRight] using
+      simpa only [distinct,List.contains_iff_mem,ite_eq_left inLeft,ite_eq_left inRight] using
         ih left right same
     · by_cases inBlocked : first.1 ∈ blocked.getD (sourceKey first.1) []
       · have inRight := (same first.1).mpr (Or.inr inBlocked)
-        simp only [distinct,List.contains_iff_mem,if_pos inRight,if_neg inLeft,
-          List.filter_cons,unvisited,decide_eq_true_eq,inBlocked,not_true_eq_false,if_false]
+        simp only [distinct,List.contains_iff_mem,ite_eq_left inRight,ite_eq_right inLeft,
+          List.filter_cons,unvisited,decide_eq_true_eq,inBlocked,not_true_eq_false,ite_false]
         apply ih
         intro e
         rw [same,seen_insert]
@@ -116,8 +116,8 @@ private theorem distinct_filter (items : List Fact)
         · simp [eq]
       · have noRight : first.1 ∉ right.getD (sourceKey first.1) [] :=
           fun h => ((same first.1).mp h).elim inLeft inBlocked
-        simp only [distinct,List.contains_iff_mem,if_neg noRight,if_neg inLeft,
-          List.filter_cons,unvisited,decide_eq_true_eq,if_pos inBlocked]
+        simp only [distinct,List.contains_iff_mem,ite_eq_right noRight,ite_eq_right inLeft,
+          List.filter_cons,unvisited,decide_eq_true_eq,ite_eq_left inBlocked]
         congr 1
         apply ih
         intro e

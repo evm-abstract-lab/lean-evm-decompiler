@@ -22,9 +22,10 @@ private theorem sameBucket_iff (left right : Bucket) : sameBucket left right = t
         simp [sameBucket,ih]
       · simp [sameBucket,equal]
 
-private instance : DecidableEq Bucket := fun left right => withPtrEqDecEq left right fun _ =>
-  if equal : sameBucket left right = true then isTrue ((sameBucket_iff left right).mp equal)
-  else isFalse fun proof => equal ((sameBucket_iff left right).mpr proof)
+private instance : DecidableEq Bucket := fun left right =>
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) left right fun _ =>
+    if equal : sameBucket left right = true then isTrue ((sameBucket_iff left right).mp equal)
+    else isFalse fun proof => equal ((sameBucket_iff left right).mpr proof)
 
 /-- Structural equality is intentionally stronger than pointwise equality of
     lookups. In particular, no theorem about which keys a byte solver, retry,
@@ -41,7 +42,7 @@ private theorem representation_injective (left right : Table)
   rfl
 
 def structuralDecEq (left right : Table) : Decidable (left = right) :=
-  withPtrEqDecEq left right fun _ =>
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) left right fun _ =>
     if same : representation left = representation right then isTrue (representation_injective left right same)
     else isFalse fun proof => same (congrArg representation proof)
 

@@ -70,7 +70,7 @@ def View.ofControl (c : Control) : Option {v : View // c = v.command} :=
 theorem sourcePayload (s t : State) (v : View) (active : s.isRunning = true)
     (ordinary : precompileActive s = false) (op : s.decodedOp = some v.kind.op) :
     firstPayload (observe s t) = payloadAt s v.index := by
-  simp only [observe,active,ordinary,op,if_true,Bool.false_eq_true,if_false]
+  simp only [observe,active,ordinary,op,ite_true,Bool.false_eq_true,ite_false]
   rcases v with ⟨kind,gas,addr,value,pos,size,dst,count⟩
   cases kind <;> rfl
 

@@ -42,16 +42,16 @@ def powerRule : Metered where
     unfold runOp
     dsimp only
     by_cases paid : base ≤ s.gasAvailable
-    · rw [dif_pos (show Gas.baseCost .Osaka .EXP ≤ lo.gasAvailable from paid)]
+    · rw [dite_eq_left (show Gas.baseCost .Osaka .EXP ≤ lo.gasAvailable from paid)]
       change DecompilerBase.Formal.finish lo (stepF.stopArith lo (lo.consumeGas base paid) .EXP) = _
       simp only [stepF.stopArith,show lo.stack = x::y::rest from rfl,show lo.fork = .Osaka from r.osaka]
       by_cases fits : extra ≤ s.gasAvailable-base
-      · rw [dif_pos (show Gas.expByteCost .Osaka y ≤ (lo.consumeGas base paid).gasAvailable from fits),if_pos (by omega)]
+      · rw [dite_eq_left (show Gas.expByteCost .Osaka y ≤ (lo.consumeGas base paid).gasAvailable from fits),ite_eq_left (by omega)]
         simp [DecompilerBase.Formal.finish,deduct,raw,State.consumeGas,State.replaceStackAndIncrPC,lo,extra,Nat.sub_sub]
         rfl
-      · rw [dif_neg (show ¬ Gas.expByteCost .Osaka y ≤ (lo.consumeGas base paid).gasAvailable from fits),if_neg (by omega)]
+      · rw [dite_eq_right (show ¬ Gas.expByteCost .Osaka y ≤ (lo.consumeGas base paid).gasAvailable from fits),ite_eq_right (by omega)]
         rfl
-    · rw [dif_neg (show ¬ Gas.baseCost .Osaka .EXP ≤ lo.gasAvailable from paid),if_neg (by omega)]
+    · rw [dite_eq_right (show ¬ Gas.baseCost .Osaka .EXP ≤ lo.gasAvailable from paid),ite_eq_right (by omega)]
       rfl
   high := by
     intro src d s env ks args xs r vals arity
@@ -87,14 +87,14 @@ def constantMetered {src pc static port} (o : Metered) (site : Valid src pc o.op
       r (o.fee args) fee (feeOperand tail.body) (o.quote env args static _ inputs len))
     by_cases paid : fee ≤ s.gasAvailable
     · have live := r.deduct fee
-      rw [if_pos paid] at srcStep
+      rw [ite_eq_left paid] at srcStep
       have first := lowStep r srcStep
       rw [instructionEvents r site,o.quiet,observeLive (live.raw _ _)] at first
-      rw [if_pos paid,observeLive live] at high
+      rw [ite_eq_left paid,observeLive live] at high
       apply Open.join ⟨0,Steps.one first⟩ (enter.finish ⟨0,Steps.one high⟩)
       apply resumeFee live sc (live.raw _ _).live
       exact tail.closes d _ env ks _ live (by rw [arguments_cons,kept]; rfl) sc inside
-    · rw [if_neg paid] at srcStep high
+    · rw [ite_eq_right paid] at srcStep high
       have first := lowStep r srcStep
       rw [instructionEvents r site,o.quiet] at first
       exact Open.join ⟨0,Steps.one first⟩ (enter.finish ⟨0,Steps.one high⟩)

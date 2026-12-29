@@ -93,9 +93,9 @@ private theorem isZero_truth (x : UInt256) (b : Bool) :
   have one : (UInt256.ofNat 1).toNat = 1 := rfl
   have zero : (UInt256.ofNat 0).toNat = 0 := rfl
   by_cases h : x.toNat = 0
-  · rw [if_pos h, one, h]
+  · rw [ite_eq_left h, one, h]
     cases b <;> rfl
-  · rw [if_neg h, zero]
+  · rw [ite_eq_right h, zero]
     cases b <;> simp [h]
 
 theorem Expr.predicate_sound (env : SSA.Ref → UInt256) (e : Expr) (want : Bool) :

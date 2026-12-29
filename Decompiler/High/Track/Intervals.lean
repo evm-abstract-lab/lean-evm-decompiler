@@ -44,7 +44,7 @@ private theorem shiftLeft_sound {u v : Range} {x y} (hx : u.holds x) (hy : v.hol
   unfold shiftLeft
   split
   · rename_i large
-    rw [UInt256.shiftLeft,if_pos (Nat.le_trans large hy.1)]
+    rw [UInt256.shiftLeft,ite_eq_left (Nat.le_trans large hy.1)]
     exact Range.exact_contains 0
   split
   · rename_i small
@@ -53,7 +53,7 @@ private theorem shiftLeft_sound {u v : Range} {x y} (hx : u.holds x) (hy : v.hol
     · rename_i fits
       have hi := left_mono hx.2 hy.2
       have eq : (x.shiftLeft y).toNat = x.toNat <<< y.toNat := by
-        rw [UInt256.shiftLeft,if_neg (Nat.not_le.mpr (Nat.lt_of_le_of_lt hy.2 small))]
+        rw [UInt256.shiftLeft,ite_eq_right (Nat.not_le.mpr (Nat.lt_of_le_of_lt hy.2 small))]
         exact (Nat.mod_mod ..).trans (Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt hi fits))
       unfold Range.holds
       rw [eq]

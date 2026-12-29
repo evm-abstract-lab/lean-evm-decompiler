@@ -125,8 +125,8 @@ private def transfer {src pc args port} (graph : SourceInfo src) (cells : Cells)
             refine ⟨_,rfl,?_⟩
             simp only [callOperation,stepF.stackMemFlow,raw,r.code]
             by_cases z : cond.toNat = 0
-            · simp only [if_pos z]; rfl
-            · rw [if_neg z,if_pos good,if_neg z]; rfl) t.code
+            · simp only [ite_eq_left z]; rfl
+            · rw [ite_eq_right z,ite_eq_left good,ite_eq_right z]; rfl) t.code
         return ⟨by rw [stack,ce]; exact code,after t row⟩
       | _ =>
         let yes ← next addr rest cells n budget

@@ -79,7 +79,7 @@ theorem image_word_slice (previous data : Sequence) (start count index : Nat)
       Sequence.imageWrite_words previous data start count _ size singlePeriod]
     exact generatedWordsAlong_scatter_at previous.at (fun k b => data.at (32*k+b))
       UInt256.size start count index byte (by decide) (by decide) singlePeriod inside inWord
-  · simp only [Sequence.slice,Sequence.at,inWord,if_false]
+  · simp only [Sequence.slice,Sequence.at,inWord,ite_false]
 
 /-- The constant-query candidate computes a modular displacement, not a
     natural subtraction that would reject a correctly wrapped destination. -/

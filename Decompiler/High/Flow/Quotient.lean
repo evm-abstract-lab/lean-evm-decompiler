@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Flow.Engine
 
 /-!
@@ -42,7 +43,7 @@ theorem quotient_not_minimum (x n : UInt256)
     rw [Int.natAbs_tdiv,denom,Int.natAbs_natCast]
     exact (Nat.div_lt_iff_lt_mul (by omega)).mpr
       (Nat.lt_of_lt_of_le (by omega) (Nat.mul_le_mul_left _ lo))
-  rw [UInt256.sdiv,if_neg (show n.toNat ≠ 0 by omega)]
+  rw [UInt256.sdiv,ite_eq_right (show n.toNat ≠ 0 by omega)]
   change (q % (UInt256.size : Int)).toNat % UInt256.size ≠ UInt256.size/2
   by_cases nonneg : 0 ≤ q
   · rw [Int.emod_eq_of_lt nonneg (by omega),Nat.mod_eq_of_lt (by omega)]
@@ -107,17 +108,17 @@ def signedDiv {src pc port} (a : Arg) (n : UInt256) (rest : List Arg)
         rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl]
         simp [UInt256.toSignedNat,pos]
         rfl
-      rw [if_pos eq]
+      rw [ite_eq_left eq]
       exact yes.closes _ _ _ _ _ live (by
         rw [arguments_cons,(Arg.signed_word (n := id) (neg := false)).mpr ⟨known,by simpa [Arg.inRange] using pos⟩,saved]
         rfl) sc active
     · have bound : v.toNat < UInt256.size := v.val.isLt
-      have lt : v.toSignedNat < 0 := by simp only [UInt256.toSignedNat,if_neg pos]; omega
+      have lt : v.toSignedNat < 0 := by simp only [UInt256.toSignedNat,ite_eq_right pos]; omega
       have ne : v.slt 0 ≠ 0 := by
-        rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl,if_pos lt]
+        rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl,ite_eq_left lt]
         decide
       have neq : v.toNat ≠ UInt256.size/2 := quotient_not_minimum x n lo hi
-      rw [if_neg ne]
+      rw [ite_eq_right ne]
       exact neg.closes _ _ _ _ _ live (by
         rw [arguments_cons,(Arg.signed_word (n := id) (neg := true)).mpr ⟨known,by simp [Arg.inRange]; omega⟩,saved]
         rfl) sc active
@@ -132,9 +133,9 @@ private theorem upper_ok {a b : Arg} {env x y} (vx : a.word env = some x) (vy : 
     (x.div y).toNat < upper a b := by
   unfold upper
   by_cases zero : y.toNat = 0
-  · rw [UInt256.div,if_pos (show y.val.val = 0 from zero)]
+  · rw [UInt256.div,ite_eq_left (show y.val.val = 0 from zero)]
     exact Nat.zero_lt_succ _
-  · rw [UInt256.div,if_neg (show y.val.val ≠ 0 from zero)]
+  · rw [UInt256.div,ite_eq_right (show y.val.val ≠ 0 from zero)]
     have lower : max 1 (interval b).1 ≤ y.toNat := by have := (within vy).1; omega
     exact Nat.lt_succ_of_le (Nat.le_trans (Nat.div_le_div_right (Nat.le_sub_one_of_lt (within vx).2))
       (Nat.div_le_div_left lower (by omega)))
@@ -160,11 +161,11 @@ def zeroStep {src pc port} (a : Arg) (rest : List Arg)
       have fact := within av
       change flagLo a ≤ x.isZero.toNat ∧ x.isZero.toNat < flagHi a
       by_cases h : x.toNat = 0
-      · have eq : x.isZero.toNat = 1 := by rw [UInt256.isZero,if_pos h]; rfl
+      · have eq : x.isZero.toNat = 1 := by rw [UInt256.isZero,ite_eq_left h]; rfl
         rw [eq]
         unfold flagLo flagHi
         split <;> split <;> omega
-      · have eq : x.isZero.toNat = 0 := by rw [UInt256.isZero,if_neg h]; rfl
+      · have eq : x.isZero.toNat = 0 := by rw [UInt256.isZero,ite_eq_right h]; rfl
         rw [eq]
         unfold flagLo flagHi
         split <;> split <;> omega) tail⟩

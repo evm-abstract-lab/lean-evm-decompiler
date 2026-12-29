@@ -41,7 +41,7 @@ private theorem childStep {d : Document} {s env ks name result}
     (advance : afterNative (machine s env ks (.child name)) name (nested name s) = result) :
     d.step (machine s env ks (.child name)) = result := by
   unfold Document.step
-  rw [if_neg (Bool.eq_false_iff.mp (show (machine s env ks (.child name)).done = false from live))]
+  rw [ite_eq_right (Bool.eq_false_iff.mp (show (machine s env ks (.child name)).done = false from live))]
   exact advance
 
 /-- Match any nested execution one physical transition at a time. A child

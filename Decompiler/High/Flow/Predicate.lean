@@ -156,11 +156,11 @@ private theorem compared {doc src s env a b x y} (r : Ready src s)
   · have le : (!decide (x < y)) = decide (y ≤ x) := by
       change (!decide (x.toNat < y.toNat)) = decide (y.toNat ≤ x.toNat)
       rw [← decide_not]; apply Bool.eq_iff_iff.mpr; simp only [decide_eq_true_eq,Nat.not_lt]
-    dsimp only [Comparison.flag,if_true]; rw [le]; rfl
+    dsimp only [Comparison.flag,ite_true]; rw [le]; rfl
   · have le : (!decide (x > y)) = decide (x ≤ y) := by
       change (!decide (y.toNat < x.toNat)) = decide (x.toNat ≤ y.toNat)
       rw [← decide_not]; apply Bool.eq_iff_iff.mpr; simp only [decide_eq_true_eq,Nat.not_lt]
-    dsimp only [Comparison.flag,if_true]; rw [le]; rfl
+    dsimp only [Comparison.flag,ite_true]; rw [le]; rfl
 
 private theorem choose {doc src s env ks a b x y} (r : Ready src s)
     (left : Arg.word env a = some x) (right : Arg.word env b = some y)
@@ -270,7 +270,7 @@ private theorem finishValue {src pc} (b : ZeroBranch.Site src pc) {d s env ks ws
   · intro paid
     have valid : Decode.isValidJumpDest s.executionEnv.code b.addr.toNat = true := r.code ▸ b.target
     cases flag <;> simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,zero,
-      Bool.false_eq_true,Bool.true_eq_false,if_true,if_false,valid] <;> rfl
+      Bool.false_eq_true,Bool.true_eq_false,ite_true,ite_false,valid] <;> rfl
   · exact endAt _ r₂
 
 private theorem finish {src pc} (b : ZeroBranch.Site src pc) {d s env ks ws cut} (r : Ready src s)
@@ -808,7 +808,7 @@ private def twice (a : Arg) : Normalized (unaryRule .isZero) [a] where
     by_cases h : x = 0
     · subst x; rfl
     · have ne : x.toNat ≠ 0 := fun z => h (congrArg UInt256.mk (Fin.ext z))
-      rw [bit,if_pos (by simp [h]),UInt256.isZero,UInt256.isZero,if_neg ne]; rfl
+      rw [bit,ite_eq_left (by simp [h]),UInt256.isZero,UInt256.isZero,ite_eq_right ne]; rfl
 
 private def Comparison.operator : Comparison → Operator
   | .eq => binaryRule .eq

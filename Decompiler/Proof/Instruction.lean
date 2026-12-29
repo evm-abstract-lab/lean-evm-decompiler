@@ -84,11 +84,11 @@ private theorem ordinary (c : Code) (s : State) (op : Operation) (imm : Option (
   change finish s ((i.eval _ _ _ _ _).map _) = _
   rw [localLaw]
   by_cases cap : s.stack.length + op.pushArity > 1024 + op.popArity
-  · simp only [i,Instruction.localEval,operation,if_pos cap]; rfl
+  · simp only [i,Instruction.localEval,operation,ite_eq_left cap]; rfl
   by_cases gas : Gas.baseCost s.fork op ≤ s.gasAvailable
-  · simp only [i,Instruction.localEval,operation,if_neg cap,if_pos gas,dif_pos gas]
+  · simp only [i,Instruction.localEval,operation,ite_eq_right cap,ite_eq_left gas,dite_eq_left gas]
     exact congrArg (finish s) (body gas)
-  · simp only [i,Instruction.localEval,operation,if_neg cap,if_neg gas,dif_neg gas]; rfl
+  · simp only [i,Instruction.localEval,operation,ite_eq_right cap,ite_eq_right gas,dite_eq_right gas]; rfl
 
 private theorem plainScalar (c : Code) (s : State) (op : Operation) (imm : Option (UInt256 × Nat))
     (f : Scalar) (arity : op.popArity = f.arity)
@@ -142,10 +142,10 @@ private theorem aliasPaid (s : State) (fee k produced span : Nat) (charged : fee
     duplicate (s.consumeGas fee charged) k span := by
   by_cases short : s.stack.length < k+1
   · have missing : s.stack[k]? = none := List.getElem?_eq_none (by omega)
-    simp only [Instruction.paid, if_pos short, duplicate, State.consumeGas, missing,
+    simp only [Instruction.paid, ite_eq_left short, duplicate, State.consumeGas, missing,
       Except.map, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
   · obtain ⟨v,h⟩ := alias_ok s.stack k short
-    simp only [Instruction.paid, if_neg short, Instruction.specialize, observeUpdate, duplicate, h,
+    simp only [Instruction.paid, ite_eq_right short, Instruction.specialize, observeUpdate, duplicate, h,
       Option.map_some, Option.getD_some, Except.map, State.consumeGas, Except.pure, Pure.pure, State.replaceStackAndIncrPC]
 
 private theorem exchangePaid (s : State) (fee a b required produced span : Nat) (charged : fee ≤ s.gasAvailable)
@@ -156,10 +156,10 @@ private theorem exchangePaid (s : State) (fee a b required produced span : Nat) 
     Decompiler.Proof.exchange (s.consumeGas fee charged) a b span := by
   by_cases short : s.stack.length < required
   · have missing := exchange_bad s.stack a b (by omega)
-    simp only [Instruction.paid, if_pos short, Decompiler.Proof.exchange, State.consumeGas, missing,
+    simp only [Instruction.paid, ite_eq_left short, Decompiler.Proof.exchange, State.consumeGas, missing,
       Except.map, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
   · obtain ⟨v,h⟩ := exchange_ok s.stack a b (by omega) (by omega)
-    simp only [Instruction.paid, if_neg short, Instruction.specialize, observeUpdate, Decompiler.Proof.exchange,
+    simp only [Instruction.paid, ite_eq_right short, Instruction.specialize, observeUpdate, Decompiler.Proof.exchange,
       h, Option.getD_some, Except.map, State.consumeGas, Except.pure, Pure.pure, State.replaceStackAndIncrPC]
 
 theorem checkpoint_lower (c : Code) (s : State) (dec : Decoded) :

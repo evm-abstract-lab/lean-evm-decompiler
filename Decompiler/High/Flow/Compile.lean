@@ -116,7 +116,7 @@ theorem Block.selectShorter_spec {src} (original alternative : Block src 0 []) :
       (original.selectShorter alternative = alternative ∧
        alternative.evidence.document.pretty.utf8ByteSize < original.evidence.document.pretty.utf8ByteSize ∧
        alternative.evidence.document.reading.utf8ByteSize < original.evidence.document.reading.utf8ByteSize) := by
-  simp only [selectShorter,Emission.texts_spec,Document.texts_eq, Bool.false_eq_true, if_false,
+  simp only [selectShorter,Emission.texts_spec,Document.texts_eq, Bool.false_eq_true, ite_false,
     Bool.and_eq_true,decide_eq_true_eq]
   split
   · rename_i shorter

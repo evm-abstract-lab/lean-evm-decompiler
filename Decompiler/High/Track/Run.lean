@@ -188,7 +188,7 @@ def fromEntry {src d v} (valid : Certificate src d)
   cases active : precompileActive s with
   | false =>
     have h (e) := enter e
-    simp only [active,Bool.false_eq_true,if_false] at h
+    simp only [active,Bool.false_eq_true,ite_false] at h
     exact step (h _) (h _) (sound s ⟨rfl,rfl,rfl,rfl,active⟩ rfl rfl)
   | true =>
     have eq : d.step (machine s [] [] (.start d.body)) = d.step (machine s [] [] (.start v)) := by

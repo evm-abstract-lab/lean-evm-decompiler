@@ -96,12 +96,12 @@ private theorem collectMemory {op s events t vals es}
   simp only [collect,same] at hit ⊢
   split at hit
   · rename_i live
-    rw [if_pos live]
+    rw [ite_eq_left live]
     generalize EvmLang.High.nativeOutputs op = kinds at hit ⊢
     cases top : s.stack.head? <;> simp only [top] at hit ⊢ <;>
       split at hit <;> cases hit <;> subst_vars <;> rfl
   · rename_i ended
-    rw [if_neg ended]
+    rw [ite_eq_right ended]
     cases hit
     rfl
 
@@ -130,8 +130,8 @@ private theorem readModel (a : Read) : Model a.rule := by
     rw [show input.fork = .Osaka from r.osaka]
     dsimp only
     by_cases paid : Gas.baseCost .Osaka a.op ≤ input.gasAvailable
-    · simp only [dif_pos paid]; cases a <;> rfl
-    · simp only [dif_neg paid]; rfl
+    · simp only [dite_eq_left paid]; cases a <;> rfl
+    · simp only [dite_eq_right paid]; rfl
   rw [InputShape.values_nil]
   change native a.name [] s = _
   rw [a.nativeRead r]
@@ -154,7 +154,7 @@ private theorem effectFrame (a : Effect) (ok : a ∈ effects) :
       unfold runOp
       dsimp only [raw]
       by_cases paid : Gas.baseCost .Osaka a.op ≤ s.gasAvailable
-      · erw [dif_pos paid,dif_pos paid]
+      · erw [dite_eq_left paid,dite_eq_left paid]
         cases a
         case sload | tload | sstore | tstore | calldataload => exact (known rfl).elim
         case log0 | log1 | log2 | log3 | log4 => simp [effects] at ok
@@ -167,7 +167,7 @@ private theorem effectFrame (a : Effect) (ok : a ∈ effects) :
             simp only [Effect.op,callOperation,stepF.env,Gas.balanceTotal,Gas.extcodesizeTotal,
               Gas.extcodehashTotal,Gas.accountColdSurcharge]
             split <;> split <;> rfl
-      · erw [dif_neg paid,dif_neg paid]
+      · erw [dite_eq_right paid,dite_eq_right paid]
         rfl
     exact ⟨replace m,congrArg (·.memory) (replace s.memory)⟩
   · intro s t m; cases a <;> rfl

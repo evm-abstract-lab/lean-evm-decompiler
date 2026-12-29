@@ -101,9 +101,9 @@ private theorem observeSize (live : s.isDone = false)
     have execution : applyOperation op input = if cost ≤ s.gasAvailable then t else fault input := by
       unfold applyOperation
       by_cases paid : cost ≤ s.gasAvailable
-      · rw [dif_pos (show Gas.baseCost input.fork op ≤ input.gasAvailable from paid),if_pos paid]
+      · rw [dite_eq_left (show Gas.baseCost input.fork op ≤ input.gasAvailable from paid),ite_eq_left paid]
         rfl
-      · rw [dif_neg (show ¬ Gas.baseCost input.fork op ≤ input.gasAvailable from paid),if_neg paid]
+      · rw [dite_eq_right (show ¬ Gas.baseCost input.fork op ≤ input.gasAvailable from paid),ite_eq_right paid]
         rfl
     rw [execution] at result
     split at result
@@ -115,7 +115,7 @@ private theorem observeSize (live : s.isDone = false)
       rw [show observeExit t = [] by simp [observeExit,ok]] at result
       have got : collect op t [] = some ({t with stack := []},[.uint n],[]) := by
         unfold collect
-        simp only [top,List.isEmpty_nil,alive,Bool.true_and,if_true]
+        simp only [top,List.isEmpty_nil,alive,Bool.true_and,ite_true]
         rfl
       rw [got] at result
       have good (doc env ks) : Document.step doc (machine s env ks readSize) =

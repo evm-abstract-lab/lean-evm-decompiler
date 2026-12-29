@@ -51,9 +51,9 @@ def Operator.metered (o : Operator) : Metered where
     let fee := Gas.baseCost .Osaka o.op
     dsimp only
     by_cases paid : fee ≤ s.gasAvailable
-    · simp only [runOp,dif_pos (show Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),if_pos (show Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
+    · simp only [runOp,dite_eq_left (show Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),ite_eq_left (show Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
       rw [o.source s pc xs rest arity fee paid]; rfl
-    · simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),if_neg (show ¬ Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
+    · simp only [runOp,dite_eq_right (show ¬ Gas.baseCost .Osaka o.op ≤ (raw s pc (xs++rest)).gasAvailable from paid),ite_eq_right (show ¬ Gas.baseCost .Osaka o.op ≤ s.gasAvailable from paid)]
       rfl
 
 def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)
@@ -88,10 +88,10 @@ def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (a
       let v := o.value input
       have live : Ready src s' := r.deduct fee
       have low : Osaka.next lo = raw s' (pc+1) (v::remaining) := by
-        simpa only [if_pos enough] using srcStep
+        simpa only [ite_eq_left enough] using srcStep
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet,observeLive (live.raw (pc+1) (v::remaining))] at first
-      rw [if_pos enough,observeLive (r.deduct fee)] at high
+      rw [ite_eq_left enough,observeLive (r.deduct fee)] at high
       have computed := o.high d s' env (k::ks) args input live inh ((argLength inh).trans arity)
       have bind : d.step (machine s' env (k::ks) (.values [.uint v])) =
           some (machine s' ((n,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
@@ -102,10 +102,10 @@ def calculationAs {src pc port} (o : Metered) (site : Valid src pc o.op none) (a
         (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
         (tail.closes d s' _ (.pop 1::ks) _ live bound sc (sc.push (.uint v) inside safe))
     · have low : Osaka.next lo = fault lo := by
-        simpa only [if_neg enough] using srcStep
+        simpa only [ite_eq_right enough] using srcStep
       have first := lowStep r low
       rw [instructionEvents r site,o.quiet] at first
-      rw [if_neg enough] at high
+      rw [ite_eq_right enough] at high
       exact Open.join ⟨0,Steps.one first⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done (r.raw pc _).faultDone r.faultDone)
 
 def calculation {src pc port} (o : Metered) (site : Valid src pc o.op none) (args rest : List Arg)

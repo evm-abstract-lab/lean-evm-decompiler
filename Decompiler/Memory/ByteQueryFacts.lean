@@ -303,7 +303,7 @@ theorem scatter_linear (modulus start length address : Nat)
   have sized : length = 32*count := by dsimp [count]; omega
   have single : 32*count ≤ modulus := by omega
   by_cases hits : start ≤ address ∧ address-start < length
-  · rw [if_pos hits,sized]
+  · rw [ite_eq_left hits,sized]
     let k := (address-start)/32
     let byte := (address-start)%32
     have ik : k < count := by dsimp [k,count]; omega
@@ -315,7 +315,7 @@ theorem scatter_linear (modulus start length address : Nat)
       positive wordModulus single ik ib
     rw [Nat.mod_eq_of_lt noWrap,addressEq,offsetEq] at selected
     exact selected
-  · rw [if_neg hits]
+  · rw [ite_eq_right hits]
     cases h : wordScatterIndex modulus start length address with
     | none => rfl
     | some index =>
@@ -464,7 +464,7 @@ theorem skip_write {env : Environment} {previous data : Value}
     rw [linear_at words original (p.toNat+i) straight hl hw hb known]
     have sizeEq := width_sound known hb hw
     have separate := disjoint_sound apart hl hw hp hn
-    rw [if_neg (by omega)]
+    rw [ite_eq_right (by omega)]
 
 /-- Once this write covers the query, older history is byte-dead in that
     window. It is replaced by zero only if its evaluation cannot fail. -/
@@ -493,7 +493,7 @@ theorem cover_write {env : Environment} {previous data : Value}
         linear_at words (Sequence.zero 0) (p.toNat+i) straight hl hw hb known]
       have sizeEq := width_sound known hb hw
       have contained := covers_sound cover hl hw hp hn
-      simp only [if_pos (show location.toNat ≤ p.toNat+i ∧
+      simp only [ite_eq_left (show location.toNat ≤ p.toNat+i ∧
         p.toNat+i-location.toNat < bytes.size from by omega)]
 
 /-- The actual pruning algorithm preserves failed evaluation and every byte

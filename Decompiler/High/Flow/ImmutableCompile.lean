@@ -167,7 +167,7 @@ private def stop {src pc i} (slots : List Arg) (site : Valid src pc .STOP none)
     have step := lowStep ready run
     rw [instructionEvents ready site] at step
     have price := feeStep (d := d) (env := env) (ks := ks) r 0 done
-    simp only [Nat.zero_le,if_true,deduct,Nat.sub_zero,observeLive r] at price
+    simp only [Nat.zero_le,ite_true,deduct,Nat.sub_zero,observeLive r] at price
     have enter : d.step (machine s env ks (.eval done)) =
         some (machine s env ks (.args (.prim "stop" []) [] []),[]) := liveStep r rfl
     have finish : d.step (machine s env ks (.args (.prim "stop" []) [] [])) =

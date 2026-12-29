@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.IndexModel
 import Decompiler.High.Outline.IndexBoundary
 

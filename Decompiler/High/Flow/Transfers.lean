@@ -88,25 +88,25 @@ private theorem staged_eq (s : State) (base words dyn : Nat) (bad : Bool)
   generalize MachineState.memCost words - MachineState.memCost s.activeWords.toNat = delta
   by_cases initial : base ≤ s.gasAvailable
   · by_cases outside : bad
-    · rw [if_pos initial,if_pos outside,if_pos (And.intro initial outside)]
+    · rw [ite_eq_left initial,ite_eq_left outside,ite_eq_left (And.intro initial outside)]
       rfl
     · have checked : ¬(base ≤ s.gasAvailable ∧ bad) := fun h => outside h.2
-      rw [if_pos initial,if_neg outside,if_neg checked]
+      rw [ite_eq_left initial,ite_eq_right outside,ite_eq_right checked]
       by_cases paid : base + delta + dyn ≤ s.gasAvailable
       · have expanded : delta ≤ s.gasAvailable - base := by omega
         have copied : dyn ≤ s.gasAvailable - base - delta := by omega
-        rw [if_pos expanded,if_pos copied,pay,if_pos paid]
+        rw [ite_eq_left expanded,ite_eq_left copied,pay,ite_eq_left paid]
         simp [State.isRunning,live,Nat.sub_sub]
-      · rw [pay,if_neg paid]
+      · rw [pay,ite_eq_right paid]
         by_cases expanded : delta ≤ s.gasAvailable - base
         · have short : ¬dyn ≤ s.gasAvailable - base - delta := by omega
-          rw [if_pos expanded,if_neg short]
+          rw [ite_eq_left expanded,ite_eq_right short]
           rfl
-        · rw [if_neg expanded]
+        · rw [ite_eq_right expanded]
           rfl
   · have short : ¬base + delta + dyn ≤ s.gasAvailable := by omega
     have failed : ¬(base ≤ s.gasAvailable ∧ bad) := fun h => initial h.1
-    rw [if_neg initial,if_neg failed,pay,if_neg short]
+    rw [ite_eq_right initial,ite_eq_right failed,pay,ite_eq_right short]
     rfl
 
 /-- Split on the check in the schedule, then reduce the corresponding
@@ -130,7 +130,7 @@ private theorem source_stages (x : Origin UInt256) (s : State) (pc dst pos len :
       chargeMem,chargeMem2,State.canExpandMemory,State.canExpandMemory2,
       MachineState.memExpansionDelta,MachineState.memExpansionDelta2,
       State.consumeMemExp,State.consumeMemExp2,State.consumeGas,Gas.accountColdSurcharge,decide_eq_true_eq,
-      Bool.false_eq_true,if_false,dite_eq_ite] <;>
+      Bool.false_eq_true,ite_false,dite_eq_ite] <;>
     repeat' first
       | rfl
       | apply stage_if <;> intro h <;> simp only [h,↓reduceDIte,↓reduceIte]
@@ -161,13 +161,13 @@ theorem codeStep {src s} (r : Ready src s) (pc dst pos len : UInt256) (rest : Li
       else fault lo := by
   have eq := source r .code pc dst pos len rest
   simp only [Origin.op,Origin.args,Origin.payment,Origin.outside,Origin.dynamic,Origin.words,
-    checkpoint,Bool.false_eq_true,and_false,if_false,show Gas.baseCost .Osaka .CODECOPY = 3 from rfl,
+    checkpoint,Bool.false_eq_true,and_false,ite_false,show Gas.baseCost .Osaka .CODECOPY = 3 from rfl,
     pay] at eq
   dsimp only
   unfold MachineState.memExpansionDelta
   rw [eq]
   split
-  · simp only [State.isRunning, r.running,if_true,Origin.write,Origin.data,r.code]; rfl
+  · simp only [State.isRunning, r.running,ite_true,Origin.write,Origin.data,r.code]; rfl
   · rfl
 
 private theorem payment_result {src s} (r : Ready src s) (x : Origin UInt256) (dst pos len : UInt256) :
@@ -243,7 +243,7 @@ private theorem charge_eq {env x y dst pos len d p n} (s : State) (h : Resolves 
         MachineState.activeWordsAfter s.activeWords.toNat d.toNat n.toNat) := by
     simp [Fee.quote,toOff,size,guard,fits,Gas.copyWordCost]
   cases h <;> simp only [Origin.fee,Origin.payment,Origin.op,Origin.words,Origin.dynamic,
-    Origin.outside,checkpoint,Bool.false_eq_true,and_false,if_false,decide_eq_true_eq]
+    Origin.outside,checkpoint,Bool.false_eq_true,and_false,ite_false,decide_eq_true_eq]
   · exact charge_of_quote q
   · exact charge_of_quote q
   · apply charge_of_quote
@@ -352,7 +352,7 @@ theorem returnCopy {src pc d s env ks port len n} (rest : List UInt256)
     have fits : n.toNat ≤ t.returnData.size := by
       simpa [Origin.outside,ret,show (0 : UInt256).toNat = 0 from rfl] using within
     have next := ready_write live ret 0 0 n
-    rw [if_pos running,observeLive (next.raw _ rest)] at low
+    rw [ite_eq_left running,observeLive (next.raw _ rest)] at low
     rw [observeLive live] at high
     exact Open.join ⟨0,Steps.one low⟩ (enter.finish ⟨0,Steps.one high⟩)
       (resumeFee live sc (next.raw (pc+1) rest).live body (resume t live same fits))
@@ -360,7 +360,7 @@ theorem returnCopy {src pc d s env ks port len n} (rest : List UInt256)
       intro running
       change t.isDone = true at ended
       simp [State.isDone,State.isHalted,running] at ended
-    rw [if_neg halted] at low
+    rw [ite_eq_right halted] at low
     exact Open.join ⟨0,Steps.one low⟩ (enter.finish ⟨0,Steps.one high⟩) (Open.done ended ended)
 
 private def liftWith {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List Arg)
@@ -401,7 +401,7 @@ private def liftWith {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : 
     · have running : t.isRunning = true := by simp [t,State.isRunning,live.running]
       let out := y.write t d p n
       have next : Ready src out := ready_write live y d p n
-      rw [if_pos running,observeLive (next.raw (pc+1) remaining)] at low
+      rw [ite_eq_left running,observeLive (next.raw (pc+1) remaining)] at low
       rw [observeLive live] at high
       have write := write_steps (doc := doc) (ks := k::ks) live h toWord fromWord count within
       have resume : doc.step (machine out env (k::ks) (.values [.unit])) =
@@ -413,7 +413,7 @@ private def liftWith {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : 
         intro running
         change t.isDone = true at ended
         simp [State.isDone,State.isHalted,running] at ended
-      rw [if_neg halted] at low
+      rw [ite_eq_right halted] at low
       exact Open.join ⟨0,Steps.one low⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done ended ended)
 
 private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List Arg)

@@ -23,7 +23,7 @@ private theorem pureOp_ok {name fs vs v} (h : pureOp name fs vs = some v) :
     pureValues name fs vs = some [v] := by
   unfold pureOp at h
   by_cases size : byteDemand (expandName name) fs vs ≤ 4194304
-  · rw [if_pos size] at h
+  · rw [ite_eq_left size] at h
     cases op : pureValues name fs vs with
     | none => simp [op] at h
     | some xs =>

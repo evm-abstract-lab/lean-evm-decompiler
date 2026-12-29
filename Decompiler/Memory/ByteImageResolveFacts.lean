@@ -115,7 +115,7 @@ private theorem directHit_sound {env : Environment} {memory : ByteArray}
       refine ⟨data,actual,dataSize,?_⟩
       intro i inside
       have current := contents (p.toNat+i)
-      rw [sequenceEq,Sequence.imageWrite_contiguous,if_pos (by omega)] at current
+      rw [sequenceEq,Sequence.imageWrite_contiguous,ite_eq_left (by omega)] at current
       have offset : p.toNat+i-p.toNat = i := by omega
       simpa only [offset] using current.symm
 
@@ -159,7 +159,7 @@ theorem ByteImage.resolve_sound {image : Image} {env : Environment} {memory : By
         if let .imageWrite _ location false data := image.value then
           if location == start && sizeShape data == some size then return data
         fallback) = some value at hit
-      simp only [beq_iff_eq,if_neg empty,if_neg blank] at hit
+      simp only [beq_iff_eq,ite_eq_right empty,ite_eq_right blank] at hit
       cases shape : image.value with
       | imageWrite previous location words data =>
         cases words with

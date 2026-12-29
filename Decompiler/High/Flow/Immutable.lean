@@ -200,13 +200,13 @@ private theorem advance {src s d env ks pc vs mem port op fee cost words out sta
   have step := lowStep rd low
   rw [instructionEvents rd site,quiet,List.nil_append] at step
   by_cases enough : cost ≤ s.gasAvailable
-  · rw [if_pos enough,observeLive ((readyLow live out).raw _ _)] at step
-    have paid : pay s cost words = t := by rw [pay,if_pos enough]; rfl
+  · rw [ite_eq_left enough,observeLive ((readyLow live out).raw _ _)] at step
+    have paid : pay s cost words = t := by rw [pay,ite_eq_left enough]; rfl
     rw [paid,observeLive live] at high
     exact Open.join ⟨0,Steps.one step⟩ (enter.finish ⟨0,Steps.one high⟩)
       (resumeFee live sc ((readyLow live out).raw _ _).live body tail)
-  · rw [if_neg enough] at step
-    rw [show pay s cost words = fault s from if_neg enough] at high
+  · rw [ite_eq_right enough] at step
+    rw [show pay s cost words = fault s from ite_eq_right enough] at high
     exact Open.join ⟨0,Steps.one step⟩ (enter.finish ⟨0,Steps.one high⟩)
       (Open.done (rd.raw pc _).faultDone r.faultDone)
 
@@ -918,15 +918,15 @@ theorem finish {src pc port d s env ks mem vs} (a : Exit) (p n : Arg) (rest : Li
   by_cases enough : cost ≤ s.gasAvailable
   · let next := pay s cost words
     have live : Ready src next := by
-      simp only [next,pay,if_pos enough]
+      simp only [next,pay,ite_eq_left enough]
       exact ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
     let data := MachineState.readPadded mem addr.toNat count.toNat
     have advance : Osaka.next lo = a.finish (raw {next with memory := mem} pc rem) data := by
       apply low.trans
       unfold Exit.complete
-      rw [dif_pos (show lo.canExpandMemory addr.toNat count.toNat from enough)]
+      rw [dite_eq_left (show lo.canExpandMemory addr.toNat count.toNat from enough)]
       dsimp only [next,data,pay]
-      rw [if_pos enough]; rfl
+      rw [ite_eq_left enough]; rfl
     have step := lowStep rd advance
     rw [instructionEvents rd site,quiet,List.nil_append] at step
     have same : observeExit (a.finish (raw {next with memory := mem} pc rem) data) = observeExit (a.finish next data) := rfl
@@ -941,12 +941,12 @@ theorem finish {src pc port d s env ks mem vs} (a : Exit) (p n : Arg) (rest : Li
   · have advance : Osaka.next lo = fault lo := by
       apply low.trans
       unfold Exit.complete
-      rw [dif_neg (show ¬lo.canExpandMemory addr.toNat count.toNat from enough)]
+      rw [dite_eq_right (show ¬lo.canExpandMemory addr.toNat count.toNat from enough)]
     have step := lowStep rd advance
     rw [instructionEvents rd site,quiet,List.nil_append] at step
     have same : observeExit (fault lo) = observeExit (fault s) := rfl
     rw [same] at step
-    rw [show pay s cost words = fault s from if_neg enough] at high
+    rw [show pay s cost words = fault s from ite_eq_right enough] at high
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (rd.raw pc (addr::count::rem)).faultDone r.faultDone)
 
 def window {src pc i} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid src pc a.op none)

@@ -117,7 +117,9 @@ private theorem scan_eq {env : Env} {ref : Inline.Env} (h : Agrees env ref)
   | forIn n a b | builder n a b =>
     rw [scan, Inline.scan, scan_eq h out a, scan_eq (h.erase n) _ b]
   | bind w ns v body =>
-    rw [scan, scan_eq h _ v]
+    rw [scan]
+    dsimp only
+    rw [scan_eq h _ v]
     exact scan_eq (h.extend ns out.size (binderName w ns v body)) _ body
   | branch c a b =>
     rw [scan, Inline.scan, scan_eq h out c, scan_eq h _ a, scan_eq h _ b]

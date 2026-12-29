@@ -105,7 +105,7 @@ private theorem ignored {i : Scalar} {p : UInt256} {data : ByteArray}
     (clear : skips d a data.size = true) : d.holds (MachineState.writeBytes m data p.toNat) n := by
   unfold skips at clear
   rcases Bool.or_eq_true _ _ |>.mp clear with zero | other
-  · rw [MachineState.writeBytes,if_pos (eq_of_beq zero)]; exact h
+  · rw [MachineState.writeBytes,ite_eq_left (eq_of_beq zero)]; exact h
   split at other <;> try contradiction
   cases pos; cases num
   exact Need.skip h _ _ other

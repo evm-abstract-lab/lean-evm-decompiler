@@ -119,7 +119,7 @@ theorem Sequence.inMemory_write (memory data : ByteArray) (offset : Nat) :
     (Sequence.ofBytes data).InMemory (MachineState.writeBytes memory data offset) offset := by
   intro i inside
   change i < data.size at inside
-  rw [MachineState.writeBytes_getElem?_getD,if_pos (by omega),Sequence.ofBytes_at]
+  rw [MachineState.writeBytes_getElem?_getD,ite_eq_left (by omega),Sequence.ofBytes_at]
   congr 2
   omega
 
@@ -154,7 +154,7 @@ theorem Sequence.inMemory_disjoint_write {value : Sequence} {memory data : ByteA
     (disjoint : destination+data.size ≤ offset ∨ offset+value.size ≤ destination) :
     value.InMemory (MachineState.writeBytes memory data destination) offset := by
   intro i inside
-  rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+  rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
   exact known i inside
 
 /-- This is the shared obligation for a byte consumer: an exact-size value
@@ -310,7 +310,7 @@ theorem bounds_sound (env : SSA.Ref → UInt256) (e : Expr) {value : UInt256}
     obtain ⟨x,y,hx,_,rfl⟩ := eval_binary (f := fun shift value => UInt256.shiftRight value shift) rfl actual
     have same : x = shift := by simpa [Expr.eval] using hx.symm
     subst x
-    rw [UInt256.shiftRight,if_pos large]
+    rw [UInt256.shiftRight,ite_eq_left large]
     exact MemoryRange.Range.exact_contains 0
   | case11 shift a small ih =>
     obtain ⟨x,y,hx,hy,rfl⟩ := eval_binary (f := fun shift value => UInt256.shiftRight value shift) rfl actual
@@ -318,7 +318,7 @@ theorem bounds_sound (env : SSA.Ref → UInt256) (e : Expr) {value : UInt256}
     subst x
     have inside := ih hy
     change (bounds a).lo ≤ y.toNat ∧ y.toNat ≤ (bounds a).hi at inside
-    simp only [UInt256.shiftRight,small,if_false,MemoryRange.Range.holds,MemoryRange.Range.contains]
+    simp only [UInt256.shiftRight,small,ite_false,MemoryRange.Range.holds,MemoryRange.Range.contains]
     change 0 ≤ (y.toNat >>> shift.toNat) % UInt256.size ∧
       (y.toNat >>> shift.toNat) % UInt256.size ≤ (bounds a).hi / 2^shift.toNat
     refine ⟨Nat.zero_le _,?_⟩
@@ -648,10 +648,10 @@ theorem cover_valid {start size : Expr} {segments : List Segment} {s : Segment} 
       exact ⟨List.mem_cons_of_mem _ member,dist,inside⟩
     | some k =>
       by_cases inside : within k size first.size = true
-      · simp only [cover,hd,inside,if_true,Option.some.injEq,Prod.mk.injEq] at hit
+      · simp only [cover,hd,inside,ite_true,Option.some.injEq,Prod.mk.injEq] at hit
         obtain ⟨rfl,rfl⟩ := hit
         exact ⟨List.mem_cons_self,hd,inside⟩
-      · simp only [cover,hd,if_neg inside] at hit
+      · simp only [cover,hd,ite_eq_right inside] at hit
         obtain ⟨member,dist,within⟩ := ih hit
         exact ⟨List.mem_cons_of_mem _ member,dist,within⟩
 
@@ -881,7 +881,7 @@ theorem Heap.resolve_sound {env : Environment} {memory : ByteArray} {heap : Heap
                   have total : count+(n.toNat-count) = n.toNat := by omega
                   simpa only [total] using result
         rw [Heap.resolve] at hit
-        simp only [beq_iff_eq,if_neg empty,covered] at hit
+        simp only [beq_iff_eq,ite_eq_right empty,covered] at hit
         change (do
           if let some result := combined then return result
           guard (constant size).isNone

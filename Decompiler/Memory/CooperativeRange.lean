@@ -175,7 +175,7 @@ private theorem insert_sound (env : SSA.Ref → UInt256) (table : Table)
     cases found
     exact reduceBound_sound (fun old present => valid pc old present) known
   · apply valid target bound
-    simpa only [Std.HashMap.getElem?_insert,beq_iff_eq,if_neg (Ne.symm equal)] using found
+    simpa only [Std.HashMap.getElem?_insert,beq_iff_eq,ite_eq_right (Ne.symm equal)] using found
 
 /-- The actual table reduction preserves every concrete environment satisfying
     both contributing domains. This theorem covers all publication orders;

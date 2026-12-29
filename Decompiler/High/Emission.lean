@@ -280,7 +280,7 @@ private theorem step_eq (census : Array Inline.Info) (full : Bool) (s : InlineCu
     | some n =>
       cases p <;> cases c <;>
         simp only [advance, name, pure, Option.isNone_some, Option.isNone_none, Option.all_some,
-          Option.all_none, Bool.and_true, Bool.and_false, if_false, Bool.false_eq_true]
+          Option.all_none, Bool.and_true, Bool.and_false, ite_false, Bool.false_eq_true]
       all_goals try split
       all_goals
         refine ⟨_,rfl,?_⟩
@@ -292,7 +292,7 @@ private theorem step_eq (census : Array Inline.Info) (full : Bool) (s : InlineCu
         simp [emit,view,add,output_cons,Piece.text,summarize]⟩
     | some expr =>
       cases c <;> cases same : (binder expr == n) <;>
-        simp only [advance, Option.filter, same, Bool.false_eq_true, if_false, if_true, pure,
+        simp only [advance, Option.filter, same, Bool.false_eq_true, ite_false, ite_true, pure,
           Option.isSome_some, Option.isSome_none, Option.map_some, Option.map_none,
           Option.getD_some, Option.getD_none]
       all_goals

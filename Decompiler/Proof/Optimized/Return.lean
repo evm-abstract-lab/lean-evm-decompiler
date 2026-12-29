@@ -27,12 +27,12 @@ theorem pad_eq (r next : IR.Optimized.Runtime) : (r.pad next).observe = Osaka.pa
     dsimp only
     by_cases skipPad : (pushWidth b - (r.world.executionEnv.code.size-(r.pc.toNat+1)) == 0 ||
         !r.running || !next.running) = true
-    · simp only [if_pos skipPad]
-    · simp only [if_neg skipPad]
+    · simp only [ite_eq_left skipPad]
+    · simp only [ite_eq_right skipPad]
       by_cases pre : Precompile.isPrecompileWithConfig r.world.executionEnv.precompileConfig
           r.world.executionEnv.fork r.world.executionEnv.codeAddr = true
-      · simp only [if_pos pre, show r.observe.fork = r.world.executionEnv.fork from rfl]
-      · simp only [show r.observe.fork = r.world.executionEnv.fork from rfl, if_neg pre]
+      · simp only [ite_eq_left pre, show r.observe.fork = r.world.executionEnv.fork from rfl]
+      · simp only [show r.observe.fork = r.world.executionEnv.fork from rfl, ite_eq_right pre]
         cases names : next.values.names with
         | nil => simp [IR.Optimized.Runtime.observe,IR.Optimized.Values.observe,IR.Optimized.Values.read,names]
         | cons id rest =>

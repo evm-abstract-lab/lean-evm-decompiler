@@ -84,7 +84,7 @@ private theorem Prepared.query_facts {ranges : CooperativeRange.Table} {guards :
   by_cases empty : rawOperands ranges expressions = []
   · simp [Prepared.query,Prepared.select,empty,prepared.baseFacts,
       CooperativeRange.distinctPrefix_empty_before]
-  · simp only [Prepared.query,List.isEmpty_iff,if_neg empty,Prepared.select]
+  · simp only [Prepared.query,List.isEmpty_iff,ite_eq_right empty,Prepared.select]
 
 theorem Prepared.query_eq {ranges : CooperativeRange.Table} {guards : List (Expr × Bool)}
     (prepared : Prepared ranges guards) (expressions : List Expr) :

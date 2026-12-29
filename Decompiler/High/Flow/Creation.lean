@@ -41,7 +41,7 @@ private theorem tick {d : Document} {s env ks} (k : Creation) (active : s.callSt
     | mk _ _ _ _ _ frames => cases frames <;> first | contradiction | (cases k <;> rfl)
   dsimp only
   unfold Document.step
-  rw [if_neg (Bool.eq_false_iff.mp (show (machine s env ks (.child k.name)).done = false from live))]
+  rw [ite_eq_right (Bool.eq_false_iff.mp (show (machine s env ks (.child k.name)).done = false from live))]
   rw [← actual]; rfl
 
 /-- Run init code in lockstep through any depth of nested calls, preserving
@@ -129,8 +129,8 @@ private theorem stage (k : Creation) {src s} (r : Ready src s) (xs : List UInt25
     rw [show input.fork = .Osaka from r.osaka]
     dsimp only
     by_cases paid : Gas.baseCost .Osaka k.op ≤ input.gasAvailable
-    · simp only [dif_pos paid]; cases k <;> rfl
-    · simp only [dif_neg paid]; rfl
+    · simp only [dite_eq_left paid]; cases k <;> rfl
+    · simp only [dite_eq_right paid]; rfl
   dsimp only at nativeEq
   rw [same] at nativeEq; exact nativeEq
 
@@ -215,11 +215,11 @@ private theorem execute (k : Creation) (s : State) (pc : UInt256) (xs rest : Lis
       have slice : t.stack.take k.op.popArity = xs := by
         change (xs++rest).take k.op.popArity = xs; rw [← arity,List.take_left]
       rw [slice] at same
-      simp only [runOp,kernel,dif_pos (show Gas.baseCost .Osaka k.op ≤ t.gasAvailable from paid),
-        dif_pos (show Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+      simp only [runOp,kernel,dite_eq_left (show Gas.baseCost .Osaka k.op ≤ t.gasAvailable from paid),
+        dite_eq_left (show Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
       exact congrArg (DecompilerBase.Formal.finish t) same
-    · simp only [runOp,kernel,dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ t.gasAvailable from paid),
-        dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
+    · simp only [runOp,kernel,dite_eq_right (show ¬ Gas.baseCost .Osaka k.op ≤ t.gasAvailable from paid),
+        dite_eq_right (show ¬ Gas.baseCost .Osaka k.op ≤ s.gasAvailable from paid)]
       rfl
   apply model.trans
   have drop : (xs++rest).drop k.op.popArity = rest := by rw [← arity,List.drop_left]
@@ -356,7 +356,7 @@ def creation {src pc port} (k : Creation) (site : Dispatcher.Valid src pc k.op n
         have ready : Ready src st := Creation.restore r st (by change y.executionEnv = _; rw [hy]; exact envOK) running top
         have step := dispatch (k.collected y 0 ev (by rw [hy]; rfl) top running)
         have empty : st.callStack.isEmpty = true := by change y.callStack.isEmpty = true; rw [top]; rfl
-        rw [if_pos empty] at step
+        rw [ite_eq_left empty] at step
         apply Open.join ⟨0,Steps.one low⟩ (prepare.finish ⟨0,Steps.one step⟩)
         have eq : x = raw st (pc+1) (0::remaining) := by simp [lx,st,hy,raw,Creation.caller]
         rw [eq]; exact resume st ready 0
@@ -372,7 +372,7 @@ def creation {src pc port} (k : Creation) (site : Dispatcher.Valid src pc k.op n
         have low := same (by rw [lx,hy]; rfl) (by rw [lx,hy]; rfl) (by rw [lx,hy]; simp [appendFrames])
         have pending : y.callStack.isEmpty = false := by simp [hy,appendFrames]
         have step := dispatch (t := y) (values := []) (by simp [collect,pending])
-        simp only [pending,Bool.false_eq_true,if_false] at step
+        simp only [pending,Bool.false_eq_true,ite_false] at step
         apply Open.join ⟨0,Steps.one low⟩ (prepare.finish ⟨0,Steps.one step⟩)
         rw [lx,hy]
         apply k.child d f addr (pc+1) (s.pc+1) remaining env (save::ks) kind _ c

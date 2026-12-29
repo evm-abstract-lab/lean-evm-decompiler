@@ -78,11 +78,11 @@ theorem paidPush (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) (v : U
       .ok (raw (deduct s (Gas.baseCost .Osaka (.Push p))) (pc+UInt256.ofNat width) (v::vs)) := by
   cases size : p.width.val with
   | zero =>
-    simp only [size,if_true] at encoding
+    simp only [size,ite_true] at encoding
     rcases encoding with ⟨rfl,rfl⟩
     simp only [callOperation,stepF.push,size]; rfl
   | succ m =>
-    simp only [size,Nat.succ_ne_zero,if_false] at encoding
+    simp only [size,Nat.succ_ne_zero,ite_false] at encoding
     obtain ⟨n,rfl,rfl⟩ := encoding
     simp only [callOperation,stepF.push,size]; rfl
 

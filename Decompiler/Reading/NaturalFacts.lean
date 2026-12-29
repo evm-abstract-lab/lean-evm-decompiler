@@ -31,7 +31,7 @@ private theorem takeAtom_sum (env : Environment) (term : Natural) (atoms rest : 
     · subst first
       have restEq : tail = rest := by simpa [takeAtom] using found
       simp [← restEq,sumAtoms]
-    · simp only [takeAtom,beq_iff_eq,if_neg same] at found
+    · simp only [takeAtom,beq_iff_eq,ite_eq_right same] at found
       cases ht : takeAtom term tail with
       | none => simp [ht] at found
       | some remaining =>

@@ -66,7 +66,7 @@ theorem instruction {src s pc vs op imm} (ready : Ready src s) (site : Valid src
     exact site.2.2
   change Osaka.padFinalPush r (stepF r) = _
   unfold Osaka.padFinalPush
-  simp only [byte,full,beq_self_eq_true,Bool.true_or,if_true]
+  simp only [byte,full,beq_self_eq_true,Bool.true_or,ite_true]
   change DecompilerBase.Formal.finish r (stepFE r) = _
   unfold runOp
   congr 1
@@ -77,7 +77,7 @@ theorem instruction {src s pc vs op imm} (ready : Ready src s) (site : Valid src
     change precompileActive s = true at active
     simp [ready.inactive] at active
   · have fits : r.stack.length+op.pushArity ≤ 1024+op.popArity := cap
-    simp only [decoded,if_neg (Nat.not_lt.mpr fits)]
+    simp only [decoded,ite_eq_right (Nat.not_lt.mpr fits)]
     have fork : r.fork = .Osaka := ready.osaka
     rw [fork]
     cases op <;> rfl
@@ -537,9 +537,9 @@ def startRegion {src} (a : Region src 0 []) :
       have enter : d.start (input i) = (⟨s,.start d.body,[],[]⟩ : Machine) := by
         unfold Document.start
         rw [init]
-      rw [enter,Document.step,if_neg (Bool.eq_false_iff.mp
+      rw [enter,Document.step,ite_eq_right (Bool.eq_false_iff.mp
         (show (Machine.mk s (.start d.body) [] []).done = false from rfl))]
-      simp only [transition,show precompileActive s = false from active,Bool.false_eq_true,if_false]
+      simp only [transition,show precompileActive s = false from active,Bool.false_eq_true,ite_false]
       rfl
     exact Open.before r.live start (a.closes d s [] [] [] r rfl sc True.intro)
 

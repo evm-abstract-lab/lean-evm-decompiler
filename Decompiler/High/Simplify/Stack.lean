@@ -59,7 +59,7 @@ private theorem writePrefix {n v tail after} (xs : Locals)
     split at write
     · rename_i eq
       cases write
-      exact .inl ⟨(k,v)::xs,rfl,rfl,fun env => by rw [List.cons_append,update.cons,if_pos eq]; rfl⟩
+      exact .inl ⟨(k,v)::xs,rfl,rfl,fun env => by rw [List.cons_append,update.cons,ite_eq_left eq]; rfl⟩
     · rename_i diff
       cases sub : update.run n v (xs++tail) with
       | none => simp [sub] at write
@@ -69,10 +69,10 @@ private theorem writePrefix {n v tail after} (xs : Locals)
         rcases ih sub with ⟨ys,shape,rfl,f⟩|⟨more,next,rfl,g⟩
         · refine .inl ⟨(k,y)::ys,by simp [shape],rfl,?_⟩
           intro e
-          rw [List.cons_append,update.cons,if_neg diff,f]; rfl
+          rw [List.cons_append,update.cons,ite_eq_right diff,f]; rfl
         · refine .inr ⟨more,next,rfl,?_⟩
           intro e result h
-          rw [List.cons_append,update.cons,if_neg diff,g e result h]; rfl
+          rw [List.cons_append,update.cons,ite_eq_right diff,g e result h]; rfl
 
 inductive Direct : Target → Prop where
   | tuple : Direct .tuple
@@ -156,7 +156,7 @@ private theorem untouched (n : Nat) (v : Scalar) (xs env : Locals)
   | cons x xs ih =>
     obtain ⟨k,w⟩ := x
     simp only [List.map_cons,List.mem_cons,not_or] at absent
-    rw [List.cons_append,update.cons,if_neg (mt eq_of_beq absent.1),ih absent.2]
+    rw [List.cons_append,update.cons,ite_eq_right (mt eq_of_beq absent.1),ih absent.2]
     cases update.run n v env <;> rfl
 
 theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n)
@@ -181,7 +181,7 @@ theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n
       exact ⟨_,f _ _ put,.block xs h bound⟩
   | @remove prev old new ks ls id val e _ fresh pure read ih =>
     have gt : id < n := safe
-    rw [update.cons,if_neg (mt eq_of_beq (Nat.ne_of_gt gt))] at write
+    rw [update.cons,ite_eq_right (mt eq_of_beq (Nat.ne_of_gt gt))] at write
     cases sub : update.run n v old with
     | none => simp [sub] at write
     | some rest =>
