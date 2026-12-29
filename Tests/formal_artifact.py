@@ -2234,12 +2234,72 @@ def check_repeated_checks(temp):
             verify_text(temp / "after-call.evm", source, raw)
             verify_text(temp / "after-call.evm", source, raw[:fee["start"]] + "3" + raw[fee["end"]:], 1)
 
+    # Both entry samples read zero. After folding the sum, the two
+    # bytecode sites still own distinct prices before the actual store.
+    source = "3d3d015f5500"
+    data = artifact(source)
+    doc = data["formal"]
+    raw, rows = doc["text"], doc["certificate"]["rows"]
+    assert doc["reading"] == "evm.sstore(0, 0);\nstop"
+    assert "evm.returndatasize()" not in raw
+    prices = payment_spans(raw)
+    assert list(prices.values()) == ["2", "2", "3", "2"]
+    assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+    for pc, span in enumerate(list(prices)[:2]):
+        assert (rows[pc]["pc"], rows[pc]["opcode"], rows[pc]["gas"]) == (pc, 0x3d, 2)
+        [fee] = [m for m in data["mapping"] if m["step"] == pc]
+        assert fee["role"] == "resource" and (fee["start"], fee["end"]) == span
+        assert fee["origins"] == [{"kind": "gas-checkpoint", "pc": pc, "hirIndex": pc, "start": pc, "end": pc+1}]
+        assert doc["reading"][fee["readingStart"]:fee["readingEnd"]] == "evm.sstore(0, 0)"
+        verify_text(temp / "entry-reply.evm", source, raw[:span[0]] + "3" + raw[span[1]:], 1)
+    verify_text(temp / "entry-reply.evm", source, raw)
+    shifted = copy.deepcopy(data)
+    next(m for m in shifted["mapping"] if m["step"] == 1)["origins"][0]["pc"] = 0
+    verify(temp / "entry-reply.json", shifted, 1, source)
+
+    # Keep both mutable reads. A DELEGATECALL can replace the entire
+    # reply even with a zero-width output view, so it separates samples.
     for opcode, name in [("5a", "gas"), ("47", "selfbalance"), ("3d", "returndatasize")]:
-        raw = artifact(opcode * 2 + "015f5500")["formal"]["text"]
-        assert raw.count("evm." + name + "()") == 2
+        read = "evm." + name + "()"
+        if opcode != "3d":
+            assert artifact(opcode * 2 + "015f5500")["formal"]["text"].count(read) == 2
         call = opcode + "5f5f5f5f600461afc8f450" + opcode + "015f5500"
-        raw = artifact(call)["formal"]["text"]
-        assert raw.count("evm." + name + "()") == 2
+        data = artifact(call)
+        doc = data["formal"]
+        raw, rows = doc["text"], doc["certificate"]["rows"]
+        assert raw.count(read) == doc["reading"].count(read) == 2
+        first, last = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == int(opcode, 16)]
+        assert first["end"] < raw.index("evm.delegatecall_into(") < last["start"]
+        for pc, m in [(0, first), (12, last)]:
+            assert rows[m["step"]]["pc"] == pc and m["role"] == "value"
+            assert m["origins"][0]["pc"] == m["origins"][0]["hirIndex"] == pc
+            assert raw[m["start"]:m["end"]] == doc["reading"][m["readingStart"]:m["readingEnd"]] == read
+        verify_text(temp / "mutable-read.evm", call, raw[:last["start"]] + "x0" + raw[last["end"]:], 1)
+
+    # Four initial zeros supply the two views. The next length is
+    # sampled after DELEGATECALL. Even a zero-length copy at offset 1
+    # can fail before the final length sample pays its own 2 gas.
+    source = "3d3d3d3d335af4503d5f60015f3e3d015f5260205ff3"
+    data = artifact(source)
+    doc = data["formal"]
+    raw, rows = doc["text"], doc["certificate"]["rows"]
+    assert doc["reading"].count("evm.returndatasize()") == 1
+    assert doc["reading"].endswith("let x5 = evm.returndatasize();\nreturn pack_bytes<uint256>((x5 + x5))")
+    by_pc = {(rows[m["step"]]["pc"], m["role"]): m for m in data["mapping"]}
+    prices = payment_spans(raw)
+    for pc in [0, 1, 2, 3, 14]:
+        fee = by_pc[pc, "resource"]
+        assert fee["origins"][0]["pc"] == pc and prices[fee["start"], fee["end"]] == "2"
+    call, actual, bounds = by_pc[6, "statement"], by_pc[8, "value"], by_pc[13, "resource"]
+    paid, use = by_pc[14, "resource"], by_pc[14, "value"]
+    assert call["end"] < actual["start"] < bounds["start"] < paid["start"] < use["start"]
+    assert prices[bounds["start"], bounds["end"]] == "reply_range(3, 0, 1, 0, 3)"
+    for view, start, end in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+        assert doc[view][actual[start]:actual[end]] == "evm.returndatasize()"
+        assert doc[view][use[start]:use[end]] == "x5" and doc[view][use[end]:].startswith(" + x5")
+    verify_text(temp / "copy-price.evm", source, raw)
+    for m, replacement in [(bounds, "reply_range(3, 0, 0, 0, 3)"), (paid, "3"), (use, "0")]:
+        verify_text(temp / "copy-price.evm", source, raw[:m["start"]] + replacement + raw[m["end"]:], 1)
 
     # The same caller cannot be strictly less or greater than itself.
     # A retired continuation has no executable SSTORE or source links.

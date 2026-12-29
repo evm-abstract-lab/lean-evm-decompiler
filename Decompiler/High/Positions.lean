@@ -283,10 +283,25 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     let near := group later [rhs,tail]
     group pos [pos.child 0,if guarded then group middle [middle.child 0,near] else near]
 
+/-- If both the repeated load and its conversion were substituted, the
+    raw word can have no remaining use. Its value is still computed by
+    the first load. Only the value link is shared, never its price. -/
+private def capturedValue (value : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r a b next => .price f r a b (capturedValue value next)
+  | .moved .missing => .moved value
+  | other => other
+
+private def capturedAt (value : SpanIndex) (pos : SpanIndex) : Nat → SpanIndex
+  | 0 => group pos [capturedValue value (pos.child 0),pos.child 1]
+  | n+1 => group pos [pos.child 0,capturedAt value (pos.child 1) n]
+
 /-- Only the physical site walker needs the pre-decision shape. The
     layout pass follows the actual arm and keeps its projected paths. -/
 def beforeDecisions (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Decisions.History → SpanIndex
   | .same | .alias => pos
+  | .captured first distance h =>
+    let original := beforeDecisions path pos h
+    capturedAt ((original.child 0).afterMeter first) original distance
   | .closed first => group pos [beforeDecisions (0::path) pos first,.retired]
   | .inside child => group pos [beforeDecisions (0::path) (pos.child 0) child]
   | .reused =>

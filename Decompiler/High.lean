@@ -1,6 +1,6 @@
 import Decompiler.High.Flow.Compile
 import Decompiler.High.Track.Compile
-import Decompiler.High.Track.Decisions
+import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
 import Decompiler.High.Track.Choice
 import Decompiler.High.Track.CommonPass
@@ -115,6 +115,18 @@ private def repeated {src} (block : Flow.Block src 0 []) (p : Plan) : Option Pla
   let edit ← Track.Repeat.optimize? p.evidence.document.body
   combine block p (Track.Repeat.publish p.evidence edit) edit.history
 
+/-- A complete message starts with empty return data. Keep pre-edit
+    operand provenance for the layout pass and compose the exact price
+    locations before any scalar can be substituted. -/
+private def initialReply (p : Plan) : Plan := Id.run do
+  let some change := Track.EntryReply.optimize? p.evidence.document.body | return p
+  let some history := p.decisions.compose? change.history | return p
+  return {p with
+    evidence := Track.EntryReply.publish p.evidence change
+    decisions := history
+    typed := none
+    layoutInput := p.layoutInput <|> some p.evidence.document.body}
+
 /-- Check the combined history once against the original layout. If that
     fails, retry the shorter histories before the version without branch
     pruning. No location requirement is learned from a later rewrite. -/
@@ -129,6 +141,7 @@ private def propagated {src} (block : Flow.Block src 0 []) (track branches : Boo
       | some (e,history) => {original with
           evidence := e,typed := none,decisions := history,layoutInput := some block.region.body}
       else original
+    let first := if src.data.contains 0x3d then initialReply first else first
     let sampled := if block.sites.count ≤ 65536 then selectArms block first else none
     if branches then
       if let some done := (repeated block (sampled.getD first)).bind validate then return some done

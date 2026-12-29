@@ -254,7 +254,10 @@ def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) (n : Nat
   | some ⟨0,_,_,_,_⟩ => true
   | some ⟨reads,budget,true,_,_⟩ => budget > 0 && match value with
     | .var _ => true
-    | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
+    -- A saturated zero stays one character in both the expressions
+    -- and the price lists. Never override a zero budget or a shared
+    -- procedure's decision to keep a priced parameter.
+    | .literal (.uint v) => specialize && (reads < 8 || v == 0) && v.toNat ≤ 255
     | _ => false
   | some ⟨1,budget,_,zeroTest,_⟩ =>
     fits value budget zeroTest n body uses[i+1]?

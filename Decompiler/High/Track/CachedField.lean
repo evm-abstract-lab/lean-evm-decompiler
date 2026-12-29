@@ -35,19 +35,22 @@ private theorem readNative {src s} (r : Flow.Read) (ready : Ready src s) :
     simp only [collect,r.quiet,List.nil_append,no,Bool.and_false,Bool.false_eq_true,ite_false]
     rfl
 
-/-- Replace a stable getter by a local at its original gas checkpoint.
-    Only the paid path reaches the continuation. -/
-theorem Gives.cached {q : Names} {n : Nat} (r : Flow.Read) (ok : EnvNative.stable r = true)
-    (old : (n, Key.field r ok) ∈ q) :
-    Gives q (.apply r.name [] []) (.meter [.fixed (Gas.baseCost .Osaka r.op)] (.var n))
-      (some (.field r ok)) := by
-  intro src d s x a b ready h next
+/-- A known literal or a previously saved local can replace a native
+    getter only after paying its exact price at the same point. -/
+theorem chargedRead {src d s x a b value} (r : Flow.Read) (ready : Ready src s)
+    (read : ∀ ⦃t⦄, Ready src t →
+      Document.step d (machine t x b (.eval value)) =
+        some (machine t x b (.values [.uint (r.value s)]),[]))
+    (next : ∀ ⦃t : State⦄, Ready src t → t.executionEnv = s.executionEnv → t.returnData = s.returnData →
+      Run d (machine t x a (.values [.uint (r.value s)])) (machine t x b (.values [.uint (r.value s)]))) :
+    Run d (machine s x a (.eval (.apply r.name [] [])))
+      (machine s x b (.eval (.meter [.fixed (Gas.baseCost .Osaka r.op)] value))) := by
   let cost := Gas.baseCost .Osaka r.op
   have enter : d.step (machine s x a (.eval (.apply r.name [] []))) =
       some (machine s x a (.args (.prim r.name []) [] []),[]) := liveStep ready rfl
   refine Run.left ready.live (.one enter) ?_
   have call := readNative r ready
-  have price := feeStep (d := d) (env := x) (ks := b) ready cost (.var n)
+  have price := feeStep (d := d) (env := x) (ks := b) ready cost value
   dsimp only at call price
   by_cases enough : cost ≤ s.gasAvailable
   · rw [ite_eq_left enough] at call price
@@ -55,21 +58,39 @@ theorem Gives.cached {q : Names} {n : Nat} (r : Flow.Read) (ok : EnvNative.stabl
     apply Run.step (nativeStep ready r.rule.enters call ready.top) price
     let t := raw (deduct s cost) (s.pc+1) []
     have live : Ready src t := (ready.deduct cost).raw _ _
-    have get : d.step (machine (deduct s cost) x b (.eval (.var n))) =
-        some (machine (deduct s cost) x b (.values [.uint (r.value s)]),[]) := by
-      apply liveStep (ready.deduct cost)
-      change (do let w ← x.lookup n
-                 some (machine (deduct s cost) x b (.values [w]),[])) = _
-      rw [h _ _ old]
-      rfl
+    have get := read (ready.deduct cost)
     refine Run.right live.live ((Silent.one (afterFee (ready.deduct cost))).then (.one get)) ?_
-    have word : Match t (some (.field r ok)) (.uint (r.value s)) := by
-      intro k eq
-      cases eq
-      exact congrArg Scalar.uint (EnvNative.stable_value (s := t) (t := s) rfl ok)
-    exact Registers.replace d (next live (h.keep rfl) word) live.top s.pc s.stack
+    exact Registers.replace d (next live rfl rfl) live.top s.pc s.stack
   · rw [ite_eq_right enough] at call price
     exact Run.step (nativeStep ready r.rule.enters call ready.top) price
       (Run.endAt (ready.raw s.pc []).faultDone ready.faultDone)
+
+private theorem localRead {src d s a b n} {x : Locals} (r : Flow.Read) (ready : Ready src s)
+    (old : x.lookup n = some (.uint (r.value s)))
+    (next : ∀ ⦃t : State⦄, Ready src t → t.executionEnv = s.executionEnv →
+      Run d (machine t x a (.values [.uint (r.value s)])) (machine t x b (.values [.uint (r.value s)]))) :
+    Run d (machine s x a (.eval (.apply r.name [] [])))
+      (machine s x b (.eval (.meter [.fixed (Gas.baseCost .Osaka r.op)] (.var n)))) := by
+  apply chargedRead r ready _ (fun _ t eq _ => next t eq)
+  intro t live
+  apply liveStep live
+  change (do let w ← x.lookup n
+             some (machine t x b (.values [w]),[])) = _
+  rw [old]
+  rfl
+
+/-- Replace a stable getter by a local at its original gas checkpoint.
+    Only the paid path reaches the continuation. -/
+theorem Gives.cached {q : Names} {n : Nat} (r : Flow.Read) (ok : EnvNative.stable r = true)
+    (old : (n, Key.field r ok) ∈ q) :
+    Gives q (.apply r.name [] []) (.meter [.fixed (Gas.baseCost .Osaka r.op)] (.var n))
+      (some (.field r ok)) := by
+  intro src d s x a b ready h next
+  apply localRead r ready (h _ _ old)
+  intro t live env
+  apply next live (h.keep env)
+  intro k eq
+  cases eq
+  exact congrArg Scalar.uint (EnvNative.stable_value env.symm ok)
 
 end Decompiler.High.Track.Decisions
