@@ -235,6 +235,13 @@ private def preserveIndexed : EvmLang.High.Expr → Bool
     (Decompiler.High.Outline.IndexLoop.parse? raw).isSome
   | _ => false
 
+/-- In a single traversal, consuming the field first can separate
+    two guards that would otherwise share an exit. Let the pair matcher
+    see those guards together. -/
+private def followedByPair : EvmLang.High.Expr → Bool
+  | .bind false [some _] _ (.seq first (.seq second _)) => GuardPair.possible first second
+  | _ => false
+
 private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
   | 0,e => do return ⟨e,.same,0,(← Decompiler.High.Track.Repeat.unchanged e).down⟩
   | fuel+1,e => do
@@ -252,7 +259,7 @@ private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.H
       if mode == .both || (mode == .counters && !preserveIndexed e) then
         if let some out := WhileTest.candidate? e then
           return ⟨out.term,.counter out.prices out.site,0,out.valid⟩
-      if mode == .fields || mode == .both then
+      if mode == .fields || (mode == .both && !followedByPair e) then
         if let some out := FieldCompare.candidate? e then
           return ⟨out.term,.compare out.prices out.reverse out.sequenced,0,out.valid⟩
     else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
@@ -330,10 +337,9 @@ private def continueWith (mode : Pass) (e : DecompilerBase.Structured.Evidence)
 private def shared? (e : DecompilerBase.Structured.Evidence) :=
   let tests := continueWith .fields e (continueWith .guards e (continueWith .flags e (pairs? e)))
   -- A later loop may be in a continuation checked unchanged by the first.
-  let base := tests.map Prod.fst |>.getD e
-  if possibleFor .counters base.document.body then
-    continueWith .counters e (continueWith .counters e tests)
-  else tests
+  let first := continueWith .counters e tests
+  if first.any (fun r => r.2.hasCounter) then continueWith .counters e first
+  else first
 
 def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
     Option (DecompilerBase.Structured.Evidence × Trace) :=

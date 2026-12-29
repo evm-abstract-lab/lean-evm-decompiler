@@ -1,3 +1,4 @@
+import Decompiler.High.Track.WhileExit
 import Decompiler.High.Track.WhileStart
 import Decompiler.High.Track.ConditionJoin
 
@@ -25,6 +26,9 @@ def candidate? : (e : Expr) → Option (Result e)
       (.loop [.number] (.bind false [some j] head (.seq (.assign k (.var t)) .nextIter))))) tail => do
     if ok : k = i ∧ t = j ∧ admissible true 65536 init = true then
       let ⟨p,site,gate,ix,tmp,header,off⟩ ← header? i j head
+      -- A second break in this loop still carries the old result
+      -- type. A break in a nested loop belongs to that loop instead.
+      guard (independentExit p.body)
       let stable ← Condition.keep p.scope off p.body
       let later ← Condition.keep (Scope.hide n) rfl tail
       return ⟨.seq (.meter fees (.bind true [some i] init

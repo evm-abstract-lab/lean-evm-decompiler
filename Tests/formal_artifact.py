@@ -859,6 +859,17 @@ def check_counter_updates(temp):
     assert "loop -> uint256" in used and "evm.sstore(0, x1)" in used
     assert "while " not in used
 
+    # Both edges return the same number. Even though the caller discards
+    # it, the second exit still belongs to this loop and must typecheck.
+    early = "345f5b8181101561001a578060051461001a57600101610002565b505000"
+    packet = artifact(early)
+    doc = packet["formal"]
+    assert doc["status"] == "certified"
+    assert "loop -> uint256" in doc["reading"] and doc["reading"].count("break x2") == 2
+    rows = doc["certificate"]["rows"]
+    assert [r["pc"] for r in rows if r["opcode"] == 0x57] == [10, 18]
+    verify_text(temp / "early-exit.evm", early, doc["text"])
+
 
 def check_field_comparisons(temp):
     # These reversed tests keep their intervening price list strictly
@@ -3995,7 +4006,13 @@ def check_paid_guards(temp):
         prefix = "@gas(1, 2, 2) " if i % 2 else "@gas(2, 2) "
         for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             text = formal[view]
-            assert re.fullmatch(rf"\(x\d+ {comparison} {i}\)", text[test[lo]:test[hi]])
+            if i == 0:
+                # This occurrence consumes the native read in place.
+                a = "@gas(1, 3) " if view == "text" else ""
+                b = "@gas(3, 3, 3, 10) " if view == "text" else ""
+                assert text[test[lo]:test[hi]] == f"({a}evm.calldatasize() != {b}0)"
+            else:
+                assert re.fullmatch(rf"\(x\d+ {comparison} {i}\)", text[test[lo]:test[hi]])
             assert text[test[hi]:exit_site[lo]] == op
             assert text[exit_site[lo]:call[lo]] == "revert " and exit_site[hi] == call[hi]
             size = (prefix if view == "text" else "") + "evm.returndatasize()"
@@ -4004,10 +4021,20 @@ def check_paid_guards(temp):
         first = j - (2 if i % 2 else 3)
         # EQ and optional ISZERO contribute to this condition. The target PUSH only pays.
         assert [o["pc"] for o in test["origins"]] == [rows[j]["pc"]] + [r["pc"] for r in rows[first:j-1]]
-        head = "@gas(3, 3, 10) (" if i % 2 else "@gas(3, 3, 3, 10) ("
-        start = test["start"] - len(head)
-        assert formal["text"][start:test["start"]] == head
-        check_prices(start, range(first, j + 1), (test["readingStart"] - 1, exit_site["readingEnd"] + 1))
+        if i == 0:
+            size = by_step[first - 1]
+            assert rows[first - 1]["opcode"] == 0x36 and size["role"] == "value"
+            assert formal["text"][size["start"]:size["end"]] == "evm.calldatasize()"
+            check_prices(test["start"] + 1, range(first - 3, first - 1),
+                         (size["readingStart"], size["readingEnd"]))
+            # EQ, ISZERO and the destination are attached to the literal.
+            check_prices(size["end"] + len(" != "), range(first, j + 1),
+                         (test["readingEnd"] - 2, test["readingEnd"] - 1))
+        else:
+            head = "@gas(3, 3, 10) (" if i % 2 else "@gas(3, 3, 3, 10) ("
+            start = test["start"] - len(head)
+            assert formal["text"][start:test["start"]] == head
+            check_prices(start, range(first, j + 1), (test["readingStart"] - 1, exit_site["readingEnd"] + 1))
         arg = call["readingStart"] + len(name)
         check_prices(call["start"] + len(name), range(j + 1, j + (4 if i % 2 else 3)),
                      (arg, arg + len("evm.returndatasize()")))

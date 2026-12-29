@@ -176,6 +176,36 @@ private def directUpdates (p : Plan) : Plan := Id.run do
       typed := some ⟨by rw [← FastCheck.valid_eq]; exact h⟩}
   return p
 
+private def outlined (plan : Plan) (share : Bool) : Plan :=
+  match Outline.optimize? plan.evidence share with
+  | none => plan
+  | some compact =>
+    {plan with
+      evidence := compact.evidence
+      calls := some (plan.evidence.document.body,compact.edits)
+      typed := some ⟨compact.typed⟩}
+
+/-- The executor proof and static admission serve different purposes.
+    If a new choice of control syntax fails the pinned type checker,
+    keep the preceding program and its original location history. -/
+private def admitChoice (changed : Plan) (previous : Unit → Plan) : Plan :=
+  if changed.typed.isSome then changed
+  else if ok : FastCheck.valid changed.evidence.document then
+    {changed with typed := some ⟨by rw [← FastCheck.valid_eq]; exact ok⟩}
+  else previous ()
+
+theorem admitChoice_valid (changed : Plan) (previous : Unit → Plan)
+    (valid : (previous ()).evidence.document.valid = true) :
+    (admitChoice changed previous).evidence.document.valid = true := by
+  unfold admitChoice
+  split
+  · rename_i known
+    exact (changed.typed.get known).down
+  split
+  · rename_i ok
+    exact (FastCheck.valid_eq _).symm.trans ok
+  · exact valid
+
 private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count : Nat)
     (compact share : Bool) : Plan :=
   let base := initial.evidence
@@ -189,20 +219,15 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
   let plan := if compact then
       cleanupScalars count (compactMemory original scalar)
     else scalar
-  let plan :=
-    if count > 65536 then plan else
-    match Track.Choice.optimize? plan.evidence share with
-    | some (fresh,trace) =>
-      {plan with evidence := fresh,typed := none,choices := some (plan.evidence.document.body,trace)}
-    | none => plan
-  let plan := match Outline.optimize? plan.evidence share with
-    | none => plan
-    | some compact =>
-      {plan with
-        evidence := compact.evidence
-        calls := some (plan.evidence.document.body,compact.edits)
-        typed := some ⟨compact.typed⟩}
-  directUpdates plan
+  if count > 65536 then outlined plan share else
+  match Track.Choice.optimize? plan.evidence share with
+  | none => outlined plan share
+  | some (fresh,trace) =>
+    let candidate := {plan with
+      evidence := fresh
+      typed := none
+      choices := some (plan.evidence.document.body,trace)}
+    admitChoice (directUpdates (outlined candidate share)) (fun _ => outlined plan share)
 
 private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   let writes := src.data.contains 0x52 || src.data.contains 0x53
