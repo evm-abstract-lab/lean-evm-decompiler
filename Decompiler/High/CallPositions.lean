@@ -140,6 +140,21 @@ private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Ex
     let set := group update [update.child 0,update.down [1,1]]
     group head [head.down [0,1],group loop [group body [check,set]]]
 
+/-- Each source byte write has become a private binding in its
+    original arm. Rebuild the setter node for the physical site walker.
+    The appended image has no source operation or charge of its own. -/
+private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → SpanIndex
+  | .bind _ _ rhs tail | .seq rhs tail =>
+    let (fees,body) := Outline.Occurrences.unmeter rhs
+    let price := pos.child 0
+    let value := if fees.isEmpty then price else price.afterMeter fees
+    let moved := match body with | .setBuffer _ => group value [value] | _ => value
+    let first := attach (0::path) price moved fees.length
+    group pos [first,imageArm (1::path) (pos.child 1) tail]
+  | .meter fees last =>
+    attach path pos (imageArm (0::path) (pos.afterMeter fees) last) fees.length
+  | _ => pos
+
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
   if let some within := st.active then return line path pos within none st e writes
@@ -159,6 +174,23 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   guard (site.first + 1 == st.pos)
   let helper ← defs[site.function]?
   let head := helper.root
+  if site.form == .imageChoice then
+    let (fees,.branch _ yes no) := Outline.Occurrences.unmeter e | none
+    -- With a scoped installation the first child is a binding, whose
+    -- RHS is the invocation. A direct tuple call instead starts with a
+    -- buffer leaf or a meter on that leaf.
+    let inner := site.live.isEmpty || (pos.down [0,0] matches .node _ _ (_::_))
+    let call := if inner then pos.down [0,0] else pos.child 0
+    let loc ← firstSpan call
+    let root := helper.atCall call
+    let atChoice := if fees.isEmpty then 0::path else 0::0::path
+    let choice := group root [root.child 0,imageArm (1::atChoice) (root.child 1) yes,
+      imageArm (2::atChoice) (root.child 2) no]
+    let next := {st with
+      pending,pos := site.first + site.count,
+      links := st.links.push ⟨site.function,loc,site.count⟩}
+    let tail := if inner then pos.child 1 else pos.down [1,1]
+    return ⟨attach (0::path) (call.child 0) choice fees.length,tail,next⟩
   if site.form == .forwarded then
     -- The actual size read and any prefix prices stay on argument zero.
     -- The strict copy and terminal prices are inside the declaration.
@@ -246,23 +278,55 @@ private def branchArms (pos : SpanIndex) (yes no : EvmLang.High.Expr) : SpanInde
   | .node _ _ [_,failure],_,.literal .unit => (failure,.missing)
   | _,_,_ => (pos.child 1,pos.child 2)
 
-/-- A cached length still owns the last price in its original meter.
-    The three image expressions used to be assignments to the buffer. -/
-private def replyOperand (path : Path) (sample store : Bool) : SpanIndex → SpanIndex
-  | .price f r first past rest =>
-    let child := match rest with
-      | .price .. => replyOperand path sample store rest
-      | last => if sample then .moved last else if store then group last [last] else last
-    .price {f with reversePath := path} {r with reversePath := path} first past child
-  | pos => pos
+private def afterGroup (first : Nat) : SpanIndex → SpanIndex
+  | .price f r a b next =>
+    if f.first == first then afterGroup first next else .price f r a b next
+  | other => other
 
+private def replyValue : SpanIndex → SpanIndex
+  | p@(.price f ..) => afterGroup f.first p
+  | p => p
+
+/-- The former length binding owns its outer price group. The actual
+    use of the captured length supplies its value and reading locations.
+    Stop before the separate meter of the next operation. -/
+private def replySample (path : Path) (start : Nat) (use : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r first past rest =>
+    if f.first != start then .moved use else
+      let reading := ((firstSpan use).map Prod.snd).getD r
+      .price {f with reversePath := path} {reading with reversePath := path}
+        first past (replySample path start use rest)
+  | _ => .moved use
+
+/-- Restore the assignment around each of the three image expressions. -/
+private def replyOperand (path : Path) (store : Bool) : SpanIndex → SpanIndex
+  | .price f r first past rest =>
+    .price {f with reversePath := path} {r with reversePath := path}
+      first past (replyOperand path store rest)
+  | pos => if store then group pos [pos] else pos
+
+/-- Each removed size read precedes a surviving binding. Its length
+    operand is in the allocation's dynamic size, the packed header or
+    the strict slice after the destination has been computed. -/
 private def replyStatements (path : Path) (pos : SpanIndex) : Nat → SpanIndex
   | 0 => pos
   | i+1 =>
-    let sample := i == 6 || i == 4 || i == 2
-    let write := i == 5 || i == 3 || i == 0
-    let value := replyOperand (0::path) sample write (pos.child 0)
-    group pos [value,replyStatements (1::path) (pos.child 1) i]
+    let head := pos.child 0
+    if i == 6 || i == 4 || i == 2 then
+      match head with
+      | .price f .. =>
+        let next := replyValue head
+        let use := if i == 6 then (replyValue next).down [2,0,1,0]
+          else if i == 4 then (replyValue next).down [2,0]
+          else (replyValue (pos.down [1,0])).down [2,2]
+        let sample := replySample (0::path) f.first use head
+        let tail := group pos [next,pos.child 1]
+        group pos [sample,replyStatements (1::path) tail i]
+      | _ => .missing
+    else
+      let write := i == 5 || i == 3 || i == 0
+      let value := replyOperand (0::path) write head
+      group pos [value,replyStatements (1::path) (pos.child 1) i]
 
 private def replyDecision (path : Path) : SpanIndex → SpanIndex
   | .price f r first past next => .price {f with reversePath := path} {r with reversePath := path}
@@ -348,11 +412,6 @@ def expandCalls (tree : Forest) (functions : List Func) : Option (EvmLang.High.E
     let defs := tree.functions.zipWith Helper.mk functions.toArray
     let (root,st) := expand defs [0] tree.main {pending := sites} body
     ⟨root,st.links⟩
-
-private def afterGroup (first : Nat) : SpanIndex → SpanIndex
-  | .price f r a b next =>
-    if f.first == first then afterGroup first next else .price f r a b next
-  | other => other
 
 private def consumer : SpanIndex → SpanIndex
   | .moved use => consumer use

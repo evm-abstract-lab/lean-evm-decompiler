@@ -71,15 +71,17 @@ def Site.source (p : Site) (u : EvmLang.High.Expr) :=
   localBind p.localId (.meter p.prefixFees lengthRead)
     (.bind false (oldNames p.localId) (sourceChoice p.localId p.costs) u)
 
+/-- Keep every original size checkpoint, but use the first sample
+    directly in allocation, header storage and the strict copy. The
+    innermost meter still owns the operation's original prices. -/
 def build (c : Costs) :=
   localBind 3 (.meter (fixed c.cursor ++ [cursorFee]) (pointer (.var 1))) <|
-  localBind 4 (.meter (fixed c.first ++ [.fixed 2]) (.var 0)) <|
-  localBind 5 (.meter (fixed c.allocate ++ [cursorFee]) (allocate (.var 1) 3 4)) <|
-  localBind 6 (.meter [.fixed 2] (.var 0)) <|
-  localBind 7 (.meter (fixed c.header ++ [storeFee 3]) (header (.var 5) 3 6)) <|
-  localBind 8 (.meter [.fixed 2] (.var 0)) <|
-  localBind 9 (.meter (fixed c.offset) (nextWord 3)) <|
-  localBind 10 (.meter [copyFee 9 8] (copy (.var 7) (.var 2) 9 8)) <|
+  localBind 5 (.meter (fixed c.first ++ [.fixed 2]) <|
+    .meter (fixed c.allocate ++ [cursorFee]) (allocate (.var 1) 3 0)) <|
+  localBind 7 (.meter [.fixed 2] <|
+    .meter (fixed c.header ++ [storeFee 3]) (header (.var 5) 3 0)) <|
+  localBind 9 (.meter [.fixed 2] (.meter (fixed c.offset) (nextWord 3))) <|
+  localBind 10 (.meter [copyFee 9 0] (copy (.var 7) (.var 2) 9 0)) <|
   .meter (fixed c.finish) (.tuple [.var 0,.var 3,.var 10])
 
 def body (c : Costs) := EvmLang.High.Expr.meter (fixed c.test) (.branch (check 0)

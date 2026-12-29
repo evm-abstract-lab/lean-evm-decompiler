@@ -3,6 +3,7 @@ import Std.Data.TreeMap.Basic
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
 import Decompiler.High.Outline.WordRead
+import Decompiler.High.Outline.ReadPair
 import Decompiler.High.Outline.CheckedShare
 import Decompiler.High.Outline.WordImage
 import Decompiler.High.FastCheck
@@ -23,6 +24,7 @@ inductive Form where
   | literalRead
   | payload
   | selection
+  | imageChoice
   | checked
   | indexLoop
   | indexImage
@@ -226,6 +228,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     let some step := log[i]?.join | continue
     let weight := step.weight
     let score := (starts.length-1)*weight
+    if step.imageChoice.isSome then
+      if starts.length ≥ 4 then result := result.push ⟨starts,step.span,weight,score,.imageChoice⟩
+      continue
     if step.indexed then
       if step.span ≥ 7 || starts.length ≥ 3 then
         result := result.push ⟨starts,step.span,weight,score,.indexLoop⟩
@@ -418,7 +423,13 @@ private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
   build? log id p (.buffered p.inputs) first rest
 
 private def selection? (id : Nat) (s : Site) (imageOnly : Bool) : Option Func :=
-  if s.indexed then do
+  if let some slots := s.imageChoice then do
+    let p ← ImageChoice.propose? slots.length s.line.value
+    let c ← ImageChoice.compile p s.operands
+    let checked ← inferBody? (Parameters.buffered s.operands).signature c.body
+    guard (checked.results.length == slots.length+1 && checked.results.getLast? == some .bytes)
+    return ⟨id,checked.params,checked.results,c.body⟩
+  else if s.indexed then do
     let ⟨p,_⟩ ← IndexLoop.parse? s.line.value
     let t ← IndexLoop.lower? p s.operands
     let f := t.declaration id (!imageOnly)
@@ -560,6 +571,31 @@ private def literalReads? (log : Log) (busy : Array Bool) (sites : Std.HashMap N
   guard ((peak ≥ 20 || n ≥ 64) && extra * 4 ≥ n)
   return available
 
+/-- Pair only independently selected readers. The first line must
+    lead directly to the second, with its exact word price. The second
+    address may differ at every invocation. Keep enough separate sites
+    to pay for both declarations, and never overlap two calls. -/
+private def readPairs? (log : Log) (available : List (Nat × Nat)) :
+    Option (List (Nat × Nat) × List (Nat × Nat × Nat)) := do
+  guard (available.length ≥ 2*16 + 12)
+  let mut pending : Option (Nat × Nat) := none
+  let mut singles := []
+  let mut pairs := []
+  for (i,k) in available.reverse do
+    if let some (j,n) := pending then
+      if i == j+1 && n != k && (log[j]?.join).any (·.next) then
+        let line ← log[i]?.join
+        let addr ← literalOffset? line
+        if line.line.fees == ReadPair.fees (.const addr) then
+          pairs := (j,n,k)::pairs
+          pending := none
+          continue
+      singles := (j,n)::singles
+    pending := some (i,k)
+  if let some item := pending then singles := item::singles
+  guard (pairs.length ≥ 16 && singles.length ≥ 12)
+  return (singles,pairs)
+
 /-- Require a metered address more costly than the decoder itself,
     such as a base plus a header and a scaled index. Keep that address
     local to the helper for the exact MLOAD charge and return the word. -/
@@ -614,6 +650,34 @@ private def Agenda.pop (q : Agenda) (all : Array Group) : Option (Group × Nat �
   let group ← raw
   return (group,all.size-q.pos,{q with pos := q.pos+1})
 
+/-- These terminal families run after the competing prefixes. Their
+    sites cannot be swallowed by those prefixes. A forwarded reply is
+    a separate terminal and a complete error frame was marked during
+    scanning. Count actual guard sites, not standalone one-line exits. -/
+private def frequentExit (log : Log) (g : Group) : Bool :=
+  g.score == 0 && match g.form with
+    | .forwarded => g.starts.length ≥ 16
+    | .payload => (g.starts.countP fun i =>
+        (log[i]?.join).any (·.guardMessageBytes.isSome)) ≥ 16
+    | _ => false
+
+/-- A frequent exit may use the extra four slots also available to a
+    frequent short reader. If an earlier shared branch can already pay
+    for eight copies of its arm, let it use the full ordinary quota.
+    Its space saving can exceed that of a complete guard family. -/
+private def capacity (frequent branch : Bool) (held : Nat) : Nat :=
+  if frequent then 132 else if branch then 128 else 128 - held
+
+/-- Ordinary work leaves the requested margin at the bottom of the
+    shared table. A recurring branch can use part of that margin but
+    still leaves the four slots for frequent readers and exits. -/
+private theorem capacity_le (frequent branch : Bool) (held : Nat) :
+    capacity frequent branch held ≤ 132 ∧
+      (frequent = false → capacity frequent branch held + 4 ≤ 132) ∧
+      (frequent = false → branch = false → held ≤ 16 →
+        capacity frequent branch held + held = 128) := by
+  cases frequent <;> cases branch <;> simp [capacity] <;> omega
+
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
@@ -625,6 +689,7 @@ def collect (log : Log) : Plan := Id.run do
   -- than a much longer body with few callers. Reserve a few slots
   -- after the main table fills and require actual reuse per family.
   let all := groups log
+  let mut held := if all.size < 128 then 0 else min 16 (all.countP (frequentExit log))
   let mut agenda : Agenda := {}
   -- A deferral removes at least one start and can happen again only
   -- after a new declaration was installed. Bound even that worst case.
@@ -635,13 +700,17 @@ def collect (log : Log) : Plan := Id.run do
     let frequent := family.form == .linear && (family.count == 1 || family.count == 2) &&
       family.starts.length ≥ (if family.count == 1 then 128 else 32) &&
       (log[family.starts.headD 0]?.join).any (·.line.name.isSome)
-    let slots := if frequent then 132 else 128
+    let late := held > 0 && frequentExit log family
+    if late then held := held - 1
+    let recurring := held > 0 && family.form == .selection && family.starts.length ≥ 8
+    let slots := capacity (frequent || late) recurring held
     if table.size ≥ slots then continue
     if family.form == .selection || family.form == .checked || family.form == .indexLoop ||
-        family.form == .wordLoop || family.form == .replyBuffer then
+        family.form == .wordLoop || family.form == .replyBuffer || family.form == .imageChoice then
       let available := family.starts.filter (fun i => freeAt busy i family.count)
       let i::_::_ := available | continue
       let some step := log[i]?.join | continue
+      if family.form == .imageChoice && available.length < 4 then continue
       if available.length < 3 && (family.form != .indexLoop || family.count < 7) &&
           (family.form != .selection || !returnsChoice step.line.value) then continue
       let id := table.size
@@ -662,11 +731,12 @@ def collect (log : Log) : Plan := Id.run do
       table := table.push f
       for pos in available do
         if let some hit := log[pos]?.join then
-          let live := if hit.indexed && hit.last > pos then hit.line.name.toList else []
+          let live := if hit.indexed && hit.last > pos then hit.line.name.toList
+            else hit.imageChoice.getD []
           sites := sites.insert pos ⟨⟨pos,hit.span,hit.operands,live,form⟩,id⟩
           for i in [pos:pos+hit.span] do busy := busy.set! i true
       saved := saved + (available.length-1)*family.weight
-      lines := if step.checked then lines
+      lines := if step.checked || step.imageChoice.isSome then lines
         else if step.indexed then lines + (6*available.length - 12)
         else if step.wordLoop.isSome || step.replyBuffer.isSome then lines + 8*available.length - 15
         else lines + 4*available.length - 8
@@ -676,7 +746,16 @@ def collect (log : Log) : Plan := Id.run do
       let some available := literalReads? log busy sites family.starts | continue
       let id := table.size
       table := table.push (WordRead.declaration id)
-      for (pos,result) in available do
+      let (singles,pairs) := if table.size < slots then
+          (readPairs? log available).getD (available,[])
+        else (available,[])
+      if !pairs.isEmpty then
+        let pair := table.size
+        table := table.push (ReadPair.declaration pair)
+        for (pos,n,k) in pairs do
+          sites := sites.insert pos ⟨⟨pos,2,[],[n,k],.literalRead⟩,pair⟩
+          busy := (busy.set! pos true).set! (pos+1) true
+      for (pos,result) in singles do
         sites := sites.insert pos ⟨⟨pos,1,[],[result],.literalRead⟩,id⟩
         busy := busy.set! pos true
       saved := saved + 3*available.length

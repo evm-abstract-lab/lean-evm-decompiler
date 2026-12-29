@@ -5,6 +5,7 @@ import Decompiler.High.Outline.Forwarded
 import Decompiler.High.Outline.ReplyParse
 import Decompiler.High.Outline.WordEntry
 import Decompiler.High.Outline.IndexParse
+import Decompiler.High.Outline.ChoiceArm
 import EvmLang.ErrorSyntax
 import EvmLang.Inline
 import Std.Data.HashMap.Basic
@@ -253,6 +254,9 @@ structure Site where
   packed : Option Octets := none
   forwarded : Option Forwarded.Costs := none
   selection : Bool := false
+  /-- A conditional returning a new image and these original tuple slots.
+      An empty list means a discarded branch result. -/
+  imageChoice : Option (List Nat) := none
   /-- A selection with an empty-data revert on a failure path. -/
   checked : Bool := false
   indexed : Bool := false
@@ -381,6 +385,32 @@ private def selection? (v : Expr) : Option Site := do
     line := ⟨none,fees,value⟩,term := last.code,full := last.code,operands := args,
     charges := fees.foldl feeReads [],weight := last.weight,next := false,
     selection := true,checked := last.checked,span := last.locals+1}
+
+private def imageArm (tag : UInt64) (prior : Choice) (arm : ImageChoice.Arm) : Option Choice := do
+  let mut current := {prior with code := mixHash prior.code tag}
+  let mut bound := []
+  for line in arm.lines do
+    let frame := armFrame line.fees (if line.name.isSome then 1039 else 1049)
+    current ← captureNames bound current (← shape frame line.value)
+    if let some n := line.name then bound := n::bound
+  let values ← shapes (armFrame arm.fees (hash arm.values.length)) arm.values
+  captureNames bound current values
+
+/-- Probe a conditional update only after ordinary expressions and
+    pure selections have failed. The original recursive traversal
+    counts all reads, including fees, exactly once. -/
+private def imageChoice? (names : List (Option Nat)) (rhs : Expr) : Option Site := do
+  let (fees,value) := unmeter rhs
+  let p ← ImageChoice.propose? names.length value
+  let outputs := names.filterMap id
+  guard (outputs.length == names.length)
+  let seed ← captureNames [] {} (← shape {code := 1051} p.test)
+  let yes ← imageArm 1061 seed p.yes
+  let no ← imageArm 1063 yes p.no
+  return {
+    line := ⟨none,fees,value⟩,term := no.code,full := no.code,
+    operands := no.inputs.reverse.map Prod.fst,charges := fees.foldl feeReads [],
+    weight := no.weight,next := false,selection := true,imageChoice := some outputs,span := p.span}
 
 /-- Normalize local references in loop order. Include all guard and
     body prices, leaving just the caller's prefix outside the key.
@@ -586,13 +616,13 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
             visit env' next body
           else next
         | none =>
-          let seen := visit env (log.push none) rhs
+          let seen := visit env (log.push (if w then none else imageChoice? ns rhs)) rhs
           let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
           visit env' seen body
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail
-    | none => visit env (markGuard (visit env (log.push none) e) e) tail
+    | none => visit env (markGuard (visit env (log.push (imageChoice? [] e)) e) e) tail
   | .branch c a b => visit env (visit env (visit env log c) a) b
   | .andThen a b | .orElse a b | .whileDo a b => visit env (visit env log a) b
   | .forIn i a b | .builder i a b => visit (env.erase i) (visit env log a) b

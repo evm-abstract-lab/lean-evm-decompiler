@@ -1871,6 +1871,76 @@ def check_forwarded_replies(temp):
     verify_text(temp / "zero-copy.evm", source, empty["text"])
 
 
+def check_paired_addresses():
+    # The pair proof covers evaluation. Check native address spelling,
+    # caller prices, and both sets of MLOAD locations in the artifact.
+    start = (Path(__file__).parent / "Fixtures/shared-scalars.hex").read_text().strip()
+    assert start.endswith("00")
+
+    def load(i):
+        return f"61{96 + 32 * i:04x}51"
+
+    pairs = "".join(load(i) + load(i + 1) + "80558055" for i in range(0, 48, 2))
+    singles = "".join(load(i) + "8055" for i in range(48, 64))
+    source = start[:-2] + "365f5f37" + pairs + singles + "00"
+    packet = artifact(source)
+    doc = packet["formal"]
+    rows = doc["certificate"]["rows"]
+    [reader] = [f for f in doc["certificate"]["functions"] if len(f["calls"]) == 24]
+    body = reader["body"]
+    text = doc["text"][body["start"]:body["end"]]
+    assert text.count("memory(") == 1 and "@gas(3, memory(3, x2, 32, 0))" in text
+    links = [m for m in packet["mapping"] if body["start"] <= m["start"] < body["end"]
+             and rows[m["step"]]["opcode"] == 0x51]
+    assert len(links) == len({m["step"] for m in links}) == 48
+    raw = bytes.fromhex(source)
+    for i, call in enumerate(reader["calls"]):
+        a, b = 96 + 64 * i, 128 + 64 * i
+        assert doc["reading"][call["readingStart"]:call["readingEnd"]] == (
+            f"f{reader['id']}(buffer, {a}, {b})")
+        assert doc["text"][call["start"]:call["end"]] == (
+            f"f{reader['id']}(@gas(3, memory(3, {a}, 32, 0)) buffer, {a}, {b})")
+        for j, addr in enumerate((a, b)):
+            link = links[2 * i + j]
+            pc = rows[link["step"]]["pc"]
+            assert raw[pc - 3:pc] == b"\x61" + addr.to_bytes(2, "big")
+            assert link["role"] == "value" and link["precision"] == "direct"
+            target = f"unpack_bytes<uint256>(slice_zero_padded(x0, x{j+1}, 32))"
+            assert doc["text"][link["start"]:link["end"]] == target
+            assert doc["reading"][link["readingStart"]:link["readingEnd"]] == target
+
+
+def check_private_image():
+    # The first call has no spare name below x1. Check that its private
+    # image is installed inside the RHS and later calls remain direct.
+    code = bytearray()
+    for _ in range(16):
+        base = len(code)
+        code.extend(bytes.fromhex(f"341561{base+19:04x}5760116020526021602261{base+24:04x}56"))
+        code.extend(bytes.fromhex("5b604160425b5560605fa0"))
+    packet = artifact(code.hex() + "00")
+    doc = packet["formal"]
+    [helper] = doc["certificate"]["functions"]
+    body = helper["body"]
+    calls = helper["calls"]
+    assert len(calls) == 16
+    first = calls[0]
+    reading = doc["reading"]
+    assert reading[:first["readingStart"]].endswith("let (x1, x2) = {\n  let (x1..x3) = ")
+    assert reading[first["readingEnd"]:].startswith(";\n  buffer = x3;\n  (x1, x2)\n};")
+    assert all(reading[c["readingStart"]:c["readingEnd"]] == "f0(buffer, x0)" for c in calls)
+    assert all(reading[c["readingEnd"]:].startswith(";\nbuffer = ") for c in calls[1:])
+    rows = doc["certificate"]["rows"]
+    assert {m["step"] for m in packet["mapping"]} == set(range(len(rows)))
+    for opcode, term in [(0x57, "(x1 == 0)"), (0x52, "overlay(x0, 32,")]:
+        links = [m for m in packet["mapping"] if body["start"] <= m["start"] < body["end"]
+                 and m["role"] == "statement" and rows[m["step"]]["opcode"] == opcode]
+        assert len(links) == len({m["step"] for m in links}) == 16
+        for m in links:
+            assert term in doc["text"][m["start"]:m["end"]]
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
+
+
 def check_shared_decisions(temp):
     # A local memory read supplies a second, independently priced
     # decision. Each occurrence has different names in its caller.
@@ -3804,6 +3874,53 @@ def checked_regions(temp):
             verify_text(temp / "region.evm", source, text.replace("2, 2", "2) @gas(2", 1), 1)
 
 
+def check_padding_choice(data, fn):
+    # The final partial word needs an update only on the nonempty arm.
+    # Check physical positions in both projections for each occurrence.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    rows = doc["certificate"]["rows"]
+    body, calls = fn["body"], fn["calls"]
+    assert len(calls) == 9
+    raw = text[body["start"]:body["end"]]
+    hold, write = raw.split("} else {")
+    assert hold.strip() == "if (x1 == 0) {\n    (x1, x2, x0)"
+    price = "memory(3, x3, 32, 0)"
+    assert write.count(price) == 2
+    assert write.index(price) < write.index("exponent(10, x5)") < write.rindex(price)
+    assert "@gas(3, 3, 3, 2) (x1, (32 + x3), x7)" in write
+    inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
+    jumps = set()
+    for opcode, role, term in [(0x57, "statement", "(x1 == 0)"),
+                               (0x51, "value", "slice_zero_padded(x0, x3, 32)"),
+                               (0x0a, "value", "evm.exp(256, "),
+                               (0x52, "statement", "overlay(x0, x3,")]:
+        hits = [m for m in inside if rows[m["step"]]["opcode"] == opcode and m["role"] == role]
+        assert len(hits) == len({m["step"] for m in hits}) == len(calls)
+        for m in hits:
+            assert m["precision"] == "direct"
+            assert term in text[m["start"]:m["end"]]
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
+            if opcode == 0x57:
+                jumps.add(m["step"])
+            if opcode == 0x0a:
+                [cost] = [c for c in inside if c["step"] == m["step"] and c["role"] == "resource"]
+                assert text[cost["start"]:cost["end"]] == "exponent(10, x5)"
+                assert cost["end"] < m["start"]
+    for call in calls:
+        # The three setup costs belong to this invocation. The fourth
+        # fee stays at the call. The test moves into the declaration.
+        local = [m for m in data["mapping"] if call["start"] <= m["start"] < call["end"]]
+        assert [rows[m["step"]]["opcode"] for m in local] == [0x80, 0x15, 0x61]
+        assert all(m["role"] == "resource" and text[m["start"]:m["end"]] == "3" for m in local)
+        jumps.remove(local[-1]["step"] + 1)
+        line = reading[:call["readingStart"]].splitlines()[-1]
+        slots = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", line)
+        assert slots and len(set(slots.groups())) == 3
+        assert reading[call["readingEnd"]:].splitlines()[1].strip() == f"buffer = {slots[3]};"
+    assert not jumps
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -3826,17 +3943,22 @@ def router_roundtrip(temp):
     word_copies = []
     reply_buffers = []
     checked_choices = []
+    image_choices = []
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
         node = fn["body"]
         value = formal["reading"][node["readingStart"]:node["readingEnd"]]
-        reply_buffer = value.startswith("if ") and "slice(x2, 0, x8)" in value
+        reply_buffer = value.startswith("if (x0 == 0) {") and (
+            "slice(x2, 0, x8)" in value or "slice(x2, 0, x0)" in value)
         if reply_buffer:
             reply_buffers.append(fn)
         checked = value.startswith("if ") and "(0, false)" in value
         if checked:
             checked_choices.append(fn)
-        pure_choice = value.startswith("if ") and not reply_buffer and not checked
+        image_choice = value.startswith("if (x1 == 0) {") and "(x1, x2, x0)" in value and "overlay(" in value
+        if image_choice:
+            image_choices.append(fn)
+        pure_choice = value.startswith("if ") and not (reply_buffer or checked or image_choice)
         copy_loop = value.startswith("let (x12..x15) = {") and "loop -> (uint256, uint256, uint256, bytes)" in value
         if copy_loop:
             word_copies.append(fn)
@@ -3894,6 +4016,13 @@ def router_roundtrip(temp):
                         assert invocation.endswith(b") " + actual[actual.index(b"buffer, "):])
                     else:
                         assert invocation == actual
+                elif image_choice:
+                    assert prefix == (f"fn f{i}(x0: bytes, x1: uint256, x2: uint256) -> "
+                                      "(uint256, uint256, bytes) {").encode()
+                    actual = formal["reading"][use["readingStart"]:use["readingEnd"]].encode()
+                    assert re.fullmatch(rb"f\d+\(buffer, x\d+, x\d+\)", actual)
+                    expected = actual.replace(b"buffer", b"@gas(3, 3, 3, 10) buffer") if view == "text" else actual
+                    assert invocation == expected
                 elif pure_choice:
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
@@ -3910,6 +4039,8 @@ def router_roundtrip(temp):
                     assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
                 last = use[past]
     assert scalar_blocks > 0
+    [padding] = image_choices
+    check_padding_choice(data, padding)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.
     check_shared_indices(data, [3, 14], 4)
@@ -4030,8 +4161,21 @@ def router_roundtrip(temp):
     source_code = formal["text"]
     capture = source_code[region["start"]:region["end"]]
     assert "(x0, 96, x1)" in capture and "(x0, x3, x10)" in capture
-    charges = ["memory(3, 64, 32, 0)", "2) x0;", "memory(3, 64, 32, 0)", "@gas(2) x0;",
-               "memory(3, x3, 32, 0)", "@gas(2) x0;", "reply_range(3, x9, 0, x8, 3)"]
+    reading = formal["reading"][region["readingStart"]:region["readingEnd"]]
+    stored = "let x8 = x0;" in reading
+    width = "x8" if stored else "x0"
+    if stored:
+        charges = ["2) x0;", "memory(3, 64, 32, 0)", "@gas(2) x0;",
+                   "memory(3, x3, 32, 0)", "@gas(2) x0;"]
+        sample_meter = "@gas(2) x0"
+    else:
+        assert "let x7 = overlay(overlay(x1, 64," in reading
+        assert "let x5 =" not in reading and "let x8 =" not in reading
+        charges = ["@inline x5 = @gas(", ", 2) @gas(", "memory(3, 64, 32, 0)", "abi.dynamic_size(x0)",
+                   "let x7 = @gas(2) @gas(", "memory(3, x3, 32, 0)", "pack_bytes<uint256>(x0)",
+                   "@inline x9 = @gas(2) @gas(", "(x3 + 32)"]
+        sample_meter = "@gas(2) @gas("
+    charges = ["memory(3, 64, 32, 0)", *charges, f"reply_range(3, x9, 0, {width}, 3)"]
     after = 0
     for charge in charges:
         after = capture.index(charge, after) + len(charge)
@@ -4050,14 +4194,22 @@ def router_roundtrip(temp):
         assert cost["end"] < m["start"] and source_code[m["start"]:m["end"]] == "x0"
         assert formal["reading"][m["readingStart"]:m["readingEnd"]] == "x0"
         assert (cost["readingStart"], cost["readingEnd"]) == (m["readingStart"], m["readingEnd"])
+    # Check which x0 each original sample owns. A move to another x0
+    # must fail even if the resource and value are moved together.
+    anchors = ["abi.dynamic_size(", "pack_bytes<uint256>(", "let x8 = " if stored else "slice(x2, 0, "]
+    expected = [region["readingStart"] + reading.index(part + "x0") + len(part) for part in anchors]
+    samples = sorted(reply_steps(0x3d, "value"), key=lambda m: m["step"])
+    assert [m["readingStart"] for m in samples] == expected * len(reply["calls"])
     for m in reply_steps(0x3e, "statement"):
-        assert "slice(x2, 0, x8)" in source_code[m["start"]:m["end"]]
+        assert f"slice(x2, 0, {width})" in source_code[m["start"]:m["end"]]
+        assert f"slice(x2, 0, {width})" in formal["reading"][m["readingStart"]:m["readingEnd"]]
     by_site = reply_steps(0x3d, "value", data["mapping"])
     for site in reply["calls"]:
         [sample] = [m for m in by_site if site["start"] <= m["start"] < site["end"]]
         assert source_code[sample["start"]:sample["end"]] == "evm.returndatasize()"
-    for before, after in [("@gas(2) x0", "@gas(3) x0"), ("x9, 0, x8", "x9, 1, x8"),
-                          ("slice(x2, 0, x8)", "slice(x1, 0, x8)"), ("(x0, 96, x1)", "(x0, 97, x1)")]:
+    for before, after in [(sample_meter, sample_meter.replace("(2)", "(3)")), (f"x9, 0, {width}", f"x9, 1, {width}"),
+                          (f"slice(x2, 0, {width})", f"slice(x1, 0, {width})"),
+                          ("(x0, 96, x1)", "(x0, 97, x1)")]:
         bad = capture.replace(before, after, 1)
         assert bad != capture
         verify_text(temp / "reply-buffer.evm", source, source_code.replace(capture, bad, 1), code=1)
@@ -4181,6 +4333,8 @@ def main():
         check_layout_evidence(path.parent)
         check_budget_and_call_frames(path)
         check_forwarded_replies(path.parent)
+        check_paired_addresses()
+        check_private_image()
         check_shared_decisions(path.parent)
         check_repeated_checks(path.parent)
         check_overlapping_loop(path.parent)
