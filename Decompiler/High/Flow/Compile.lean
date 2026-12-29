@@ -489,6 +489,9 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     if let some count := saturated then
       if let some block := Routes.SharedReturns.helpers graph count budget work then
         return .ok (finish block)
+    if needsSharing e then
+      if let some block := Routes.SharedReturns.reentry graph points budget work then
+        return .ok (finish block)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=

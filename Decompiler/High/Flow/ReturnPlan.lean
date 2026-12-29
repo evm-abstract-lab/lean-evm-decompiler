@@ -247,11 +247,45 @@ private def terminal (blocks : Std.HashMap Nat Summary) (block : Summary) : Bool
     retry. Unresolved transfers and growing stacks carry no such signal. -/
 abbrev Saturation (src : ByteArray) := {n : Nat // 2 * Context.graphLimit src < n}
 
+/-- The top of a return vector is the stack *after* the branch has
+    consumed the address and condition. A saved caller of either
+    normalization can suggest a narrower successor list on re-entry.
+    The guard and both arms still belong to the checked walk. -/
+private def pendingCall? (src : ByteArray) (ratios : Context.Divisions) (jump : Nat) :
+    Option (Nat × Nat × Bool) :=
+  match ratios.branches[jump]? with
+  | some r => some (if r.taken then 1 else 2,r.label,r.taken)
+  | none => (Context.negatedReturn? src jump).map fun v => (2,v.toNat,false)
+
+private def reentry (hint : Option (Nat × Nat × Bool)) (next : List Nat) (n fall : Nat) :
+    List Nat :=
+  match hint with
+  | some (i,addr,taken) =>
+    if next[i]? == some (addr+1) then [if taken then fall else n] else [n,fall]
+  | none => [n,fall]
+
+/-- Every omitted edge in this proposal requires an actual nonzero
+    label in the indicated return slot. Ordinary operands are encoded
+    as zero, even for an image with a label at address zero. -/
+private theorem reentry_witness {hint next n fall} (shrink : reentry hint next n fall ≠ [n,fall]) :
+    ∃ i addr taken, hint = some (i,addr,taken) ∧ next[i]? = some (addr+1) ∧
+      reentry hint next n fall = [if taken then fall else n] := by
+  cases hint with
+  | none => exact (shrink rfl).elim
+  | some h =>
+    obtain ⟨i,a,t⟩ := h
+    simp only [reentry] at shrink ⊢
+    split at shrink
+    · rename_i found
+      exact ⟨i,a,t,rfl,eq_of_beq found,ite_eq_left found⟩
+    · contradiction
+
 /-- The context limit counts distinct vectors entering a JUMPDEST. A
     separate counter charges all requests, including duplicates and
     fallthrough blocks. Exhaustion rejects the entire proposal. -/
 private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
-    (series : Option BranchSeries.Hint) (contract : Bool) (loops := false) : Option (Except (Saturation src) Graph) := do
+    (series : Option BranchSeries.Hint) (contract : Bool) (loops := false)
+    (ratios : Context.Divisions := {}) : Option (Except (Saturation src) Graph) := do
   let calls := if contract then helpers src targets loops else {}
   let lookup := if contract then contracted calls src targets loops else scan src targets
   let maxHeight := if expanded then 128 else 96
@@ -323,7 +357,8 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       let n+1 := target.read req.stack | none
       dests := match series with
         | some hint => BranchSeries.successors hint src next n fall
-        | none => [n,fall]
+        | none => if ratios.tests.isEmpty then [n,fall]
+          else reentry (pendingCall? src ratios (fall-1)) next n fall
     for n in dests do
       let dest := (n,next.length)
       if !v.successors.contains dest then
@@ -494,9 +529,9 @@ private def combine (inputs : List (List Nat)) : List (List Parameter) := Id.run
     can afford separate witnesses for forwarded labels. In a large menu,
     try to compress such witnesses along one common column at a time. -/
 private def plan? (g : Graph) (expanded : Bool) (series : Option BranchSeries.Hint)
-    (contract := false) : Option (Plan × Context.Plans) := do
+    (contract := false) (inlineAt : Std.HashSet Nat := {}) : Option (Plan × Context.Plans) := do
   let (original,calls) ← cuts g (if expanded then 6144 else 4096) contract
-  let mut stops := original
+  let mut stops := if inlineAt.isEmpty then original else original.filter fun k => !inlineAt.contains k.1
   if let some hint := series then
     stops := stops.filter fun k => !hint.keepInline.contains k.1
     for k in g.labels do
@@ -585,5 +620,24 @@ def proposeSeries (src : ByteArray) (targets : IR.Targets) (hint : BranchSeries.
     Option (Plan × Context.Plans) := do
   let .ok g ← graph src targets true (some hint) false | none
   plan? g true (some hint)
+
+/-- A new menu entry may forget both the signed range and the identity
+    of its operand. Leave the normalization and its short approach
+    inline, even when a helper's return goes through another basic block.
+    This bounded backward walk only suppresses proposed cuts. -/
+def proposeReentry (src : ByteArray) (targets : IR.Targets) (ratios : Context.Divisions) :
+    Option Plan := do
+  guard (!ratios.tests.isEmpty)
+  let .ok g ← graph src targets true none true false ratios | none
+  let mut keep : Std.HashSet Nat := {}
+  for (pc,b) in g.blocks do
+    if let .branch _ fall := b.last then
+      if (pendingCall? src ratios (fall-1)).isSome then keep := keep.insert pc
+  guard (!keep.isEmpty)
+  for _ in [:4] do
+    let prior := keep
+    for (k,v) in g.nodes do
+      if v.successors.any (fun next => prior.contains next.1) then keep := keep.insert k.1
+  return (← plan? g true none true keep).1
 
 end Decompiler.High.Flow.ReturnPlan
