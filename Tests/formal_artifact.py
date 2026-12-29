@@ -1620,6 +1620,7 @@ def check_error_windows(temp, data):
     formal = data["formal"]
     rows = formal["certificate"]["rows"]
     for pc, mode, message in [(20006, "copy", "UniswapV2Library: IDENTICAL_ADDRESSES"),
+                              (20202, "words", "UniswapV2Library: ZERO_ADDRESS"),
                               (3670, "words", "UniswapV2Router: EXPIRED")]:
         hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
         assert hits
@@ -1627,8 +1628,13 @@ def check_error_windows(temp, data):
         for loc in hits:
             text = formal["text"][loc["start"]:loc["end"]]
             visible = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
-            match = re.fullmatch(r"revert f(\d+)\(buffer\)", visible)
-            assert match and text.startswith("revert f" + match[1] + "(@gas(") and text.endswith(" buffer)")
+            match = re.fullmatch(r"revert f(\d+)\(buffer(?:, (\([^\n]+ != [^\n]+\)))?\)", visible)
+            assert match
+            paired = match[2] is not None
+            if paired:
+                assert pc in (20006, 20202) and text == visible
+            else:
+                assert text.startswith("revert f" + match[1] + "(@gas(") and text.endswith(" buffer)")
             helper = formal["certificate"]["functions"][int(match[1])]
             names.add(helper["id"])
             assert any(call["start"] == loc["start"] + 7 and call["end"] == loc["end"] and
@@ -1638,8 +1644,19 @@ def check_error_windows(temp, data):
             for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
                 body = formal[view][block[lo]:block[hi]]
                 # Both the cursor reload and the final window need the exact message.
-                assert body.count(f'abi.error_{mode}_window(x0, x1, ascii"{message}", ') == 2
                 assert "overlay(" not in body
+                if paired:
+                    assert body.startswith("if x1 {")
+                    yes, no = body.split("} else {")
+                    # The replayed first condition selects the second error on true.
+                    arm = no if pc == 20006 else yes
+                    charge = "3" if pc == 20006 else "3, 3"
+                    if view == "text":
+                        assert f"let x2 = @gas({charge}, memory(3, 64, 32, 0)) unpack_bytes" in arm
+                    assert arm.count(f'abi.error_{mode}_window(x0, x2, ascii"{message}", ') == 2
+                    assert body.count(f'ascii"{message}"') == 2
+                else:
+                    assert body.count(f'abi.error_{mode}_window(x0, x1, ascii"{message}", ') == 2
         assert len(names) == 1
         changed = formal["text"].replace('ascii"' + message + '"', 'ascii"wrong"', 1)
         verify_text(temp / f"shared-{mode}.evm", data["source"][2:], changed, code=1)
@@ -4041,6 +4058,61 @@ def check_padding_choice(data, fn):
     assert not jumps
 
 
+def check_guarded_choices(data, gates, errors):
+    # The two REVERT PCs share only the caller statement. Check their
+    # distinct payloads separately in check_error_windows.
+    if not gates and not errors:
+        return
+    [failure] = errors
+    formal = data["formal"]
+    reading = formal["reading"]
+    rows = formal["certificate"]["rows"]
+
+    def locations(pc):
+        hits = [m for m in data["mapping"]
+                if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
+        assert len(hits) == 60
+        return {(m["readingStart"], m["readingEnd"]) for m in hits}
+
+    assert sorted(len(g["calls"]) for g in gates) == [12, 16, 32]
+    assert len(failure["calls"]) == 60
+    first = locations(19926)
+    checks = locations(20100)
+    exits = {(u["readingStart"] - 7, u["readingEnd"]) for u in failure["calls"]}
+    assert len(exits) == 60 and exits == locations(20006) == locations(20202)
+    assert len(first) == 3 and len(checks) == 60
+    for gate in gates:
+        body = gate["body"]
+        code = formal["text"][body["start"]:body["end"]]
+        # One payment at the join, after the two independent alternatives.
+        price = "@gas(1, 3, 3, 2, 3, 2, 3, 3, 3, 3, 10)"
+        assert code.count(price) == 1
+        assert (code.index("@gas(1, 3, 3) (") < code.index("@gas(3, 3, 3, 8) (")
+                < code.index(price) < code.index("(0, 0, false)"))
+        start = body["readingStart"] + len("if ")
+        end = reading.index(" {", start)
+        assert (start, end) in first
+        for call in gate["calls"]:
+            lo, hi = call["readingStart"], call["readingEnd"]
+            actual = reading[lo:hi]
+            inputs = actual[actual.index("(") + 1:-1].split(", ")
+            test = re.sub(r"\bx(\d+)\b", lambda m: inputs[int(m[1])], reading[start:end])
+            names = reading[reading.rindex("let (", 0, lo) + 5:lo - 4]
+            if ".." in names:
+                second = "x" + str(int(names.split("..")[0][1:]) + 1)
+            else:
+                second = names.split(", ")[1]
+            word = f"cast<address>({second})" if "cast<address>(" in test else second
+            check = f"({word} != 0)"
+            fail = f"revert f{failure['id']}(buffer, {test})"
+            mark = reading.index("(", hi)
+            assert reading[hi:mark].strip() == ";"
+            assert reading.startswith(f"({check} || {fail});", mark)
+            assert (mark + 1, mark + 1 + len(check)) in checks
+            pos = mark + 1 + len(check) + len(" || ")
+            assert (pos, pos + len(fail)) in exits
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -4064,6 +4136,8 @@ def router_roundtrip(temp):
     reply_buffers = []
     checked_choices = []
     image_choices = []
+    guarded_choices = []
+    paired_errors = []
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
         node = fn["body"]
@@ -4078,7 +4152,13 @@ def router_roundtrip(temp):
         image_choice = value.startswith("if (x1 == 0) {") and "(x1, x2, x0)" in value and "overlay(" in value
         if image_choice:
             image_choices.append(fn)
-        pure_choice = value.startswith("if ") and not (reply_buffer or checked or image_choice)
+        guarded = value.startswith("if ") and "(0, 0, false)" in value and " = if " in value
+        if guarded:
+            guarded_choices.append(fn)
+        paired = value.startswith("if x1 {") and "abi.error_" in value
+        if paired:
+            paired_errors.append(fn)
+        pure_choice = value.startswith("if ") and not (reply_buffer or checked or image_choice or paired)
         copy_loop = value.startswith("let (x12..x15) = {") and "loop -> (uint256, uint256, uint256, bytes)" in value
         if copy_loop:
             word_copies.append(fn)
@@ -4143,6 +4223,20 @@ def router_roundtrip(temp):
                     assert re.fullmatch(rb"f\d+\(buffer, x\d+, x\d+\)", actual)
                     expected = actual.replace(b"buffer", b"@gas(3, 3, 3, 10) buffer") if view == "text" else actual
                     assert invocation == expected
+                elif paired:
+                    assert prefix == f"fn f{i}(x0: bytes, x1: bool) -> bytes {{".encode()
+                    assert re.fullmatch(rb"f\d+\(buffer, \([^\n]+ != [^\n]+\)\)", invocation)
+                elif guarded:
+                    actual = formal["reading"][use["readingStart"]:use["readingEnd"]]
+                    assert prefix.endswith(b") -> (uint256, uint256, bool) {")
+                    assert re.fullmatch(r"f\d+\(x\d+(?:, x\d+)*\)", actual)
+                    assert actual.count(", ") + 1 == prefix.count(b": uint256")
+                    if view == "text":
+                        mark = f"f{i}("
+                        assert invocation.startswith((mark + "@gas(").encode())
+                        assert invocation.endswith((") " + actual[len(mark):]).encode())
+                    else:
+                        assert invocation.decode() == actual
                 elif pure_choice:
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
@@ -4161,6 +4255,7 @@ def router_roundtrip(temp):
     assert scalar_blocks > 0
     [padding] = image_choices
     check_padding_choice(data, padding)
+    check_guarded_choices(data, guarded_choices, paired_errors)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.
     check_shared_indices(data, [3, 14], 4)
@@ -4377,10 +4472,15 @@ def router_roundtrip(temp):
     # The same address ordering decision is used under different prices.
     # Check both taken paths, their independent gas lists and actual callers.
     token = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
-    [sorter] = [fn for fn in helpers if formal["reading"].startswith(
-        f"if (x0 < {token})", fn["body"]["readingStart"])]
+    if guarded_choices:
+        [sorter] = [fn for fn in guarded_choices if formal["reading"].startswith(
+            f"if (x0 != {token})", fn["body"]["readingStart"])]
+    else:
+        [sorter] = [fn for fn in helpers if formal["reading"].startswith(
+            f"if (x0 < {token})", fn["body"]["readingStart"])]
     body = sorter["body"]
     order = formal["text"][body["start"]:body["end"]]
+    assert f"if (x0 < {token})" in order
     assert f"@gas(1, 3, 3) ({token}, x0, true)" in order
     assert f"@gas(3, 3, 3, 8) (x0, {token}, false)" in order
     assert len(sorter["calls"]) == 12

@@ -34,6 +34,7 @@ inductive Form where
   | replyBuffer
   | packing
   | forwarded
+  | guarded (errors : Nat)
   deriving BEq, Inhabited
 
 structure Proposal where

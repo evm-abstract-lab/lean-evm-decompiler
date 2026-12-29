@@ -240,6 +240,12 @@ private def terminal? (next : Expr) : Option Terminal := do
   let code := exit.fees.foldl feeHash term.code
   return ⟨exit,code,(exit.fees.foldl feeReads []).reverse ++ term.reads.reverse,term.weight⟩
 
+/-- Keep the full operands of a guard only when another guard
+    follows a three-way binding. Do not retain the caller's tail. -/
+structure GuardInfo where
+  width : Nat
+  triple : Option (Expr × List (Option Nat) × Expr × Expr)
+
 structure Site where
   line : Line
   term : UInt64
@@ -270,7 +276,9 @@ structure Site where
   /-- Count expression reads independently of the fee-only last use. -/
   visible : Nat := 0
   /-- Present only for an error frame in the failing arm of a guard. -/
-  guardMessageBytes : Option Nat := none
+  guarded : Option GuardInfo := none
+
+def Site.guardMessageBytes (s : Site) := s.guarded.map (·.width)
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -550,15 +558,19 @@ private theorem appendFrame_eq (log : Log) (f : ErrorSyntax.Frame) (e : Expr) (n
 /-- A discarded branch with one empty arm may turn into a short-circuit
     expression when its other arm becomes a payload call. That frame is
     the last run of bindings in the statement, in either orientation. -/
-private def markGuard (log : Log) : Expr → Log
-  | .meter _ e => markGuard log e
+private def markGuard (log : Log) (front tail : Expr) : Expr → Log
+  | .meter _ e => markGuard log front tail e
   | .branch _ (.literal .unit) fail | .branch _ fail (.literal .unit) =>
     match ErrorSyntax.recognize fail with
     | none => log
     | some frame =>
       let count := (ErrorSyntax.roles frame.val.copied).length
       log.modify (log.size-count) fun entry => entry.map fun s =>
-        {s with guardMessageBytes := some frame.val.message.length}
+        let triple := match tail with
+          | .bind false [some a,some b,k] rhs (.seq back _) =>
+            some (front,[some a,some b,k],rhs,back)
+          | _ => none
+        {s with guarded := some ⟨frame.val.message.length,triple⟩}
   | _ => log
 
 mutual
@@ -622,7 +634,7 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail
-    | none => visit env (markGuard (visit env (log.push (imageChoice? [] e)) e) e) tail
+    | none => visit env (markGuard (visit env (log.push (imageChoice? [] e)) e) e tail e) tail
   | .branch c a b => visit env (visit env (visit env log c) a) b
   | .andThen a b | .orElse a b | .whileDo a b => visit env (visit env log a) b
   | .forIn i a b | .builder i a b => visit (env.erase i) (visit env log a) b

@@ -347,6 +347,47 @@ private def replyCall? (defs : Array Helper) (path : Path) (pos : SpanIndex) (st
     links := st.links.push ⟨site.function,loc,site.count⟩}
   return (call.child 0,replyDecision (0::1::path) defPos.root,next)
 
+/-- The native exit is shared by both failures in the caller. The
+    selected payload's own bindings and prices stay in its arm. -/
+private def guardedFailure (path : Path) (exit pos : SpanIndex) : EvmLang.High.Expr → SpanIndex
+  | .bind _ _ rhs tail =>
+    let fees := (Outline.Occurrences.unmeter rhs).1
+    let head := pos.child 0
+    let value := if fees.isEmpty then head else head.afterMeter fees
+    group pos [attach (0::path) head value fees.length,guardedFailure (1::path) exit (pos.child 1) tail]
+  | .meter fs _ => attach path pos (group exit [pos.afterMeter fs]) fs.length
+  | _ => group exit [pos]
+
+private def guardedCall? (defs : Array Helper) (path : Path) (pos : SpanIndex)
+    (st : State) (first last : EvmLang.High.Expr) :
+    Option (SpanIndex × SpanIndex × SpanIndex × State) := do
+  let .call site::pending := st.pending | none
+  let .guarded err := site.form | none
+  guard (st.active.isNone && site.first == st.pos)
+  let (pre,.branch _ _ fail) := Outline.Occurrences.unmeter first | none
+  let (post,.branch _ _ other) := Outline.Occurrences.unmeter last | none
+  let gate ← defs[site.function]?
+  let errors ← defs[err]?
+  let call := pos.child 0
+  let abort := pos.down [1,0,1]
+  let bytes := abort.child 0
+  let loc ← firstSpan call
+  let payload ← firstSpan bytes
+  let checked := gate.atCall call
+  let test := checked.child 0
+  let decision := checked.down [1,0]
+  let out := checked.down [1,1]
+  let result := pos.down [1,0,0]
+  let onFirst := if pre.isEmpty then 2::0::path else 2::0::0::path
+  let later := 0::1::1::path
+  let onLast := if post.isEmpty then 2::later else 2::0::later
+  let one := group checked [test,.missing,guardedFailure onFirst abort (errors.root.child 2) fail]
+  let two := group result [result,.missing,guardedFailure onLast abort (errors.root.child 1) other]
+  let next := {st with
+    pending,pos := site.first + site.count,
+    links := (st.links.push ⟨site.function,loc,site.count⟩).push ⟨err,payload,site.count⟩}
+  return (attach (0::path) (call.child 0) one pre.length,decision,attach later out two post.length,next)
+
 mutual
 private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
     EvmLang.High.Expr → SpanIndex × State
@@ -363,7 +404,15 @@ private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : S
       let (tail,after) := expand defs (1::path) parts.tail parts.state b
       (group pos [parts.value,tail],after)
     match replyCall? defs path pos st with
-    | none => ordinary ()
+    | none =>
+      match b with
+      | .bind false _ _ (.seq last more) =>
+        match guardedCall? defs path pos st a last with
+        | none => ordinary ()
+        | some (first,middle,after,next) =>
+          let (tail,state) := expand defs (1::1::1::path) (pos.down [1,1]) next more
+          (group pos [first,group pos [middle,group (pos.child 1) [after,tail]]],state)
+      | _ => ordinary ()
     | some (first,choice,afterCall) =>
       match b with
       | .bind _ _ _ rest =>

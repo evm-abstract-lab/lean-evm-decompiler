@@ -1,4 +1,5 @@
 import Decompiler.High.Outline.Fusion
+import Decompiler.High.Outline.GuardedPlan
 import Decompiler.High.Outline.ChoiceShare
 import Decompiler.High.Outline.WordShare
 import Decompiler.High.Outline.IndexShare
@@ -360,8 +361,30 @@ private def literalRead (q : Simplify.Scope) (site : Use) :
     else none
   | _ => none
 
+private def guardedAt (q : Simplify.Scope) (site : Use) (err : Nat) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .seq a (.bind false names decision (.seq b u)) => do
+    let n::ns := site.inputs | none
+    let ⟨p,same⟩ ← Guarded.parse? a names decision b
+    let c ← Guarded.compile p (n::ns)
+    let gate := site.function
+    if ok : p.span = site.count ∧ (∀ i ∈ n::ns, i ∉ p.slots.ids) ∧
+        q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ i ∈ n::ns, q.visible i = true) ∧
+        p.prefixFees.all q.keepFee = true ∧
+        q.table.find? (·.name == gate) = some (c.gate gate) ∧
+        q.table.find? (·.name == err) = some (c.errors err) then
+      return ⟨u,p.slots.next q,site.count,p.use gate err n ns,by
+        intro v tail
+        obtain ⟨_,stable,active,clean,known,bill,test,error⟩ := ok
+        exact Eq.mp (congrArg (fun body =>
+          Simplify.Code q body (p.use gate err n ns v)) (same u))
+          (.extract (c.share active clean stable known bill test error u v) tail)⟩
+    else none
+  | _ => none
+
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
+  if let .guarded err := site.form then return ← guardedAt q site err e
   if site.form == .imageChoice then return ← imageAt q site e
   if site.form == .literalRead then
     if site.count == 2 then return ← readPair q site e
@@ -465,8 +488,11 @@ def optimize? (e : Evidence) (share := true) : Option Result := do
     guard (hasAccountTest e.source)
     applyWith e plan true
   else
-    if let some fused := Fusion.merge? log plan then
-      if let some result := apply? e fused then return result
+    let fused := Fusion.merge? log plan
+    if let some joined := Guarded.merge? log (fused.getD plan) then
+      if let some result := apply? e joined then return result
+    if let some compact := fused then
+      if let some result := apply? e compact then return result
     apply? e plan
 
 end Decompiler.High.Outline
