@@ -231,6 +231,22 @@ theorem entered {q : Scope} {s : State} {x y : Locals} {a b : List Kont} {u v : 
     ∃ k, Related d d' k (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
   cases v <;> first | exact ⟨1,.eval stack body⟩ | exact ⟨2,.inside stack body rfl prior⟩
 
+/-- A tuple is neither a fragment boundary nor a reduction. Its code
+    proof checks each suspended expression in the same scope. -/
+private theorem Stacks.choose {decls q x y a b yes no yes' no'} {tail tail' : Option Expr}
+    (stack : Stacks decls q x y a b)
+    (code : Code q (.tuple (yes::no::tail.toList)) (.tuple (yes'::no'::tail'.toList))) :
+    Stacks decls q x y (.choose yes no::afterChoice tail a) (.choose yes' no'::afterChoice tail' b) := by
+  cases code with
+  | extract h _ => have bad := h.statement; contradiction
+  | tuple args =>
+    cases args with | cons left rest =>
+    cases rest with | cons right more =>
+    apply Stacks.push _ (.choose left right)
+    cases tail <;> cases tail' <;> cases more
+    · exact stack
+    · exact .push stack (.next (by assumption))
+
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
@@ -248,6 +264,9 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     cases ext with
     | same => exact ⟨_,.eval stack body⟩
     | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+  | choose ext left right =>
+    rw [left,right] at body
+    exact ⟨_,.values ((Stacks.fragment stack ext).choose body)⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
   | aroundTuple front hidden suffix =>
     exact ⟨_,.eval (.fragment (.hidden (.fragment stack front) hidden) suffix) body⟩

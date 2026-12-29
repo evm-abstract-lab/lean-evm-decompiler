@@ -42,13 +42,27 @@ structure Scope where
   reserved : Std.HashSet Nat := {}
   /-- A fragment can hide a binding without introducing a helper. -/
   checkNames : Bool := false
+  /-- Before outlining a fragment can remove one local whose value
+      depends on execution. Its number alone is enough to prevent reuse. -/
+  omitted : Option Nat := none
 
 def Scope.tracks (q : Scope) : Bool := q.checkNames || !q.table.isEmpty
 
 theorem Scope.tracks_table {q : Scope} (active : q.table ≠ []) : q.tracks = true := by
   simp [tracks,active]
 
-def Scope.visible (q : Scope) (n : Nat) : Bool := !q.tracks || q.names.contains n
+/-- Outside a function table, the omitted name is a single natural
+    number. Testing it needs no hash operation in the kernel. Outlining
+    uses the full census of available parameters and locals as before. -/
+def Scope.visible (q : Scope) (n : Nat) : Bool :=
+  if q.tracks then q.names.contains n else q.omitted != some n
+
+def Scope.hide (n : Nat) : Scope :=
+  {limit := n+1, omitted := some n}
+
+theorem Scope.visible_hide (n i : Nat) :
+    (Scope.hide n).visible i = true ↔ i ≠ n := by
+  simp [hide,visible,tracks,ne_comm]
 
 /-- Outlining needs definite availability, including a captured word
     used only after the first charge. Substitution without declarations
@@ -66,7 +80,7 @@ theorem Scope.extend_tracks (q : Scope) (ids : List Nat) : (q.extend ids).tracks
   unfold extend; split <;> rfl
 
 theorem Scope.extend_visible (q : Scope) (ids : List Nat) (n : Nat) :
-    (q.extend ids).visible n = true ↔ q.visible n = true ∨ n ∈ ids := by
+    (q.extend ids).visible n = true ↔ q.visible n = true ∨ (q.tracks = true ∧ n ∈ ids) := by
   simp only [visible,extend_tracks]
   unfold extend
   split <;> simp_all
@@ -170,7 +184,7 @@ theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.m
         rintro mem
         obtain ⟨x,inList,rfl⟩ := List.mem_map.mp mem
         simpa using List.lookup_eq_none_iff.mp hit x inList
-      simpa using read (seen.resolve_right absent)
+      simpa using read (seen.resolve_right (fun h => absent h.2))
     | some v => simp
   | some rhs =>
     rw [key] at read

@@ -311,6 +311,19 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     let back := group arm [cond,arm.child 1,arm.child 2]
     let old := replaceAfter (0::1::path) fee back prices.length
     group pos [field,group pos [old,pos.child 1]]
+  | .compare prices reverse sequenced =>
+    -- The environment access still precedes all comparison charges.
+    -- Recreate the original operand order and the scope of the test.
+    let arm := if sequenced then pos.child 0 else pos
+    let cmp := arm.child 0
+    let field := cmp.child 0
+    let fee := cmp.child 1
+    let value := fee.afterMeter prices
+    let old := group cmp (if reverse then [value,field] else [field,value])
+    let test := group arm [old,arm.child 1,arm.child 2]
+    let wherePaid := if sequenced then 0::1::path else 1::path
+    let before := replaceAfter wherePaid fee test prices.length
+    group pos [field,if sequenced then group pos [before,pos.child 1] else before]
   | .guards first second more =>
     -- One arm closes both failed tests. Keep each JUMPI on its own
     -- comparison, with the second price list on the right operand.

@@ -104,11 +104,11 @@ private theorem frame {xs : Locals} (active : q.table ≠ []) (clean : q.subst.i
   intro ok
   have visible : (n ∈ q.names ∧ n ∉ tmp::ns) ∨ n ∈ ns := by
     simp only [Scope.visible] at ok
-    change (!q.tracks || _) = true at ok
+    change (if q.tracks then _ else _) = true at ok
     simpa [Scope.tracks_table active,mem_hide] using ok
   rcases visible with ⟨here,miss⟩|member
   · have prior := h n
-    have free : q.visible n = true := by simp [Scope.visible,here]
+    have free : q.visible n = true := by simp [Scope.visible,Scope.tracks_table active,here]
     have oldMiss : n ∉ xs.map Prod.fst := by
       rw [bound]; exact fun mem => miss (List.mem_cons_of_mem _ mem)
     have newMiss : n ∉ (xs ++ [(tmp,extra)]).map Prod.fst := by simpa [bound,or_comm] using miss

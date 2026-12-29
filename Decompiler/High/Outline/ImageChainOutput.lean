@@ -35,14 +35,14 @@ private theorem Results.frame (r : Results q p ρ)
   intro old new prior n
   simp only [Results.next,ScopeAfter,LocalTable.get?_empty]
   intro ok
+  have active : (p.inner q).tracks = true := Scope.tracks_table r.active
   have live : (n ∈ (p.inner q).names ∧ n ∉ tmp) ∨ n ∈ r.live := by
-    have active : (p.inner q).tracks = true := Scope.tracks_table r.active
     change (ScopeAfter (p.inner q) tmp r.live).visible n = true at ok
     simp only [Scope.visible] at ok
-    change (!(p.inner q).tracks || _) = true at ok
+    change (if (p.inner q).tracks then _ else _) = true at ok
     simpa [active,mem_hide,ScopeAfter] using ok
   rcases live with ⟨known,miss⟩|mem
-  · have free : (p.inner q).visible n = true := by simp [Scope.visible,known]
+  · have free : (p.inner q).visible n = true := by simp [Scope.visible,active,known]
     have clean : (p.inner q).subst.isEmpty = true := rfl
     have before := prior n
     rw [LocalTable.get?_of_isEmpty _ n clean] at before
