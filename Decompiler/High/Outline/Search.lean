@@ -36,6 +36,7 @@ inductive Form where
   | packing
   | forwarded
   | guarded (errors : Nat)
+  | nested (callee count arity result : Nat)
   deriving BEq, Inhabited
 
 structure Proposal where

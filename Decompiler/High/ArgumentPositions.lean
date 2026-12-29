@@ -37,7 +37,7 @@ private def freeWords (args : Inputs) (pos : SpanIndex) : EvmLang.High.Expr → 
     group pos [freeWords args (pos.child 0) c,freeWords args (pos.child 1) a,
       freeWords args (pos.child 2) b]
   | .apply op _ es => group pos (children (op == "abi.packed_store") 0 es)
-  | .tuple es => group pos (children false 0 es)
+  | .tuple es | .invoke _ es => group pos (children false 0 es)
   | .assign _ a | .loop _ a | .exitLoop a => group pos [freeWords args (pos.child 0) a]
   | _ => pos
 where

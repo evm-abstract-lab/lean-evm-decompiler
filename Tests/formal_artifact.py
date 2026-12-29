@@ -4174,6 +4174,53 @@ def check_guarded_choices(data, gates, errors):
             assert (pos, pos + len(fail)) in exits
 
 
+def nested_calls(data):
+    # An inner invocation has one physical span in a declaration. Its
+    # operations still account for every use of the enclosing function.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    defs = doc["certificate"]["functions"]
+    rows = doc["certificate"]["rows"]
+    nested = {}
+    for fn in defs:
+        for call in fn["calls"]:
+            owners = [g for g in defs if g["body"]["start"] <= call["start"] < g["body"]["end"]]
+            if not owners:
+                continue
+            [outer] = owners
+            body = outer["body"]
+            assert fn["id"] < outer["id"] and call["end"] <= body["end"]
+            assert body["readingStart"] <= call["readingStart"] < call["readingEnd"] <= body["readingEnd"]
+            assert call["start"] not in nested
+            nested[call["start"]] = outer
+            word = f"f{fn['id']}(x0, x1, x2)"
+            assert text[call["start"]:call["end"]] == reading[call["readingStart"]:call["readingEnd"]] == word
+            assert text[body["start"]:body["end"]].startswith(
+                f"let (x6, x7) = {word};\n"
+                "  let x8 = @gas(3, 3, 2, 2, 2, 2, 2, 8, 1, 3, 3) cast<address>(x6);\n"
+                "  let x9 = @gas(3, 3, 3, 3, 3, 3, memory(3, 64, 32, 0)) "
+                "unpack_bytes<uint256>(slice_zero_padded(x7, 64, 32));")
+            assert len(outer["calls"]) == 6 and len(fn["calls"]) == 25
+            for declaration, opcode, term, count in [
+                    (fn, 0x20, "evm.keccak256(", 2 * (len(fn["calls"]) - 1 + len(outer["calls"]))),
+                    (outer, 0x16, "cast<address>(x6)", len(outer["calls"])),
+                    (outer, 0x51, "slice_zero_padded(x7, 64, 32)", len(outer["calls"]))]:
+                span = declaration["body"]
+                links = [m for m in data["mapping"] if span["start"] <= m["start"] < span["end"]
+                         and m["role"] == "value" and rows[m["step"]]["opcode"] == opcode
+                         and term in text[m["start"]:m["end"]]]
+                assert len(links) == len({m["step"] for m in links}) == count
+                for m in links:
+                    assert term in reading[m["readingStart"]:m["readingEnd"]]
+            for site in outer["calls"]:
+                word = f"f{outer['id']}("
+                rhs = reading[site["readingStart"]:site["readingEnd"]]
+                assert re.fullmatch(r"f\d+\(buffer(?:, x\d+){5}\)", rhs)
+                prices = "@gas(1, 3, 2, 3, 3, 2, 8, 1, 3, 3, memory(3, 64, 32, 0)) "
+                assert text[site["start"]:site["end"]] == word + prices + rhs[len(word):]
+    return nested
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -4197,6 +4244,7 @@ def router_roundtrip(temp):
     reply_buffers = []
     checked_choices = []
     image_choices = []
+    nested = nested_calls(data)
     guarded_choices = []
     paired_errors = []
     for i, fn in enumerate(helpers):
@@ -4230,9 +4278,11 @@ def router_roundtrip(temp):
         forwarded = value == "slice(x1, 0, x0)"
         # Linear scalar calls carry the original prices on their first word.
         # Determine the form from actual operands, independently of the header.
-        use = fn["calls"][0]
+        # A local byte formal passed by an earlier declaration is not
+        # evidence that this function has an all-word argument list.
+        use = next((u for u in fn["calls"] if u["start"] not in nested), fn["calls"][0])
         first_call = formal["reading"][use["readingStart"]:use["readingEnd"]]
-        linear = value.startswith("let ") and first_call.startswith(f"f{i}(x")
+        linear = use["start"] not in nested and value.startswith("let ") and first_call.startswith(f"f{i}(x")
         if linear:
             scalar_blocks += 1
             assert not re.search(r"\bbuffer\b", value)
@@ -4249,7 +4299,11 @@ def router_roundtrip(temp):
                 assert last < use[first] < use[past] <= len(payload)
                 invocation = payload[use[first]:use[past]]
                 assert invocation.startswith(f"f{i}(".encode()) and invocation.endswith(b")")
-                if linear:
+                if use["start"] in nested:
+                    assert prefix == (f"fn f{i}(x0: bytes, x1: uint256, x2: uint256) -> "
+                                      "(uint256, bytes) {").encode()
+                    assert invocation == f"f{i}(x0, x1, x2)".encode()
+                elif linear:
                     actual = formal["reading"][use["readingStart"]:use["readingEnd"]]
                     assert re.fullmatch(r"f\d+\(x\d+(?:, x\d+)*\)", actual)
                     assert actual.count(", ") + 1 == prefix.count(b": uint256")

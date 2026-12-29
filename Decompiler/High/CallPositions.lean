@@ -156,6 +156,13 @@ private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → Spa
     attach path pos (imageArm (0::path) (pos.afterMeter fees) last) fees.length
   | _ => pos
 
+/-- The source was one straight-line block. Visit each original
+    expression at its owning declaration and omit the private return
+    tuple inserted between them. -/
+private def splice (tail : SpanIndex) : Nat → SpanIndex → SpanIndex
+  | 0,_ => tail
+  | n+1,head => group head [head.child 0,splice tail n (head.child 1)]
+
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
   if let some within := st.active then
@@ -190,6 +197,15 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   guard (site.first + 1 == st.pos)
   let helper ← defs[site.function]?
   let head := helper.root
+  if let .nested id count _ _ := site.form then
+    let caller := pos.child 0
+    let loc ← firstSpan caller
+    let earlier ← defs[id]?
+    let callee := helper.atCall caller
+    let nested := earlier.atCall (callee.child 0)
+    let source := splice (callee.child 1) count nested
+    let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
+    return line path source ⟨site.count,pos.child 1,false,false,false,0⟩ (some (caller.child 0)) next e writes
   if site.form == .imageChoice then
     let (fees,.branch _ yes no) := Outline.Occurrences.unmeter e | none
     -- With a scoped installation the first child is a binding, whose
@@ -474,11 +490,27 @@ private def expandList (defs : Array Helper) (path : Path) (pos : SpanIndex) (i 
 termination_by structural es => es
 end
 
+/-- A nested call occurs once in the text, before every message
+    caller. Its operand spans are instantiated afresh per occurrence
+    by relocated, so the first caller cannot capture later inputs. -/
+private def innerCalls (defs : Array Helper) : Array Call := Id.run do
+  let mut calls := #[]
+  for defn in defs do
+    let .bind false [_,_] (.invoke id _) _ := defn.fn.body | continue
+    let some inner := defs[id]? | continue
+    let some loc := firstSpan (defn.root.child 0) | continue
+    calls := calls.push ⟨id,loc,count inner.fn.body⟩
+  return calls
+where
+  count : EvmLang.High.Expr → Nat
+    | .bind false [_] _ body => count body + 1
+    | _ => 0
+
 def expandCalls (tree : Forest) (functions : List Func) : Option (EvmLang.High.Expr × List Outline.Replacement) → Index
   | none => ⟨tree.main,#[]⟩
   | some (body,sites) =>
     let defs := tree.functions.zipWith Helper.mk functions.toArray
-    let (root,st) := expand defs [0] tree.main {pending := sites} body
+    let (root,st) := expand defs [0] tree.main {pending := sites,links := innerCalls defs} body
     ⟨root,st.links⟩
 
 private def consumer : SpanIndex → SpanIndex
