@@ -140,13 +140,39 @@ private def equation? (facts : Facts) (op : IR.Binary) (a b : Arg) :
       ← Option.some.inj ((right.property ok).symm.trans by')]
     exact term.property p⟩
 
+/-- Delay byte construction while replay is only answering an
+    arithmetic query. The final projection still compares every write,
+    in order, including duplicates and overlapping copies. -/
+private inductive Write where
+  | word (offset : Nat) (value : UInt256)
+  | copy (offset start count : Nat)
+
+private def Write.encode (src : ByteArray) : Write → ErrorFrame.Patch
+  | .word off v => ⟨off,IR.be32 v⟩
+  | .copy off start count => ⟨off,MachineState.readPadded src start count⟩
+
+private def ordered (src : ByteArray) (recent : List Write) : List ErrorFrame.Patch :=
+  recent.foldl (fun acc w => w.encode src :: acc) []
+
+private theorem ordered_eq (src : ByteArray) (recent : List Write) :
+    ordered src recent = recent.reverse.map (Write.encode src) := by
+  rw [ordered,List.foldl_eq_foldr_reverse]
+  generalize recent.reverse = xs
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => exact congrArg (List.cons (x.encode src)) ih
+
+private theorem ordered_cons (src : ByteArray) (w : Write) (recent : List Write) :
+    ordered src (w::recent) = ordered src recent ++ [w.encode src] := by
+  simp [ordered_eq]
+
 private structure Recipe (src : ByteArray) (i : Image) where
   slot : Option UInt256
   basis : Arg
   facts : Facts
-  writes : List ErrorFrame.Patch
+  recent : List Write
   sound : ∀ {env base mem}, Holds src base env i mem →
-    ∃ p, Arg.word env basis = some p ∧ Agrees env p facts ∧ mem = ErrorFrame.applyWrites p base writes
+    ∃ p, Arg.word env basis = some p ∧ Agrees env p facts ∧ mem = ErrorFrame.applyWrites p base (ordered src recent)
 
 private theorem appendWrite (p : UInt256) (m : ByteArray) (ws : List ErrorFrame.Patch)
     (k : UInt256) (data : ByteArray) :
@@ -158,11 +184,11 @@ private theorem appendWrite (p : UInt256) (m : ByteArray) (ws : List ErrorFrame.
 private def rememberArithmetic {src i} (r : Recipe src i) (op : IR.Binary) (a b out : Arg) :
     Recipe src (.arithmetic i op a b out) :=
   match equation? r.facts op a b with
-  | none => ⟨r.slot,r.basis,r.facts,r.writes,by
+  | none => ⟨r.slot,r.basis,r.facts,r.recent,by
       intro env base mem h
       cases h with
       | arithmetic before _ _ _ => exact r.sound before⟩
-  | some t => ⟨r.slot,r.basis,(out,t.val)::r.facts,r.writes,by
+  | some t => ⟨r.slot,r.basis,(out,t.val)::r.facts,r.recent,by
       intro env base mem h
       cases h with
       | arithmetic before first second result =>
@@ -186,13 +212,13 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
         simp [ErrorFrame.Term.eval,ErrorFrame.add_zero,value]⟩
   | .read prev p v => do
     let r ← replay? src prev
-    return ⟨r.slot,r.basis,r.facts,r.writes,by
+    return ⟨r.slot,r.basis,r.facts,r.recent,by
       intro env base mem h
       cases h with
       | read before _ _ => exact r.sound before⟩
   | .arithmetic prev op a b v => return rememberArithmetic (← replay? src prev) op a b v
   | .store .initial dst (.literal v) =>
-    some ⟨none,dst,[(dst,.address 0)],[⟨0,IR.be32 v⟩],by
+    some ⟨none,dst,[(dst,.address 0)],[.word 0 v],by
       intro env base mem h
       cases h with
       | store before pos value =>
@@ -202,18 +228,18 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
         · intro a t hit
           cases List.mem_singleton.mp hit
           simp [ErrorFrame.Term.eval,ErrorFrame.add_zero,pos]
-        · simp [ErrorFrame.applyWrites,ErrorFrame.add_zero,show UInt256.ofNat 0 = 0 by rfl]⟩
+        · simp [ordered,Write.encode,ErrorFrame.applyWrites,ErrorFrame.add_zero,show UInt256.ofNat 0 = 0 by rfl]⟩
   | .store prev dst v => do
     let r ← replay? src prev
     let offset ← addr? r.facts dst
     let word ← word? r.facts v
-    return ⟨r.slot,r.basis,r.facts,r.writes ++ [⟨offset.val.toNat,IR.be32 word.val⟩],by
+    return ⟨r.slot,r.basis,r.facts,.word offset.val.toNat word.val::r.recent,by
       intro env base mem h
       cases h with
       | store before pos value =>
         obtain ⟨ptr,basis,known,eq⟩ := r.sound before
         refine ⟨ptr,basis,known,?_⟩
-        rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
+        rw [ordered_cons,Write.encode,appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
           Option.some.inj (value.symm.trans (word.property known))]⟩
   | .copy prev dst off size => do
     let r ← replay? src prev
@@ -221,13 +247,14 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
     let start ← word? r.facts off
     let len ← word? r.facts size
     guard (len.val.toNat ≤ 256)
-    let bytes := MachineState.readPadded src start.val.toNat len.val.toNat
-    return ⟨r.slot,r.basis,r.facts,r.writes ++ [⟨offset.val.toNat,bytes⟩],by
+    let copy := Write.copy offset.val.toNat start.val.toNat len.val.toNat
+    return ⟨r.slot,r.basis,r.facts,copy::r.recent,by
       intro env base mem h
       cases h with
       | copy before pos place count =>
         obtain ⟨ptr,basis,known,eq⟩ := r.sound before
         refine ⟨ptr,basis,known,?_⟩
+        simp only [ordered_cons,copy,Write.encode]
         rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
           Option.some.inj (place.symm.trans (start.property known)),
           Option.some.inj (count.symm.trans (len.property known))]⟩
@@ -267,7 +294,7 @@ def constant? (src : ByteArray) (i : Image) (op : IR.Binary) (a b : Arg) :
 def projection? (src : ByteArray) (frame : ErrorFrame.Frame) (i : Image) : Option (Projection src i) := do
   let r ← replay? src i
   guard (r.slot.any (·.toNat == frame.slot))
-  if verified : r.writes = frame.sourceWrites.map (·.patch) then
+  if verified : ordered src r.recent = frame.sourceWrites.map (·.patch) then
     return ⟨expr frame.encoding r.basis,by
       intro d s env mem p n off count ready holds pos len
       obtain ⟨_,basis,_,eq⟩ := r.sound holds
@@ -289,14 +316,16 @@ def startsMessage : Image → Bool
 def stored? (src : ByteArray) (i : Image) : Option (Projection src i) := do
   guard (startsMessage i)
   let r ← replay? src i
-  let length ← r.writes[2]?
+  let writes := ordered src r.recent
+  let length ← writes[2]?
   guard (length.offset == 36 && length.bytes.size == 32)
   let n := Data.Bytes.bytesToBigEndianNat length.bytes
   guard (n ≤ 256)
-  let ⟨encoding,valid⟩ ← ErrorFrame.encoding? r.writes (68 + ((n+31)/32)*32)
+  let ⟨encoding,valid⟩ ← ErrorFrame.encoding? writes (68 + ((n+31)/32)*32)
   return ⟨expr encoding r.basis,by
     intro d s env mem p n off count ready holds pos len
     obtain ⟨_,basis,_,eq⟩ := r.sound holds
+    dsimp only [writes] at valid
     rw [eq,← valid.1]
     exact get ready basis pos len encoding⟩
 
