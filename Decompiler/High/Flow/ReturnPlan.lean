@@ -37,6 +37,7 @@ private def Source.read (stack : List Nat) : Source → Nat
 private inductive End where
   | halt (short : Bool)
   | flow (next : Nat)
+  | resume (next : Nat)
   | jump (site : Nat) (dest : Source) (masked : Bool)
   | branch (dest : Source) (next : Nat)
   deriving Inhabited
@@ -88,7 +89,12 @@ private def scan (src : ByteArray) (targets : IR.Targets) (start : Nat) : Option
     | .RETURN | .SELFDESTRUCT => return ⟨consumed,rest,.halt false⟩
     | _ => stack := List.replicate op.pushArity (.value 0) ++ rest
     pc := pc+1+pushWidth (src[pc]?.getD 0)
-  none
+  -- A scan boundary is not a jump target. Resume the fallthrough in
+  -- a fresh worklist item, with the output of this chunk as its input.
+  return ⟨consumed,stack,.resume pc⟩
+
+private def feed (stack : List Nat) (block : Summary) : List Nat :=
+  block.output.map (Source.read stack) ++ stack.drop block.consumed
 
 private structure Vertex where
   inputs : List (List Nat) := []
@@ -103,6 +109,7 @@ private structure Graph where
   nodes : Std.HashMap Key Vertex
   labels : List Key
   blocks : Std.HashMap Nat Summary
+  resumed : Bool
 
 private structure Request where
   pc : Nat
@@ -131,6 +138,7 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
   let mut nodes : Std.HashMap Key Vertex := {}
   let mut seen : Std.HashSet (Nat × List Nat) := {}
   let mut labels := []
+  let mut resumed := false
   -- Traverse nested calls first. Unknown targets or excessive growth
   -- can reject this optional plan before a large sibling frontier is
   -- materialized. All pending edges must be processed on success.
@@ -168,11 +176,15 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       guard (seen.size ≤ vectors)
       v := {v with inputs := words::v.inputs}
     guard (block.consumed ≤ height)
-    let next := block.output.map (Source.read req.stack) ++ req.stack.drop block.consumed
+    let next := feed req.stack block
     let mut dests := []
     match block.last with
     | .halt _ => pure ()
     | .flow n => dests := [n]
+    | .resume n =>
+      guard (expanded && start < n)
+      resumed := true
+      dests := [n]
     | .jump site target _ =>
       let n+1 := target.read req.stack | none
       v := {v with jump := some site}
@@ -190,7 +202,7 @@ private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       pending := ⟨n,next,some key⟩::pending
     nodes := nodes.insert key v
   guard pending.isEmpty
-  return ⟨nodes,labels.reverse,blocks⟩
+  return ⟨nodes,labels.reverse,blocks,resumed⟩
 
 /-- Select all successors of a shared return. Its label tests use the
     original source addresses. The chosen arm still pays the jump fee. -/
@@ -224,6 +236,40 @@ private def forwarded (inputs : List Nat) (block : Summary) : List Nat :=
   block.output.map (fun item => match item with
     | .input n => inputs[n]?.getD 0
     | .value _ | .lowMask => 0) ++ inputs.drop block.consumed
+
+/-- Positive origin identifiers refer to inputs of the enclosing
+    region. Zero marks an untracked value, including a newly pushed
+    return address. -/
+private def follows (input : Nat → Nat) (ids words : List Nat) : Prop :=
+  ∀ i j : Nat, ids[i]? = some (j+1) → words[i]? = some (input j)
+
+/-- Carrying a local name across a chunk also carries its actual label
+    in the proposal. This includes untouched arguments below the portion
+    read by the chunk. The final builder rechecks the real machine words. -/
+private theorem forwarded_feed {input : Nat → Nat} {ids words : List Nat}
+    (known : follows input ids words) (block : Summary) :
+    follows input (forwarded ids block) (feed words block) := by
+  intro i j hit
+  unfold forwarded at hit
+  unfold feed
+  by_cases inside : i < block.output.length
+  · rw [List.getElem?_append_left (by simpa using inside), List.getElem?_map] at hit
+    rw [List.getElem?_append_left (by simpa using inside), List.getElem?_map]
+    cases pos : block.output[i]? with
+    | none => simp [pos] at hit
+    | some item =>
+      rw [pos] at hit
+      cases item with
+      | input n =>
+        have found : ids[n]? = some (j+1) := by
+          cases atName : ids[n]? <;> simp [atName] at hit ⊢
+          exact hit
+        simp [Source.read,known n j found]
+      | value | lowMask => simp at hit
+  · have outside := Nat.le_of_not_lt inside
+    rw [List.getElem?_append_right (by simpa using outside),List.length_map,List.getElem?_drop] at hit
+    rw [List.getElem?_append_right (by simpa using outside),List.length_map,List.getElem?_drop]
+    exact known _ j hit
 
 private def common (xs : List Nat) (limit : Nat) : Nat := Id.run do
   let mut kept := 0
@@ -323,7 +369,9 @@ private def plan? (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
       if k.1 == hint.start then stops := stops.insert k
     guard (stops.size ≤ 6144)
   let masked := g.blocks.any (fun _ b => b.last matches .jump _ _ true)
-  let merge := series.isSome || (if expanded then stops.size > 4096 else masked)
+  -- Replaying a long common body once per incoming vector duplicates
+  -- the checked work. Merge one column at a time only for the new plans.
+  let merge := g.resumed || series.isSome || (if expanded then stops.size > 4096 else masked)
   -- Dense tags follow traversal order. The route and every actual jump test
   -- retain the absolute source address.
   let mut ids : Std.HashMap Key Nat := {}

@@ -1,9 +1,11 @@
-"""Check linear selector comparisons in supplied runtime files with EELS.
+"""Check selector comparisons in supplied runtime files with EELS.
 
 After lake build, run with Python 3.12 and ethereum-execution==2.20.0.
 A candidate needs both a matching and a nonmatching observation at a
 source EQ mapped to its exact comparison. A different dispatcher shape,
 an unreachable arm or the bounded prefix can leave it unconfirmed.
+When a global miss branches away earlier, nonmatchingBySelector records
+which neighboring input instead witnessed a miss at the same EQ.
 """
 
 import argparse
@@ -86,21 +88,41 @@ def compare(packet):
     other = next(i for i in range(2**32) if i not in candidates)
     rejected = equalities(code, other, set().union(*candidates.values()))
     sites = {}
+    alternate = {}
     for key, pcs in candidates.items():
         selected = equalities(code, key, pcs)
-        sites[f"0x{key:08x}"] = sorted(
-            pc
-            for pc in pcs
-            if (key, key, 1) in selected.get(pc, [])
-            and any(
-                z == 0 and {x, y} == {other, key} for x, y, z in rejected.get(pc, [])
+        hit = {pc for pc in pcs if (key, key, 1) in selected.get(pc, [])}
+
+        def witnesses(value, actual):
+            return sorted(
+                pc for pc in hit
+                if any(
+                    z == 0 and {x, y} == {value, key} for x, y, z in actual.get(pc, [])
+                )
             )
-        )
-    return {
+
+        selector = f"0x{key:08x}"
+        found = witnesses(other, rejected)
+        # A search tree can send the global control input down another
+        # branch. Try the two adjacent values. Keep the same PC and
+        # require both real operands and a zero result there.
+        if hit and not found:
+            for near in (key + 1, key - 1):
+                if not 0 <= near < 2**32 or near == other or near in candidates:
+                    continue
+                found = witnesses(near, equalities(code, near, hit))
+                if found:
+                    alternate[selector] = f"0x{near:08x}"
+                    break
+        sites[selector] = found
+    result = {
         "codeHash": packet["sourceKeccak256"],
         "nonmatching": f"0x{other:08x}",
         "sites": sites,
     }
+    if alternate:
+        result["nonmatchingBySelector"] = alternate
+    return result
 
 
 def main():
