@@ -1,3 +1,4 @@
+import Decompiler.High.ExactMatch
 import Decompiler.High.Images
 import Decompiler.High.Outline.Fusion
 import Decompiler.High.Outline.NestedPlan
@@ -16,6 +17,9 @@ import Decompiler.High.Simplify.Rewrite
 
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High DecompilerBase.Structured
+
+local instance : DecidableEq Expr := ExactMatch.expression
+local instance : DecidableEq Func := ExactMatch.declaration
 
 /-- A witness for the exact source prefix, constructed without ever
     comparing or copying the remaining program. -/

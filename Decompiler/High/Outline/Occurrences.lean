@@ -1,3 +1,4 @@
+import Decompiler.High.ExactMatch
 import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.Payload
 import Decompiler.High.Outline.Packing
@@ -561,7 +562,7 @@ private theorem appendFrame_eq (log : Log) (f : ErrorSyntax.Frame) (e : Expr) (n
 private def markGuard (log : Log) (front tail : Expr) : Expr → Log
   | .meter _ e => markGuard log front tail e
   | .branch _ (.literal .unit) fail | .branch _ fail (.literal .unit) =>
-    match ErrorSyntax.recognize fail with
+    match ExactMatch.frame fail with
     | none => log
     | some frame =>
       let count := (ErrorSyntax.roles frame.val.copied).length
@@ -587,7 +588,7 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
     match step with
     | some s =>
       let frame := match s.line.value with
-        | .apply "unpack_bytes" .. => ErrorSyntax.recognize (.bind w ns rhs body)
+        | .apply "unpack_bytes" .. => ExactMatch.frame (.bind w ns rhs body)
         | _ => none
       match frame with
       | some f =>

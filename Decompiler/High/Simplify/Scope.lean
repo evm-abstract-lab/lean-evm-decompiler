@@ -55,7 +55,7 @@ theorem Scope.tracks_table {q : Scope} (active : q.table ≠ []) : q.tracks = tr
     number. Testing it needs no hash operation in the kernel. Outlining
     uses the full census of available parameters and locals as before. -/
 def Scope.visible (q : Scope) (n : Nat) : Bool :=
-  if q.tracks then q.names.contains n else q.omitted != some n
+  if q.tracks then q.names.contains n else q.omitted.all (· != n)
 
 def Scope.hide (n : Nat) : Scope :=
   {limit := n+1, omitted := some n}
