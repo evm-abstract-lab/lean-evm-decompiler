@@ -270,6 +270,9 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     cases ext with
     | same => exact ⟨_,.eval stack body⟩
     | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+  | defined same safe simple read =>
+    subst next
+    exact ⟨_,.eval (.remove stack safe simple read) body⟩
   | choose ext left right =>
     rw [left,right] at body
     exact ⟨_,.values ((Stacks.fragment stack ext).choose body)⟩

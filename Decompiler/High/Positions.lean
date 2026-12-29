@@ -379,12 +379,14 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     let wherePaid := if sequenced then 0::1::path else 1::path
     let before := replaceAfter wherePaid fee test prices.length
     group pos [field,if sequenced then group pos [before,pos.child 1] else before]
-  | .guards first second more =>
+  | .guards first second inside more =>
     -- One arm closes both failed tests. Keep each JUMPI on its own
     -- comparison, with the second price list on the right operand.
-    let paid := pos.child 0
-    let arm := paid.afterMeter first
-    let test := arm.child 0
+    -- Under a field binding the first prices precede the combined test.
+    let root := pos.child 0
+    let paid := if inside then root.child 0 else root
+    let arm := if inside then root else paid.afterMeter first
+    let test := if inside then paid.afterMeter first else arm.child 0
     let later := test.child 1
     let branch := fun c => group arm [c,arm.child 1,arm.child 2]
     let one := replaceAfter (0::path) paid (branch (test.child 0)) first.length

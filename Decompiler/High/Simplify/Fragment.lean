@@ -158,6 +158,13 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
       Resume q next x y a b u v
         (machine s (xs++x) (.pop xs.length::a) (.eval u))
         (machine s y b (.eval v))
+  /-- A successful comparison may determine the omitted word from the
+      current visible operands. Later updates obey the same scope limit
+      as an ordinary pure substitution. -/
+  | defined {s n e value} : next = q.define n e → q.limit ≤ n →
+      simple n e = true → compute y e = some value →
+      Resume q next x y a b u v
+        (machine s ((n,value)::x) (.pop 1::a) (.eval u)) (machine s y b (.eval v))
 
 def Prepared (s : State) (x : Locals) (ks : List Kont) (e : Expr) (entered : Bool) :=
   if entered then machine s x (feeStack e ks) (.eval (feeOperand e))
