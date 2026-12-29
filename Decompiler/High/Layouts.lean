@@ -171,6 +171,9 @@ private structure Arm where
   path : Path
   shared : Bool := false
   ready : Bool := false
+  /-- The seed returns the full bank. A menu arm returns only a tag
+      and the changed slots, or terminates without a transfer. -/
+  kept : Option Nat := some 0
 
 private structure Entry extends Arm where
   key : Nat
@@ -1282,6 +1285,37 @@ private def captured : Value → Value
   | .shared | .edit .. | .edits .. | .cursorSlot | .memSlice .. => .unknown
   | v => v
 
+/-- The initial decoder scan and the later use scan both see a
+    transferred value at its register after the preserved prefix.
+    Register zero is the tag. The two scans retain different evidence. -/
+private theorem carried_slot {checked reload signBranch tag args jump i v} (kept : List Value)
+    (ok : link checked reload signBranch (carried kept (.num tag::args)) = some jump)
+    (seen : args[i]? = some v) :
+    (bindSlots captured 0 {} (carried kept (.num tag::args)))[kept.length+i+1]? =
+      some (captured v) ∧
+    jump.environment[kept.length+i+1]? = some (save v).value := by
+  have slot : (kept ++ args)[kept.length+i]? = some v := by
+    simpa [List.getElem?_append_right (by omega : kept.length ≤ kept.length+i)] using seen
+  refine ⟨?_,link_slot ok slot⟩
+  rw [← Nat.zero_add (kept.length+i+1)]
+  apply slots_at
+  exact slot
+
+/-- If dispatch established no parameter identity for the retained
+    slots, neither scan can attribute an outgoing head to one of them. -/
+private theorem carried_unknown {checked reload signBranch tag args jump i k}
+    (ok : link checked reload signBranch
+      (carried (List.replicate k .unknown) (.num tag::args)) = some jump)
+    (inside : i < k) :
+    (bindSlots captured 0 {} (carried (List.replicate k .unknown) (.num tag::args)))[i+1]? =
+      some .unknown ∧ jump.environment[i+1]? = some .unknown := by
+  have slot : (List.replicate k Value.unknown ++ args)[i]? = some .unknown := by
+    rw [List.getElem?_append_left (by simpa using inside), List.getElem?_replicate, ite_eq_left inside]
+  refine ⟨?_,link_slot ok slot⟩
+  rw [← Nat.zero_add (i+1)]
+  exact slots_at captured {} 0 (xs := carried (List.replicate k .unknown) (.num tag::args))
+    (i := i+1) (v := .unknown) slot
+
 private def assign (env : Env Value) (ns : List (Option Nat)) (vs : List Value) : Env Value :=
   match ns,vs with
   | [some k],[.unknown] | [some k],[] => env.erase k
@@ -2213,9 +2247,11 @@ private abbrev Menu := Std.HashMap Nat Continuation
     Paths stay in the syntax of the same emitted program. -/
 private def menu (e : Expr) (routes : List RegionPath) : Menu := Id.run do
   if routes.isEmpty then return {}
-  let .bind true _ _ (.loop [] (.seq (.meter _ choices) .nextIter)) := e | return {}
+  let .bind true names _ (.loop [] (.seq (.meter _ choices) .nextIter)) := e | return {}
+  let slots := names.length
   let mut result : Menu := {}
   for ⟨tag,kept,path⟩ in routes do
+    if kept.any (· ≥ slots) then return {}
     let mut term := choices
     for i in path.reverse do
       let .branch _ yes no := term | return {}
@@ -2331,7 +2367,7 @@ private def alternatives : Expr → List Transfer
 private def redirect (table : Menu) (e : Entry) : Entry := Id.run do
   let some tag := literal? e.body | return e
   let some dest := table[tag]? | return e
-  return {e with body := dest.term, path := dest.path, shared := true}
+  return {e with body := dest.term, path := dest.path, shared := true, kept := dest.kept}
 
 /-- Walk the actual menu indices. The slots preserved by the producing
     arm precede its explicitly sent arguments. Only a non-match edge
@@ -2346,6 +2382,7 @@ private def follow (initial : Transfer) (table : Menu) : List Entry := Id.run do
     let some arm := table[current.tag]? | break
     let (hits,hop) := walk (input current.args) arm.path current.header arm.term
     for hit in hits do
+      let hit := {hit with kept := arm.kept}
       found := (if arm.kept.isSome then redirect table hit else hit) :: found
     let some next := hop | break
     let some keep := arm.kept | break
@@ -2357,7 +2394,11 @@ private def candidates (body : Expr) (table : Menu) : List Entry := Id.run do
   if table.isEmpty then return (walk {} [0] .initial body).1
   let .bind true names seed _ := body | return []
   unless names == (List.range names.length).map some do return []
-  if let ([],some initial) := walk {} [0,0] .initial seed then return follow initial table
+  -- The first comparison can precede the loop, in the initializer
+  -- that returns the complete register bank for a matched handler.
+  let (hits,hop) := walk {} [0,0] .initial seed
+  if !hits.isEmpty || hop.isSome then
+    return hits.map (redirect table) ++ hop.toList.flatMap (follow · table)
   let [answers] := ((alternatives seed).map (follow · table)).filter (!·.isEmpty) | return []
   return answers
 
@@ -2585,6 +2626,7 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     let some t := table[tag]? | break
     seen := seen.insert tag
     let env := bindSlots captured 0 {} values
+    if t.kept.any (· > values.tail.length) then break
     let preserved := values.tail.take (t.kept.getD 0)
     let incoming := link state.checked true state.signBranch values
     let (out,more) := (scan env t.path none t.term t.kept.isSome).run
@@ -2701,10 +2743,14 @@ private def parameters (body : Expr) (masks : Masks) (table : Menu) (e : Entry) 
   let read : List Nat → Bool → Std.HashMap Nat Param × Option Path := fun capped checkCharges =>
     -- Alternate scans can refine an array element, never a use site.
     let resolveUses := if capped.isEmpty && !checkCharges then resolve else none
-    let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run
-      {masks,branchUses,resolveUses,memory := {arena,capped,checkCharges}}
+    -- The incoming dispatcher values are not parameter evidence. Keep
+    -- their slots unknown so a new head cannot move into an older slot.
+    let handoff := !table.isEmpty && e.kept.isSome
+    let preserved := List.replicate (e.kept.getD 0) Value.unknown
+    let (xs,initial) := (scan {} e.path none e.body handoff).run
+      {masks,branchUses,resolveUses,preserved,memory := {arena,capped,checkCharges}}
     let initial := if table.isEmpty then receivedFields body e.path xs initial else initial
-    let (first,decoder) := propagate table xs initial
+    let (first,decoder) := propagate table (if handoff then carried preserved xs else []) initial
     let s := followUses table first
     (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
   let (actual,decoder) := read [] false

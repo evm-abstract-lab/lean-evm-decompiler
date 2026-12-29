@@ -112,6 +112,48 @@ def check_memory_dispatch(target):
                 assert all("calldataload" in text for text in excerpts(packet, entry["branch"]))
             assert verify(target, packet, source=source)["behavior"] == "certified"
 
+    # The initialization may already compare a selector, before entering
+    # the loop. In a later arm x1 can instead be an untouched size and a
+    # shortened return (tag, head) writes only x2. Distinguish which of
+    # these slots the shared handler stores, in both sets of coordinates.
+    def menu(seed, store):
+        r = LabeledRuntime()
+        if not seed:
+            r.emit("36")  # x1 = calldatasize
+            r.jump("begin")
+            r.label("begin")
+        r.emit(save + load + compare + "15")
+        r.target("other")
+        r.emit("57600435")
+        r.target("handler")
+        r.emit("610160526101605156")
+        r.label("other")
+        r.target("reject")
+        r.emit("610160526101605156")
+        r.label("reject")
+        r.emit("5f5f52" + fail)
+        r.label("handler")
+        r.emit(store + "5b00" * 33)
+        return r.finish()
+
+    for profile in ("evm64", "unrestricted"):
+        for seed, store, register in ((True, "5f5500", 1), (False, "5f5500", 2),
+                                      (False, "905f5500", None)):
+            source = menu(seed, store)
+            packet = artifact(source, profile)
+            [entry] = packet["layouts"]
+            assert entry["selector"] == "0x12345678"
+            [param] = entry["params"]
+            assert param["offset"] == 4
+            if register is None:
+                assert not param.get("uses")
+                assert "evm.sstore(0, x1)" in packet["formal"]["reading"]
+            else:
+                [use] = param["uses"]
+                assert use["role"] == "stored"
+                assert all(f"evm.sstore(0, x{register})" in text for text in excerpts(packet, use))
+            assert verify(target, packet, source=source)["layouts"] == "replayed"
+
 
 def check_loop_inputs(target):
     # Keep the comparison outside the loop and the quotient on entry.
