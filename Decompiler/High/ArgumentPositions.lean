@@ -1,9 +1,9 @@
 import Decompiler.High.Positions
 
 /-!
-A removed word can be used in several shared functions. Each definition
+A removed scalar can be used in several shared functions. Each definition
 precedes all callers in the text, so a textual minimum over its parameter
-references can pick a different invocation. Put each free word back at
+references can pick a different invocation. Put each free scalar back at
 its actual argument before resolving the uses of removed bindings.
 Operations, prices and helper-local variables keep their own spans.
 -/
@@ -60,7 +60,7 @@ def Helper.atCall (defn : Helper) (call : SpanIndex) : SpanIndex := Id.run do
   let .node _ _ xs := call | return defn.root
   let mut actual := []
   for (n,ty) in defn.fn.params, arg in xs do
-    if ty == .number then
+    if ty == .number || ty == .boolean then
       let p := operand arg
       if let some (f,r) := firstSpan p then
         if f.first < f.past && r.first < r.past then actual := (n,p)::actual

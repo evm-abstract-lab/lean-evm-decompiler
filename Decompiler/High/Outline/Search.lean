@@ -334,6 +334,68 @@ private def candidate (log : Log) (first count : Nat) (terminal : Bool) : Option
   else guard (!live.isEmpty)
   return (key,⟨first,count,(free.reverse.map Prod.fst),live.reverse,if terminal then .payload else .linear⟩)
 
+/- A flag can reach a branch directly, through a negation or through
+    a conversion back to a word. A branch fee also needs a boolean.
+    This is a proposal only. Check the entire body again, including
+    every ordinary use of the same parameter and all hidden prices. -/
+mutual
+private def usedAsFlag (n : Nat) (expected : Bool) : Expr → Bool
+  | .var k => expected && n == k
+  | .meter fs e => fs.any (fun f => match f with
+      | .branch k .. => n == k
+      | _ => false) || usedAsFlag n expected e
+  | .bind _ names v e =>
+    usedAsFlag n false v || (!names.contains (some n) && usedAsFlag n expected e)
+  | .seq v e => usedAsFlag n false v || usedAsFlag n expected e
+  | .branch c a b =>
+    usedAsFlag n true c || usedAsFlag n expected a || usedAsFlag n expected b
+  | .apply op _ args => flagArguments n (op == "!" || op == "bool.word") args
+  | .tuple args => flagArguments n false args
+  | _ => false
+termination_by structural e => e
+
+private def flagArguments (n : Nat) (expected : Bool) : List Expr → Bool
+  | [] => false
+  | e::es => usedAsFlag n expected e || flagArguments n expected es
+termination_by structural es => es
+end
+
+/-- Changing a scalar type preserves its capture position. The fixed
+    language infers the advertised results in the exact pure context
+    of the proposed declaration. Callers are checked on publication. -/
+private structure Inferred (args : List (Nat × Ty)) (body : Expr) where
+  params : List (Nat × Ty)
+  results : List Ty
+  same : params.map Prod.fst = args.map Prod.fst
+  typed : EvmLang.High.infer {vars := params.map fun (n,t) => (n,(t,false))} body = some results
+
+private def inferBody? (args : List (Nat × Ty)) (body : Expr) :
+    Option (Inferred args body) := do
+  if let some checked := attempt args rfl then return checked
+  let revised := args.map fun (n,t) =>
+    (n,if t == .number && usedAsFlag n false body then .boolean else t)
+  guard (revised != args)
+  attempt revised (by simp [revised, List.map_map, Function.comp_def])
+where
+  attempt (params : List (Nat × Ty)) (same : params.map Prod.fst = args.map Prod.fst) :
+      Option (Inferred args body) := do
+    let ⟨ts,ok⟩ ← (FastCheck.infer {vars := params.map fun (n,t) => (n,(t,false))} body).attach
+    return ⟨params,ts,same,by rw [← FastCheck.infer_eq]; exact ok⟩
+
+/-- If the original signature worked, both the signature and the
+    entire result tuple are unchanged. -/
+private theorem inferBody?_original (args : List (Nat × Ty)) (body : Expr) (ts : List Ty)
+    (ok : EvmLang.High.infer {vars := args.map fun (n,t) => (n,(t,false))} body = some ts) :
+    (inferBody? args body).map (fun r => (r.params,r.results)) = some (args,ts) := by
+  let plain : Inferred args body := ⟨args,ts,rfl,ok⟩
+  have hit : FastCheck.infer {vars := args.map fun (n,t) => (n,(t,false))} body = some ts :=
+    (FastCheck.infer_eq _ _).trans ok
+  have chosen : inferBody?.attempt args body args rfl = some plain := by
+    unfold inferBody?.attempt
+    exact Option.bind_eq_some_iff.mpr ⟨⟨ts,hit⟩,by simpa using hit,rfl⟩
+  rw [inferBody?,chosen]
+  rfl
+
 private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
     (first : Line) (rest : List Line) : Option Func := do
   let fn ← lower args.root (stripped first rest)
@@ -344,10 +406,10 @@ private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
       let result ← Payload.prepare fn.finalNames goal.exit
       pure (block fn.lines result.term)
     else some (block fn.lines (yieldValues outputs))
-  let params := args.signature
-  let ty ← FastCheck.infer {vars := params.map fun (n,k) => (n,(k,false))} body
-  guard (if p.form == .payload then ty == [.bytes] else ty.length == outputs.length)
-  return ⟨id,params,ty,body⟩
+  let checked ← inferBody? args.signature body
+  guard (if p.form == .payload then checked.results == [.bytes]
+    else checked.results.length == outputs.length)
+  return ⟨id,checked.params,checked.results,body⟩
 
 private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
   let first::rest ← (log.extract p.first (p.first+p.count)).toList.mapM (Option.map Site.line) | none
@@ -371,9 +433,9 @@ where
       else (Selection.lower image names s.line.value).map Subtype.val
     let params : List (Nat × Ty) := (Selection.indices image s.operands).map fun k =>
       (k,if image && k == 0 then .bytes else .number)
-    let ty ← FastCheck.infer {vars := params.map fun (k,t) => (k,(t,false))} body
-    guard (!ty.isEmpty && ty.length ≤ 6)
-    return ⟨id,params,ty,body⟩
+    let checked ← inferBody? params body
+    guard (!checked.results.isEmpty && checked.results.length ≤ 6)
+    return ⟨id,checked.params,checked.results,body⟩
 
 private def freeAt (busy : Array Bool) (first count : Nat) : Bool := Id.run do
   for i in [first:first+count] do if busy[i]?.getD true then return false
@@ -706,6 +768,11 @@ def collect (log : Log) : Plan := Id.run do
       if gain ≤ overhead + 6 then continue
       let id := table.size
       let some f := function? log id p | continue
+      -- A flag conversion may have been inlined into a buffer update.
+      -- Converting that update to a call can add an argument binding.
+      -- Require the same reuse as a short run before making a new
+      -- straight-line declaration with boolean parameters.
+      if n < minimumUses 3 && f.params.any (·.2 == .boolean) then continue
       -- A variable-address read has exactly the two-argument body already
       -- installed for literals. Its ordinary linear recipe checks that
       -- same declaration at every use, including the actual table lookup.
