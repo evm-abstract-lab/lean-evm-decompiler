@@ -3238,6 +3238,79 @@ def check_shifted_records(temp):
         verify_text(temp / "short-copy.evm", src, text.replace(fee, "memory(3, 7, 2, 3)"), 1)
 
 
+def check_frame_returns(temp):
+    # Lean proves each selected region. Check the actual CLI projections
+    # and price links for the two alternatives using the same table budget.
+    # The separate SSTORE entry always receives its arguments on its own path.
+    adjacent = "34601957600e5f356017815290565b5163ffffffff16565b005b5f5f5b5500"
+    # STATICCALL, round the reply size, then check the signed length.
+    # Write a code pointer and read it after another allocation.
+    cursor = ("608060405234606257602060805f5f335afa506040513d601f19601f82011682018060405250"
+              "8101905f602082840312156037575f80fd5b50505060405180604001604052606081525f6020"
+              "82015260405160018152505b5163ffffffff16565b005b5f5f5b5500")
+    for source, jumps in ((adjacent, (13, 22)), (cursor, (95,))):
+        for profile in ("evm64", "unrestricted"):
+            data = artifact(source, profile)
+            doc = data["formal"]
+            assert doc["status"] == "certified"
+            text, view = doc["text"], doc["reading"]
+            flags = ["--reading-context", profile, source]
+            assert cli("--formal", *flags) == text.encode()
+            assert cli(*flags) == view.encode() + b"\n"
+            rows = doc["certificate"]["rows"]
+            assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+            fees = {rows[m["step"]]["pc"]: m for m in data["mapping"] if m["role"] == "resource"}
+            raw = text.encode()
+            for pc in jumps:
+                fee, dest = fees[pc], fees[pc + 1]
+                assert raw[fee["start"]:fee["end"]] == b"8"
+                assert raw[dest["start"]:dest["end"]] == b"1"
+                assert fee["step"] + 1 == dest["step"]
+            if source == cursor:
+                assert "evm.returndatasize()" in view and "evm.slt(" in view
+                for pc in (72, 88):
+                    m = fees[pc]
+                    assert re.fullmatch(rb"memory\(3, x\d+, 32, 0\)", raw[m["start"]:m["end"]])
+            path = temp / "frame-return.evm"
+            verify_text(path, source, text)
+            verify_text(path, source, (raw[:fee["start"]] + b"9" + raw[fee["end"]:]).decode(), 1)
+    # Move the adjacent load by one byte, overlap the old word by one
+    # byte, or use an unsigned comparison that no longer excludes wrap.
+    for source in ("34601c5760115f35601a815260010190565b5163ffffffff16565b005b5f5f5b5500",
+                   cursor.replace("80604001604052", "80601f01604052"),
+                   cursor.replace("84031215", "84031015")):
+        doc = artifact(source)["formal"]
+        assert doc["status"] == "hir-only" and doc["reason"] == "unresolved jump destination"
+
+
+def check_carry_targets(temp):
+    # The first input gives the saved-word address, the next its neighbour.
+    # Incrementing the overlapping cursor may carry from that neighbour.
+    # PC 54 is not one of the two labels pushed at the stores.
+    source = ("34603a575f355f60206020356035845290830152906040805180820190915260"
+              "3881525f6020820152505b5f015163ffffffff16565b5b005bfe5b5f5f5b5500")
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(source, profile)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        text, view = doc["text"], doc["reading"]
+        assert all(f" == {pc})" in view for pc in (53, 54, 56))
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        jumps = [m for m in data["mapping"] if rows[m["step"]]["pc"] == 52]
+        paid = [m for m in jumps if m["role"] == "resource"]
+        assert len(paid) == len({m["start"] for m in paid}) == 3
+        assert all(text[m["start"]:m["end"]] == "8" for m in paid)
+        [fault] = [m for m in jumps if m["role"] == "statement"]
+        assert view[fault["readingStart"]:fault["readingEnd"]] == "evm.bad_jump()"
+        path = temp / "carry-targets.evm"
+        verify_text(path, source, text)
+        verify_text(path, source, text.replace(" == 54)", " == 53)", 1), 1)
+    # The neighbouring store could now overwrite the saved word.
+    overlap = source.replace("5f6020602035", "5f601f602035", 1)
+    assert artifact(overlap)["formal"]["status"] == "hir-only"
+
+
 def check_shifted_table(temp):
     # More than 32 physical destinations but only four at multiples
     # of 64. The fifth apparent 0x5b at 192 belongs to PUSH2 data.
@@ -5168,6 +5241,8 @@ def main():
         check_reply_functions(path.parent)
         check_shared_returns(path.parent)
         check_memory_labels(path.parent)
+        check_frame_returns(path.parent)
+        check_carry_targets(path.parent)
         check_shifted_table(path.parent)
         check_shifted_records(path.parent)
         check_frame_continuations(path.parent)

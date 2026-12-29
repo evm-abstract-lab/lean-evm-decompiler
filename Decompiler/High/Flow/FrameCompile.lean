@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.Relative.Walk
 import Decompiler.High.Flow.FramePlan
 import Decompiler.High.Flow.Regions
 
@@ -319,6 +320,12 @@ private def walk {src} (g : SourceInfo src) (policy : FramePlan.Policy) (port : 
   | 0 => reject pc "frame instruction budget exhausted"
   | budget+1 => do
     spend pc args.length cells
+    if policy.byBytes.any (fun b => b.start.contains pc.toNat) then
+      let t ← Relative.inMenu (port := port) g pc args n (budget+1)
+      return ⟨FrameWords.asCode (t.region.frame cells),t.sites⟩
+    if !policy.guardedCursors.isEmpty && policy.guardedCursors.contains pc.toNat then
+      let t ← Relative.compile (port := port) g pc args n (budget+1)
+      return ⟨FrameWords.asCode (t.region.frame cells),t.sites⟩
     -- Falling through the last instruction halts without fetching a
     -- byte. The caller's memory facts remain available up to that point.
     if done : src.size ≤ pc.toNat ∧ args.length ≤ 1024 then
@@ -405,5 +412,21 @@ private def rebuild {src} (graph : SourceInfo src) (plan : FramePlan.Plan) :
 
 def recover {src} (graph : SourceInfo src) (lost : Nat) : Option (Block src 0 []) :=
   FramePlan.discover src graph.targets lost (rebuild graph)
+
+/-- Offer the complete checker, without running it or allocating a second
+    work budget. The proposed entries do not themselves justify an edge. -/
+def relative? {src} (graph : SourceInfo src) (lost : Nat) :
+    Option (Nat → Attempt (Block src 0 [])) := do
+  let policy ← FramePlan.relative? src lost
+  let plan ← FramePlan.propose src graph.targets policy
+  let plain : SourceInfo src := {targets:=graph.targets,compiled:=graph.compiled,contexts:={}}
+  return check plain plan.bundle
+
+def masked? {src} (graph : SourceInfo src) (lost : Nat) :
+    Option (Nat → Attempt (Block src 0 [])) := do
+  let policy ← FramePlan.masked? src graph.targets lost
+  let plan ← FramePlan.propose src graph.targets policy
+  let plain : SourceInfo src := {targets:=graph.targets,compiled:=graph.compiled,contexts:={}}
+  return check plain plan.bundle
 
 end Decompiler.High.Flow.FrameCompile

@@ -302,6 +302,21 @@ private theorem scaledTransfer_of_push {src : ByteArray} {j w : Nat}
   rw [show j+w+3-w-3 = j by omega,show j+w+3-w-2 = j+1 by omega]
   simp [width,shift]
 
+/-- Select a single checked walk. A proposal covering an earlier cursor
+    takes precedence over a local read after an adjacent return. -/
+private def tableRetry? {src} (graph : SourceInfo src) (lost : Nat) :
+    Option (Nat → Attempt (Block src 0 [])) := do
+  if let some build := FrameCompile.relative? graph lost then return build
+  if let some build := FrameCompile.masked? graph lost then return build
+  let windows := MemoryTable.returning graph lost
+  guard (!windows.isEmpty)
+  return fun budget => refineJoins {graph with allowIndirect := true,tableWindows := windows} budget 2
+
+private theorem tableRetry_prefers_relative {src} (graph : SourceInfo src) (lost : Nat)
+    {build} (ready : FrameCompile.relative? graph lost = some build) :
+    tableRetry? graph lost = some build := by
+  simp [tableRetry?,ready]
+
 def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     (prefer : α → α → Bool) (upgrade : α → (Unit → α) → α := fun next _ => next) :
     Except Failure α := Id.run do
@@ -422,6 +437,7 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
   | .error e _ =>
     if canSplit && !earlySplit then
       if let some block := splitCalls () then return .ok (finish block)
+    let mut unusedTable := false
     -- Give literal returns priority. A sparse switch is a separate
     -- retry, never a guessed list of the most common destinations.
     if e.lost.isSome || e.reason == "unresolved conditional destination" then
@@ -430,7 +446,8 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
       if let .ok block _ := sparse then return .ok (finish block)
       if e.lost.isSome then
         let windows := MemoryTable.windows graph e.pc
-        unless windows.isEmpty do
+        if windows.isEmpty then unusedTable := true
+        else
           if let .ok block _ := refineJoins {graph with allowIndirect := true,tableWindows := windows}
               (min budget 65536) 2 (min work 196608) then return .ok (finish block)
         if early.isNone then
@@ -492,6 +509,12 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     if needsSharing e then
       if let some block := Routes.SharedReturns.reentry graph points budget work then
         return .ok (finish block)
+    -- Only an unused table attempt is available here. Preserve every
+    -- earlier success, including the existing memory-frame candidates.
+    if unusedTable then
+      if let some build := tableRetry? graph e.pc then
+        if let .ok block _ := build (min budget 65536) (min work 196608) then
+          return .ok (finish block)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=
