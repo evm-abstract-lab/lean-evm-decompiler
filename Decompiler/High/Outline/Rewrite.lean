@@ -277,8 +277,23 @@ private def checkAt (q : Simplify.Scope) (e : Expr) : Option (Simplify.Step q e)
     return ⟨m.tail,m.site.next q,2,m.site.replacement,fun {v} h => .extract (m.share ok v) h⟩
   else none
 
+private def literalRead (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some n] (.meter (f::fs) rhs) u => do
+    let ⟨addr,same⟩ ← WordRead.offset? rhs
+    let id := site.function
+    if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (f::fs).all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (WordRead.declaration id) then
+      return ⟨u,ScopeAfter q [n] [n],1,WordRead.replacement n id (f::fs) addr,by
+        intro v tail
+        rw [← same]
+        exact .extract (WordRead.share ok.1 ok.2.1 ok.2.2.1 ok.2.2.2 n addr u v) tail⟩
+    else none
+  | _ => none
+
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
+  if site.form == .literalRead then return ← literalRead q site e
   if site.form == .replyBuffer then return ← replaceReply q site e
   if site.form == .indexImage then return ← directIndex q site e
   if site.form == .indexLoop then return ← directIndex q site e <|> selectAt q site e

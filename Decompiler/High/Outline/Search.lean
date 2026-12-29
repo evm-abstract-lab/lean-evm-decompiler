@@ -2,6 +2,7 @@ import EvmLang.Inline
 import Std.Data.TreeMap.Basic
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
+import Decompiler.High.Outline.WordRead
 import Decompiler.High.Outline.CheckedShare
 import Decompiler.High.Outline.WordImage
 import Decompiler.High.FastCheck
@@ -19,6 +20,7 @@ open EvmLang EvmLang.High EvmSemantics Occurrences
     and how to map each original step into its declaration. -/
 inductive Form where
   | linear
+  | literalRead
   | payload
   | selection
   | checked
@@ -131,6 +133,13 @@ private def wideDecode (s : Site) : Bool :=
     !s.mayInline && s.line.value != ErrorSyntax.cursor && !s.line.fees.isEmpty
   | _,_ => false
 
+/-- Keep short cursor reads at the site. Cap the extra argument at
+    five decimal digits and exclude unmetered or already dead results. -/
+private def literalOffset? (s : Site) : Option Nat := do
+  let ⟨addr,_⟩ ← WordRead.offset? s.line.value
+  guard (addr != 64 && addr.toNat < 65536)
+  return addr.toNat
+
 private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Windows := Id.run do
   let table := if pair p then note table p.term 1 p.weight i
     else if wideDecode p then note table p.term 1 p.weight i
@@ -173,6 +182,7 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   let mut images : Std.HashMap ReplyBuffer.Costs (List Nat) := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
   let mut short : Windows := {}
+  let mut literals := []
   for back in [:log.size] do
     let last := log.size-1-back
     let some point := log[last]?.join | continue
@@ -196,6 +206,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       continue
     short := shortWindows log point last short
     if point.line.name.isNone then continue
+    if point.operands.isEmpty && point.last > last && !point.line.fees.isEmpty &&
+        (literalOffset? point).isSome then
+      literals := last::literals
     let some exit := point.ending | continue
     let mut code := exit.code
     let mut weight := exit.weight
@@ -267,7 +280,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       else if count == 2 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
         pairs := pairs.push g
       else tiny := tiny.push g
-  return result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred ++ singles.qsort preferred
+  let mut sorted := result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred
+  if literals.length ≥ 20 then sorted := sorted.push ⟨literals,1,7,0,.literalRead⟩
+  return sorted ++ singles.qsort preferred
 where
   preferred (a b : Group) :=
     a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
@@ -451,6 +466,34 @@ private def separateRead (log : Log) (sites : Std.HashMap Nat Use) (s : Site)
   return s.last > next && (log[s.last-1]?.join).any (·.next) &&
     (log[s.last]?.join).any (fun t => ordinary t && t.operands.contains result)
 
+/-- Keep the multi-line candidates first. Estimate how many of the
+    remaining reads the fixed-address families could already claim.
+    An extra argument costs at most seven columns. Replacing a full
+    decode saves over thirty. Require at least a quarter new sites.
+    Only open a new family without an existing frequent address when
+    enough distinct reads justify a separate declaration. -/
+private def literalReads? (log : Log) (busy : Array Bool) (sites : Std.HashMap Nat Use)
+    (starts : List Nat) : Option (List (Nat × Nat)) := do
+  let mut addresses : Std.HashMap Nat Nat := {}
+  let mut available := []
+  for pos in starts do
+    if busy[pos]?.getD true then continue
+    let some s := log[pos]?.join | continue
+    let some n := s.line.name | continue
+    if !separateRead log sites s n (pos+1) then continue
+    let addr ← literalOffset? s
+    addresses := addresses.alter addr fun old => some (old.getD 0 + (!s.mayInline).toNat)
+    available := (pos,n)::available
+  let n := available.length
+  guard (n ≥ 20 && addresses.size ≥ 2)
+  let mut extra := n
+  let mut peak := 0
+  for (_,count) in addresses do
+    if count ≥ 16 then extra := extra - count
+    peak := max peak count
+  guard ((peak ≥ 20 || n ≥ 64) && extra * 4 ≥ n)
+  return available
+
 /-- Require a metered address more costly than the decoder itself,
     such as a base plus a header and a scaled index. Keep that address
     local to the helper for the exact MLOAD charge and return the word. -/
@@ -562,6 +605,17 @@ def collect (log : Log) : Plan := Id.run do
         else if step.wordLoop.isSome || step.replyBuffer.isSome then lines + 8*available.length - 15
         else lines + 4*available.length - 8
       continue
+    if family.form == .literalRead then
+      if lines < 5 then continue
+      let some available := literalReads? log busy sites family.starts | continue
+      let id := table.size
+      table := table.push (WordRead.declaration id)
+      for (pos,result) in available do
+        sites := sites.insert pos ⟨⟨pos,1,[],[result],.literalRead⟩,id⟩
+        busy := busy.set! pos true
+      saved := saved + 3*available.length
+      lines := lines-4
+      continue
     if family.form == .forwarded then
       let i::_ := family.starts | continue
       let some c := (log[i]?.join).bind (·.forwarded) | continue
@@ -648,7 +702,14 @@ def collect (log : Log) : Plan := Id.run do
       if gain ≤ overhead + 6 then continue
       let id := table.size
       let some f := function? log id p | continue
-      table := table.push f
+      -- A variable-address read has exactly the two-argument body already
+      -- installed for literals. Its ordinary linear recipe checks that
+      -- same declaration at every use, including the actual table lookup.
+      let prior := if p.count == 1 && p.inputs.length == 1 && f == WordRead.declaration id then
+          table.find? fun g => g == WordRead.declaration g.name
+        else none
+      let id := prior.map (·.name) |>.getD id
+      if prior.isNone then table := table.push f
       saved := saved + (gain-overhead)
       guardLines := if reader then guardLines-4 else guardLines+credit
       lines := if reader then lines-(3+p.count) else if p.count == 1 then lines-4

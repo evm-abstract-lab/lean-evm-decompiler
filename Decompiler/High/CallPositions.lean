@@ -222,7 +222,9 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   let endAt := if site.form == .payload then pos else pos.child 1
   let loc ← firstSpan call
   let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
-  let head := if site.inputs.isEmpty then head else helper.atCall call
+  -- Literal offsets have no free local names, but their argument
+  -- spans belong to this caller just like those of captured words.
+  let head := if site.inputs.isEmpty && site.form != .literalRead then head else helper.atCall call
   return line path head ⟨site.count,endAt,false,direct,site.form == .payload⟩ (some (call.child 0)) next e writes
 
 /-- A single word argument introduces no bindings. Its primitive, the
