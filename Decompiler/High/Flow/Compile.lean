@@ -197,6 +197,30 @@ theorem Block.comparePrepared_keeps {src} {α : Type} (first shared : Block src 
     · exact ⟨first,.inl rfl,rfl,fun _ h => h⟩
   · exact ⟨first,.inl rfl,rfl,fun _ h => h⟩
 
+/-- A scale may be followed by an immediate base before the addition.
+    This bounded lookback only schedules a retry on a failed transfer.
+    A byte inside an immediate cannot authorize the proposed step. -/
+private def scaledTransfer (src : ByteArray) (pc : Nat) : Bool :=
+  (pc > 0 && src[pc-1]? == some 0x1b) ||
+    (pc ≥ 2 && src[pc-1]? == some 0x01 &&
+      (src[pc-2]? == some 0x1b || (List.range' 1 32).any fun w =>
+        pc ≥ w+3 && src[pc-w-3]? == some 0x1b &&
+          pushWidth (src[pc-w-2]?.getD 0) == w))
+
+/-- Every complete PUSH1 through PUSH32 between a shift and the ADD
+    directly before the transfer is considered, irrespective of its data.
+    The step builder still has to check actual decoding and stack values. -/
+private theorem scaledTransfer_of_push {src : ByteArray} {j w : Nat}
+    (positive : 0 < w) (fits : w ≤ 32) (shift : src[j]? = some 0x1b)
+    (width : pushWidth (src[j+1]?.getD 0) = w) (add : src[j+w+2]? = some 0x01) :
+    scaledTransfer src (j+w+3) = true := by
+  simp only [scaledTransfer,Bool.or_eq_true,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq]
+  refine .inr ⟨⟨by omega,add⟩,.inr ?_⟩
+  apply List.any_eq_true.mpr
+  refine ⟨w,by rw [List.mem_range'_1]; omega,?_⟩
+  rw [show j+w+3-w-3 = j by omega,show j+w+3-w-2 = j+1 by omega]
+  simp [width,shift]
+
 def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     (prefer : α → α → Bool) : Except Failure α := Id.run do
   let targets := IR.Targets.compile src
@@ -345,13 +369,10 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     -- Only attempt a new menu after every earlier plan failed. Keep the
     -- original diagnostic if the proposed transfers cannot all be proved.
     if let some block := Routes.demandReturn graph points e then return .ok (finish block)
-    -- SHL, with or without an intervening ADD, suggests a scaled
-    -- target. A byte in PUSH data can schedule another attempt but
-    -- cannot authorize any edge. The builder checks the actual source
-    -- instructions, argument ranges and physical destinations.
+    -- A schedule can come from an opcode-shaped byte in a PUSH.
+    -- The region producer validates the instructions and all targets.
     if (e.lost.isSome || e.reason == "unresolved conditional destination") &&
-        ((e.pc > 0 && src[e.pc-1]? == some 0x1b) ||
-         (e.pc ≥ 2 && src[e.pc-2]? == some 0x1b && src[e.pc-1]? == some 0x01)) then
+        scaledTransfer src e.pc then
       let strided := {graph with allowIndirect := true, scaledTargets := true}
       match refineJoins strided (min budget 65536) 2 (min work 196608) with
       | .ok direct _ =>

@@ -2650,6 +2650,66 @@ def check_account_tests(temp):
     assert "evm.sstore(0, x0)" in live["reading"]
 
 
+def check_shifted_records(temp):
+    # A base can occupy the entire word between SHL and ADD. Check
+    # instruction starts, both transfer outcomes and the delivered text.
+    for conditional in (False, True):
+        code = bytearray(248)
+        base = "7f" + "ff" * 31 + "e5" if conditional else "6005"
+        lead = ("602035" if conditional else "") + "5f3560051b" + base + "01"
+        prefix = bytes.fromhex(lead + ("575f5ffd" if conditional else "56"))
+        code[:len(prefix)] = prefix
+        for i in range(49, 94):
+            if i % 32 != 5:
+                code[i] = 0x5b
+        # The residue matches at 165, but the byte is inside a PUSH2.
+        code[164:167] = bytes.fromhex("615bab")
+        for pc, word in [(101, 7), (133, 42)]:
+            code[pc:pc+9] = bytes.fromhex(f"5b60{word:02x}5f5260205ff3")
+        code[197:201] = bytes.fromhex("5b5f5ffd")
+        code[229:231] = bytes.fromhex("5b00")
+        src = code.hex()
+        data = artifact(src)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        rows = doc["certificate"]["rows"]
+        assert {r["pc"] for r in rows if r["opcode"] == 0x5b} == {101, 133, 197, 229}
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert ("evm.bad_branch()" if conditional else "evm.bad_jump()") in doc["reading"]
+        assert (" - 27" if conditional else "5 + ") in doc["reading"]
+        verify_text(temp / "based.evm", src, doc["text"].replace(" << 5", " << 4", 1), 1)
+
+    # Copy all bytes, including suffix data used by RETURN. The first
+    # two bytes select the arm. The MLOAD is still charged for the full 32-byte range.
+    for width, shift, missing in [(8, 3, 7), (33, 5, 0)]:
+        prior = "7f" + "ab" * 32 + "600752"
+        start = bytes.fromhex(prior + f"5f3560f81c60{shift:02x}1b61")
+        copy = bytes.fromhex(f"0160{width:02x}9060073960075160f01c56")
+        arm = bytes.fromhex(f"5b60{max(width, 32):02x}6007f3")
+        first = len(start) + 2 + len(copy)
+        base = first + 35 * len(arm)
+        stride = 1 << shift
+        records = b"".join(
+            (first + (i % 35)*len(arm)).to_bytes(2, "big") + bytes([i]) * (stride - 2)
+            for i in range(256))
+        src = (start + base.to_bytes(2, "big") + copy + arm * 35 + records[:len(records)-missing]).hex()
+        data = artifact(src)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        assert doc["reading"].count("return ") == 35
+        assert ("evm.bad_jump()" in doc["reading"]) == bool(missing)
+        rows, text = doc["certificate"]["rows"], doc["text"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        [load] = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x51]
+        assert text[load["start"]:load["end"]] == "memory(3, 7, 32, 0)"
+        fee = f"memory(3, 7, {width}, 3)"
+        assert list(payment_spans(text).values()).count(fee) == 1
+        assert f"slice_zero_padded(evm.code(), ({base} + (x1 << {shift})), {width})" in text
+        assert "unpack_bytes<uint16>(slice_zero_padded(buffer, 7, 2))" in text
+        verify_text(temp / "record.evm", src, text)
+        verify_text(temp / "short-copy.evm", src, text.replace(fee, "memory(3, 7, 2, 3)"), 1)
+
+
 def check_shifted_table(temp):
     # More than 32 physical destinations but only four at multiples
     # of 64. The fifth apparent 0x5b at 192 belongs to PUSH2 data.
@@ -4351,6 +4411,7 @@ def main():
         check_shared_returns(path.parent)
         check_memory_labels(path.parent)
         check_shifted_table(path.parent)
+        check_shifted_records(path.parent)
         check_frame_continuations(path.parent)
         check_retained_length(path.parent)
         check_closed_transfer(path.parent)
