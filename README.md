@@ -259,6 +259,27 @@ stop
 分别构造两条路径的证明，再用现有优化器和导出检查核对整份正式文件。
 把 `@gas(3, 10)` 改成 `@gas(3, 9)`，正文看起来仍然相同，但原文件的证明已不适用。
 
+对[22 字节的计数循环](ExecutableSimplification.md#什么时候能把-loop-写成-while)，
+也可以核对完整文件，包括最后两条 POP 的费用。
+
+```sh
+src=345f5b8181101561001257600101610002565b505000
+"$cli" --formal "$src" > counter.evm
+python3 scripts/replay_formal.py counter.evm --source "$src" --save-proof Counter.lean
+lake env lean Counter.lean
+```
+
+在这个例子里，PC 17 的 JUMP 回到 PC 2。当计数器不小于上界时，
+PC 10 的 JUMPI 跳到 PC 18。脚本跳过 PUSH 的数据，提出循环头和出口的位置。Lean 逐条检查
+跳转目标、每次进入时保留的栈后缀、下一轮计数器和退出值，最后核对原始
+字节码与包含全部费用的文本。把回跳目的地改成 PC 3，无法沿用这个证明。
+
+这里把计数器作为任意字传入。即使初始值是常量 0，也要证明第一轮接收了 0，
+后面收到的值由真实的循环体计算。这样就不必在 Lean 内核里查询依赖平台位宽的
+目标地址哈希表。[重放定理](Decompiler/High/KernelReplay.lean)对任意提示成立，
+只有检查成功的文件才能得到证明。此处的搜索只覆盖单个变化字、保留栈后缀、
+立即数回跳和紧随其后的退出标签。其他形状仍可尝试原先的重放方法。
+
 前向分支中的 calldata 读取也调用[同一套偏移检查](Decompiler/High/Flow/Calldata.lean)。
 下面这段的两个操作数来自第 0 和第 1 个参数。比例因子为 32，
 因此读取可以写成 `abi.element(x1, abi.head(1))`。把乘数改成 31，

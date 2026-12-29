@@ -4,8 +4,9 @@ import Decompiler.High
 Check a supplied short document with branches in the Lean kernel.
 Native region discovery consults hash tables whose bucket indices
 depend on the platform word size. This optional replay constructs a
-candidate from checked forward edges directly. It uses the same
-instruction lemmas, structured optimizer and publication checks.
+candidate from checked local edges. An optional list of loop headers
+and exits proposes interfaces. The proof uses the same instruction
+lemmas, structured optimizer and publication checks.
 Neither the producer nor the CLI relies on this extra proof search.
 -/
 
@@ -140,9 +141,45 @@ private def arrived (src : ByteArray) (pc : UInt256) (slots : List Arg) :
   | none => pure none
   | some h => Decompiler.High.Flow.atPort src pc slots h
 
+/-- A single changing word above the saved stack suffix. Both layouts
+    use an unrestricted word. Asking the target index to classify the
+    initial literal would force a platform-dependent hash computation.
+    Every arriving vector still has to match the actual port. -/
+private def iterate {src pc slots} (site : Valid src pc .JUMPDEST none)
+    (target fresh : Nat) (again : Again src) : Attempt (Block src pc slots) := do
+  let saved := Decompiler.High.Flow.capture slots (slots.length - 1) fresh
+  let init := slots.take 1
+  let targets := IR.Targets.compile src
+  let chosen := Loops.layoutAt targets (.ofNat target) [.local 0] fresh saved
+  let out := chosen.1
+  let after : Port := {out with exit := none, routes := [], index := {}}
+  let start := fresh + chosen.2.names.length
+  let entry := Loops.layoutAt targets pc [.local 0] start saved
+  let h := entry.1
+  let p := entry.2
+  if ok : slots = init ++ saved.args ∧ Loops.fitsLayout h.fixed init = true ∧
+      h.fixed.length + saved.args.length ≤ 1024 ∧
+      floor (some (h.inLoop (some after))) ≤ start ∧ saved.limit ≤ fresh then
+    let args := Loops.slotNames p.names h.fixed ++ saved.args
+    let inner ← again (some (h.inLoop (some after))) (pc+1) args (start+2*p.names.length)
+    unless inner.sites.returns && inner.sites.breaks do
+      Decompiler.High.Flow.reject pc "no returning loop edge"
+    let body := Loops.wrap p site ok.2.2.1 ok.2.2.2.1 init ok.2.1 inner.region
+    let resume := Loops.slotNames chosen.2.names out.fixed ++ saved.args
+    let tail ← again none out.pc resume start
+    let done := Loops.join chosen.2 (Nat.zero_le _) ok.2.2.2.2 body tail.region
+    let step := Sites.loop p.names.isEmpty (sourceRow src pc .JUMPDEST) inner.sites
+    return ⟨by rw [ok.1]; exact done, .shared step tail.sites⟩
+  else Decompiler.High.Flow.reject pc "invalid loop interface"
+
 private def splitAt {src pc slots} (test : Decision src pc slots) (fresh : Nat)
     (again : Again src) : (port : Option Port) → Attempt (Block src pc slots port)
-  | some _ => Decompiler.High.Flow.reject pc "nested decision before a join"
+  | some h => do
+    unless h.exit.isSome do Decompiler.High.Flow.reject pc "nested decision before a join"
+    let yes ← again (some h) test.addr test.yesArgs fresh
+    let no ← again (some h) (test.jumpPC+1) test.noArgs fresh
+    let row := sourceRow src test.jumpPC .JUMPI
+    return ⟨test.split yes.region no.region,.branch row yes.sites no.sites test.leading⟩
   | none => do
     if let some (target,width) := merge? test then
       if let .ok out ← tried (joined test fresh target width again) then return out
@@ -155,7 +192,7 @@ private def splitAt {src pc slots} (test : Decision src pc slots) (fresh : Nat)
     Use structural recursion on the predecessor so closed inputs can
     reduce in the kernel without unfolding a well-founded fixpoint.
     Unsupported shapes and exhausted budgets yield no certificate. -/
-def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
+def buildUsing (headers : List (Nat × Nat)) (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
     Nat → Attempt (Block src pc slots port)
   | 0 => throw {pc := pc.toNat,reason := "no remaining steps"}
   | fuel+1 => do
@@ -168,17 +205,17 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
       if let some test := predicate? src pc op slots then
         unless test.jumpPC.toNat < test.addr.toNat do
           Decompiler.High.Flow.reject pc "backedge"
-        return ← splitAt test fresh (fun h p xs n => build h src p xs n fuel) port
+        return ← splitAt test fresh (fun h p xs n => buildUsing headers h src p xs n fuel) port
       -- A forward check can encounter the same ABI head, field, or
       -- indexed element as the ordinary producer. Charge the work of
       -- every fused instruction. The lift proves its actual byte offset.
       if loadCandidate op then
         if let some plan := Calldata.recognize src pc op slots fresh then
           for _ in plan.arithmetic do Decompiler.High.Flow.spend pc 1
-          let t ← build port src (plan.atLoad+1) (.local fresh::plan.rest) (fresh+1) fuel
+          let t ← buildUsing headers port src (plan.atLoad+1) (.local fresh::plan.rest) (fresh+1) fuel
           let sites := Sites.bind (sourceRow src plan.atLoad .CALLDATALOAD) t.sites
           return ⟨plan.lift cap.2 t.region,plan.arithmetic.foldr (Sites.wire true) sites⟩
-      let next := fun a n => build port src (pc+1) a n fuel
+      let next := fun a n => buildUsing headers port src (pc+1) a n fuel
       have safe := cap.2
       let run : (o : Operation) → (arg : Imm) → Valid src pc o arg →
           slots.length+o.pushArity ≤ 1024+o.popArity → Attempt (Block src pc slots port) := fun
@@ -187,19 +224,33 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
         | .System .INVALID,none,site,space => pure ⟨halt .invalid slots site space,.terminal row⟩
         | .Push p,arg,site,space => do
           let some ⟨(v,w),rule⟩ := pushInput? p arg | Decompiler.High.Flow.reject pc "push"
-          let t ← build port src (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
+          let t ← buildUsing headers port src (pc+UInt256.ofNat w) (.literal v::slots) fresh fuel
           return ⟨push p arg site space v w rule t.region,.wire (meterInOperand t.region.body) row t.sites⟩
         | .StackMemFlow .JUMP,none,site,space => do
           match hs : slots with
           | .literal addr::rest =>
-            unless addr.toNat > pc.toNat do Decompiler.High.Flow.reject pc "backedge"
             if valid : Decode.isValidJumpDest src addr.toNat = true then
-              let t ← build port src addr rest fresh fuel
+              let t ← if addr.toNat > pc.toNat then
+                  buildUsing headers port src addr rest fresh fuel
+                else do
+                  -- Close only an actual, checked backedge. Never
+                  -- recursively expand the header a second time.
+                  Decompiler.High.Flow.spend pc 1
+                  unless port.any (fun h => h.exit.isSome && h.pc == addr) do
+                    Decompiler.High.Flow.reject pc "backedge"
+                  let some edge ← arrived src addr rest port
+                    | Decompiler.High.Flow.reject pc "loop operands"
+                  pure edge
               return ⟨by subst slots; exact jump site space valid t.region,
                 .wire (meterInOperand t.region.body) row t.sites⟩
             else Decompiler.High.Flow.reject pc "invalid jump"
           | _ => Decompiler.High.Flow.reject pc "dynamic jump"
         | .StackMemFlow .JUMPDEST,none,site,space => do
+          if absent : port = none then
+            if let some target := headers.lookup pc.toNat then
+              let block ← iterate (slots := slots) site target fresh
+                (fun h p xs n => buildUsing headers h src p xs n fuel)
+              return absent.symm ▸ block
           let t ← next slots fresh
           return ⟨destination site space t.region,.wire (meterInOperand t.region.body) row t.sites⟩
         | .StackMemFlow .POP,none,site,space => do
@@ -234,6 +285,15 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
               return ⟨by subst slots; subst n; exact emptyWindow .reverted p rest site space,.terminal row⟩
             return ⟨by subst slots; exact window .reverted p n rest site space,.terminal row⟩
           | _ => Decompiler.High.Flow.reject pc "revert"
+        | .StackMemFlow .MLOAD,none,site,_ => do
+          match hs : slots with
+          | atPos::rest =>
+            if good : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
+              let t ← next (.local fresh::rest) (fresh+1)
+              return ⟨by subst slots; exact Bytes.readWord atPos rest site good.1 fresh good.2 safe t.region,
+                .calculate row t.sites⟩
+            else Decompiler.High.Flow.reject pc "load binding"
+          | [] => Decompiler.High.Flow.reject pc "load depth"
         | .StackMemFlow .MSTORE,none,site,_ => Decompiler.High.Flow.write? false site fresh (fuel+1) next
         | o,none,site,space => do
           -- A transfer may be part of the failure arm of a guard.
@@ -257,40 +317,52 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
     else Decompiler.High.Flow.reject pc "capacity"
 termination_by structural fuel => fuel
 
+/-- Preserve the forward-only search when the caller has no loop hints. -/
+def build := buildUsing []
+
 end Decompiler.High.Flow.Explicit
 
 namespace Decompiler.High.KernelReplay
 open DecompilerBase.Structured EvmLang EvmLang.High
 open private Decompiler.High.structured from Decompiler.High
 
-private def evidence? (src : ByteArray) : Option Evidence := do
+private def evidence? (headers : List (Nat × Nat)) (src : ByteArray) : Option Evidence := do
   -- At most one visit per byte on a path. Allow a constant amount of
   -- duplication across paths without building an unbounded decision tree.
-  let .ok block _ := Flow.Explicit.build none src 0 [] 0 (src.size + 1) (4 * src.size + 1)
+  let .ok block _ := Flow.Explicit.buildUsing headers none src 0 [] 0 (src.size + 1) (4 * src.size + 1)
     | none
   return (Decompiler.High.structured block).evidence
 
-private def producer (p : Reading.Profile) : Producer := fun src =>
-  match evidence? src with
+/-- Hints are untrusted byte offsets. They can only change the search.
+    A successful result still has a proof from the actual source. -/
+def guided (headers : List (Nat × Nat)) (p : Reading.Profile) : Producer := fun src =>
+  match evidence? headers src with
   | some e => .ok (Entry.attach p e)
   | none => .error ⟨none,none,"unsupported explicit branch"⟩
 
 /-- Match the full canonical publication, including every resource
     annotation and the exact byte spelling of the supplied document. -/
-def check (p : Reading.Profile) (src : ByteArray) (text : String) : Bool :=
-  match Publication.text true (producer p) src with
+def checkUsing (headers : List (Nat × Nat)) (p : Reading.Profile) (src : ByteArray) (text : String) : Bool :=
+  match Publication.text true (guided headers p) src with
   | .ok s => decide (s = text)
   | .error _ => false
 
-theorem sound {p src text} (hit : check p src text = true) : FinalTextCorrect src text := by
-  unfold check at hit
+theorem guided_sound {headers p src text} (hit : checkUsing headers p src text = true) : FinalTextCorrect src text := by
+  unfold checkUsing at hit
   rw [Publication.text_eq] at hit
-  cases h : Publication.output (producer p) src with
+  cases h : Publication.output (guided headers p) src with
   | error err => simp [h,Except.map] at hit
   | ok out =>
     have eq : out.text = text := by simpa [h,Except.map] using hit
     rw [← eq]
-    exact (actual_output_sound (producer p) (Publication.output (producer p))
-      (Publication.output_eq (producer p)) h).1
+    exact (actual_output_sound (guided headers p) (Publication.output (guided headers p))
+      (Publication.output_eq (guided headers p)) h).1
+
+private def producer := guided []
+
+def check := checkUsing []
+
+theorem sound {p src text} (hit : check p src text = true) : FinalTextCorrect src text :=
+  guided_sound hit
 
 end Decompiler.High.KernelReplay
