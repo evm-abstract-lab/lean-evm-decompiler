@@ -152,11 +152,23 @@ private def terminalPath (raw : Nat → Option Summary) (p : Nat) : Nat → Bool
     | some (.branch (.value (dest+1)) fall) => terminalPath raw dest n && terminalPath raw fall n
     | _ => false
 
+/-- A single fallthrough block may jump back to its test without
+    changing the height. Only the region builder can discharge the
+    latch and establish that the proposed suffix is preserved. -/
+private def loopExit (raw : Nat → Option Summary) (pc : Nat) (b : Summary) :
+    Option (Nat × Nat) := do
+  let .branch (.value (dest+1)) fall := b.last | none
+  let body ← raw fall
+  let .jump _ (.value (back+1)) _ := body.last | none
+  guard (back == pc && b.output.length == b.consumed && body.output.length == body.consumed)
+  return (dest,max b.consumed body.consumed)
+
 /-- Keep the continuing arm in the summary. An explicit jump to a
     shared failure or other terminal can still have its own menu entry. -/
-private def continuing (raw : Nat → Option Summary) (pc : Nat) : Option Summary := do
+private def continuing (raw : Nat → Option Summary) (loops : Bool) (pc : Nat) : Option Summary := do
   let b ← raw pc
   let .branch (.value (dest+1)) fall := b.last | return b
+  if loops && (loopExit raw pc b).isSome then return {b with last := .flow dest}
   if terminalPath raw fall 4 then return {b with last := .flow dest}
   if terminalPath raw dest 4 then
     return {b with last := .flow fall, exits := [(dest,Int.ofNat b.output.length-b.consumed)]}
@@ -175,8 +187,8 @@ private def helper (next : Nat → Option Summary) (pc : Nat) : Option Summary :
     | _ => return ← none
   none
 
-private def helpers (src : ByteArray) (targets : IR.Targets) : Std.HashMap Nat Summary := Id.run do
-  let step := continuing (scan src targets)
+private def helpers (src : ByteArray) (targets : IR.Targets) (loops : Bool) : Std.HashMap Nat Summary := Id.run do
+  let step := continuing (scan src targets) loops
   let mut entries := ({} : Std.HashMap Nat Summary)
   for pc in targets.pcs do
     if let some b := step pc then entries := entries.insert pc b
@@ -189,8 +201,8 @@ private def helpers (src : ByteArray) (targets : IR.Targets) : Std.HashMap Nat S
     label. Saved addresses belonging to deeper callers remain separate.
     This changes the suggested cuts, never the checked code path. -/
 private def contracted (calls : Std.HashMap Nat Summary) (src : ByteArray) (targets : IR.Targets)
-    (pc : Nat) : Option Summary := do
-  let mut out ← continuing (scan src targets) pc
+    (loops : Bool) (pc : Nat) : Option Summary := do
+  let mut out ← continuing (scan src targets) loops pc
   for _ in [:32] do
     let .jump _ (.value (dest+1)) _ := out.last | break
     let some b := calls[dest]? | break
@@ -239,9 +251,9 @@ abbrev Saturation (src : ByteArray) := {n : Nat // 2 * Context.graphLimit src < 
     separate counter charges all requests, including duplicates and
     fallthrough blocks. Exhaustion rejects the entire proposal. -/
 private def graph (src : ByteArray) (targets : IR.Targets) (expanded : Bool)
-    (series : Option BranchSeries.Hint) (contract : Bool) : Option (Except (Saturation src) Graph) := do
-  let calls := if contract then helpers src targets else {}
-  let lookup := if contract then contracted calls src targets else scan src targets
+    (series : Option BranchSeries.Hint) (contract : Bool) (loops := false) : Option (Except (Saturation src) Graph) := do
+  let calls := if contract then helpers src targets loops else {}
+  let lookup := if contract then contracted calls src targets loops else scan src targets
   let maxHeight := if expanded then 128 else 96
   let vectors := (if expanded then 2 else 1) * Context.graphLimit src
   let mut blocks : Std.HashMap Nat Summary := {}
@@ -545,6 +557,29 @@ theorem extended_eq (src : ByteArray) (targets : IR.Targets) :
 def proposeHelpers (src : ByteArray) (targets : IR.Targets) (_ : Saturation src) : Option Plan := do
   let .ok g ← graph src targets true none true | none
   return (← plan? g true none true).1
+
+/-- Keep short loops inside the same helper. The suggested exits let
+    the builder check a sequence of loops without repeatedly visiting
+    the continuation while trying to identify each backedge. -/
+def proposeLoops (src : ByteArray) (targets : IR.Targets) (_ : Saturation src) :
+    Option (Plan × Context.Plans) := do
+  let raw := scan src targets
+  let mut hints := []
+  for pc in targets.pcs do
+    let some b := raw pc | continue
+    if let some (exit,n) := loopExit raw pc b then
+      hints := (pc,exit,n)::hints
+      guard (hints.length ≤ 32)
+  guard (!hints.isEmpty)
+  let .ok g ← graph src targets true none true true | none
+  let (plan,_) ← plan? g true none true
+  let mut exits : Context.Plans := {}
+  for h in [:129] do
+    let key := List.replicate h 0
+    let slots := List.replicate h none
+    for (pc,exit,n) in hints do
+      if n ≤ h then exits := exits.insert (pc,key) (⟨exit,slots⟩,h-n)
+  return (plan,exits)
 
 def proposeSeries (src : ByteArray) (targets : IR.Targets) (hint : BranchSeries.Hint) :
     Option (Plan × Context.Plans) := do
