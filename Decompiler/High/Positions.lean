@@ -297,6 +297,31 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
   | .same => pos
   | .series first last => beforeChoices path (beforeChoices path pos last) first
   | .condition site => beforeCondition path pos site
+  | .field prices reverse =>
+    -- Recover the removed binding. The field remains the first
+    -- operand, while its old guard prefix now precedes the literal.
+    let arm := pos.child 0
+    let test := arm.child 0
+    let cmp := test.child 0
+    let field := cmp.child 0
+    let fee := cmp.child 1
+    let value := fee.afterMeter prices
+    let left := group cmp (if reverse then [value,field] else [field,value])
+    let cond := group test [left,test.child 1]
+    let back := group arm [cond,arm.child 1,arm.child 2]
+    let old := replaceAfter (0::1::path) fee back prices.length
+    group pos [field,group pos [old,pos.child 1]]
+  | .guards first second more =>
+    -- One arm closes both failed tests. Keep each JUMPI on its own
+    -- comparison, with the second price list on the right operand.
+    let paid := pos.child 0
+    let arm := paid.afterMeter first
+    let test := arm.child 0
+    let later := test.child 1
+    let branch := fun c => group arm [c,arm.child 1,arm.child 2]
+    let one := replaceAfter (0::path) paid (branch (test.child 0)) first.length
+    let two := replaceAfter (0::1::path) later (branch (later.afterMeter second)) second.length
+    group pos [one,group pos [two,beforeChoices (1::1::path) (pos.child 1) more]]
   | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
   | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
   | .pair a b =>

@@ -1,5 +1,6 @@
 import Decompiler.High.Track.ChoiceUnused
 import Decompiler.High.Track.ConditionJoin
+import Decompiler.High.Track.ReadTest
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Track.Repeat
 
@@ -17,6 +18,8 @@ open private Decompiler.High.Track.Repeat.bind Decompiler.High.Track.Repeat.mete
 inductive Trace where
   | same
   | condition (site : Condition.Site)
+  | guards (first second : List Fee) (body : Trace)
+  | field (prices : List Fee) (reverse : Bool)
   | series (first last : Trace)
   | pair (first rest : Trace)
   | arms (yes no : Trace)
@@ -134,14 +137,20 @@ private inductive Pass where
   | pairs
   | flags
   | both
+  | guards
   deriving BEq
 
-/-- Check conditional words and repeated pairs before traversing a whole body. -/
+/-- Check for conditional words, repeated pairs and adjacent guards before traversing a whole body. -/
 private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
   | .meter _ body | .loop _ body => possibleFor mode body
-  | .branch _ a b | .seq a b => possibleFor mode a || possibleFor mode b
+  | .seq a b =>
+    let pair := match b with
+      | .seq second _ => (mode == .guards || mode == .both) && GuardPair.possible a second
+      | _ => false
+    pair || possibleFor mode a || possibleFor mode b
+  | .branch _ a b => possibleFor mode a || possibleFor mode b
   | .bind w ns value body =>
-    let found := match w, ns, value with
+    let found := if mode == .guards then false else match w, ns, value with
       | false, [some n], .meter _ (.branch _ (.literal (.uint z)) other) =>
         if mode == .pairs then false else
         let tail := match other with | .bind false [some _] _ t => t | e => e
@@ -168,8 +177,8 @@ private def possible := possibleFor .both
 /-- Only a successful elimination can propose a new helper signature.
     Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
-  | .same | .condition _ => keys
-  | .inside t | .price _ t => families keys t
+  | .same | .field .. | .condition _ => keys
+  | .inside t | .price _ t | .guards _ _ t => families keys t
   | .pair a b | .arms a b | .series a b => families (families keys a) b
   | .reused value .. => family value :: keys
 
@@ -192,15 +201,31 @@ private def promote? (keys : List UInt64)
     else none
   | _ => none
 
+private def guards? (go : (e : EvmLang.High.Expr) → Option (Edit e)) :
+    (e : EvmLang.High.Expr) → Option (Edit e)
+  | .seq a (.seq b u) => do
+    let ⟨p,earlier,later⟩ ← GuardPair.pick? a b
+    let rest ← go u
+    return ⟨.seq p.joined rest.term,.guards p.first p.second rest.trace,
+      rest.ignored,by
+        rw [earlier,later]
+        exact .extract (p.fragment _ _) rest.valid⟩
+  | _ => none
+
 private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
   | 0,e => do return ⟨e,.same,0,(← Decompiler.High.Track.Repeat.unchanged e).down⟩
   | fuel+1,e => do
     if keys.isEmpty then
-      if mode != .flags then
+      if mode == .pairs || mode == .both then
         if let some out := candidate? e then return out
-      if mode != .pairs then
+      if mode == .flags || mode == .both then
         if let some out := Condition.candidate? e then
           return ⟨out.term,.condition out.trace,0,out.valid⟩
+      if mode == .guards || mode == .both then
+        if let some out := ReadTest.candidate? e then
+          let first := Trace.pair .same (.guards out.first out.second .same)
+          return ⟨out.term,.series first (.field out.first out.reverse),0,out.valid⟩
+        if let some out := guards? (visitFor mode keys fuel) e then return out
     else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
     match (dependent := true) e with
     | .bind w ns a b =>
@@ -258,19 +283,23 @@ private def pairs? (e : DecompilerBase.Structured.Evidence) :
   guard (", _".utf8ByteSize * out.ignored ≤ saving * keys.length)
   return (publish result out,first.trace)
 
-/-- Move flags after the paired selections. Each step is scoped to its
-    continuation, so an early flag cannot suppress a later promotion. -/
-private def shared? (e : DecompilerBase.Structured.Evidence) :
+/-- Finish each class of substitutions before merging adjacent tests.
+    A checked field can close over its unchanged continuation, so fold
+    the existing flags first. Each stage keeps its distinct origins. -/
+private def continueWith (mode : Pass) (e : DecompilerBase.Structured.Evidence)
+    (prior : Option (DecompilerBase.Structured.Evidence × Trace)) :
     Option (DecompilerBase.Structured.Evidence × Trace) := do
-  let prior := pairs? e
   let base := prior.map Prod.fst |>.getD e
-  unless possibleFor .flags base.document.body do return ← prior
-  let some fresh := visitFor .flags [] 1024 base.document.body | return ← prior
+  unless possibleFor mode base.document.body do return ← prior
+  let some fresh := visitFor mode [] 1024 base.document.body | return ← prior
   unless fresh.trace.changed do return ← prior
   let trace := match prior with
     | some (_,before) => Trace.series before fresh.trace
     | none => fresh.trace
   return (publish base fresh,trace)
+
+private def shared? (e : DecompilerBase.Structured.Evidence) :=
+  continueWith .guards e (continueWith .flags e (pairs? e))
 
 def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
     Option (DecompilerBase.Structured.Evidence × Trace) :=

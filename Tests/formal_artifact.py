@@ -655,6 +655,57 @@ def check_storage_loop_sites(path, source, original):
         assert verify(path, packet, source=edited)["mapping"] == "replayed"
 
 
+def check_combined_guards(temp):
+    # The Lean fragments cover every evaluation and gas failure. Check
+    # the exact native projections, including the shared rejection, the
+    # original PCs and where the conditional prices were serialized.
+    zero = "365b341561000b575f5ffd5b6020811015610018575f5ffd5b5f5500"
+    swapped = "365b3460011461000d575f5ffd5b602081101561001a575f5ffd5b5f5500"
+    for src, literal, fees, gates, exits in (
+        (zero, "0", "3, 3, 10", (7, 20), (10, 23)),
+        (swapped, "1", "3, 3, 3, 10", (9, 22), (12, 25)),
+    ):
+        packet = artifact(src)
+        doc = packet["formal"]
+        rows = doc["certificate"]["rows"]
+        sites = {(rows[x["step"]]["pc"], x["role"]): x for x in packet["mapping"]}
+        first, second = (sites[pc, "statement"] for pc in gates)
+        left = f"(evm.callvalue() == {literal})"
+        right = "(x0 >= 32)"
+        assert f'unless ({left} && {right}) {{ revert hex"" }};' in doc["reading"]
+        assert doc["reading"][first["readingStart"]:first["readingEnd"]] == left
+        assert doc["reading"][second["readingStart"]:second["readingEnd"]] == right
+        assert doc["text"][first["start"]:first["end"]] == (
+            f"(@gas(1) evm.callvalue() == @gas({fees}) {literal})"
+        )
+        assert doc["text"][first["end"]:second["start"]] == " && @gas(1, 3, 3, 3, 3, 3, 10) "
+        for offset, role, token in ((-2, "resource", "2"), (-1, "resource", "2"),
+                                    (0, "statement", 'revert hex""')):
+            a, b = (sites[pc+offset, role] for pc in exits)
+            for prop in ("start", "end", "readingStart", "readingEnd"):
+                assert a[prop] == b[prop]
+            assert doc["text"][a["start"]:a["end"]] == token
+            assert a["step"] < second["step"] < b["step"]
+            assert [x["origins"][0]["pc"] for x in (a, b)] == [pc+offset for pc in exits]
+        verify_text(temp / "guard.evm", src, doc["text"])
+        moved = sites[exits[0]-1, "resource"]
+        moved["start"] = sites[exits[0]-2, "resource"]["start"]
+        assert verify(temp / "guard.json", packet, 1, src)["mismatches"] == ["mapping"]
+
+    # Here a true condition reaches the common failure.
+    opposite = "365b3415610016575b602081101561001a575b5f55005b5f5ffd5b5f5ffd"
+    assert 'if ((x1 == 0) || (x0 >= 32)) { revert hex"" };' in artifact(opposite)["formal"]["reading"]
+
+    # The same empty payload can have different prices. A load between
+    # the two tests also prevents the direct combination.
+    for src in (
+        "365b341561000b575f5ffd5b602081101561001a5760006000fd5b5f5500",
+        "365b341561000b575f5ffd5b5f5415610016575f5ffd5b5f5500",
+    ):
+        value = artifact(src)["formal"]["reading"]
+        assert value.count('revert hex""') == 2 and " && " not in value
+
+
 def check_short_circuit_sites(data, first_pc, second_pc, join_pc):
     # The rule for a word join is proved in Lean. The native projections
     # must still distinguish the two tests and each conditional charge.
@@ -4827,6 +4878,7 @@ def main():
         check_repeated_pair(path.parent)
         check_reused_words(path.parent)
         check_paid_guards(path.parent)
+        check_combined_guards(path.parent)
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)
