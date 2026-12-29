@@ -1713,10 +1713,13 @@ def check_storage_and_constants(temp):
     # A four-byte constant used to keep a comparison in its own word.
     # After eliminating that binding, the original comparison and the
     # consuming jump still point at one complete predicate. Check both
-    # byte projections and every price, including PUSH0 and POP.
+    # byte projections and every price. PUSH0 with EQ puts zero on
+    # the left. PUSH0 with POP leaves the original flag in place.
     for opcode, positive, inverse in (("14", "==", "!="), ("10", "<", ">="), ("11", ">", "<=")):
-        for suffix, op, pc in (("15610013", inverse, 15), ("610012", positive, 14)):
-            source = "6004356312345678" + opcode + "5f50" + suffix + "575f5ffd5b602a5f5260205ff3"
+        cases = (("5f5015610013", inverse, 15, "2"), ("5f50610012", positive, 14, "2"),
+                 ("5f14610012", inverse, 14, "3"), ("5f1415610013", positive, 15, "3"))
+        for suffix, op, pc, price in cases:
+            source = "6004356312345678" + opcode + suffix + "575f5ffd5b602a5f5260205ff3"
             data = artifact(source)
             formal = data["formal"]
             rows = formal["certificate"]["rows"]
@@ -1727,10 +1730,10 @@ def check_storage_and_constants(temp):
                 for view, start, end, arg in (("text", "start", "end", "@use(x0)"),
                                               ("reading", "readingStart", "readingEnd", "abi.head(0)")):
                     assert formal[view].encode()[link[start]:link[end]].decode() == f"(0x12345678 {op} {arg})"
-            prices = ["3", "3", "3", "2", "2"] + (["3"] if pc == 15 else []) + ["3", "10"]
+            prices = ["3", "3", "3", "2", price] + (["3"] if pc == 15 else []) + ["3", "10"]
             assert list(payment_spans(formal["text"]).values())[:len(prices)] == prices
             assert verify(temp / "word-test.json", data, source=source)["mapping"] == "replayed"
-            verify_text(temp / "word-test.evm", source, formal["text"].replace("3, 2, 2", "3, 2", 1), 1)
+            verify_text(temp / "word-test.evm", source, formal["text"].replace("3, 2, " + price, "3, 2", 1), 1)
 
     # Overwritten scratch words keep their charges and point to the
     # first key. Only the surviving writes point at the final assignment.
@@ -2578,6 +2581,35 @@ def check_account_tests(temp):
 
 
 def check_shifted_table(temp):
+    # More than 32 physical destinations but only four at multiples
+    # of 64. The fifth apparent 0x5b at 192 belongs to PUSH2 data.
+    # Inspect the emitted targets, the failing arm and the price of
+    # each outgoing edge, including the untaken conditional edge.
+    for conditional in (False, True):
+        code = bytearray(330)
+        prefix = bytes.fromhex(("602035" if conditional else "") + "5f355f1a60061b" +
+                               ("575f5ffd" if conditional else "56"))
+        code[:len(prefix)] = prefix
+        code[16:59] = b"\x5b" * 43
+        for pc, block in [(64, "5b60075f5260205ff3"), (128, "5b5f5ffd"),
+                          (191, "615bab"), (256, "5b00"), (320, "5b602a5f5260205ff3")]:
+            value = bytes.fromhex(block)
+            code[pc:pc + len(value)] = value
+        src = code.hex()
+        data = artifact(src)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        branch = 10 if conditional else 7
+        prices = [doc["text"][m["start"]:m["end"]] for m in data["mapping"]
+                  if rows[m["step"]]["pc"] == branch and m["role"] == "resource"]
+        assert prices == (["10"] * 5 if conditional else ["8"] * 4)
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert {r["pc"] for r in rows if r["opcode"] == 0x5b} == {64, 128, 256, 320}
+        assert "loop" not in doc["reading"] and " << 6" in doc["reading"]
+        assert ("evm.bad_branch()" if conditional else "evm.bad_jump()") in doc["reading"]
+        assert verify(temp / "stride.json", data, source=src)["ok"]
+        verify_text(temp / "stride.evm", src, doc["text"].replace(" << 6", " << 5", 1), 1)
+
     # The packed index is a full input byte, with more distinct targets
     # than the generic indirect search. Check the serialized dispatch,
     # a partial table, an invalid entry and the 32-byte load price.

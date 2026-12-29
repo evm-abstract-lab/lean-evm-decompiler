@@ -345,6 +345,25 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     -- Only attempt a new menu after every earlier plan failed. Keep the
     -- original diagnostic if the proposed transfers cannot all be proved.
     if let some block := Routes.demandReturn graph points e then return .ok (finish block)
+    -- A byte preceding a failed transfer can suggest a scaled target.
+    -- It cannot authorize an edge. The builder checks the actual SHL,
+    -- including the physical instruction boundary and the input range.
+    if (e.lost.isSome || e.reason == "unresolved conditional destination") &&
+        e.pc > 0 && src[e.pc-1]? == some 0x1b then
+      let strided := {graph with allowIndirect := true, scaledTargets := true}
+      match refineJoins strided (min budget 65536) 2 (min work 196608) with
+      | .ok direct _ =>
+        -- Do not introduce a dispatch loop for a short, acyclic switch.
+        -- A larger tree can repeat whole tails. Compare final readings
+        -- and preserve every observed argument before sharing them.
+        if direct.sites.count > src.size then
+          if let some shared := Routes.dispatchEntries strided points then
+            return .ok (direct.comparePrepared shared finish prefer)
+        return .ok (finish direct)
+      | .error issue _ =>
+        if needsSharing issue then
+          if let some shared := Routes.dispatchEntries strided points then
+            return .ok (finish shared)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=

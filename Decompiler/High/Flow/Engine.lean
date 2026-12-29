@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Dispatch
+import Decompiler.High.Flow.Stride
 import Decompiler.High.Flow.Recurrence
 import Decompiler.High.Flow.CheckedDecode
 import Decompiler.High.Flow.Join
@@ -1242,6 +1243,10 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
             | _ => pure ()
           if shl : operation = .SHL then
             if graph.allowIndirect then
+              if graph.scaledTargets then
+                if let some step := Bounds.stride? (port := port) slots (shl ▸ checked) fresh safe then
+                  return ← boundedStep row fresh
+                    (fun args id => compileAt graph path port barriers (advancePC pc 1) args id fuel) step
               if let some plan := CodeTable.shifted? (port := port) (shl ▸ checked) slots fresh safe then
                 let extra := plan.beforeCopy.length + plan.beforeShift.length + 1
                 spend pc (plan.entries + extra * stepCost (slots.length+1))

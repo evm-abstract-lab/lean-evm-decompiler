@@ -456,6 +456,21 @@ private def risingSwitch {src} (g : SourceInfo src) : Attempt Bool := do
     if risingReturns r next (collect g.targets {} body.sites.tree).entries then return true
   return false
 
+/-- The source graph may omit edges of a computed branch. For a
+    compact target index, offer every physical label as a possible
+    cut. The list bounds discovery only. Each selected body is rebuilt
+    and must close for the actual operands of all incoming transfers. -/
+def dispatchEntries {src} (graph : SourceInfo src) (points : Context.Points) :
+    Option (Block src 0 []) := do
+  guard (points.within maxHeight)
+  let labels := graph.targets.pcs
+  guard (!labels.isEmpty && labels.length ≤ 128)
+  let initial := entriesAt labels 32
+  let g := {graph with contexts := {},guards := {},exits := {}}
+  let .ok (group,successors,_) _ := discover g initial.reverse cap false (ordinary g) work | none
+  let .ok block _ := build g group successors cap work | none
+  return block
+
 /-- When a computed transfer crosses a proposed continuation the
     context graph may be missing its incoming edges. Try the shared
     labels at several heights, within the same 4096-interface bound as
