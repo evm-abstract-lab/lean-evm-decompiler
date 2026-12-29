@@ -17,6 +17,62 @@ abbrev Output := DecompilerBase.Structured.Output
 
 def rawHex (bytes : ByteArray) : String := "0x" ++ Hex.bytesToHex bytes
 
+private def hexDigit (n : Nat) :=
+  if n < 10 then Char.ofNat (n + '0'.toNat) else Char.ofNat (n - 10 + 'a'.toNat)
+
+/-- One step of the reference encoder. Its final array and character
+    list are needed only in the proof of the string fold below. -/
+private def collectHex (acc : Array Char) (b : UInt8) :=
+  (acc.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))
+
+@[inline] private def appendHex (s : String) (b : UInt8) :=
+  (s.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))
+
+private theorem appendHex_eq (xs : List UInt8) (acc : Array Char) :
+    xs.foldl appendHex ("0x" ++ String.ofList acc.toList) =
+      "0x" ++ String.ofList (xs.foldl collectHex acc).toList := by
+  induction xs generalizing acc with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons,List.foldl_cons,← ih]
+    simp [appendHex,collectHex,String.push_eq_append,-String.append_singleton,String.append_assoc]
+
+private def listHex (xs : List UInt8) := xs.foldl appendHex "0x"
+
+private theorem listHex_exact (xs : List UInt8) :
+    listHex xs = "0x" ++ String.ofList (xs.foldl collectHex #[]).toList := by
+  simpa [listHex] using appendHex_eq xs #[]
+
+private theorem listHex_eq (xs : List UInt8) : listHex xs = hex xs := by
+  rw [listHex_exact,hex,Hex.bytesToHex,Proof.Memory.list_eq]
+  rfl
+
+private def encodedHex (bytes : ByteArray) := listHex bytes.toList
+
+@[csimp] private theorem rawHex_eq : rawHex = encodedHex := by
+  funext bytes
+  rw [encodedHex,listHex_exact]
+  rfl
+
+private def opcodeFields (i : Instr) :=
+  (toJson (instrName i), toJson (hex i.encode), toJson (hex i.immediate))
+
+/-- Share name, encoding and immediate only when the entire instruction
+    is determined by its byte. A truncated PUSH with no data is included.
+    PC and end offset are still computed separately at every occurrence. -/
+private def singleByteFields := Array.ofFn fun b : Fin 256 =>
+  Thunk.mk fun _ => opcodeFields ⟨UInt8.ofNat b.val,[]⟩
+
+@[inline] private def cachedFields : Instr → Json × Json × Json
+  | ⟨b,[]⟩ => (singleByteFields[b.toNat]'(by simpa [singleByteFields] using b.toNat_lt)).get
+  | i => (toJson (instrName i), toJson (listHex i.encode), toJson (listHex i.immediate))
+
+@[csimp] private theorem opcodeFields_eq : opcodeFields = cachedFields := by
+  funext i
+  rcases i with ⟨b, _ | ⟨x,xs⟩⟩
+  · simp [cachedFields,singleByteFields,Thunk.get]
+  · simp only [cachedFields,listHex_eq,opcodeFields]
+
 def source? (s : String) : Except String ByteArray := do
   unless s.startsWith "0x" do throw "source requires a 0x prefix"
   let digits := (s.drop 2).toString
@@ -50,9 +106,10 @@ private def disassembly (source : ByteArray) : Array Json := Id.run do
   let mut pc := 0
   let mut rows := #[]
   for op in decode source.data.toList do
-    rows := rows.push (Records.opcode (toJson pc) (toJson (pc+op.size)) (toJson (instrName op))
-      (toJson (hex op.encode)) (toJson (hex op.immediate)))
-    pc := pc+op.size
+    let (name,code,data) := opcodeFields op
+    let past := pc+op.size
+    rows := rows.push (Records.opcode (toJson pc) (toJson past) name code data)
+    pc := past
   return rows
 
 open Provenance
