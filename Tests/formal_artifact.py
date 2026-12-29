@@ -3396,6 +3396,41 @@ def check_interval_positions(temp):
     verify_text(temp / "interval.evm", source, doc["text"])
 
 
+def check_repeated_casts(temp):
+    # The word law holds in Lean. Check the two paid AND locations in
+    # both delivered projections after a store separates the two masks.
+    for prefix, width, field, arg in [
+        ("5f35", 160, "address", "evm.calldataload(0)"),
+        ("33", 128, "uint128", "evm.caller()"),
+    ]:
+        first = prefix + f"6001600160{width:02x}1b03"
+        second = first + "165f5f52" + f"{95 + width // 8:02x}" + "ff" * (width // 8)
+        source = second + "1660005260206000f3"
+        for profile in ("evm64", "unrestricted"):
+            data = artifact(source, profile)
+            doc = data["formal"]
+            read, text = doc["reading"], doc["text"]
+            cast = f"cast<{field}>"
+            assert read == f"return pack_bytes<uint256>({cast}({arg}))"
+            rows = doc["certificate"]["rows"]
+            steps = [i for i, r in enumerate(rows) if r["opcode"] == 0x16]
+            assert [rows[i]["pc"] for i in steps] == [len(first) // 2, len(second) // 2]
+            fees = []
+            for step in steps:
+                sites = [m for m in data["mapping"] if m["step"] == step]
+                [value] = [m for m in sites if m["role"] == "value"]
+                [price] = [m for m in sites if m["role"] == "resource"]
+                assert read[value["readingStart"]:value["readingEnd"]] == f"{cast}({arg})"
+                assert text[value["start"]:value["end"]] == f"{cast}(@use(x0))"
+                fees.append((price["start"], price["end"]))
+            assert fees[0][1] < fees[1][0]
+            assert [payment_spans(text)[k] for k in fees] == ["3", "3"]
+            path = temp / "narrow.evm"
+            verify_text(path, source, text)
+            start, end = fees[1]
+            verify_text(path, source, text[:start] + "2" + text[end:], code=1)
+
+
 def check_short_constants(temp):
     # Confirm native spelling, exact arithmetic locations and paid steps.
     # Zero and wraparound are covered by the word identities in Lean.
@@ -4171,6 +4206,7 @@ def main():
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)
+        check_repeated_casts(path.parent)
         check_short_constants(path.parent)
         checked_regions(path.parent)
         check_shared_errors(path.parent)

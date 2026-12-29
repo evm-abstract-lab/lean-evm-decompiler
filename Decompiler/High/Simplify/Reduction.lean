@@ -1,6 +1,7 @@
 import Decompiler.High.Simplify.Code
 import Decompiler.High.Simplify.Alignment
 import Decompiler.High.Simplify.Offsets
+import Decompiler.High.Simplify.Narrow
 
 /-!
 Reduce pure scalar operations only after substitution. Distinguish an
@@ -151,6 +152,7 @@ private theorem opposite (env : Locals) (a b : Expr) {op alt} (proof : inverted 
 inductive Projection where
   | predicate
   | negation
+  | narrow
   | aligned (sumFirst inputFirst : Bool)
   | offset (outerFirst innerFirst resultFirst : Bool)
 
@@ -162,6 +164,17 @@ private structure Form (e : Expr) where
   args : List Expr
   shape : Projection
   law : ∀ env, compute env e = compute env (.apply name fields args)
+
+private def repeatedCast? :
+    (name : String) → (fs : List Field) → (xs : List Expr) → Option (Form (.apply name fs xs))
+  | "cast", [f], [.apply "cast" [g] [x]] =>
+    if ok : f = g ∧ Narrow.supported f = true then
+      some ⟨"cast",[f],[x],.narrow,by
+        intro env
+        rw [← ok.1]
+        exact Narrow.repeated ok.2 env x⟩
+    else none
+  | _,_,_ => none
 
 private def rejected (e : Expr) : Form (test "==" e) :=
   ⟨"!",[],[e],.negation,fun env => negative env e⟩
@@ -368,10 +381,10 @@ def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
           exact t.equal y)⟩
     return ← none
   let some i := (match es with
-    | [.var i,.literal _] | [.literal _,.var i] => some i
+    | [.var i] | [.var i,.literal _] | [.literal _,.var i] => some i
     | _ => none) | none
   if let some flag := flagTest? q name fs es then return flag
-  let t ← form? name fs xs
+  let t ← if name == "cast" then repeatedCast? name fs xs else form? name fs xs
   let limit := 1048576
   if safe : simple limit (.apply name fs es) = true ∧
       simple limit (.apply t.name t.fields t.args) = true then

@@ -204,7 +204,7 @@ private def rewrite (plan : Strategy) :
         if let some ⟨v,ok⟩ := Reduction.constant? (fs := fs) name args.valid allWords then
           return ⟨v,args.edits,ok⟩
       if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&" ||
-            name == "+" || name == "-") then
+            name == "+" || name == "-" || name == "cast") then
         if let some r := Reduction.apply? (name := name) (fs := fs) args.valid then
           let edits := {args.edits with
             reductions := args.edits.reductions.insert (st.cursor,r.source) r.shape}

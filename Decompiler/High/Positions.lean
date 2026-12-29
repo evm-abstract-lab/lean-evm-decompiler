@@ -192,6 +192,12 @@ def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
 private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
     (name : String) (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
   if st.reductions.isEmpty then return pos
+  if name == "cast" then
+    -- Both old masks own the surviving cast. The numeric input
+    -- still belongs to its original child, including after a move.
+    let [.var i] := args | return pos
+    let some .narrow := st.reductions[(cursor,i)]? | return pos
+    return group pos [pos]
   let [a,b] := args | return pos
   if name == "+" || name == "-" then
     -- A folded offset is shared by both former literals. The inner
@@ -224,7 +230,7 @@ private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
   match edit with
   | .predicate => return flag pos
   | .negation => return flag (pos.child 0)
-  | .aligned .. | .offset .. => return pos
+  | .narrow | .aligned .. | .offset .. => return pos
 
 /-- Pure right sides have no bindings. Once the user's span is known,
     propagate its children backwards through earlier substitutions. -/
