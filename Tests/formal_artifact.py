@@ -655,6 +655,69 @@ def check_storage_loop_sites(path, source, original):
         assert verify(path, packet, source=edited)["mapping"] == "replayed"
 
 
+def check_short_circuit_sites(data, first_pc, second_pc, join_pc):
+    # The rule for a word join is proved in Lean. The native projections
+    # must still distinguish the two tests and each conditional charge.
+    f = data["formal"]
+    rows = f["certificate"]["rows"]
+    locs = {(m["step"], m["role"]): m for m in data["mapping"]}
+
+    def term(m):
+        visible = f["reading"][m["readingStart"]:m["readingEnd"]]
+        assert visible == f["text"][m["start"]:m["end"]]
+        return visible
+
+    seen = bypassed = 0
+    for i, r in enumerate(rows):
+        if r["pc"] != first_pc:
+            continue
+        assert r["opcode"] == 0x57
+        # WETH also reaches this code with a known caller. Both jumps
+        # still have independent charges on the already resolved path.
+        if (i, "statement") not in locs:
+            assert [rows[k]["pc"] for k in range(i, i+5)] == [1810, 1972, 1973, 1974, 1977]
+            for j in (i, i+4):
+                fee = locs[j, "resource"]
+                assert f["text"][fee["start"]:fee["end"]] == "10"
+            bypassed += 1
+            continue
+        second = i + (40 if first_pc == 1810 else 4)
+        exit_step = second + (4 if first_pc == 1810 else 3)
+        assert (rows[second]["pc"], rows[exit_step]["pc"]) == (second_pc, join_pc)
+        assert rows[exit_step]["opcode"] == 0x57
+        first, other, test = locs[i, "statement"], locs[second, "value"], locs[exit_step, "statement"]
+        a, b, flag = term(first), term(other), term(test)
+        assert re.fullmatch(r"x\d+", flag)
+        assert first["end"] <= other["start"] < other["end"] < test["start"]
+        if rows[second]["opcode"] == 0x15:
+            assert re.fullmatch(r"\(x\d+ == x\d+\)", a)
+            assert re.fullmatch(r"\(x\d+ == evm\.not\(0\)\)", b)
+            load = locs[second - 2, "value"]
+            assert rows[second - 2]["opcode"] == 0x54
+            assert term(load).startswith("evm.sload(slot.mapping(slot.mapping(")
+            assert first["end"] < load["start"] < load["end"] < other["start"]
+            snippet = f["reading"][first["readingStart"]:test["readingEnd"]]
+            assert snippet.startswith(a + " || {") and snippet.endswith("unless " + flag)
+            assert snippet.count("evm.sload(") == 1
+            assert [o["pc"] for o in other["origins"]] == [1971, 1970]
+            assert [o["pc"] for o in test["origins"]] == [1977, 1973]
+            start = second - 1
+        else:
+            assert rows[second]["opcode"] == 0x11
+            assert re.fullmatch(r"\(x\d+ > 0\)", a) and re.fullmatch(r"\(x\d+ > 0\)", b)
+            assert f["reading"][first["readingEnd"]:other["readingStart"]] == " && "
+            start = i + 1
+        charges = [locs[j, "resource"] for j in range(start, exit_step)]
+        assert all(left["end"] < right["start"] for left, right in zip(charges, charges[1:]))
+        for j, charge in enumerate(charges, start):
+            assert f["text"][charge["start"]:charge["end"]] == str(rows[j]["gas"])
+            assert charge["origins"][0]["pc"] == rows[j]["pc"]
+            if j <= second:
+                assert f["reading"][charge["readingStart"]:charge["readingEnd"]] == b
+        seen += 1
+    assert (seen, bypassed) == ((1, 1) if first_pc == 1810 else (8, 0))
+
+
 def check_storage_lengths(path, weth):
     # Every recovered expression has an independent native source span.
     # No alias is inferred between the two reads of a given slot.
@@ -735,6 +798,11 @@ def check_dispatcher(path):
     changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
     real = artifact(weth)
     check_storage_lengths(path.with_suffix(".evm"), real)
+    check_short_circuit_sites(real, 1810, 1971, 1977)
+    original = real["formal"]["text"]
+    changed = original.replace(" || {", " && {", 1)
+    assert original != changed
+    verify_text(path.with_suffix(".evm"), weth, changed, 1)
     check_storage_loop_sites(path, weth, real)
     check_shared_indices(real, [2], 3)
     assert real["formal"]["status"] == "certified"
@@ -4376,6 +4444,7 @@ def router_roundtrip(temp):
     else:
         check_padded_range(data, padding)
     check_guarded_choices(data, guarded_choices, paired_errors)
+    check_short_circuit_sites(data, 16032, 16037, 16042)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.
     check_shared_indices(data, [3, 14], 4)

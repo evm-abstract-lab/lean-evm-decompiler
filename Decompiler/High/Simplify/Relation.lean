@@ -41,6 +41,8 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 0 (machine s x a (.runLoop (.repeatBody u))) (machine s y b (.runLoop (.repeatBody v)))
   | repeats {q next x y a b u v} {l r : Machine} : Stacks d'.functions q x y a b → Code next u v →
       l.done = false → r.done = false → Repeats (LoopExit q next x y a b u v) l r → Related d d' 0 l r
+  | together {q next x y a b u v} {l r : Machine} : Stacks d'.functions q x y a b → Code next u v →
+      l.done = false → r.done = false → Together (LoopExit q next x y a b u v) l r → Related d d' 0 l r
   | args {q s x y a b t vs us us'} : Stacks d'.functions q x y a b → Direct t → Codes q us us' →
       Related d d' 0 (machine s x a (.args t vs us)) (machine s y b (.args t vs us'))
   | child {q s x y a b name} : Stacks d'.functions q x y a b →
@@ -83,6 +85,7 @@ def Advances (d d' : Document) (k : Nat) (x y : Machine) : Prop :=
 theorem Related.done (ok : Related d d' k x y) : x.done = y.done := by
   induction ok <;> try rfl
   case repeats _ _ left right _ => exact left.trans right.symm
+  case together _ _ left right _ => exact left.trans right.symm
   case exit left right _ _ _ _ => exact left.trans right.symm
   case closed => assumption
   case followed _ stable current ih => exact ih.trans (stable _ _ current).1
@@ -200,6 +203,28 @@ theorem Advances.repeats {q next : Scope} {x y : Locals} {a b : List Kont} {l r 
     | commit ext => exact ⟨_,.eval (.fragment stack ext) body⟩
     | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
 
+theorem Advances.together {q next : Scope} {x y : Locals} {a b : List Kont} {l r : Machine} {u v}
+    (stack : Stacks d'.functions q x y a b) (body : Code next u v)
+    (h : Together (LoopExit q next x y a b u v) l r) :
+    Advances d d' k l r := by
+  obtain ⟨R,here,run⟩ := h
+  rcases run d d' l r here with same | silent
+  · intro z es step
+    obtain ⟨w,matchStep,done,next⟩ := same z es step
+    cases live : z.done with
+    | true => exact Follows.one matchStep (.closed done (Document.halted live))
+    | false =>
+      exact Follows.one matchStep
+        (.together stack body live (done.symm.trans live) ⟨R,next live,run⟩)
+  · refine Advances.both silent ?_
+    intro p t active ready ok
+    rcases ok with again | complete
+    · exact ⟨_,.together stack body active ready ⟨R,again,run⟩⟩
+    · cases complete with
+      | returned => exact ⟨_,.values stack⟩
+      | commit ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+      | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
+
 theorem entered {q : Scope} {s : State} {x y : Locals} {a b : List Kont} {u v : Expr}
     (stack : Stacks d'.functions q x y a b) (body : Code q u v)
     (prior : 0 < q.limit) :
@@ -214,6 +239,7 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
   intro p r active ready ok
   cases ok with
   | repeats loop => exact ⟨_,.repeats stack body active ready loop⟩
+  | together pair => exact ⟨_,.together stack body active ready pair⟩
   | returned => exact ⟨_,.values stack⟩
   | retainBlocks clean target frames =>
     subst q next

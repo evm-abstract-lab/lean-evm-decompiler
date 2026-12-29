@@ -258,11 +258,37 @@ private def repeated (p : SpanIndex) (yes no : SpanIndex) : SpanIndex :=
   | some (f,r) => .replayed f r [p.child 0,yes,no]
   | none => .missing
 
+/-- A short-circuit test still has two physical comparisons. Put the
+    bypassed zero on the deciding condition, the materialized bit on its
+    comparison and the final zero test on the one remaining flag read. -/
+private def beforeCondition (path : EvmLang.High.Path) (pos : SpanIndex)
+    (site : Track.Condition.Site) : SpanIndex :=
+  let value := pos.child 0
+  let choice := value.afterMeter site.first
+  let right := choice.child 1
+  let rhs := if site.nested then right.child 1 else right
+  let payload := rhs.afterMeter site.right
+  let oldArm := 2::0::0::path
+  let atWord := if site.nested then 1::oldArm else oldArm
+  let packed := replaceAfter atWord rhs (group payload [payload]) site.right.length
+  let restored := if site.nested then group right [right.child 0,packed] else packed
+  let first := choice.child 0
+  let select := group choice [first,first,restored]
+  let next := pos.child 1
+  let use := next.child 0
+  let cond := use.afterMeter site.use
+  let bit := cond.child 0
+  let test := group cond [group bit [bit,bit],cond.child 1,cond.child 2]
+  group pos [replaceAfter (0::path) value select site.first.length,
+    group next [replaceAfter (0::1::path) use test site.use.length,next.child 1]]
+
 /-- Restore the lexical shape of both result pairs after expanding the
     actual helper calls. Only the price prefix is split off the next
     operand. Each inactive alternative has a separate conditional price. -/
 def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Trace → SpanIndex
   | .same => pos
+  | .series first last => beforeChoices path (beforeChoices path pos last) first
+  | .condition site => beforeCondition path pos site
   | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
   | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
   | .pair a b =>
