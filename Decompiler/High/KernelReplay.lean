@@ -169,6 +169,15 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
         unless test.jumpPC.toNat < test.addr.toNat do
           Decompiler.High.Flow.reject pc "backedge"
         return ← splitAt test fresh (fun h p xs n => build h src p xs n fuel) port
+      -- A forward check can encounter the same ABI head, field, or
+      -- indexed element as the ordinary producer. Charge the work of
+      -- every fused instruction. The lift proves its actual byte offset.
+      if loadCandidate op then
+        if let some plan := Calldata.recognize src pc op slots fresh then
+          for _ in plan.arithmetic do Decompiler.High.Flow.spend pc 1
+          let t ← build port src (plan.atLoad+1) (.local fresh::plan.rest) (fresh+1) fuel
+          let sites := Sites.bind (sourceRow src plan.atLoad .CALLDATALOAD) t.sites
+          return ⟨plan.lift cap.2 t.region,plan.arithmetic.foldr (Sites.wire true) sites⟩
       let next := fun a n => build port src (pc+1) a n fuel
       have safe := cap.2
       let run : (o : Operation) → (arg : Imm) → Valid src pc o arg →

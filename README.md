@@ -259,6 +259,20 @@ stop
 分别构造两条路径的证明，再用现有优化器和导出检查核对整份正式文件。
 把 `@gas(3, 10)` 改成 `@gas(3, 9)`，正文看起来仍然相同，但原文件的证明已不适用。
 
+前向分支中的 calldata 读取也调用[同一套偏移检查](Decompiler/High/Flow/Calldata.lean)。
+下面这段的两个操作数来自第 0 和第 1 个参数。比例因子为 32，
+因此读取可以写成 `abi.element(x1, abi.head(1))`。把乘数改成 31，
+读取仍按原有的字节偏移表达，不能把它当成一个标准字间距。
+
+```sh
+src=346007575f5ffd5b60043560243560200201355f5260205ff3
+"$cli" --formal "$src" > element.evm
+python3 scripts/replay_formal.py element.evm --source "$src" --save-proof Element.lean
+```
+
+正式文件里的 `@gas(3, 5, 3)` 保留了压入比例因子、乘法和加法的扣费顺序。
+读取本身仍由原有的 calldata 规则执行。
+
 这条路径只为有限步数内可重建的前向条件分支提供额外的证明搜索。它避开了
 本机哈希表索引中的平台字长。脚本发现 `JUMPI` 只影响尝试顺序，不能授权一次跳转。
 所有路径都要证明同一份外部字节码与文件满足 `FinalTextCorrect`。
