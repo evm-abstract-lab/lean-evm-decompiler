@@ -1,0 +1,593 @@
+{
+  "before": "3978b4ee8fad738a9d185aedc6eab75b9cb97116",
+  "candidate": "882804c823f4de0afc72997722e98e454c7a0b1f",
+  "beforeToolchain": "leanprover/lean4:v4.33.0",
+  "candidateToolchain": "leanprover/lean4:v4.37.1",
+  "method": "The two project fixtures, four independent pairs of single-job batch-lang processes per profile and four timed requests per file in each process. One logical CPU shared by both sides. The host ran other checks concurrently. Each process was warmed separately. Percentiles use nearest rank. Native verification and comparison with direct reading output follow timing. No EthLib dependency in either executable.",
+  "evm64": {
+    "profile": "evm64",
+    "starts": 4,
+    "rounds": 4,
+    "binarySha256": {
+      "baseline": "926209d5ea1506d14223d165c0e98ffec5d4ee1fde621967187671a95d79db47",
+      "candidate": "0367eaa8aaeed15a57cc765f1b96d0030a033db7b01a05cc7868ffad719f452b"
+    },
+    "uniqueInputs": 2,
+    "common": 2,
+    "gained": 0,
+    "lost": 0,
+    "totals": {
+      "baseline": {
+        "certified": 2,
+        "wallMs": {
+          "sum": 5077.65,
+          "p50": 13.827,
+          "p95": 318.207,
+          "p99": 326.948
+        },
+        "commonLines": 3475,
+        "commonReadingBytes": 160721
+      },
+      "candidate": {
+        "certified": 2,
+        "wallMs": {
+          "sum": 4308.737,
+          "p50": 12.232,
+          "p95": 265.865,
+          "p99": 274.563
+        },
+        "commonLines": 3475,
+        "commonReadingBytes": 160721
+      }
+    },
+    "results": [
+      {
+        "file": "weth9.hex",
+        "bytes": 3124,
+        "sourceSha256": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
+        "baseline": {
+          "result": {
+            "status": "certified",
+            "lines": 239,
+            "readingBytes": 8631,
+            "formalBytes": 25067,
+            "readingSha256": "acda1297cf8c8395653ef8dcfb63740f269b3c118a61fc535e8c881e0ec3a616",
+            "formalSha256": "1028030f1f54217da2e16b76c3b4ce8cb5b63ae3e1a79a95bf2b2510f54e6192"
+          },
+          "elapsedNs": [
+            10786772,
+            13587729,
+            13741323,
+            13470200,
+            10704279,
+            13250072,
+            13560628,
+            13827332,
+            10704008,
+            13025876,
+            13489105,
+            13734931,
+            10671999,
+            13444012,
+            13607645,
+            13693263
+          ],
+          "wallMs": {
+            "sum": 205.299,
+            "p50": 13.47,
+            "p95": 13.827,
+            "p99": 13.827
+          },
+          "byStartMs": [
+            {
+              "sum": 51.586,
+              "p50": 13.47,
+              "p95": 13.741,
+              "p99": 13.741
+            },
+            {
+              "sum": 51.342,
+              "p50": 13.25,
+              "p95": 13.827,
+              "p99": 13.827
+            },
+            {
+              "sum": 50.954,
+              "p50": 13.026,
+              "p95": 13.735,
+              "p99": 13.735
+            },
+            {
+              "sum": 51.417,
+              "p50": 13.444,
+              "p95": 13.693,
+              "p99": 13.693
+            }
+          ],
+          "verified": true
+        },
+        "candidate": {
+          "result": {
+            "status": "certified",
+            "lines": 239,
+            "readingBytes": 8631,
+            "formalBytes": 25067,
+            "readingSha256": "acda1297cf8c8395653ef8dcfb63740f269b3c118a61fc535e8c881e0ec3a616",
+            "formalSha256": "1028030f1f54217da2e16b76c3b4ce8cb5b63ae3e1a79a95bf2b2510f54e6192"
+          },
+          "elapsedNs": [
+            9964116,
+            11246374,
+            11329458,
+            11274928,
+            9894145,
+            11104511,
+            12232223,
+            11293762,
+            9975055,
+            11304002,
+            11257816,
+            11447086,
+            9959636,
+            11308159,
+            12201215,
+            11157128
+          ],
+          "wallMs": {
+            "sum": 176.95,
+            "p50": 11.258,
+            "p95": 12.232,
+            "p99": 12.232
+          },
+          "byStartMs": [
+            {
+              "sum": 43.815,
+              "p50": 11.246,
+              "p95": 11.329,
+              "p99": 11.329
+            },
+            {
+              "sum": 44.525,
+              "p50": 11.105,
+              "p95": 12.232,
+              "p99": 12.232
+            },
+            {
+              "sum": 43.984,
+              "p50": 11.258,
+              "p95": 11.447,
+              "p99": 11.447
+            },
+            {
+              "sum": 44.626,
+              "p50": 11.157,
+              "p95": 12.201,
+              "p99": 12.201
+            }
+          ],
+          "verified": true
+        }
+      },
+      {
+        "file": "router02.hex",
+        "bytes": 21943,
+        "sourceSha256": "ccef50da4af021b09ada39d78db5d281fffff81a57969c7028bccc1f50d37854",
+        "candidate": {
+          "result": {
+            "status": "certified",
+            "lines": 3236,
+            "readingBytes": 152090,
+            "formalBytes": 327048,
+            "readingSha256": "f3e654ae870a8759d6d3f2d1816f1e9629de24891e7dc21126a082b39481cd6a",
+            "formalSha256": "07bb0cdf17d5fce9dabb53bb43f7a903fb41f20d91f934f9a206e9df7d86c5ef"
+          },
+          "elapsedNs": [
+            257371819,
+            261369024,
+            262355885,
+            259977871,
+            238409157,
+            260192610,
+            238297428,
+            257572688,
+            256387408,
+            265783939,
+            259483591,
+            274562764,
+            255007716,
+            263469363,
+            265865387,
+            255680853
+          ],
+          "wallMs": {
+            "sum": 4131.788,
+            "p50": 259.484,
+            "p95": 274.563,
+            "p99": 274.563
+          },
+          "byStartMs": [
+            {
+              "sum": 1041.075,
+              "p50": 259.978,
+              "p95": 262.356,
+              "p99": 262.356
+            },
+            {
+              "sum": 994.472,
+              "p50": 238.409,
+              "p95": 260.193,
+              "p99": 260.193
+            },
+            {
+              "sum": 1056.218,
+              "p50": 259.484,
+              "p95": 274.563,
+              "p99": 274.563
+            },
+            {
+              "sum": 1040.023,
+              "p50": 255.681,
+              "p95": 265.865,
+              "p99": 265.865
+            }
+          ],
+          "verified": true
+        },
+        "baseline": {
+          "result": {
+            "status": "certified",
+            "lines": 3236,
+            "readingBytes": 152090,
+            "formalBytes": 327048,
+            "readingSha256": "f3e654ae870a8759d6d3f2d1816f1e9629de24891e7dc21126a082b39481cd6a",
+            "formalSha256": "07bb0cdf17d5fce9dabb53bb43f7a903fb41f20d91f934f9a206e9df7d86c5ef"
+          },
+          "elapsedNs": [
+            294526649,
+            307839587,
+            312003892,
+            297304981,
+            297271610,
+            302179463,
+            293783266,
+            318207016,
+            285084326,
+            326948202,
+            313602031,
+            309338029,
+            298996133,
+            311187419,
+            310876912,
+            293201481
+          ],
+          "wallMs": {
+            "sum": 4872.351,
+            "p50": 302.179,
+            "p95": 326.948,
+            "p99": 326.948
+          },
+          "byStartMs": [
+            {
+              "sum": 1211.675,
+              "p50": 297.305,
+              "p95": 312.004,
+              "p99": 312.004
+            },
+            {
+              "sum": 1211.441,
+              "p50": 297.272,
+              "p95": 318.207,
+              "p99": 318.207
+            },
+            {
+              "sum": 1234.973,
+              "p50": 309.338,
+              "p95": 326.948,
+              "p99": 326.948
+            },
+            {
+              "sum": 1214.262,
+              "p50": 298.996,
+              "p95": 311.187,
+              "p99": 311.187
+            }
+          ],
+          "verified": true
+        }
+      }
+    ]
+  },
+  "unrestricted": {
+    "profile": "unrestricted",
+    "starts": 4,
+    "rounds": 4,
+    "binarySha256": {
+      "baseline": "926209d5ea1506d14223d165c0e98ffec5d4ee1fde621967187671a95d79db47",
+      "candidate": "0367eaa8aaeed15a57cc765f1b96d0030a033db7b01a05cc7868ffad719f452b"
+    },
+    "uniqueInputs": 2,
+    "common": 2,
+    "gained": 0,
+    "lost": 0,
+    "totals": {
+      "baseline": {
+        "certified": 2,
+        "wallMs": {
+          "sum": 5382.293,
+          "p50": 15.353,
+          "p95": 349.36,
+          "p99": 355.549
+        },
+        "commonLines": 3475,
+        "commonReadingBytes": 160721
+      },
+      "candidate": {
+        "certified": 2,
+        "wallMs": {
+          "sum": 4609.344,
+          "p50": 13.504,
+          "p95": 300.914,
+          "p99": 307.929
+        },
+        "commonLines": 3475,
+        "commonReadingBytes": 160721
+      }
+    },
+    "results": [
+      {
+        "file": "weth9.hex",
+        "bytes": 3124,
+        "sourceSha256": "5566bf50796faf93c9b6f6adacd3b32c70bfe16b48ffc59db6cd144cbdc89739",
+        "baseline": {
+          "result": {
+            "status": "certified",
+            "lines": 239,
+            "readingBytes": 8631,
+            "formalBytes": 25074,
+            "readingSha256": "acda1297cf8c8395653ef8dcfb63740f269b3c118a61fc535e8c881e0ec3a616",
+            "formalSha256": "1db70b2ea0c08989e641634eb985f823f20efe9bda70c05b24c67453b502c617"
+          },
+          "elapsedNs": [
+            11077069,
+            13444341,
+            15353391,
+            13991906,
+            10670876,
+            13227237,
+            13559955,
+            15009604,
+            10729254,
+            13097217,
+            13590602,
+            13624775,
+            10648233,
+            13300514,
+            13371204,
+            14024807
+          ],
+          "wallMs": {
+            "sum": 208.721,
+            "p50": 13.371,
+            "p95": 15.353,
+            "p99": 15.353
+          },
+          "byStartMs": [
+            {
+              "sum": 53.867,
+              "p50": 13.444,
+              "p95": 15.353,
+              "p99": 15.353
+            },
+            {
+              "sum": 52.468,
+              "p50": 13.227,
+              "p95": 15.01,
+              "p99": 15.01
+            },
+            {
+              "sum": 51.042,
+              "p50": 13.097,
+              "p95": 13.625,
+              "p99": 13.625
+            },
+            {
+              "sum": 51.345,
+              "p50": 13.301,
+              "p95": 14.025,
+              "p99": 14.025
+            }
+          ],
+          "verified": true
+        },
+        "candidate": {
+          "result": {
+            "status": "certified",
+            "lines": 239,
+            "readingBytes": 8631,
+            "formalBytes": 25074,
+            "readingSha256": "acda1297cf8c8395653ef8dcfb63740f269b3c118a61fc535e8c881e0ec3a616",
+            "formalSha256": "1db70b2ea0c08989e641634eb985f823f20efe9bda70c05b24c67453b502c617"
+          },
+          "elapsedNs": [
+            10593623,
+            11331471,
+            12115345,
+            11383869,
+            9969124,
+            13503961,
+            11284844,
+            11786425,
+            9875359,
+            11148992,
+            11460580,
+            11343533,
+            10121787,
+            12781841,
+            12227142,
+            11307977
+          ],
+          "wallMs": {
+            "sum": 182.236,
+            "p50": 11.331,
+            "p95": 13.504,
+            "p99": 13.504
+          },
+          "byStartMs": [
+            {
+              "sum": 45.424,
+              "p50": 11.331,
+              "p95": 12.115,
+              "p99": 12.115
+            },
+            {
+              "sum": 46.544,
+              "p50": 11.285,
+              "p95": 13.504,
+              "p99": 13.504
+            },
+            {
+              "sum": 43.828,
+              "p50": 11.149,
+              "p95": 11.461,
+              "p99": 11.461
+            },
+            {
+              "sum": 46.439,
+              "p50": 11.308,
+              "p95": 12.782,
+              "p99": 12.782
+            }
+          ],
+          "verified": true
+        }
+      },
+      {
+        "file": "router02.hex",
+        "bytes": 21943,
+        "sourceSha256": "ccef50da4af021b09ada39d78db5d281fffff81a57969c7028bccc1f50d37854",
+        "candidate": {
+          "result": {
+            "status": "certified",
+            "lines": 3236,
+            "readingBytes": 152090,
+            "formalBytes": 327055,
+            "readingSha256": "f3e654ae870a8759d6d3f2d1816f1e9629de24891e7dc21126a082b39481cd6a",
+            "formalSha256": "6349a2fddc9d7ca8f871d38c361b8f0529f6787e3cbe7db17d60bb5978e602e3"
+          },
+          "elapsedNs": [
+            276619025,
+            287348299,
+            300914455,
+            307929366,
+            288468093,
+            286401971,
+            256769008,
+            264532169,
+            240035314,
+            279154383,
+            263720552,
+            260025786,
+            285920862,
+            278904527,
+            270129268,
+            280234694
+          ],
+          "wallMs": {
+            "sum": 4427.108,
+            "p50": 278.905,
+            "p95": 307.929,
+            "p99": 307.929
+          },
+          "byStartMs": [
+            {
+              "sum": 1172.811,
+              "p50": 287.348,
+              "p95": 307.929,
+              "p99": 307.929
+            },
+            {
+              "sum": 1096.171,
+              "p50": 264.532,
+              "p95": 288.468,
+              "p99": 288.468
+            },
+            {
+              "sum": 1042.936,
+              "p50": 260.026,
+              "p95": 279.154,
+              "p99": 279.154
+            },
+            {
+              "sum": 1115.189,
+              "p50": 278.905,
+              "p95": 285.921,
+              "p99": 285.921
+            }
+          ],
+          "verified": true
+        },
+        "baseline": {
+          "result": {
+            "status": "certified",
+            "lines": 3236,
+            "readingBytes": 152090,
+            "formalBytes": 327055,
+            "readingSha256": "f3e654ae870a8759d6d3f2d1816f1e9629de24891e7dc21126a082b39481cd6a",
+            "formalSha256": "6349a2fddc9d7ca8f871d38c361b8f0529f6787e3cbe7db17d60bb5978e602e3"
+          },
+          "elapsedNs": [
+            328243764,
+            344839681,
+            355548646,
+            349360115,
+            322367902,
+            313937472,
+            333836124,
+            309714976,
+            285190732,
+            300604776,
+            327654754,
+            324727954,
+            299864420,
+            330711303,
+            305633019,
+            341336541
+          ],
+          "wallMs": {
+            "sum": 5173.572,
+            "p50": 324.728,
+            "p95": 355.549,
+            "p99": 355.549
+          },
+          "byStartMs": [
+            {
+              "sum": 1377.992,
+              "p50": 344.84,
+              "p95": 355.549,
+              "p99": 355.549
+            },
+            {
+              "sum": 1279.856,
+              "p50": 313.937,
+              "p95": 333.836,
+              "p99": 333.836
+            },
+            {
+              "sum": 1238.178,
+              "p50": 300.605,
+              "p95": 327.655,
+              "p99": 327.655
+            },
+            {
+              "sum": 1277.545,
+              "p50": 305.633,
+              "p95": 341.337,
+              "p99": 341.337
+            }
+          ],
+          "verified": true
+        }
+      }
+    ]
+  }
+}
