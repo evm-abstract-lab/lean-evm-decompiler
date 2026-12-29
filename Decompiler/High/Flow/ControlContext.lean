@@ -328,8 +328,11 @@ private def zeroLoad? (src : ByteArray) (push : Nat) : Option Nat := do
 def indexed (src : ByteArray) (pc : Nat) : Bool := Id.run do
   let mut pos := pc+2
   unless src[pc+1]? == some 0x02 do
-    unless src[pc+1]? == some 0x60 && src[pc+2]? == some 1 && src[pc+3]? == some 0x1b do
-      return false
+    -- Packed records can occupy any power of two bytes up to one
+    -- word. The checked copy and load determine the actual suffix.
+    unless src[pc+1]? == some 0x60 do return false
+    let shift := src[pc+2]?.getD 0
+    unless 1 ≤ shift && shift ≤ 5 && src[pc+3]? == some 0x1b do return false
     pos := pc+4
   for _ in [:12] do
     let some byte := src[pos]? | return false

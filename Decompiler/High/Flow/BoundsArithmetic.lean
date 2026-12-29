@@ -53,6 +53,39 @@ private def rangeStep {src pc port} (o : Operator) (a b : Arg) (rest : List Arg)
         subst xs
         exact Arg.bounded_word.mpr ⟨by simp [List.lookup],Nat.zero_le _,bound av bv⟩) tail⟩
 
+/-- Retain the range of an index before a shift. Comparisons always
+    yield a bit. A bitwise conjunction cannot exceed either input,
+    including a success word returned by a previous call. -/
+def indexWord? {src pc op port} (slots : List Arg) (site : Valid src pc op none)
+    (fresh : Nat) (safe : floor port ≤ fresh) : Option (Step src pc slots port) := do
+  guard (op == .GT || op == .AND)
+  guard (src[pc.toNat+1]? == some 0x60 && src[pc.toNat+3]? == some 0x1b)
+  match hs : slots with
+  | a::b::rest =>
+    guard (a.binding.isSome || b.binding.isSome)
+    if ok : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
+      match ho : op with
+      | .CompBit .GT =>
+        return hs ▸ rangeStep (binaryRule .gt) a b rest (by rw [ho] at site; exact site)
+          rfl rfl ok.1 fresh ok.2 safe 2 (by
+            intro env x y _ _
+            change (x.gt y).toNat < 2
+            unfold UInt256.gt
+            split <;> decide)
+      | .CompBit .AND =>
+        -- Leave literal masks to the ordinary mask rule.
+        guard (a.binding.isSome && b.binding.isSome && min (interval a).2 (interval b).2 ≤ 256)
+        return hs ▸ rangeStep (binaryRule .and) a b rest (by rw [ho] at site; exact site)
+          rfl rfl ok.1 fresh ok.2 safe (min (interval a).2 (interval b).2) (by
+            intro env x y ax by'
+            change (x.toNat &&& y.toNat) % UInt256.size < _
+            exact Nat.lt_of_le_of_lt (Nat.mod_le ..) (Nat.lt_min.mpr
+              ⟨Nat.lt_of_le_of_lt Nat.and_le_left (within ax).2,
+                Nat.lt_of_le_of_lt Nat.and_le_right (within by').2⟩))
+      | _ => none
+    else none
+  | _ => none
+
 private def upper (n : Nat) := (UInt256.size-1) / n + 1
 
 private theorem belowUpper (v : UInt256) (n : Nat) : v.toNat / n < upper n :=

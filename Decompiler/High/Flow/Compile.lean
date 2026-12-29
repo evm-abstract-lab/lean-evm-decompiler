@@ -345,11 +345,13 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     -- Only attempt a new menu after every earlier plan failed. Keep the
     -- original diagnostic if the proposed transfers cannot all be proved.
     if let some block := Routes.demandReturn graph points e then return .ok (finish block)
-    -- A byte preceding a failed transfer can suggest a scaled target.
-    -- It cannot authorize an edge. The builder checks the actual SHL,
-    -- including the physical instruction boundary and the input range.
+    -- SHL, with or without an intervening ADD, suggests a scaled
+    -- target. A byte in PUSH data can schedule another attempt but
+    -- cannot authorize any edge. The builder checks the actual source
+    -- instructions, argument ranges and physical destinations.
     if (e.lost.isSome || e.reason == "unresolved conditional destination") &&
-        e.pc > 0 && src[e.pc-1]? == some 0x1b then
+        ((e.pc > 0 && src[e.pc-1]? == some 0x1b) ||
+         (e.pc ≥ 2 && src[e.pc-2]? == some 0x1b && src[e.pc-1]? == some 0x01)) then
       let strided := {graph with allowIndirect := true, scaledTargets := true}
       match refineJoins strided (min budget 65536) 2 (min work 196608) with
       | .ok direct _ =>

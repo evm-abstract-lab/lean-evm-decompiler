@@ -68,4 +68,76 @@ def stride? {src pc port} (slots : List Arg) (site : Valid src pc .SHL none)
     else none
   | _ => none
 
+/-- The low bits of a shifted word are zero even after the EVM's
+    modular reduction. Adding a base can change only their residue
+    class. An arbitrary high part still requires a bad-jump leaf. -/
+private theorem shifted_low (k x : UInt256) (small : k.toNat < 256) :
+    (x.shiftLeft k).toNat % 2^k.toNat = 0 := by
+  simp only [UInt256.shiftLeft,ite_eq_right (Nat.not_le.mpr small),Nat.shiftLeft_eq]
+  change (x.toNat * 2^k.toNat % UInt256.size % UInt256.size) % 2^k.toNat = 0
+  have divides : 2^k.toNat ∣ UInt256.size := Nat.pow_dvd_pow 2 (Nat.le_of_lt small)
+  rw [Nat.mod_mod, Nat.mod_mod_of_dvd _ divides,Nat.mul_mod_left]
+
+private theorem added_low {k low : Nat} (base x : UInt256) (small : k ≤ 256)
+    (known : x.toNat % 2^k = low) :
+    (base+x).toNat % 2^k = (base.toNat+low) % 2^k := by
+  change (base.toNat+x.toNat) % UInt256.size % 2^k = _
+  have divides : 2^k ∣ UInt256.size := Nat.pow_dvd_pow 2 small
+  rw [Nat.mod_mod_of_dvd _ divides, ← known, Nat.add_mod_mod]
+
+private def lowStep {src pc port} (o : Operator) (a b : Arg) (rest : List Arg)
+    (site : Valid src pc o.op none) (arity : o.op.popArity = 2) (push : o.op.pushArity = 1)
+    (room : rest.length+1 ≤ 1024) (fresh : Nat) (free : Fresh fresh rest) (safe : floor port ≤ fresh)
+    (k low : Nat) (holds : ∀ {env x y}, a.word env = some x → b.word env = some y →
+      (o.value [x,y]).toNat % 2^k = low) : Step src pc (a::b::rest) port :=
+  ⟨.fragment fresh k low::rest,true,fun tail =>
+    calculationAs o.metered site [a,b] rest arity.symm
+      (by simp only [Operator.metered,List.length_append,List.length_cons,List.length_nil,push,arity]; omega)
+      fresh free safe (.fragment fresh k low) (by
+        intro env xs read
+        rw [arguments_cons,arguments_cons] at read
+        cases av : a.word env <;> simp [av] at read
+        cases bv : b.word env <;> simp [bv,arguments] at read
+        subst xs
+        exact Arg.fragment_word.mpr ⟨by simp [List.lookup],holds av bv⟩) tail⟩
+
+/-- Nominate SHL followed by a constant base, ADD and a transfer.
+    Small input intervals already have a more precise range rule. -/
+def baseStep? {src pc op port} (slots : List Arg) (site : Valid src pc op none)
+    (fresh : Nat) (safe : floor port ≤ fresh) : Option (Step src pc slots port) := do
+  guard (op == .SHL || op == .ADD)
+  let transfer (p : Nat) := src[p]? == some 0x56 || src[p]? == some 0x57
+  match h : slots with
+  | .literal k::a::rest =>
+    if ok : rest.length+1 ≤ 1024 ∧ Fresh fresh rest then
+      match ho : op with
+      | .CompBit .SHL =>
+        let width := pushWidth (src[pc.toNat+1]?.getD 0)
+        let add := pc.toNat+2+width
+        guard (width > 0 && src[add]? == some 1 && transfer (add+1) &&
+          a.binding.isSome && (interval a).2 - (interval a).1 > 256)
+        if small : k.toNat < 256 then
+          return h ▸ lowStep (binaryRule .shl) (.literal k) a rest (by rw [ho] at site; exact site)
+            rfl rfl ok.1 fresh ok.2 safe k.toNat 0 (by
+              intro env x y val _
+              cases val
+              exact shifted_low k y small)
+        else none
+      | .StopArith .ADD =>
+        guard (transfer (pc.toNat+1))
+        match ha : a with
+        | .fragment id bits low =>
+          if small : bits ≤ 256 then
+            return h ▸ ha ▸ lowStep (binaryRule .add) (.literal k) (.fragment id bits low) rest
+              (by rw [ho] at site; exact site) rfl rfl ok.1 fresh ok.2 safe bits
+              ((k.toNat+low) % 2^bits) (by
+                intro env x y val read
+                cases val
+                exact added_low k y small (Arg.fragment_word.mp read).2)
+          else none
+        | _ => none
+      | _ => none
+    else none
+  | _ => none
+
 end Decompiler.High.Flow.Bounds

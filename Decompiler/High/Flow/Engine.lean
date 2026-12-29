@@ -493,6 +493,9 @@ private abbrev Successor (src : ByteArray) :=
             let reply := guard.lift safe false failure.region success.region
             return ⟨emit reply,
               .message false row (.shared (.branch jump failure.sites .returnedWords guard.leading) success.sites)⟩
+    if graph.scaledTargets then
+      let t ← recur port barriers (pc+1) (.bounded fresh 0 2::rest) (fresh+2) fuel
+      return ⟨emit (Reply.bounded yes.1 yes.2 safe t.region),.message true row t.sites⟩
     let t ← recur port barriers (pc+1) (.local fresh::rest) (fresh+2) fuel
     let reply := Reply.numeric yes.1 yes.2 safe t.region
     return ⟨emit reply,.message true row t.sites⟩
@@ -787,7 +790,15 @@ private structure Alternatives {src} (g : SourceInfo src) (a : Arg) (args : List
     Attempt (Alternatives g a args port) := do
   spend pc (match a with | .choices _ labels => labels.length | _ => g.targets.index.size)
   let targets := Indirect.destinations g a
-  let limit := match a with | .choices .. => 128 | _ => 32
+  -- A scaled sum can cover a dense interval of in-image offsets.
+  -- Only in the last retry, allow the finite-switch cap for that
+  -- case. The generic bad-jump leaf remains for all non-labels.
+  let limit := match a with
+    | .choices .. => 128
+    | .bounded _ _ hi =>
+      if g.scaledTargets && hi ≤ src.size && pc.toNat ≥ 2 &&
+          src[pc.toNat-2]? == some 0x1b && src[pc.toNat-1]? == some 0x01 then 128 else 32
+    | _ => 32
   if targets.length > limit then reject pc "too many computed jump destinations"
   let mut choices : List (Indirect.Arm src args port × Sites) := []
   let mut left := budget
@@ -1302,6 +1313,10 @@ private def compileAt {src : ByteArray} (graph : SourceInfo src) (visited : Visi
               let wire := Sites.wire (meterInOperand tail.region.body)
               let band := sourceRow src field.atAnd .AND
               return ⟨field.lift tail.region,wire row (wire field.literal (wire band tail.sites))⟩
+          if graph.scaledTargets then
+            if let some step := Bounds.indexWord? slots checked fresh safe <|>
+                Bounds.baseStep? slots checked fresh safe then
+              return ← boundedStep row fresh next step
           if let some step := TableValue.arithmetic? slots checked fresh safe then
             return ← boundedStep row fresh next step
           if operation ∈ [Operation.MCOPY,.CALLDATACOPY,.CODECOPY,.RETURNDATACOPY,.EXTCODECOPY] then
