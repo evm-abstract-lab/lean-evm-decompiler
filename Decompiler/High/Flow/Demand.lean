@@ -244,15 +244,24 @@ private def leading (src : ByteArray) (points : Context.Points) : Std.HashSet (N
 /-- Initial cuts record the actual values reaching candidate joins.
     The exploratory region is never published. Rebuild every selected
     arm with the proposed interface and recheck every transfer. -/
-private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool) : List (Nat × Nat) := Id.run do
+private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool)
+    (byHeight := false) : List (Nat × Nat) := Id.run do
   let mut seen : Std.HashSet (Nat × Nat) := {}
+  let mut arrivals : Std.HashSet (Nat × Nat) := {}
   let mut out := []
   for c in points.states, i in [:points.states.size] do
     if c.pc == 0 || !g.targets.accepts c.pc then continue
-    if (points.predecessors[i]?.getD []).length < 2 then continue
+    let single : Bool := (points.predecessors[i]?.getD []).length < 2
+    if single && !byHeight then continue
     if (points.successors[i]?.getD []).all (· ≥ points.states.size) then continue
     let size := points.height i
     if seen.contains (c.pc,size) then continue
+    -- Different callers can reach the same label at the same height
+    -- while keeping separate context keys for their return words.
+    if single then
+      let (again,next) := arrivals.containsThenInsert (c.pc,size)
+      arrivals := next
+      unless again do continue
     if seen.size ≥ 4096 then break
     seen := seen.insert (c.pc,size)
     out := (c.pc,size)::out
@@ -262,6 +271,11 @@ private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional
   -- selector, word and use evidence still applies to the entire plan.
   if optional && !out.isEmpty then
     let keep := leading src points
+    -- The backward walk can reach a callee through its caller's input
+    -- reads. Keep the shallow decoder in place and offer a deeper
+    -- entry if the same label is shared with one fewer operand.
+    if byHeight then
+      return out.filter fun (pc,h) => !keep.contains (pc,h) || (h > 0 && seen.contains (pc,h-1))
     let body := out.filter (fun k => !keep.contains k)
     let fraction := if points.states.size ≤ 4096 then 16 else 8
     if (seen.size - body.length) * fraction ≤ seen.size then out := body
@@ -320,15 +334,15 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
 /-- Limit optional speculation relative to the checked tree. A large
     number of small fragments rarely repays the transfers between them.
     A recovery attempt without an incumbent gets the full search budget. -/
-def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
-    (compact := false) (localJoins := false) :
-    Option (Block src 0 []) := do
+def demandWithin {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat)
+    (compact localJoins byHeight : Bool) (allowance := work) :
+    Option (Block src 0 [] × Nat) := do
   -- On a failed recovery the partial graph can still suggest useful
   -- cuts. Discovery and final construction independently check the
   -- transfers. Avoid the extra search when a complete tree exists.
   guard (incumbent.isNone || points.states.size < Context.graphLimit src)
   guard (points.within maxHeight)
-  let cuts := stops graph points incumbent.isSome
+  let cuts := stops graph points incumbent.isSome byHeight
   guard (!cuts.isEmpty)
   let overhead := if compact then maxHeight + maxHeight/2 else maxHeight
   guard (incumbent.all (fun size => cuts.length * overhead ≤ size))
@@ -340,7 +354,7 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   -- worklist can still revisit every incoming context. Reserve one
   -- extra work unit per context on large graphs within the same cap.
   let visits := max 4096 points.states.size
-  let effort := incumbent.elim work (fun size => min work (3*size + visits))
+  let effort := min allowance (incumbent.elim work (fun size => min work (3*size + visits)))
   -- On small graphs an early guard can keep the successful path flat.
   -- On large graphs bound the cost of repeatedly checking its other arm.
   let guards := if incumbent.isSome && (localJoins || points.states.size ≤ 4096) then graph.guards else {}
@@ -352,8 +366,14 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   let .ok (g,successors,splitCallers) left := discover graph initial budget retry (ordinary graph) effort | none
   -- The more specific fallback pays for discovery and rebuilding
   -- out of a single work allowance.
-  let .ok block _ := build graph g successors budget (if splitCallers then left else effort) | none
-  return block
+  let .ok block rebuilt := build graph g successors budget (if splitCallers then left else effort) | none
+  -- A retry may spend only the remainder of each phase. A single
+  -- lower allowance suffices for both discovery and reconstruction.
+  return (block,min left rebuilt)
+
+def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
+    (compact := false) (localJoins := false) : Option (Block src 0 []) :=
+  (demandWithin graph points incumbent compact localJoins false).map Prod.fst
 
 /-- Special arithmetic entries need cuts before the local operands
     would be widened. Add only observed heights, then run the same

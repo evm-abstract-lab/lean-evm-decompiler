@@ -222,7 +222,8 @@ private theorem scaledTransfer_of_push {src : ByteArray} {j w : Nat}
   simp [width,shift]
 
 def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
-    (prefer : α → α → Bool) : Except Failure α := Id.run do
+    (prefer : α → α → Bool) (upgrade : α → (Unit → α) → α := fun next _ => next) :
+    Except Failure α := Id.run do
   let targets := IR.Targets.compile src
   let (ratios,reloads) := Context.hints src
   -- On a large image the ordinary unrestricted destination set already
@@ -285,7 +286,7 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     if w > 384 && (!compact || (2*n > 3*src.size && dense)) then
       -- Try the flat menu first. A local join can prevent its enclosing
       -- menu from closing, even when the flat search succeeds cheaply.
-      if let some regions := Routes.demand graph points (some w) compact then
+      if let some (regions,left) := Routes.demandWithin graph points (some w) compact false false then
         let cheaper := if compact then 10*regions.sites.weight ≤ 7*w
           else 3*regions.sites.weight < 2*w
         if cheaper then
@@ -294,6 +295,19 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           -- loop outlining. Use the finished readings in this case.
           if compact && 2*w ≤ 3*regions.sites.weight then
             return block.comparePrepared regions finish prefer
+          -- A shared decoder can hide argument evidence in a large
+          -- dispatch. Keep any successful first layout. If it loses
+          -- observations, spend only unused work on internal calls
+          -- with local joins. Defer the original tree only when both
+          -- occurrence measures shrink and the new layout covers it.
+          if w > 32768 && n > 4*src.size && points.states.size ≤ 4096 &&
+              (points.successors[0]?.getD [])[2]?.isSome then
+            if Layouts.covers regions.observations block.observations then return finish regions
+            if let some (nested,_) := Routes.demandWithin graph points (some w) false true true left then
+              if 5*nested.sites.weight < 4*w && 5*nested.sites.count < 4*n &&
+                  Layouts.covers nested.observations block.observations then
+                return upgrade (finish nested) (fun _ => finish block)
+            return finish block
           return finish (block.preferShared regions)
       -- A large flat menu can still duplicate a long successor at each
       -- branch. Only retry that case, retaining the same coverage gate.

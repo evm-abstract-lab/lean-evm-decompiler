@@ -647,8 +647,9 @@ def artifactWith (p : Reading.Profile) (source : ByteArray) : Json := Id.run do
   let image := Task.spawn fun _ =>
     let hir := (recoverProgram source).toHIR
     (hirImage hir,toJson (disassembly hir.source))
-  let plan := prepare p source
-  let program := Publication.outputUsing Plan.evidence Plan.typed plan source
+  let ready := published p source
+  let plan := ready.1
+  let program := ready.2
   let (high,locations,layouts) := match program with
     | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
     | .ok out => formalJson p source out plan.toOption
@@ -663,9 +664,7 @@ theorem artifactWith_correct (p : Reading.Profile) :
     DecompilerBase.Structured.WireCorrect (generateWith p) (artifactWith p) := by
   intro src
   dsimp only
-  have actual : Publication.outputUsing Plan.evidence Plan.typed (prepare p src) src =
-      (generateWith p src).high :=
-    Publication.outputUsing_eq Plan.evidence Plan.typed (prepare p src) src
+  have actual : (published p src).2 = (generateWith p src).high := rfl
   cases h : (generateWith p src).high with
   | error err =>
     simp only [artifactWith,Id.run,actual,h]
