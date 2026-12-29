@@ -256,18 +256,31 @@ private def lineBreaks (body : String) : Nat :=
 /-- Compare the completed reading projections after all scalar, memory
     and helper rewrites. Return to the ordinary tree only when both
     measures improve and the full formal document can be published. -/
-private def smallerReading (tree menu : Plan) : Bool :=
-  let a := (Emission.texts tree.evidence.document false).2
-  let b := (Emission.texts menu.evidence.document false).2
+private def shorter (a b : String) : Bool :=
   a.utf8ByteSize < b.utf8ByteSize && lineBreaks a < lineBreaks b
 
+private def smallerReading (tree menu : Plan) : Bool :=
+  shorter (Emission.texts tree.evidence.document false).2
+    (Emission.texts menu.evidence.document false).2
+
+/-- Comparing the readings already emitted the formal file. Use that
+    very file for admission without a second pass over the tree. -/
 private def preferMenu (src : ByteArray) (tree menu : Plan) : Bool :=
-  !(smallerReading tree menu && admissiblePlan src tree)
+  let pair := Emission.texts tree.evidence.document false
+  let other := (Emission.texts menu.evidence.document false).2
+  !(shorter pair.2 other && Publication.admissibleText src tree.evidence tree.typed
+    pair.1 (Emission.pretty_texts tree.evidence.document false))
+
+private theorem preferMenu_eq (src : ByteArray) (tree menu : Plan) :
+    preferMenu src tree menu = !(smallerReading tree menu && admissiblePlan src tree) := by
+  rw [admissible_iff]
+  simp only [preferMenu,smallerReading]
+  rw [Publication.admissibleText_eq Plan.evidence Plan.typed src tree]
 
 private theorem preferMenu_iff (src : ByteArray) (tree menu : Plan) :
     preferMenu src tree menu = false ↔ smallerReading tree menu = true ∧
       (Publication.outputUsing Plan.evidence Plan.typed (.ok tree) src).toOption.isSome = true := by
-  simp [preferMenu,admissible_iff]
+  simp [preferMenu_eq,admissible_iff]
 
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile

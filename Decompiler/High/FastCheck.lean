@@ -8,7 +8,7 @@ The fast paths are opt-in and do not change the language checker.
 -/
 namespace Decompiler.High.FastCheck
 open EvmLang EvmLang.High
-open private EvmLang.High.inferArgs from EvmLang.Check
+open private EvmLang.High.inferArgs EvmLang.High.Context.bind from EvmLang.Check
 
 private abbrev Checked {α : Type} (expected : α) := {v : α // v = expected}
 
@@ -77,15 +77,77 @@ private def specialize (enabled : Bool) :
     ⟨some ([.number],[.number]),rfl⟩
   | fs,name => ⟨signature enabled name fs,rfl⟩
 
+/-- Most literals and variable reads produce a number, a byte string
+    or a flag. Share these singleton tuples across all occurrences. -/
+private def oneType (t : Ty) : Checked (some [t] : Option (List Ty)) :=
+  if h : t = .number then ⟨some [.number],by rw [h]⟩
+  else if h : t = .bytes then ⟨some [.bytes],by rw [h]⟩
+  else if h : t = .boolean then ⟨some [.boolean],by rw [h]⟩
+  else ⟨some [t],rfl⟩
+
+/-- Resolve the first matching lexical binding directly to its result
+    tuple, including when an inner scope shadows the same variable. -/
+private def readType (n : Nat) (vars : @& Bindings) :
+    Checked (do return [(← vars.lookup n).1] : Option (List Ty)) := by
+  cases vars with
+  | nil => exact ⟨none,rfl⟩
+  | cons b rest =>
+    obtain ⟨k,entry⟩ := b
+    rw [List.lookup]
+    cases n == k with
+    | false => exact readType n rest
+    | true => exact oneType entry.1
+termination_by structural vars
+
+/-- A single typed binding needs no duplicate test, zip or append.
+    The wildcard still consumes its operand. A call returning two
+    results continues through the language's reply handling. -/
+@[inline] private def bindOne (c : Context) (w : Bool) :
+    (ns : List (Option Nat)) → (ts : List Ty) → Checked (c.bind ns ts w)
+  | [some n],[t] => ⟨some {c with vars := (n,(t,w))::c.vars},by cases t <;> rfl⟩
+  | [none],[t] => ⟨some c,by cases t <;> rfl⟩
+  | ns,ts => ⟨c.bind ns ts w,rfl⟩
+
+/-- Applications check arguments against a known signature. Failure
+    of inference and a type mismatch both reject the application. -/
+private theorem apply_eq (sig : Option (List Ty × List Ty)) (args : Option (List Ty)) :
+    (do
+      let (input,output) ← sig
+      guard ((← args) == input)
+      return output) =
+    (do
+      let (input,output) ← sig
+      guard (args.any (· == input))
+      return output) := by
+  cases sig with
+  | none => rfl
+  | some s => cases s; cases args <;> rfl
+
+private theorem argument_eq (x xs : Option (List Ty)) (ts : List Ty) :
+    ((do
+      let [t] ← x | none
+      return t :: (← xs) : Option (List Ty)).any (· == ts)) =
+    match x,ts with
+    | some [t],u::us => t == u && xs.any (· == us)
+    | _,_ => false := by
+  rcases x with _|(_|⟨t,_|⟨_,_⟩⟩) <;> try rfl
+  cases ts <;> cases xs <;> simp
+
 -- Use the checker's equations as the executable code. After unfolding one
 -- node, rewrite its child calls and signature lookup with their certified
 -- values. The remaining expression is exactly the value to return.
 mutual
 private def check (c : Context) (e : Expr) : Checked (EvmLang.High.infer c e) := by
   cases e <;> rw [EvmLang.High.infer]
+  case literal v => exact oneType (Pure.ScalarKind v)
+  case var n => exact readType n c.vars
+  case apply | invoke =>
+    rw [apply_eq]
+    simp only [Checked, ← (specialize _ _ _).property, ← (matchArgs _ _ _).property]
+    exact ⟨_,rfl⟩
   all_goals
     simp only [Checked, ← (check _ _).property, ← (checkArgs _ _).property,
-      ← (specialize _ _ _).property]
+      ← (bindOne _ _ _ _).property]
     exact ⟨_,rfl⟩
 termination_by structural e
 
@@ -93,6 +155,17 @@ private def checkArgs (c : Context) (es : List Expr) : Checked (EvmLang.High.inf
   cases es <;> rw [EvmLang.High.inferArgs]
   all_goals
     simp only [Checked, ← (check _ _).property, ← (checkArgs _ _).property]
+    exact ⟨_,rfl⟩
+termination_by structural es
+
+private def matchArgs (c : Context) (es : List Expr) (ts : List Ty) :
+    Checked ((EvmLang.High.inferArgs c es).any (· == ts)) := by
+  cases es with
+  | nil => exact ⟨ts.isEmpty,by cases ts <;> rfl⟩
+  | cons e es =>
+    rw [EvmLang.High.inferArgs]
+    erw [argument_eq (EvmLang.High.infer c e) (EvmLang.High.inferArgs c es) ts]
+    simp only [Checked, ← (check _ _).property, ← (matchArgs _ _ _).property]
     exact ⟨_,rfl⟩
 termination_by structural es
 end
