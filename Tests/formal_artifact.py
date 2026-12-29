@@ -812,6 +812,24 @@ def check_dispatcher(path):
     assert "overlay(buffer, 64, pack_bytes<uint256>(96))" not in real["formal"]["text"]
     assert "return pack_bytes<uint256>(1)" in real["formal"]["reading"]
     rows = real["formal"]["certificate"]["rows"]
+    # Each direct LOG has one writer and a separate exact payment.
+    # Contexts can have the same PC, so match by the actual step.
+    log_sites = [m for m in real["mapping"] if m["role"] == "statement"
+                 and 0xA0 <= rows[m["step"]]["opcode"] <= 0xA4]
+    assert len(log_sites) == 7
+    for event in log_sites:
+        arity = rows[event["step"]]["opcode"] - 0xA0
+        name = f"evm.log{arity}("
+        [writer] = [m for m in real["mapping"] if m["origins"][0]["kind"] == "word-writer"
+                    and m["start"] == event["start"] + len(name)]
+        [fee] = [m for m in real["mapping"] if m["step"] == writer["step"] and m["role"] == "resource"]
+        assert writer["step"] < event["step"] and rows[writer["step"]]["opcode"] == 0x52
+        assert fee["precision"] == "direct" and fee["origins"][0]["pc"] == writer["origins"][0]["pc"]
+        assert real["formal"]["text"][fee["start"]:fee["end"]] == "memory(3, 96, 32, 0)"
+        for view, left, right in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            field = real["formal"][view][writer[left]:writer[right]]
+            assert field.startswith("pack_bytes<uint256>(")
+            assert real["formal"][view][event[left]:event[right]].startswith(name + field + ", ")
     [entry] = [m for m in real["mapping"] if rows[m["step"]]["pc"] == 4]
     assert entry["role"] == "resource"
     assert real["formal"]["text"][entry["start"]:entry["end"]] == "memory(3, 64, 32, 0)"
@@ -2578,9 +2596,51 @@ def check_buffer_rewrites(temp):
     assert price(packet, 4, word) < price(packet, 8, word)
     verify_text(temp / "dynamic-alignment.evm", dependent, packet["formal"]["text"])
 
-    # Reading zero from pristine memory supplies the *address*, not
-    # the surviving data word. The folded literal has no address child.
+    # Exact LOG windows consume a word or byte. Verify the real field,
+    # the entire same-step memory charge and the original topic order.
+    for count in range(5):
+        topics = "".join(f"60{i:02x}" for i in range(count, 0, -1))
+        args = "".join(f", {i}" for i in range(1, count + 1))
+        for store, width in (("52", 32), ("53", 1)):
+            code = f"346061{store}{topics}60{width:02x}6061a{count}00"
+            packet = artifact(code)
+            view = packet["formal"]["reading"]
+            value = f"pack_bytes<uint{8 * width}>(evm.callvalue())"
+            log = f"evm.log{count}({value}{args})"
+            assert view == log + ";\nstop"
+            price(packet, 3, f"memory(3, 97, {width}, 0)")
+            [field] = [m for m in sites(packet, 3) if m["role"] == "value"]
+            [event] = sites(packet, 8 + 2 * count)
+            assert field["origins"][0]["kind"] == "word-writer" and field["precision"] == "conservative"
+            assert event["role"] == "statement" and event["precision"] == "direct"
+            assert view[field["readingStart"]:field["readingEnd"]] == value
+            assert view[event["readingStart"]:event["readingEnd"]] == log
+    # A shifted window, an extra byte, or a later input-dependent
+    # memory read must retain the real image and the borrowed view.
+    for tail in ("60206062a000", "60216061a000", "60206061a05f35515f5500"):
+        view = artifact("34606152" + tail)["formal"]["reading"]
+        assert "overlay(" in view and "evm.emit0(buffer.view(" in view
+
+    # This cursor was folded to zero. Both identical memory prices
+    # remain ordered and the writer owns the visible packed field.
     code = "60805f515260205fa000"
+    packet = artifact(code)
+    view = packet["formal"]["reading"]
+    assert view == "evm.log0(pack_bytes<uint256>(128));\nstop"
+    cost = "memory(3, 0, 32, 0)"
+    assert price(packet, 3, cost) < price(packet, 4, cost)
+    for pc in (3, 4):
+        [value] = [m for m in sites(packet, pc) if m["role"] == "value"]
+        assert value["precision"] == "conservative"
+        assert view[value["readingStart"]:value["readingEnd"]] == "pack_bytes<uint256>(128)"
+    assert verify(temp / "log-window.json", packet, source=code)["mapping"] == "replayed"
+    bad = packet["formal"]["text"].replace(cost, "memory(3, 1, 32, 0)", 1)
+    verify_text(temp / "log-window.evm", code, bad, 1)
+
+    # Reading zero from pristine memory supplies the *address*, not
+    # the surviving data word. The 33-byte view prevents forwarding.
+    # The folded literal still has no address child.
+    code = "60805f515260215fa000"
     packet = artifact(code)
     assert 'buffer = (bytes.zeros(31) ++ hex"80");' in packet["formal"]["reading"]
     assert len(sites(packet, 3)) == 1

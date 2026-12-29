@@ -10,6 +10,9 @@ inductive SpanIndex where
   /-- A checked earlier exit prevents entry into this continuation. -/
   | retired
   | moved (use : SpanIndex)
+  /-- A window coordinate that is no longer an operand. Its last
+      consumer is the packed payload, never a hidden gas digit. -/
+  | window (formal reading : EvmLang.High.Span)
   /-- Preserve each packed field in the declaration. A removed binding
       that supplies the field still owns its actual caller argument. -/
   | field (formal reading : EvmLang.High.Span) (argument : SpanIndex)
@@ -137,6 +140,10 @@ private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes)
     -- visible occurrence and never overwrite it with a deleted operand.
     let pos := usePosition pos
     match pos with
+    | .window f r =>
+      -- Any surviving direct reference has priority over this link.
+      if f.first ≥ f.past || r.first ≥ r.past || st.uses.contains id then st
+      else {st with uses := st.uses.insert id (pos,throughCopy)}
     | .node f r _ | .price f r .. =>
       if f.first ≥ f.past || r.first ≥ r.past then st
       else
@@ -173,11 +180,12 @@ private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex)
 
 def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
-  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. | .replayed f r _ => some (f,r)
+  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. | .window f r | .replayed f r _ => some (f,r)
   | _ => none
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match pos, children with
+  | .window ..,_ => pos
   | .replayed f r _,[c,a,b] => .replayed f r [c,a,b]
   | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
   | _, _ =>
@@ -394,6 +402,25 @@ def beforeMemory (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Erase.Hist
     let setter := mid.afterMeter second
     let lhs := replaceAfter (0::path) head (formerStore setter 1) first.length
     let rhs := replaceAfter (0::1::path) mid (formerStore setter 3) second.length
+    group pos [lhs,group pos [rhs,beforeMemory (1::1::path) (pos.child 1) body]]
+  | .logged first second body =>
+    -- The store still owns its expansion checkpoint and its packed
+    -- field. The second price list precedes the actual LOG and topics.
+    let head := pos.child 0
+    let mid := head.afterMeter first
+    let event := mid.afterMeter second
+    let value := event.child 0
+    let (setter,view) := match firstSpan value with
+      | some (f,r) =>
+        let used := SpanIndex.window f r
+        let overlay := group value [.missing,used,value]
+        (SpanIndex.wordStore f r overlay value,group value [used,used])
+      | none => (.missing,.missing)
+    let original := match event with
+      | .node f r (_::topics) => SpanIndex.node f r (view::topics)
+      | _ => .missing
+    let lhs := replaceAfter (0::path) head setter first.length
+    let rhs := replaceAfter (0::1::path) mid original second.length
     group pos [lhs,group pos [rhs,beforeMemory (1::1::path) (pos.child 1) body]]
   | .forward before after =>
     let (prices,tail) := splitPrices pos before

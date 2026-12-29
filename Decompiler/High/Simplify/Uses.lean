@@ -136,6 +136,7 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
     -- surrounding expressions small. A register alias or a short
     -- constant can replace its name without adding another operation.
     let remaining := match op with
+      | "evm.log1" | "evm.log2" | "evm.log3" | "evm.log4"
       | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" | "evm.delegatecall_into"
       | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 1
       -- Retain the identity of a decoded base even when the value

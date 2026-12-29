@@ -240,7 +240,11 @@ private def SiteMaps.value (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r 
   let (links,atValue) := match operand.child 0 with
     | .moved use => ((immutableCharge operand step r).elim a a.push,use)
     | other => (if immediate then (fixedCharge operand step r).elim a a.push else a,other)
-  (mappedNode atValue step "value" "direct" origins).elim links links.push
+  -- For a by-value LOG the amount and cursor may have disappeared.
+  -- Keep the contributing source row, without asserting that the
+  -- payload is a literal rendering of either former coordinate.
+  let precision := if atValue matches .window .. then "conservative" else "direct"
+  (mappedNode atValue step "value" precision origins).elim links links.push
 
 /-- Native reads originally implement their own gas test. If a repeat
     was forwarded, the explicit price owns the operation even when no
