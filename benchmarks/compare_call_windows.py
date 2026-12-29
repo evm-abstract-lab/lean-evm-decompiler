@@ -46,7 +46,8 @@ def store_word(memory):
     return push(int.from_bytes(memory, "big")) + push(0) + bytes.fromhex("52")
 
 
-def invoke(child, gas, outer=b""):
+def invoke(child, gas, outer=b"", *, data=b""):
+    """Run the child alone or a parent program with the child at TARGET."""
     state = State()
     for address, code in [(ORIGIN, b""), (PARENT, outer), (TARGET, child)]:
         set_account(state, address, Account(Uint(0), U256(10_000), code))
@@ -75,7 +76,7 @@ def invoke(child, gas, outer=b""):
         to,
         Uint(gas),
         U256(0),
-        b"",
+        data,
         to,
         code,
         Uint(0),
