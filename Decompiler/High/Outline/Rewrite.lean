@@ -86,7 +86,7 @@ private def copyWithSuffix (q : Simplify.Scope) (site : Use) :
   | .bind false [some j,some k,some l] (.meter fees e) body => do
     let p ← WordLoop.parse? e
     let rest ← readLines body (site.count-8)
-    let post ← WordLoop.suffix? q j p.args rest.lines site.live
+    let post ← WordLoop.suffix? q j p.args rest.lines site.live (site.form == .wordWindow)
     let id := site.function
     if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
         p.safe q = true ∧ fees.all q.keepFee = true ∧
@@ -456,7 +456,7 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
   if site.form == .indexImage then return ← directIndex q site e
   if site.form == .indexLoop then return ← directIndex q site e <|> selectAt q site e
   if site.form == .wordImage then return ← copyImage q site e
-  if site.form == .wordSuffix then return ← copyWithSuffix q site e
+  if site.form == .wordSuffix || site.form == .wordWindow then return ← copyWithSuffix q site e
   if site.form == .wordLoop then return ← directCopy q site e <|> selectAt q site e
   if site.form == .checked then return ← directChecked q site e <|> selectAt q site e
   if site.form == .selection then return ← selectAt q site e

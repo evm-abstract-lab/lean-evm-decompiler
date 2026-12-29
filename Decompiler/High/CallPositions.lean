@@ -230,7 +230,7 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     let loc ← firstSpan call
     let next := {st with pending,links := st.links.push ⟨site.function,loc,1⟩}
     return ⟨call.child 0,finalOperand pos head,next⟩
-  if site.form == .wordSuffix || site.form == .wordImage then
+  if site.form == .wordSuffix || site.form == .wordWindow || site.form == .wordImage then
     -- The original loop and suffix form a single declaration, with
     -- one commit in the caller. Only the seed and prefix remain there.
     let imageOnly := site.form == .wordImage

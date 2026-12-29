@@ -15,29 +15,55 @@ private structure Pairing where
   call : Use
   declaration : Func
 
-private def pair? (log : Log) (plan : Plan) (first : Use) : Option Pairing := do
+/-- Keep a reloaded pointer and its computed length together. Both
+    results must be live beyond the extra binding, and no other planned
+    helper may claim it. The actual declaration including the full price
+    of the subtraction is checked at every use. -/
+private def window? (log : Log) (plan : Plan) (args : List Expr) (tail : Use) : Option Use := do
+  let [base] := tail.live | none
+  let [_,dst,size] := args | none
+  let past := tail.first + tail.count
+  let load ← log[past-1]?.join
+  guard (load.next && load.line.name == some base && load.line.value == ErrorSyntax.cursor)
+  guard (load.last > past && !plan.sites.contains past)
+  let after ← log[past]?.join
+  let some n := after.line.name | none
+  guard (after.last > past && n != base && !after.selection)
+  let .apply "-" [] [stop,.var i] := after.line.value | none
+  guard (i == base)
+  let endAt := match WordLoop.endOperand true args with
+    | some p => Expr.literal (.uint p.word)
+    | none => .apply "+" [] [size,dst]
+  guard (stop == endAt)
+  return {tail with count := tail.count + 1,live := [base,n]}
+
+private def pair? (log : Log) (plan : Plan) (first : Use) (window : Bool) : Option Pairing := do
   let step ← log[first.first]?.join
   let j ← step.cursors
   let c ← step.wordLoop
   let last ← plan.sites[first.first+first.count]?
   guard (last.form == .linear && !last.live.isEmpty && step.last < last.first + last.count)
+  let p ← WordLoop.parse? step.line.value
+  let last ← if window then window? log plan p.args last else some last
   let lines ← (log.extract last.first (last.first+last.count)).toList.mapM (Option.map Site.line)
   guard (writes lines)
-  let p ← WordLoop.parse? step.line.value
   let lowered ← lower (WordLoop.seedNames j p.args) lines
   let ns ← last.live.mapM (fun n => lowered.finalNames.refs.lookup n)
   let result := yieldValues (ns ++ [lowered.finalNames.current])
-  let decl := WordLoop.extended first.function c (WordLoop.resultsTy last.live) (block lowered.lines result)
+  let decl := WordLoop.extended first.function c (WordLoop.resultsTy last.live)
+    (blockWithEnd (WordLoop.endOperand window p.args) lowered.lines result)
   return ⟨last.function,{first with
-    count := first.count + last.count, live := last.live, form := .wordSuffix},decl⟩
+    count := first.count + last.count, live := last.live, form := if window then .wordWindow else .wordSuffix},decl⟩
 
-private def family? (log : Log) (plan : Plan) (counts : Array Nat) (sites : List Use) :
+private def family? (log : Log) (plan : Plan) (counts : Array Nat) (sites : List Use)
+    (window : Bool) :
     Option (Func × Nat × List Use) := do
   let mut selected := none
   let mut out := []
   let mut skipped := 0
   for site in sites do
-    let some item := pair? log plan site | do
+    let some item := pair? log plan site window | do
+      if window then return ← none
       skipped := skipped + 1
       if skipped > 2 then return ← none
       continue
@@ -69,7 +95,10 @@ def merge? (log : Log) (plan : Plan) : Option Plan := do
   let mut sites := plan.sites
   let mut edited := false
   for (id,family) in groups do
-    let some (f,removed,calls) := family? log plan counts family | continue
+    -- Extending the window costs one extra private binding. Require
+    -- repeated savings and fall back to the original family as a whole.
+    let trial := family? log plan counts family
+    let some (f,removed,calls) := (if family.length ≥ 3 then trial true else none) <|> trial false | continue
     table := (table.set! id (some f)).set! removed none
     for site in family do sites := sites.erase site.first
     for call in calls do

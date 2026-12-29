@@ -627,6 +627,43 @@ def check_shared_indices(data, expected, k, handoffs=None):
     return helpers
 
 
+def check_copy_window(temp):
+    # The middle destination and size are constants. A different final
+    # bill at just one occurrence must leave all three lengths outside.
+    for different in (False, True):
+        code = "335f52"
+        for i in range(3):
+            code += "60336083" if i == 1 else "345f35"
+            code += "81816004358050"
+            start = len(code) // 2
+            tail = f"578051825260209001906020019091602090039161{start:04x}56"
+            code += f"5b6020831061{start+8+len(tail)//2:04x}" + tail
+            code += "5b80518252815160030181528051821883525050509001604051"
+            if different and i == 2:
+                code += "8050"
+            code += "8082038082a090a050"
+        code += "00"
+        data = artifact(code)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        [fn] = doc["certificate"]["functions"]
+        assert len(fn["calls"]) == 3
+        text = doc["text"]
+        node = fn["body"]
+        helper = text[node["start"]:node["end"]]
+        assert "memory(3, 64, 32, 0)" in helper
+        if different:
+            assert helper.endswith("(x21, x20)")
+            assert "@gas(3, 3, 3) (182 - x22)" in text
+            assert "@gas(3, 2, 3, 3, 3) ((x26 + x27) - x36)" in text
+        else:
+            assert helper.endswith("let x22 = @gas(3, 3, 3) ((x3 + x2) - x21);\n  (x21, x22, x20)")
+            assert "f0(buffer, x15, 131, 51)" in doc["reading"]
+            wrong = text.replace("((x3 + x2) - x21)", "((x3 + x1) - x21)", 1)
+            verify_text(temp / "copy-window.evm", code, wrong, 1)
+        verify_text(temp / "copy-window.evm", code, text)
+
+
 def check_word_loops(temp):
     # Keep both operand orders for each cursor. A source from calldata
     # tests the caller argument independently of the in-loop increment.
@@ -4816,7 +4853,7 @@ def router_roundtrip(temp):
             word_copies.append(fn)
             assert "buffer" not in value
             assert "break (x4, x5, x6, x11)" in value and "(x6 - 32)" in value
-            assert "evm.exp(256, (32 - x14))" in value and value.endswith("(x22, x21)")
+            assert "evm.exp(256, (32 - x14))" in value and value.endswith("(x22, x23, x21)")
         forwarded = value == "slice(x1, 0, x0)"
         # Linear scalar calls carry the original prices on their first word.
         # Determine the form from actual operands, independently of the header.
@@ -4935,6 +4972,36 @@ def router_roundtrip(temp):
     assert loop.index("memory(3, x12, 32, 0)") < loop.index("memory(3, x13, 32, 0)")
     assert loop.count("memory(3, x13, 32, 0)") == 2
     rows = formal["certificate"]["rows"]
+    # Each paid length now has the same physical spelling. Keep the
+    # ADD charge before MLOAD and the final two DUPs and SUB after it.
+    text, reading = formal["text"], formal["reading"]
+    term = "((x3 + x2) - x22)"
+    start = text.index(f"let x23 = @gas(3, 3, 3) {term};", node["start"], node["end"])
+    load_at = text.index("memory(3, 64, 32, 0)", text.index("let x22 =", node["start"], start), start)
+    end = text.index(";", start)
+    positions = [m for m in data["mapping"] if start <= m["start"] < end]
+    add_prices = {m["step"]: m for m in data["mapping"] if m["role"] == "resource"
+                  and node["start"] <= m["start"] < load_at}
+    assert len(positions) == 4 * len(copy_fn["calls"])
+    for i in range(0, len(positions), 4):
+        group = positions[i:i+4]
+        assert [rows[m["step"]]["opcode"] for m in group] == [0x01, 0x80, 0x83, 0x03]
+        assert [m["role"] for m in group] == ["value", "resource", "resource", "value"]
+        assert [text[m["start"]:m["end"]] for m in group] == ["(x3 + x2)", "3", "3", term]
+        assert [reading[m["readingStart"]:m["readingEnd"]] for m in group] == ["(x3 + x2)", term, term, term]
+        add, dup1, dup4, sub = group
+        price = add_prices[add["step"]]
+        assert text[price["start"]:price["end"]] == "3"
+        assert rows[dup1["step"] - 1]["opcode"] == 0x51
+        assert dup1["step"] + 1 == dup4["step"] == sub["step"] - 1
+        assert dup1["end"] < dup4["start"] < sub["start"]
+    for use in copy_fn["calls"]:
+        pos = use["readingStart"]
+        lhs = reading[reading.rfind("\n", 0, pos) + 1:pos]
+        offset, length, image = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", lhs).groups()
+        install, call = reading[use["readingEnd"]:].splitlines()[1:3]
+        assert install.strip() == f"buffer = {image};"
+        assert "evm.call_into(" in call and f"buffer.view({offset}, {length})" in call
     # The ADD after the decoder guard cancels a subtraction from the
     # sampled calldata size. Follow its value to the first surviving
     # bounds check and keep all three prices in execution order.
@@ -5230,6 +5297,7 @@ def main():
         check_image_inputs(path.parent)
         check_overlay_handoffs(path.parent)
         check_word_loops(path.parent)
+        check_copy_window(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)
         check_adjacent_words(path)
