@@ -431,7 +431,166 @@ def fixture_price(source, rows, step):
     return f"memory({charge}, {offset}, 32, 0)"
 
 
-def check_shared_indices(data, expected, k):
+def image_inputs(data):
+    # A byte argument may be the last result of the immediately preceding
+    # invocation. Establish the predecessor in both byte projections, even
+    # in a chain of three calls. A scalar call also starts with xN.
+    doc = data["formal"]
+    text, view = doc["text"].encode(), doc["reading"].encode()
+    defs = doc["certificate"]["functions"]
+    uses = [(fn, site) for fn in defs for site in fn["calls"]]
+    ends = {(s["end"], s["readingEnd"]): (fn, s) for fn, s in uses}
+    images, successor, results = {}, {}, {}
+
+    def header(fn):
+        return text[:fn["body"]["start"]].splitlines()[-2]
+
+    def assigned(fn, site):
+        full = text[text.rfind(b"\n", 0, site["start"]) + 1:site["start"]]
+        visible = view[view.rfind(b"\n", 0, site["readingStart"]) + 1:site["readingStart"]]
+        assert full == visible
+        result = header(fn).split(b") -> ")[1]
+        if result == b"bytes {":
+            assert full.strip() == b"buffer ="
+            return None
+        assert re.fullmatch(rb"\((?:uint256, )+bytes\) \{", result)
+        slots = re.fullmatch(rb" *let \(([^)]+)\) = ", full)[1]
+        if b".." in slots:
+            lo, hi = re.fullmatch(rb"x(\d+)\.\.x(\d+)", slots).groups()
+            assert int(hi) - int(lo) == result.count(b", ")
+            return b"x" + hi
+        assert re.fullmatch(rb"(?:x\d+, )+x\d+", slots)
+        assert slots.count(b", ") == result.count(b", ")
+        return slots.split(b", ")[-1]
+
+    for fn, site in uses:
+        if site["start"] < defs[-1]["body"]["end"] or b"(x0: bytes" not in header(fn):
+            continue
+        actual = view[site["readingStart"]:site["readingEnd"]]
+        if not (arg := re.match(rb"f\d+\((x\d+), ", actual)):
+            continue
+        mark = f"f{fn['id']}(".encode()
+        assert actual.startswith(mark)
+        raw = text[site["start"]:site["end"]]
+        rest = actual[len(mark):]
+        assert raw.startswith(mark) and raw.endswith(rest)
+        assert re.fullmatch(rb"(?:@gas\((?:[^()\n]|\([^()\n]*\))*\) )+", raw[len(mark):-len(rest)])
+        before = text.rfind(b"\n", 0, site["start"]) - 1
+        prior = view.rfind(b"\n", 0, site["readingStart"]) - 1
+        assert text[before:before + 2] == view[prior:prior + 2] == b";\n"
+        producer, prev = ends[before, prior]
+        assert assigned(producer, prev) == arg[1]
+        assert prev["start"] not in successor
+        successor[prev["start"]] = site["start"]
+        images[site["start"]] = arg[1]
+        results[site["start"]] = assigned(fn, site)
+
+    for _, site in uses:
+        output = results.get(site["start"])
+        if output is None:
+            continue
+        if site["start"] in successor:
+            assert output == images[successor[site["start"]]]
+        else:
+            update = rb";\n *buffer = " + output + rb";"
+            assert re.match(update, text[site["end"]:])
+            assert re.match(update, view[site["readingEnd"]:])
+    return images
+
+
+def check_overlay_handoffs(temp):
+    # Check the actual copy/store price and both statement spans. MCOPY
+    # reads the installed bytes again, so it must retain the assignment.
+    for op, count in ((0x37, 9), (0x52, 10), (0x5e, 9)):
+        source = "335f52"
+        for i in range(count):
+            source += {0x37: "345f5f35", 0x52: f"60{45+i:02x}5f35", 0x5e: f"3460{32+i:02x}5f35"}[op]
+            for n in range(6):
+                source += f"8060{32*(n+1):02x}52"
+                if n < 5:
+                    source += f"60{3+n:02x}01"
+            source += f"{op:02x}60a05fa0"
+        source += "00"
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        [helper] = doc["certificate"]["functions"]
+        assert len(helper["calls"]) == count
+        rows = doc["certificate"]["rows"]
+        assert len({m["step"] for m in data["mapping"]}) == len(rows)
+        text, view = doc["text"], doc["reading"]
+        for i, use in enumerate(helper["calls"]):
+            line = view[view.rfind("\n", 0, use["readingStart"]) + 1:use["readingStart"]]
+            dest, image = re.fullmatch(r"let \((x\d+), (x\d+)\) = ", line).groups()
+            if op == 0x37:
+                value = "slice_zero_padded(evm.calldata(), 0, x1)"
+                price = f"memory(3, {dest}, x1, 3)"
+            elif op == 0x52:
+                value = f"pack_bytes<uint256>({45+i})"
+                price = f"memory(3, {dest}, 32, 0)"
+            else:
+                value = f"slice_zero_padded(buffer, {32+i}, x1)"
+                price = f"ranges(3, {dest}, {32+i}, x1, 3)"
+            kept = f"buffer = {image};\n" if op == 0x5e else ""
+            base = "buffer" if kept else image
+            statement = f"buffer = overlay({base}, {dest}, {value})"
+            prefix = ";\n" + kept
+            prices = "@gas(" + ("" if kept else "3, 3, memory(3, 192, 32, 0), ") + price + ") "
+            assert text[use["end"]:].startswith(prefix + prices + statement + ";")
+            assert view[use["readingEnd"]:].startswith(prefix + statement + ";")
+            [link] = [m for m in data["mapping"] if m["role"] == "statement"
+                      and m["readingStart"] == use["readingEnd"] + len(prefix)]
+            assert rows[link["step"]]["opcode"] == op
+            assert link["start"] == use["end"] + len(prefix) + len(prices)
+            assert text[link["start"]:link["end"]] == view[link["readingStart"]:link["readingEnd"]] == statement
+        verify_text(temp / "overlay.evm", source, text)
+        if op != 0x5e:
+            stale = text.replace(statement, statement.replace("overlay(" + image, "overlay(buffer"), 1)
+            assert stale != text
+            verify_text(temp / "overlay.evm", source, stale, 1)
+
+
+def check_image_inputs(temp):
+    # The language proof covers execution. Check the externally visible
+    # coordinates for an image-only consumer and a multi-result consumer.
+    for live in (False, True):
+        source = "335f52"
+        for _ in range(3):
+            source += "3460105f35"
+            for i in range(3):
+                source += f"8060{32*(i+1):02x}5260{3+i:02x}01"
+            start = len(source) // 2
+            tail = "578051825260209001906020019091602090039161" + f"{start:04x}56"
+            source += f"5b6020831061{start+8+len(tail)//2:04x}" + tail
+            source += "5b5f555050" if live else "5b505050"
+        source += "60405ff3"
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        [first, second] = doc["certificate"]["functions"]
+        links = image_inputs(data)
+        assert len(links) == len(first["calls"]) == len(second["calls"]) == 3
+        assert set(links) == {u["start"] for u in second["calls"]}
+        assert doc["reading"].count("buffer = f1(") == (0 if live else 3)
+        assert len(re.findall(r"^buffer = x\d+;", doc["reading"], re.M)) == (3 if live else 0)
+        assert len({m["step"] for m in data["mapping"]}) == len(doc["certificate"]["rows"])
+        for site in second["calls"]:
+            ref = links[site["start"]].decode()
+            call = doc["reading"][site["readingStart"]:site["readingEnd"]]
+            assert re.fullmatch(r"f1\(" + ref + r", \(5 \+ x\d+\), 16, x\d+\)", call)
+            fees = [m for m in data["mapping"] if m["role"] == "resource"
+                    and site["start"] <= m["start"] < site["end"]]
+            assert fees and all(doc["reading"][f["readingStart"]:f["readingEnd"]] == ref for f in fees)
+        path = temp / "image.evm"
+        verify_text(path, source, doc["text"])
+        use = second["calls"][0]
+        raw = doc["text"][use["start"]:use["end"]]
+        wrong = raw.replace(") " + links[use["start"]].decode() + ", ", ") buffer, ", 1)
+        assert wrong != raw
+        verify_text(path, source, doc["text"].replace(raw, wrong, 1), 1)
+
+
+def check_shared_indices(data, expected, k, handoffs=None):
     # The source loop carries one word. Its helper also carries the
     # current image. Check all repetitions against native byte offsets.
     doc = data["formal"]
@@ -461,9 +620,10 @@ def check_shared_indices(data, expected, k):
         for m in fn["calls"]:
             args = view[m["readingStart"]:m["readingEnd"]]
             assert view[:m["readingStart"]].endswith("buffer = ")
-            assert re.fullmatch(r"f" + str(fn["id"]) + r"\(buffer" + r", x\d+" * (k - 1) + r"\)", args)
+            image = (handoffs or {}).get(m["start"], b"buffer").decode()
+            assert re.fullmatch(r"f" + str(fn["id"]) + r"\(" + image + r", x\d+" * (k - 1) + r"\)", args)
             call = text[m["start"]:m["end"]]
-            assert call.startswith(f"f{fn['id']}(@gas(") and call.endswith(args[args.index("buffer"):])
+            assert call.startswith(f"f{fn['id']}(@gas(") and call.endswith(") " + args[args.index("(") + 1:])
     return helpers
 
 
@@ -4525,6 +4685,8 @@ def router_roundtrip(temp):
     checked_choices = []
     image_choices = []
     nested = nested_calls(data)
+    handoffs = image_inputs(data)
+    assert len(handoffs) == 41
     guarded_choices = []
     paired_errors = []
     for i, fn in enumerate(helpers):
@@ -4562,7 +4724,8 @@ def router_roundtrip(temp):
         # evidence that this function has an all-word argument list.
         use = next((u for u in fn["calls"] if u["start"] not in nested), fn["calls"][0])
         first_call = formal["reading"][use["readingStart"]:use["readingEnd"]]
-        linear = use["start"] not in nested and value.startswith("let ") and first_call.startswith(f"f{i}(x")
+        linear = (use["start"] not in nested and use["start"] not in handoffs and
+                  value.startswith("let ") and first_call.startswith(f"f{i}(x"))
         if linear:
             scalar_blocks += 1
             assert not re.search(r"\bbuffer\b", value)
@@ -4638,16 +4801,18 @@ def router_roundtrip(temp):
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
                 elif copy_loop:
+                    image = handoffs.get(use["start"], b"buffer")
                     actual = formal["reading"][use["readingStart"]:use["readingEnd"]].encode()
                     word = rb"(?:x\d+|\d+|\(32 \+ x\d+\))"
-                    assert re.fullmatch(rb"f\d+\(buffer, " + word + rb", " + word + rb", " + word + rb"\)", actual)
+                    assert re.fullmatch(rb"f\d+\(" + image + rb", " + word + rb", " + word + rb", " + word + rb"\)", actual)
                     if view == "text":
                         assert invocation.startswith(f"f{i}(@gas(".encode())
-                        assert invocation.endswith(b") " + actual[actual.index(b"buffer, "):])
+                        assert invocation.endswith(b") " + actual[actual.index(b"(") + 1:])
                 elif forwarded and view == "reading":
                     assert invocation == f"f{i}(evm.returndatasize(), evm.returndata())".encode()
                 elif view == "reading":
-                    assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
+                    image = handoffs.get(use["start"], b"buffer")
+                    assert re.fullmatch(rb"f\d+\(" + image + rb"(?:, x\d+)*\)", invocation)
                 last = use[past]
     assert scalar_blocks > 0
     [padding] = image_choices
@@ -4659,7 +4824,7 @@ def router_roundtrip(temp):
     check_short_circuit_sites(data, 16032, 16037, 16042)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.
-    check_shared_indices(data, [3, 14], 4)
+    check_shared_indices(data, [3, 14], 4, handoffs)
     [copy_fn] = word_copies
     assert len(copy_fn["calls"]) == 22
     node = copy_fn["body"]
@@ -4731,7 +4896,10 @@ def router_roundtrip(temp):
             price = charges[pos["step"]]
             assert formal["text"][price["start"]:price["end"]] == "memory(3, 64, 32, 0)"
             assert price["end"] < pos["start"]
-            assert re.search(r"buffer = f\d+\(buffer, $", formal["reading"][:pos["readingStart"]])
+            [call] = [use for fn in helpers for use in fn["calls"]
+                      if use["readingStart"] <= pos["readingStart"] < use["readingEnd"]]
+            image = handoffs.get(call["start"], b"buffer").decode()
+            assert re.search(r"buffer = f\d+\(" + image + r", $", formal["reading"][:pos["readingStart"]])
             name = formal["reading"][pos["readingStart"]:pos["readingEnd"]]
             assert re.fullmatch(r"x\d+", name) and name == formal["text"][pos["start"]:pos["end"]]
     # The checked helper reports failure as a flag. The throw remains
@@ -4959,6 +5127,8 @@ def main():
         check_shared_decisions(path.parent)
         check_repeated_checks(path.parent)
         check_overlapping_loop(path.parent)
+        check_image_inputs(path.parent)
+        check_overlay_handoffs(path.parent)
         check_word_loops(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)

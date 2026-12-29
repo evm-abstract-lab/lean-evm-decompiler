@@ -1,3 +1,4 @@
+import Decompiler.High.Images
 import Decompiler.High.Outline.Fusion
 import Decompiler.High.Outline.NestedPlan
 import Decompiler.High.Outline.GuardedPlan
@@ -499,6 +500,7 @@ def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Si
 inductive Replacement where
   | call (site : Use)
   | account (first : Nat)
+  | images (trace : Images.Trace)
 
 def Plan.apply? (plan : Plan) (body : Expr) (checks := true) :
     Option (Simplify.Result {table := plan.functions,checkNames := true} body) :=
@@ -521,6 +523,9 @@ private def applyWith (e : Evidence) (plan : Plan) (checks : Bool) : Option Resu
     | none => Replacement.account i
   guard (edits.countP (· matches .call _) == plan.sites.size)
   let candidate := Simplify.publish e r
+  if let some (next,trace) := Images.optimize? candidate then
+    if ok : FastCheck.valid next.document then
+      return ⟨next,.images trace::edits,by rw [← FastCheck.valid_eq]; exact ok⟩
   if ok : FastCheck.valid candidate.document then
     return ⟨candidate,edits,by rw [← FastCheck.valid_eq]; exact ok⟩
   else none

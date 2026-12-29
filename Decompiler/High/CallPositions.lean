@@ -506,11 +506,51 @@ where
     | .bind false [_] _ body => count body + 1
     | _ => 0
 
+private def throughPrices (pos : SpanIndex) : Nat → SpanIndex
+  | 0 => pos
+  | n+1 => throughPrices (pos.child 0) n
+
+private def wrapPrices (pos target : SpanIndex) : Nat → SpanIndex
+  | 0 => target
+  | n+1 => match pos with
+    | .price f r first past next => .price f r first past (wrapPrices next target n)
+    | .node f r _ => .node f r [target]
+    | _ => .missing
+
+/-- Restore the input tree expected by the original outlining trace.
+    The deleted installation has no price. The actual image argument
+    supplies its value span. Each price stays on its own physical token. -/
+private def beforeImages (pos : SpanIndex) : Images.Trace → SpanIndex
+  | .same => pos
+  | .series a b => beforeImages (beforeImages pos b) a
+  | .pair a b => group pos [beforeImages (pos.child 0) a,beforeImages (pos.child 1) b]
+  | .branch c a b => group pos [beforeImages (pos.child 0) c,beforeImages (pos.child 1) a,
+      beforeImages (pos.child 2) b]
+  | .unary e => group pos [beforeImages (pos.child 0) e]
+  | .meter n e =>
+    let count := max 1 n
+    wrapPrices pos (beforeImages (throughPrices pos count) e) count
+  | .overlay n more =>
+    let head := pos.child 0
+    let image := (throughPrices head (max 1 n)).down [0,0]
+    group pos [group image [image],group pos [head,beforeImages (pos.child 1) more]]
+  | .handoff tuple n more =>
+    let call := if tuple then pos.child 0 else pos.down [0,0]
+    let image := throughPrices (call.child 0) (max 1 n)
+    let tail := pos.child 1
+    let rest := if tuple then
+        group tail [tail.child 0,beforeImages (tail.child 1) more]
+      else beforeImages tail more
+    group pos [group image [image],group pos [pos.child 0,rest]]
+
 def expandCalls (tree : Forest) (functions : List Func) : Option (EvmLang.High.Expr × List Outline.Replacement) → Index
   | none => ⟨tree.main,#[]⟩
   | some (body,sites) =>
     let defs := tree.functions.zipWith Helper.mk functions.toArray
-    let (root,st) := expand defs [0] tree.main {pending := sites,links := innerCalls defs} body
+    let (main,sites) := match sites with
+      | .images trace::tail => (beforeImages tree.main trace,tail)
+      | _ => (tree.main,sites)
+    let (root,st) := expand defs [0] main {pending := sites,links := innerCalls defs} body
     ⟨root,st.links⟩
 
 private def consumer : SpanIndex → SpanIndex
