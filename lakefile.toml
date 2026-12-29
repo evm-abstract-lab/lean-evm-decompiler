@@ -24,6 +24,10 @@ root = "Main"
 needs = ["batchWorkerStartup"]
 moreLeancArgs = ["-include", "BatchWorkerStartup.h"]
 
+[[lean_exe]]
+name = "dispatch_replay"
+root = "benchmarks.DispatchReplay"
+
 [[input_file]]
 name = "batchWorkerStartup"
 path = "BatchWorkerStartup.h"
