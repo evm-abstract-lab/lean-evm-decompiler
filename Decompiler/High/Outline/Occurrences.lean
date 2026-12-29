@@ -605,6 +605,9 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
           | [some n,some k,some l] =>
             if s.wordLoop.isSome && k == n+1 && l == n+2 then {s with cursors := some n} else s
           | _ => s
+        -- Keep only the index alive across insertion. Holding the
+        -- entire old array would force a copy at every decision.
+        let index := log.size
         let group := insert env s log
         -- An unprofitable outer decision must not hide opportunities
         -- in an individual arm. The outer candidate reserves this
@@ -613,10 +616,10 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
           else if s.span == 1 then group else visit env group rhs
         let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
         let env' := match s.cursors with
-          | some n => ((env.insert n log.size).insert (n+1) log.size).insert (n+2) log.size
+          | some n => ((env.insert n index).insert (n+1) index).insert (n+2) index
           | none => env'
         let env' := match s.line.name with
-          | some n => if s.indexed then env.insert n log.size else env'
+          | some n => if s.indexed then env.insert n index else env'
           | none => env'
         visit env' group body
       | none =>
@@ -628,8 +631,14 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
             visit env' next body
           else next
         | none =>
-          let seen := visit env (log.push (if w then none else imageChoice? ns rhs)) rhs
-          let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
+          let point := if w then none else imageChoice? ns rhs
+          -- Both words must be dead beyond a proposed common suffix.
+          -- Include their price-only uses in the same last-use bound.
+          let env' := match point.bind (·.imageChoice) with
+            | some [a,b] => (env.insert a log.size).insert b log.size
+            | _ => ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
+          -- Finish reading the old index before transferring the log.
+          let seen := visit env (log.push point) rhs
           visit env' seen body
   | .seq e tail =>
     match site none e tail with

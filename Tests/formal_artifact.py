@@ -4011,6 +4011,67 @@ def checked_regions(temp):
             verify_text(temp / "region.evm", source, text.replace("2, 2", "2) @gas(2", 1), 1)
 
 
+def check_padded_range(data, fn):
+    # The old pair of setup expressions, both image alternatives and
+    # the single shared cursor read now have distinct declaration spans.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    rows = doc["certificate"]["rows"]
+    body, calls = fn["body"], fn["calls"]
+    assert len(calls) == 9
+    raw = text[body["start"]:body["end"]]
+    hold, rest = raw.split("} else {")
+    write, joined = rest.split("};")
+    assert hold.strip() == ("let x3 = (x1 + x2);\n"
+                            "  let x4 = @gas(3, 3, 3) (31 & x1);\n"
+                            "  let (_, x11, x12) = @gas(3, 3, 3, 10) if (x4 == 0) {\n"
+                            "    (x4, x3, x0)")
+    price = "memory(3, x5, 32, 0)"
+    assert write.count(price) == 2 and write.index(price) < write.index("exponent(10, x7)") < write.rindex(price)
+    assert "@gas(3, 3, 3, 2) (x4, (32 + x5), x9)" in write
+    assert joined.strip() == (
+        "let x13 = @gas(1, 2, 3, 2, 2, 2, 2, 2, 2, 3, 3, memory(3, 64, 32, 0)) "
+        "unpack_bytes<uint256>(slice_zero_padded(x12, 64, 32));\n"
+        "  let x14 = @gas(3, 3, 3) (x11 - x13);\n"
+        "  (x13, x14, x12)")
+    inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
+    jumps = set()
+    for opcode, role, term in [(0x01, "value", "(x1 + x2)"),
+                               (0x16, "value", "(31 & x1)"),
+                               (0x57, "statement", "(x4 == 0)"),
+                               (0x51, "value", "slice_zero_padded(x0, x5, 32)"),
+                               (0x0a, "value", "evm.exp(256, "),
+                               (0x52, "statement", "overlay(x0, x5,"),
+                               (0x51, "value", "slice_zero_padded(x12, 64, 32)"),
+                               (0x03, "value", "(x11 - x13)")]:
+        hits = [m for m in inside if rows[m["step"]]["opcode"] == opcode and m["role"] == role
+                and term in text[m["start"]:m["end"]]]
+        assert len(hits) == len({m["step"] for m in hits}) == len(calls), term
+        for m in hits:
+            assert m["precision"] == "direct"
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
+            if opcode == 0x57:
+                jumps.add(m["step"])
+            if opcode == 0x0a:
+                [cost] = [c for c in inside if c["step"] == m["step"] and c["role"] == "resource"]
+                assert text[cost["start"]:cost["end"]] == "exponent(10, x7)"
+                assert cost["end"] < m["start"]
+    for step in jumps:
+        setup = [m for m in inside if step - 3 <= m["step"] < step]
+        assert [rows[m["step"]]["opcode"] for m in setup] == [0x80, 0x15, 0x61]
+        assert all(m["role"] == "resource" and text[m["start"]:m["end"]] == "3" for m in setup)
+    for call in calls:
+        line = reading[:call["readingStart"]].splitlines()[-1]
+        slots = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", line)
+        assert slots and len(set(slots.groups())) == 3
+        assert reading[call["readingEnd"]:].splitlines()[1].strip() == f"buffer = {slots[3]};"
+        locs = [m for m in data["mapping"] if call["start"] <= m["start"] < call["end"]]
+        assert all(m["role"] == "resource" for m in locs)
+        assert [text[m["start"]:m["end"]] for m in locs] == list("122223233")
+        jumps.remove(locs[-1]["step"] + 8)
+    assert not jumps
+
+
 def check_padding_choice(data, fn):
     # The final partial word needs an update only on the nonempty arm.
     # Check physical positions in both projections for each occurrence.
@@ -4150,7 +4211,8 @@ def router_roundtrip(temp):
         if checked:
             checked_choices.append(fn)
         image_choice = value.startswith("if (x1 == 0) {") and "(x1, x2, x0)" in value and "overlay(" in value
-        if image_choice:
+        padded_range = value.startswith("let x3 = (x1 + x2);") and "(31 & x1)" in value and "overlay(" in value
+        if image_choice or padded_range:
             image_choices.append(fn)
         guarded = value.startswith("if ") and "(0, 0, false)" in value and " = if " in value
         if guarded:
@@ -4216,12 +4278,13 @@ def router_roundtrip(temp):
                         assert invocation.endswith(b") " + actual[actual.index(b"buffer, "):])
                     else:
                         assert invocation == actual
-                elif image_choice:
+                elif image_choice or padded_range:
                     assert prefix == (f"fn f{i}(x0: bytes, x1: uint256, x2: uint256) -> "
                                       "(uint256, uint256, bytes) {").encode()
                     actual = formal["reading"][use["readingStart"]:use["readingEnd"]].encode()
                     assert re.fullmatch(rb"f\d+\(buffer, x\d+, x\d+\)", actual)
-                    expected = actual.replace(b"buffer", b"@gas(3, 3, 3, 10) buffer") if view == "text" else actual
+                    charge = b"@gas(1, 2, 2, 2, 2, 3, 2, 3, 3, 3)" if padded_range else b"@gas(3, 3, 3, 10)"
+                    expected = actual.replace(b"buffer", charge + b" buffer") if view == "text" else actual
                     assert invocation == expected
                 elif paired:
                     assert prefix == f"fn f{i}(x0: bytes, x1: bool) -> bytes {{".encode()
@@ -4254,7 +4317,10 @@ def router_roundtrip(temp):
                 last = use[past]
     assert scalar_blocks > 0
     [padding] = image_choices
-    check_padding_choice(data, padding)
+    if formal["reading"].startswith("if ", padding["body"]["readingStart"]):
+        check_padding_choice(data, padding)
+    else:
+        check_padded_range(data, padding)
     check_guarded_choices(data, guarded_choices, paired_errors)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.

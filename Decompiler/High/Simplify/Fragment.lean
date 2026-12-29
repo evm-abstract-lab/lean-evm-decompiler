@@ -92,6 +92,15 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
       Resume q next x y a b u v
         (machine s (xs++(hidden++x)) (popMany xs (.pop hidden.length::a)) (.eval u))
         (machine s (ys++y) (popBlock ys b) (.eval v))
+  /-- A private scalar block, a private tuple and a final block of
+      results become one call. The source retains its original pop
+      for each scalar and one grouped pop for the middle tuple. -/
+  | aroundTuple {s outer inner front hidden xs ys} : Extension q outer front [] →
+      Extension outer inner hidden [] → Extension inner next xs ys →
+      Resume q next x y a b u v
+        (machine s (xs++(hidden++(front++x)))
+          (popMany xs (.pop hidden.length::popMany front a)) (.eval u))
+        (machine s (ys++y) (popBlock ys b) (.eval v))
   /-- Each tuple binding installs one pop, even when the tuple sizes differ. -/
   | grouped {s xs ys} : Extension q next xs ys →
       Resume q next x y a b u v (machine s (xs++x) (.pop xs.length::a) (.eval u))

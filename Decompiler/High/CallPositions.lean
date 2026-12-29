@@ -38,6 +38,7 @@ private structure Inside where
   changesBuffer : Bool
   direct : Bool
   terminal : Bool
+  choiceAt : Nat
 
 /-- The final primitive stays at its call site. The argument and the
     prices immediately before it now occupy the function's last term. -/
@@ -157,7 +158,22 @@ private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → Spa
 
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
-  if let some within := st.active then return line path pos within none st e writes
+  if let some within := st.active then
+    if within.choiceAt == st.pos then
+      -- Both original arms and the single join price belong to this
+      -- declaration. Skip the arm-local sites exactly once.
+      let (fees,raw) := Outline.Occurrences.unmeter e
+      let .branch _ yes no := raw | none
+      let p ← Outline.ImageChoice.propose? 2 raw
+      let price := pos.child 0
+      let head := price.afterMeter fees
+      let branch := 0::0::path
+      let choice := group head [head.child 0,imageArm (1::branch) (head.child 1) yes,
+        imageArm (2::branch) (head.child 2) no]
+      let rest := {within with remaining := within.remaining-p.span,changesBuffer := true,choiceAt := 0}
+      return ⟨attach (0::path) price choice fees.length,pos.child 1,
+        {st with pos := st.pos+p.span-1,active := some rest}⟩
+    return line path pos within none st e writes
   let edit::pending := st.pending | none
   if let .account i := edit then
     guard (i+1 == st.pos)
@@ -215,7 +231,7 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
       links := st.links.push ⟨site.function,loc,site.count⟩}
     let start := attach (0::path) prices source amount
     if imageOnly then return ⟨start,pos.child 1,next⟩
-    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false⟩}⟩
+    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
   if site.form == .selection || site.form == .checked ||
       site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
     let imageOnly := site.form == .indexImage
@@ -257,7 +273,10 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   -- Literal offsets have no free local names, but their argument
   -- spans belong to this caller just like those of captured words.
   let head := if site.inputs.isEmpty && site.form != .literalRead then head else helper.atCall call
-  return line path head ⟨site.count,endAt,false,direct,site.form == .payload⟩ (some (call.child 0)) next e writes
+  let atChoice := match site.form with
+    | .imageChain width => st.pos + width
+    | _ => 0
+  return line path head ⟨site.count,endAt,false,direct,site.form == .payload,atChoice⟩ (some (call.child 0)) next e writes
 
 /-- A single word argument introduces no bindings. Its primitive, the
     word itself, and all charges remain in the caller's projection. -/

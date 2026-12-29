@@ -25,6 +25,7 @@ inductive Form where
   | payload
   | selection
   | imageChoice
+  | imageChain (head : Nat)
   | checked
   | indexLoop
   | indexImage

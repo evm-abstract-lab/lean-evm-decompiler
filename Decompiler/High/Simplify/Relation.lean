@@ -223,6 +223,8 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     | same => exact ⟨_,.eval stack body⟩
     | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
+  | aroundTuple front hidden suffix =>
+    exact ⟨_,.eval (.fragment (.hidden (.fragment stack front) hidden) suffix) body⟩
   | hiddenTuple ext => exact ⟨_,.eval (.hidden stack ext) body⟩
   | grouped ext => exact ⟨_,.eval (.grouped stack ext) body⟩
   | prepaidBlocks n m ext len pos => exact entered (.twoBlocks n m stack ext len) body pos

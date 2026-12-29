@@ -1,5 +1,6 @@
 import Decompiler.High.Outline.Fusion
 import Decompiler.High.Outline.GuardedPlan
+import Decompiler.High.Outline.ImageChainPlan
 import Decompiler.High.Outline.ChoiceShare
 import Decompiler.High.Outline.WordShare
 import Decompiler.High.Outline.IndexShare
@@ -382,9 +383,38 @@ private def guardedAt (q : Simplify.Scope) (site : Use) (err : Nat) :
     else none
   | _ => none
 
+private def imageChainAt (q : Simplify.Scope) (site : Use) (width : Nat)
+    (e : Expr) : Option (Simplify.Step q e) := do
+  let first ← readLine e
+  let head ← readLines first.tail (width-1)
+  match eq : head.tail with
+  | .bind false [some a,some b] (.meter (price::prices) raw) body =>
+    let ⟨choice,matched⟩ ← ImageChoice.parse? 2 raw
+    let rest ← readLines body (site.count-width-choice.span)
+    let p : ImageChain.Site := ⟨first.line,head.lines,a,b,price::prices,choice,rest.lines⟩
+    let c ← ImageChain.compile p site.inputs
+    let r ← ImageChain.results? q p c.join.tail.finalNames site.live
+    let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+    if ok : p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
+        p.first.fees.all q.keepFee = true ∧ f.name = site.function ∧
+        f.params.map Prod.fst = 0 :: List.range' 1 site.inputs.length ∧ f.body = c.body r.ids then
+      return ⟨rest.tail,r.next,site.count,r.use f.name site.inputs,by
+        intro out h
+        obtain ⟨_,known,bill,identity,params,same⟩ := ok
+        have original : p.source rest.tail = e := by
+          change first.line.wrap (block head.lines (.bind false [some a,some b]
+            (.meter (price::prices) choice.source) (block rest.lines rest.tail))) = e
+          rw [matched,rest.same,← eq,head.same,first.same]
+        exact Eq.mp (congrArg (fun input =>
+          Simplify.Code q input (r.use f.name site.inputs out)) original)
+          (.extract (c.share r known bill (by rw [identity]; exact found) params same rest.tail out) h)⟩
+    else none
+  | _ => none
+
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
   if let .guarded err := site.form then return ← guardedAt q site err e
+  if let .imageChain width := site.form then return ← imageChainAt q site width e
   if site.form == .imageChoice then return ← imageAt q site e
   if site.form == .literalRead then
     if site.count == 2 then return ← readPair q site e
@@ -489,6 +519,9 @@ def optimize? (e : Evidence) (share := true) : Option Result := do
     applyWith e plan true
   else
     let fused := Fusion.merge? log plan
+    if let some paired := ImageChain.merge? log (fused.getD plan) then
+      let combined := (Guarded.merge? log paired).getD paired
+      if let some result := apply? e combined then return result
     if let some joined := Guarded.merge? log (fused.getD plan) then
       if let some result := apply? e joined then return result
     if let some compact := fused then
