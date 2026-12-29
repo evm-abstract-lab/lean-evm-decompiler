@@ -309,6 +309,52 @@ private def proposal {src} (graph : SourceInfo src) (port : Option Port) (barrie
   guard (!(port.toList++barriers).any (fun h => covers h dest args))
   return (c.pc,args,kept)
 
+/-- Preserve the order of the two searches. A guarded arm can close
+    before any join proposal is needed. -/
+private abbrev Suggestions := Option Bool × (Unit → Option (Nat × List Arg × Nat))
+
+@[inline] private def atDecision {src} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (pc : Nat) (inputs rest : List Arg) : Suggestions :=
+  let key := Context.slotKey graph.targets pc inputs
+  (if graph.guards.isEmpty then none else graph.guards.lookup key,
+    fun _ => proposal graph port barriers key rest)
+
+private def suggestions {src} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (pc : Nat) (inputs rest : List Arg) : Suggestions :=
+  atDecision graph port barriers pc inputs rest
+
+private theorem noKey {α : Type} (idx : Context.Index α) (targets : IR.Targets)
+    (pc : Nat) (inputs : List Arg) (miss : idx.shapes.contains (pc,inputs.length) = false) :
+    idx.lookup (Context.slotKey targets pc inputs) = none := by
+  rw [Context.slotKey_eq,← Context.Index.lookupSlots_eq,Context.Index.lookupSlots,miss]
+  rfl
+
+/-- Most tall stacks in the search have no recorded entry at this
+    height. Avoid materializing their label vector when neither index
+    can answer. A return proposed independently of the indices still
+    takes the ordinary path. -/
+@[inline] private def indexedSuggestions {src} (graph : SourceInfo src) (port : Option Port)
+    (barriers : List Port) (pc : Nat) (inputs rest : List Arg) : Suggestions :=
+  let key := (pc,inputs.length)
+  if !graph.joinAtBranch && !graph.guards.shapes.contains key && !graph.contexts.shapes.contains key then
+    (none,fun _ => none)
+  else atDecision graph port barriers pc inputs rest
+
+@[csimp] private theorem suggestions_eq : @suggestions = @indexedSuggestions := by
+  funext src graph port barriers pc inputs rest
+  unfold indexedSuggestions suggestions
+  dsimp only
+  split
+  · rename_i skip
+    simp only [Bool.and_eq_true,Bool.not_eq_true'] at skip
+    obtain ⟨⟨ordinary,noGuard⟩,noJoin⟩ := skip
+    have left := noKey graph.guards graph.targets pc inputs noGuard
+    have right := noKey graph.contexts graph.targets pc inputs noJoin
+    have missing : proposal graph port barriers (Context.slotKey graph.targets pc inputs) rest = none := by
+      cases refined : rest.any SignedBranch.refined <;> simp [proposal,refined,ordinary,right,guard]
+    simp [atDecision,left,missing]
+  · rfl
+
 /-- The graph proposes a suffix length. Only operands visible before
     the branch qualify, and every actual arrival must agree with them. -/
 private def capture (args : List Arg) (kept fresh : Nat) : Saved :=
@@ -556,21 +602,20 @@ private abbrev Successor (src : ByteArray) :=
     let no ← recur scope stopBefore (d.jumpPC+1) d.noArgs start (budget-yes.sites.weight)
     return ⟨d.split yes.region no.region,
       .branch jumpRow yes.sites no.sites d.leading⟩
-  let key := Context.slotKey graph.targets d.jumpPC.toNat inputs
-  unless graph.guards.isEmpty do
-    if let some continueOnTrue := graph.guards.lookup key then
-      let stopBefore := barriers.enter port
-      if continueOnTrue then
-        if let .ok no ← tried (recur none stopBefore (d.jumpPC+1) d.noArgs fresh budget) then
-          let yes ← recur port barriers d.addr d.yesArgs fresh (budget-no.sites.weight)
-          return ⟨d.guardIf true yes.region no.region,
-            .shared (.branch jumpRow .returnedWords no.sites d.leading) yes.sites⟩
-      else
-        if let .ok yes ← tried (recur none stopBefore d.addr d.yesArgs fresh budget) then
-          let no ← recur port barriers (d.jumpPC+1) d.noArgs fresh (budget-yes.sites.weight)
-          return ⟨d.guardIf false yes.region no.region,
-            .shared (.branch jumpRow yes.sites .returnedWords d.leading) no.sites⟩
-  if let some (target,guessed,kept) := proposal graph port barriers.ports key d.yesArgs then
+  let hints := suggestions graph port barriers.ports d.jumpPC.toNat inputs d.yesArgs
+  if let some continueOnTrue := hints.1 then
+    let stopBefore := barriers.enter port
+    if continueOnTrue then
+      if let .ok no ← tried (recur none stopBefore (d.jumpPC+1) d.noArgs fresh budget) then
+        let yes ← recur port barriers d.addr d.yesArgs fresh (budget-no.sites.weight)
+        return ⟨d.guardIf true yes.region no.region,
+          .shared (.branch jumpRow .returnedWords no.sites d.leading) yes.sites⟩
+    else
+      if let .ok yes ← tried (recur none stopBefore d.addr d.yesArgs fresh budget) then
+        let no ← recur port barriers (d.jumpPC+1) d.noArgs fresh (budget-yes.sites.weight)
+        return ⟨d.guardIf false yes.region no.region,
+          .shared (.branch jumpRow yes.sites .returnedWords d.leading) no.sites⟩
+  if let some (target,guessed,kept) := hints.2 () then
     -- A closed error frame can consume the entire shared REVERT tail.
     -- Proposing a join there causes an empty return and a second walk
     -- of both arms. Skip just this proposal, never either successor.
