@@ -63,7 +63,8 @@ structure Image where
   if !lines.isEmpty then
     heads := heads.insert head all.size
     all := all.push ⟨head,pc,lines,names⟩
-  return ⟨code,ops.toArray,offsets.push pc,positions.insert pc offsets.size,all,heads,labels,sortedLabels⟩
+  positions := positions.insert pc offsets.size
+  return ⟨code,ops.toArray,offsets.push pc,positions,all,heads,labels,sortedLabels⟩
 
 def indexAt (start : Nat) (code : ByteArray) (ops : List Instr) : Image :=
   indexUsing IndexedSSA.bind IndexedSSA.boundaryAfter start code ops

@@ -51,10 +51,22 @@ def observe (v : Values) := v.read v.names
 
 def pass (v : Values) (names : List (ValueId v.definitions.size)) : Values := {v with names}
 
-def bind (v : Values) (names : List (ValueId v.definitions.size)) (w : UInt256) (site : Option Nat := none) : Values :=
+/-- Obtain the slot before appending the value. Keeping the old array
+    live across the push would copy the accumulated definitions. -/
+@[noinline] private def appendDefinition (v : Values) (names : List (ValueId v.definitions.size))
+    (w : UInt256) (site : Option Nat) (slot : Nat) (current : slot = v.definitions.size) : Values :=
   let old (i : Fin v.definitions.size) : Fin (v.definitions.push w).size := ⟨i,by simp; omega⟩
-  let fresh : Fin (v.definitions.push w).size := ⟨v.definitions.size,by simp⟩
+  let fresh : Fin (v.definitions.push w).size := ⟨slot,by simp [current]⟩
   ⟨v.definitions.push w,.reg fresh site :: names.map (ValueId.map old),v.entry,v.available⟩
+
+def bind (v : Values) (names : List (ValueId v.definitions.size)) (w : UInt256) (site : Option Nat := none) : Values :=
+  appendDefinition v names w site v.definitions.size rfl
+
+theorem bind_eq (v : Values) (names : List (ValueId v.definitions.size)) (w : UInt256) (site : Option Nat) :
+    v.bind names w site =
+    let old (i : Fin v.definitions.size) : Fin (v.definitions.push w).size := ⟨i,by simp; omega⟩
+    let fresh : Fin (v.definitions.push w).size := ⟨v.definitions.size,by simp⟩
+    (⟨v.definitions.push w,.reg fresh site :: names.map (ValueId.map old),v.entry,v.available⟩ : Values) := rfl
 
 def capture (v : Values) : ValueId v.definitions.size → ValueId 0
   | .reg i p => .incoming p v.definitions[i]
@@ -114,7 +126,7 @@ def enter (v : Values) (pc : Nat := 0) (facts : Reading.Operand.WordSources := #
 
 @[simp] theorem observe_bind (v : Values) (names : List (ValueId v.definitions.size)) (w : UInt256) (site : Option Nat := none) :
     (v.bind names w site).observe = w :: v.read names := by
-  simp only [bind, observe, read, List.map_cons, List.map_map,word,ValueId.get]
+  simp only [bind_eq, observe, read, List.map_cons, List.map_map,word,ValueId.get]
   congr 1
   · simp [Array.getElem_push]
   apply List.map_congr_left
