@@ -75,14 +75,14 @@ abbrev Typed (e : Evidence) := Option (PLift (e.document.valid = true))
 /-- Validate an already emitted formal projection. The equality ties
     the exact spelling to the document, including fees and entry gas. -/
 def admissibleText (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
-    (_printed : e.document.pretty = text) : Bool :=
-  decide (e.source = src) && Scanned.roundtrips e.document text &&
+    (printed : e.document.pretty = text) : Bool :=
+  decide (e.source = src) && Scanned.printedRoundtrip e.document text printed &&
     (typed.isSome || FastCheck.valid e.document)
 
 private theorem reuse_eq (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (printed : e.document.pretty = text) :
     admissibleText src e typed text printed = bound src e text printed := by
-  rw [admissibleText,Scanned.roundtrips_eq _ _ printed,FastCheck.valid_eq]
+  rw [admissibleText,Scanned.printedRoundtrip,Scanned.roundtrips_eq _ _ printed,FastCheck.valid_eq]
   cases typed with
   | none => rfl
   | some proof => simp [bound,proof.down]

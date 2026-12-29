@@ -376,6 +376,40 @@ theorem texts_spec (d : Document) (full : Bool) : texts d full = d.texts full :=
 theorem pretty_texts (d : Document) (full : Bool) : d.pretty = (texts d full).1 := by
   rw [texts_spec,Document.texts_eq]
 
+private theorem emitted (census : Array Inline.Info) (state : State) (item : Piece) :
+    ∃ tail : String, State.file (emit census true state item) = State.file state ++ tail := by
+  cases item <;> simp only [emit,add,Id.run] <;>
+    repeat' first | exact ⟨_,rfl⟩ | split
+  all_goals exact ⟨"", by simp⟩
+
+private theorem emitted_rest (census : Array Inline.Info) (s : State) (ps : List Piece) :
+    ∃ tail : String, State.file (ps.foldl (emit census true) s) = State.file s ++ tail := by
+  induction ps generalizing s with
+  | nil => exact ⟨"",by simp⟩
+  | cons p ps ih =>
+    obtain ⟨u,hu⟩ := emitted census s p
+    obtain ⟨v,hv⟩ := ih (emit census true s p)
+    exact ⟨u ++ v, by rw [List.foldl_cons,hv,hu,String.append_assoc]⟩
+
+private theorem from_start (census : Array Inline.Info) (s : State) (ps : List Piece)
+    (start : String) (h : State.file s = start) :
+    ∃ tail : String, State.file (ps.foldl (emit census true) s) = start ++ tail := by
+  rw [← h]
+  exact emitted_rest census s ps
+
+/-- The canonical file begins with its own source label. The text
+    emitter can add spelling and local names after this first piece,
+    but no later operation edits previously emitted bytes. -/
+theorem pretty_starts_code (d : Document) (present : d.code.isEmpty = false) :
+    ∃ tail : String, d.pretty =
+      (headerFor d.entryGas ++ "\n@code(hex\"" ++ String.ofList (hexChars d.code) ++ "\")\n") ++ tail := by
+  rw [pretty_texts d true]
+  simp only [texts,tape,assemble,pieces,List.singleton_append,List.foldl_cons]
+  apply from_start
+  simp [emit,add,prologue,present,EvmLang.High.literal,String.append_assoc,Piece.text]
+  rw [← String.append_assoc,← String.append_assoc]
+  rfl
+
 open private EvmLang.High.chargeText EvmLang.High.fee EvmLang.High.operand
   EvmLang.High.printArgs EvmLang.High.intercalate EvmLang.High.primitive
   EvmLang.High.deeperIndent EvmLang.High.brace EvmLang.High.infixTape EvmLang.High.application
