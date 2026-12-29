@@ -235,6 +235,10 @@ private def rewrite (plan : Strategy) :
       let x ← rewrite plan fuel q st a
       let y ← rewrite plan fuel q x.edits b
       return ⟨.orElse x.value y.value,y.edits,.orElse x.valid y.valid⟩
+    | .whileDo c body => do
+      let test ← rewrite plan fuel q st c
+      let t ← rewrite plan fuel q test.edits body
+      return ⟨.whileDo test.value t.value,t.edits,.whileLoop test.valid t.valid⟩
     | .loop ks body => do
       let t ← rewrite plan fuel q st body
       return ⟨.loop ks t.value,t.edits,.loop t.valid⟩

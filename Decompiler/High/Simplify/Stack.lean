@@ -83,6 +83,8 @@ inductive Frame (q : Scope) : Kont → Kont → Prop where
   | bindFlag {flag n a b} : q.limit ≤ flag → q.limit ≤ n → Code (q.withFlag flag n) a b →
       Frame q (.bind [some flag,none] (.bind false [some n] (flagWord flag) a))
         (.bind [some flag,none] b)
+  | dropResult {n u v} : q = {} → Code (Scope.hide n) u v →
+      Frame q (.bind [some n] u) (.next v)
   | assign {n} : q.limit ≤ n → Frame q (.assign n) (.assign n)
   | setBuffer : Frame q .setBuffer .setBuffer
   | next {a b} : Code q a b → Frame q (.next a) (.next b)
@@ -107,6 +109,14 @@ inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont
       Stacks decls q x y a b → Code q e e' → Code q u v →
       Stacks decls q x y (guardChoice pass .unit e:: .next u::a)
         (guardChoice pass (.boolean pass) e':: .next v::b)
+  /-- Only the counter is mutable across the back edge. The suspended
+      source result never escapes to the target. -/
+  | counter {p : Counter} {n x y a b u v} (w : Scalar) :
+      Stacks decls {} x y a b → p.Checked → Code p.scope p.body p.body →
+      Code (Scope.hide n) u v →
+      Stacks decls {} ((p.index,w)::x) ((p.index,w)::y)
+        (p.frame p.original (.pop 1::.bind [some n] u::a))
+        (p.advanceFrame (.pop 1::.next v::b))
   | block {q x y a b} (xs : Locals) : Stacks decls q x y a b → (∀ n ∈ xs.map Prod.fst, q.limit ≤ n) →
       Stacks decls (q.extend (xs.map Prod.fst)) (xs++x) (xs++y) (.pop xs.length::a) (.pop xs.length::b)
   | remove {q : Scope} {x y a b n v e} :
@@ -137,6 +147,7 @@ theorem retainBlocks {xs ys left right} (stack : Stacks decls {} x y a b)
 theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
   induction stack with
   | empty => rfl
+  | counter _ _ _ _ _ ih => exact ih
   | push _ _ ih | guard _ _ _ _ ih | remove _ _ _ _ ih => exact ih
   | block xs _ _ ih => exact (Scope.extend_table ..).trans ih
   | hidden _ valid ih | fragment _ valid ih | grouped _ valid ih | twoBlocks _ _ _ valid _ ih =>
@@ -145,6 +156,8 @@ theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
 theorem agree (stack : Stacks decls q x y a b) : q.agree x y := by
   induction stack with
   | empty => exact Scope.start _ _
+  | @counter p _ _ _ _ _ _ _ w _ _ _ _ ih =>
+    exact ih.push [(p.index,w)] (fun _ _ => Nat.zero_le _)
   | push _ _ ih | guard _ _ _ _ ih => exact ih
   | block xs _ safe ih => exact ih.push xs safe
   | remove _ safe simple read ih => exact ih.define safe simple read
@@ -173,6 +186,24 @@ theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n
   | guard pass _ arm body ih =>
     obtain ⟨after,put,rest⟩ := ih safe write
     exact ⟨after,put,.guard pass rest arm body⟩
+  | @counter p _ left _ _ _ _ _ w bottom gate body tail ih =>
+    rw [update.cons] at write
+    cases hit : n == p.index with
+    | true =>
+      rw [hit,ite_eq_left rfl] at write
+      cases write
+      refine ⟨_,?_,.counter v bottom gate body tail⟩
+      rw [update.cons,hit,ite_eq_left rfl]
+    | false =>
+      rw [hit,ite_eq_right (by decide)] at write
+      cases old : update.run n v left with
+      | none => simp [old] at write
+      | some xs =>
+        simp [old] at write
+        subst next
+        obtain ⟨ys,put,more⟩ := ih safe old
+        refine ⟨(p.index,w)::ys,?_,.counter w more gate body tail⟩
+        simp [update.cons,hit,put]
   | block xs _ bound ih =>
     rw [Scope.extend_limit] at safe
     rcases writePrefix xs write with ⟨ys,same,rfl,put⟩|⟨rest,next,rfl,f⟩

@@ -35,6 +35,7 @@ private def unchanged : (e : EvmLang.High.Expr) → Option (PLift (Code {} e e))
   | .branch c x y => do return ⟨.branch (← unchanged c).down (← unchanged x).down (← unchanged y).down⟩
   | .andThen x y => do return ⟨.andThen (← unchanged x).down (← unchanged y).down⟩
   | .orElse x y => do return ⟨.orElse (← unchanged x).down (← unchanged y).down⟩
+  | .whileDo c e => do return ⟨.whileLoop (← unchanged c).down (← unchanged e).down⟩
   | .loop _ e => do return ⟨.loop (← unchanged e).down⟩
   | _ => none
 termination_by structural e => e

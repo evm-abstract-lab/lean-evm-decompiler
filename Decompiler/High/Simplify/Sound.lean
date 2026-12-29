@@ -127,6 +127,7 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
     cases Option.some.inj (lo.symm.trans step)
     exact .one hi (.closed (left.trans right.symm) (Document.halted left))
   | closed _ bad => exact Advances.stuck bad
+  | counter w stack check body tail => exact Advances.counter w stack check body tail
   | args stack direct code => exact args stack direct code
   | repeats stack body _ _ loop => exact Advances.repeats stack body loop
   | together stack body _ _ pair => exact Advances.together stack body pair

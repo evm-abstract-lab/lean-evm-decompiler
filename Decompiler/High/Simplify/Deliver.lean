@@ -160,12 +160,36 @@ private theorem assign {n} (live : s.isDone = false) (stack : Stacks d'.function
       exact .one ((step_live live).trans two) (.values related)
   · apply Advances.stuck; rw [step_live live]; rfl
 
+/-- The source can resume only after binding one value. In particular
+    the reply-pair convention of the language must be respected. -/
+private theorem ignored {n} (live : s.isDone = false) (stack : Stacks d'.functions {} x y a b)
+    (body : Code (Scope.hide n) u v) :
+    Advances d d' k (machine s x (.bind [some n] u::a) (.values vs))
+      (machine s y (.next v::b) (.values vs)) := by
+  cases same : valuesFor [some n] vs with
+  | nil =>
+    apply Advances.stuck
+    rw [step_live live,bindStep,same]; rfl
+  | cons val more =>
+    cases more with
+    | cons =>
+      apply Advances.stuck
+      rw [step_live live,bindStep,same]; rfl
+    | nil =>
+      have step : transition d (machine s x (.bind [some n] u::a) (.values vs)) =
+          some (machine s ((n,val)::x) (.pop 1::a) (.eval u),[]) := by
+        rw [bindStep,same]; rfl
+      have other : transition d' (machine s y (.next v::b) (.values vs)) =
+          some (machine s y b (.eval v),[]) := rfl
+      exact fun {_ _} hit => Advances.pair live step other (.eval (.fragment stack (Extension.hide n val)) body) hit
+
 private theorem deliver {l r} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (frame : Frame q l r) : Advances d d' k (machine s x (l::a) (.values vs)) (machine s y (r::b) (.values vs)) := by
   cases frame with
   | bind safe body => exact bind live stack safe body
   | bindFlag kept fresh body => exact bindFlag live stack kept fresh body
   | assign safe => exact assign live stack safe
+  | dropResult eq body => subst q; exact ignored live stack body
   | next h => exact Advances.pair live rfl rfl (.eval stack h)
   | leave => exact Advances.pair live rfl rfl (.transfer stack)
   | loop h => exact Advances.pair live rfl rfl (.run stack h)
@@ -306,6 +330,8 @@ theorem Advances.values (stack : Stacks d'.functions q x y a b) :
   by_cases live : s.isDone = false
   · cases stack with
     | empty => apply Advances.stuck; rw [step_live live]; rfl
+    | counter w prev gate body tail =>
+      exact Advances.updateCounter w live prev gate body tail
     | push prev frame => exact deliver live prev frame
     | guard pass prev arm body => exact chooseGuard live pass prev arm body
     | remove prev _ _ _ => exact Advances.idle live rfl (.values prev) (Nat.lt_succ_self _)
@@ -315,11 +341,32 @@ theorem Advances.values (stack : Stacks d'.functions q x y a b) :
     | twoBlocks _ _ prev _ len => exact popTwoBlocks live len (.values prev) (fun _ _ _ _ => rfl)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 
+private theorem acrossUpdate (d : Document) (env : Locals) (ks : List Kont)
+    (ns : List (Option Nat)) (e body : Expr) (out : Option (List Scalar)) (live : s.isDone = false) :
+    Segment (language d)
+      (machine s env (.bind ns e::.boundary (.repeatBody body)::ks) (.transfer out)) []
+      (machine s env ks (out.elim (.runLoop (.repeatBody body)) Control.values)) := by
+  refine ⟨1,.cons (a := []) (y := machine s env (.boundary (.repeatBody body)::ks) (.transfer out))
+    ?_ (Steps.one ?_)⟩
+  all_goals change Document.step _ _ = _; rw [step_live live]; rfl
+
 theorem Advances.transfer {result} (stack : Stacks d'.functions q x y a b) :
     Advances d d' a.length (machine s x a (.transfer result)) (machine s y b (.transfer result)) := by
   by_cases live : s.isDone = false
   · cases stack with
     | empty => apply Advances.stuck; rw [step_live live]; rfl
+    | @counter p n l r src dst u v w prev gate body tail =>
+      have left := acrossUpdate d ((p.index,w)::l) (.pop 1::.bind [some n] u::src)
+        [some p.temp] p.update p.original result live
+      have right := acrossUpdate d' ((p.index,w)::r) (.pop 1::.next v::dst)
+        [some p.temp] p.assign p.iterationBody result live
+      cases result with
+      | none =>
+        exact fun first => Advances.segments (by exact live) left right (.counter w prev gate body tail) first
+      | some =>
+        have ret := Stacks.push prev (Frame.dropResult rfl tail)
+        exact fun first => Advances.segments (by exact live) left right
+          (.values (.block [(p.index,w)] ret (fun _ _ => Nat.zero_le _))) first
     | push prev frame =>
       cases frame <;> try exact Advances.pair live rfl rfl (.transfer prev)
       rename_i body
