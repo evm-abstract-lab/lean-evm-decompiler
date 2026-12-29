@@ -215,11 +215,15 @@ private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
       let mask := group pos [.missing]
       return group pos (if sumFirst then [sum,mask] else [mask,sum])
     return pos
-  let (.var i,.literal _) := (a,b) | return pos
+  let some (i,first) := (match a,b with
+    | .var i,.literal _ => some (i,true)
+    | .literal _,.var i => some (i,false)
+    | _,_ => none) | return pos
   let some edit := st.reductions[(cursor,i)]? | return pos
+  let flag := fun t => group pos (if first then [group pos [t],.missing] else [.missing,group pos [t]])
   match edit with
-  | .predicate => return group pos [group pos [pos],.missing]
-  | .negation => return group pos [group pos [pos.child 0],.missing]
+  | .predicate => return flag pos
+  | .negation => return flag (pos.child 0)
   | .aligned .. | .offset .. => return pos
 
 /-- Pure right sides have no bindings. Once the user's span is known,

@@ -35,11 +35,11 @@ private structure Move (q : Scope) (w : Bool) (ns : List (Option Nat)) (rhs : Ex
   valid : ∀ {a b}, Code env a b → Code q (.bind w ns rhs a) (payFirst fees b)
 
 private def move? (uses : Usage.Census) (specialize : Bool) (i : Nat) (q : Scope) (w : Bool)
-    (ns : List (Option Nat)) (rhs : Expr) (v : Expr) (checked : Code q rhs v) :
+    (ns : List (Option Nat)) (rhs : Expr) (v : Expr) (checked : Code q rhs v) (body : Expr) :
     Option (Move q w ns rhs) :=
   match (generalizing := true) w,ns,rhs,v with
   | false,[some n],.meter (f::fs) e,.meter (g::gs) e' => do
-    guard (Usage.allows uses specialize i e')
+    guard (Usage.allows uses specialize i e' n body)
     if ok : q.limit ≤ n ∧ simple n e = true ∧ simple n e' = true then
       return ⟨q.define n e',g::gs,by
         intro a b h
@@ -152,7 +152,7 @@ private def rewrite (plan : Strategy) :
         if let some ⟨joined,proof⟩ := Tuple.combine? q w ns rhs body then
           return ⟨joined,{st with cursor := i+1, removed := i::st.removed},proof⟩
       let v ← rewrite plan fuel q {st with cursor := i+1} rhs
-      if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid then
+      if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid body then
         let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
         return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
       if ok : q.clear ns then

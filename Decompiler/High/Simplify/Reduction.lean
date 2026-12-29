@@ -178,20 +178,49 @@ private def atZero : (op : String) → (e : Expr) → Option (Form (test op e))
     else none
   | _,_ => none
 
+/-- A comparison of a materialized flag with zero yields the same
+    result in either operand order, including failed reads. -/
+private theorem zero_left {name : String} (op : name = "==" ∨ name = "!=")
+    (env : Locals) (x : Expr) :
+    compute env (.apply name [] [.literal (.uint 0),.apply "bool.word" [] [x]]) =
+      compute env (test name x) := by
+  rw [test_eq]
+  simp only [compute,readTerm,readTerms]
+  rcases op with rfl|rfl <;> cases readTerm none env x with
+  | none => rfl
+  | some v => cases v <;> first | rfl | (rename_i b; cases b <;> rfl)
+
+private def reflected (name : String) (x : Expr) :
+    Option (Form (.apply name [] [.literal (.uint 0),.apply "bool.word" [] [x]])) := do
+  if op : name = "==" ∨ name = "!=" then
+    let t ← atZero name x
+    return ⟨t.name,t.fields,t.args,t.shape,fun env => (zero_left op env x).trans (t.law env)⟩
+  else none
+
 private def form? (name : String) :
     (fs : List Field) → (es : List Expr) → Option (Form (.apply name fs es))
   | [], [.apply "bool.word" [] [x],.literal (.uint n)] =>
     if zero : n = 0 then zero.symm ▸ atZero name x else none
+  | [], [.literal (.uint n),.apply "bool.word" [] [x]] =>
+    if zero : n = 0 then zero.symm ▸ reflected name x else none
   | _,_ => none
 
 /-- The usage census can budget the exact predicate that would replace
     a comparison with zero. Ask the rewriter itself, so the supported
     operators, arities and treatment of failed scalar reads cannot drift. -/
 def zeroPredicate? (op : String) (value : Expr) :
-    Option {p : Expr // ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p} := do
-  let r ← form? op [] [value,.literal (.uint 0)]
-  let .predicate := r.shape | none
-  return ⟨.apply r.name r.fields r.args,r.law⟩
+    Option {p : Expr // ∀ env,
+      compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p ∧
+      compute env (.apply op [] [.literal (.uint 0),value]) = compute env p} := do
+  if ok : op = "==" ∨ op = "!=" then
+    match (dependent := true) value with
+    | .apply "bool.word" [] [x] =>
+      let r ← atZero op x
+      let .predicate := r.shape | none
+      return ⟨.apply r.name r.fields r.args,fun env =>
+        ⟨r.law env,(zero_left ok env x).trans (r.law env)⟩⟩
+    | _ => none
+  else none
 
 structure Result (q : Scope) (e : Expr) where
   value : Expr
@@ -287,7 +316,9 @@ def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
           rw [op.1,op.2]
           exact t.equal y)⟩
     return ← none
-  let [.var i,.literal _] := es | none
+  let some i := (match es with
+    | [.var i,.literal _] | [.literal _,.var i] => some i
+    | _ => none) | none
   let t ← form? name fs xs
   let limit := 1048576
   if safe : simple limit (.apply name fs es) = true ∧

@@ -123,8 +123,10 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .forIn n a b | .builder n a b => scan (env.erase n) (scan env out budget a) budget b
   | .tuple xs => scanList env out (tupleBudget false xs) xs
   | .invoke _ xs => scanList env out budget xs
+  | .apply "==" [] [.literal (.uint k),.var n]
   | .apply "==" [] [.var n,.literal (.uint k)] =>
     used env out n (budget-2) false (if k == 0 then some "==" else none)
+  | .apply "!=" [] [.literal (.uint k),.var n]
   | .apply "!=" [] [.var n,.literal (.uint k)] =>
     used env out n (budget-2) false (if k == 0 then some "!=" else none)
   | .apply op fs xs =>
@@ -196,31 +198,57 @@ def specialize (uses : Census) : Bool := Id.run do
       once := shape::once
   return once.isEmpty
 
-/-- An unpriced, single use as a zero test can consume the predicate
-    directly. Preserve the zero budget on positions that forbid movement. -/
-private def fits (value : Expr) (budget : Nat) (zeroTest : Option String) : Bool :=
-  budget > 0 && (size value ≤ budget || zeroTest.any fun op =>
-    (Reduction.zeroPredicate? op value).any fun p => size p.val ≤ budget)
+private def compares (n : Nat) : Expr → Bool
+  | .apply _ [] [.var k,.literal _] | .apply _ [] [.literal _,.var k] => n == k
+  | _ => false
+
+/-- Inspect only the next computation. Look through its charges without
+    dropping them or treating a later use as an immediate condition. -/
+private def nextTest (n : Nat) : Expr → Bool
+  | .meter _ e | .seq e _ | .bind _ _ e _ => nextTest n e
+  | .apply "bool.word" [] [c] | .branch c _ _ | .andThen c _ | .orElse c _ => compares n c
+  | _ => false
+
+/-- A paid RHS leaves 12 - 3 - 2 units inside bool.word(x == 0).
+    A branch leaves 10 - 2. When eliminating the first conversion
+    would let the next pass push the whole word through intervening
+    statements, keep a variable for the shared suffix instead. -/
+private def keepParameter (n cost : Nat) : Expr → Bool
+  | .bind false [some k] (.meter _ (.apply "bool.word" [] [c])) tail =>
+    cost ≤ 10 - 2 && compares n c && !nextTest k tail
+  | _ => false
+
+/-- Grant the extra room only at a full comparison. A smaller position
+    inside another operator keeps the usual expression limit. -/
+private def fits (value : Expr) (budget : Nat) (zeroTest : Option String)
+    (n : Nat) (body : Expr) : Bool :=
+  budget > 0 &&
+    (size value ≤ budget || (budget ≥ 12 - 3 - 2 && zeroTest.any fun op =>
+      (Reduction.zeroPredicate? op value).any fun p =>
+        size p.val ≤ budget && !keepParameter n (size value) body))
 
 /-- Extra room is available only for a specific, shorter comparison
-    whose value, including failure, agrees under every local environment. -/
+    whose value, including failure, agrees under every local environment.
+    This holds in either operand order. -/
 private theorem fits_larger {value : Expr} {budget : Nat} {test : Option String}
-    (ok : fits value budget test = true) (large : budget < size value) :
-    ∃ op p, test = some op ∧ 0 < budget ∧ size p ≤ budget ∧
-      ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p := by
+    {n : Nat} {body : Expr} (ok : fits value budget test n body = true) (large : budget < size value) :
+    ∃ op p, test = some op ∧ 7 ≤ budget ∧ size p ≤ budget ∧
+      ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p ∧
+        compute env (.apply op [] [.literal (.uint 0),value]) = compute env p := by
   simp only [fits,Bool.and_eq_true,Bool.or_eq_true,decide_eq_true_eq,Option.any_eq_true] at ok
-  obtain ⟨pos,small | ⟨op,key,r,_,bound⟩⟩ := ok
+  obtain ⟨_,small | ⟨room,op,key,r,_,bound,_⟩⟩ := ok
   · omega
-  exact ⟨op,r.val,key,pos,bound,r.property⟩
+  exact ⟨op,r.val,key,room,bound,r.property⟩
 
-def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) : Bool :=
+def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) (n : Nat) (body : Expr) : Bool :=
   match uses[i]? with
   | some ⟨0,_,_,_,_⟩ => true
   | some ⟨reads,budget,true,_,_⟩ => budget > 0 && match value with
     | .var _ => true
     | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
     | _ => false
-  | some ⟨1,budget,_,zeroTest,_⟩ => fits value budget zeroTest
+  | some ⟨1,budget,_,zeroTest,_⟩ =>
+    fits value budget zeroTest n body
   | some ⟨reads,budget,_,_,_⟩ =>
     match value with
     -- Keep a heavily shared word base as one name. Substituting the
