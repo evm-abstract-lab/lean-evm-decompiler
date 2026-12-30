@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.FlipGuard
 import Decompiler.High.Track.Compile
 import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
@@ -63,6 +64,9 @@ structure Plan where
   layoutInput : Option EvmLang.High.Expr := none
   choices : Option (EvmLang.High.Expr × Track.Choice.Trace) := none
   updates : Track.TailAssign.Trace := .same
+  /-- The entry and helper bodies immediately before reorienting
+      conditionals. Only the location pass consults this document. -/
+  branchInput : Option EvmLang.High.Document := none
 
 private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
   let reduced := match Track.Erase.optimize? p.evidence.document.body with
@@ -392,7 +396,12 @@ private def search (profile : Reading.Profile) (src : ByteArray) : Except Diagno
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
-    {plan with evidence := attach plan.evidence,typed := plan.typed}
+    let original := attach plan.evidence
+    -- Reorient the executable tree after all substitutions and
+    -- outlining. The final check always sees this very document.
+    if src.data.contains 0x57 then
+      {plan with evidence := FlipGuard.publish original, typed := none, branchInput := some original.document}
+    else {plan with evidence := original,typed := plan.typed}
   let closed (e : Evidence) (rows : List DecompilerBase.Formal.Row) : Plan := Id.run do
     if let some block := emptyWindow? src e.document.body then return region block
     let existing : Plan := {evidence := attach e}

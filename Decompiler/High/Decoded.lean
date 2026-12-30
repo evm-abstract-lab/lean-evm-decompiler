@@ -514,10 +514,6 @@ private theorem atom_eq (read body : Reader) :
       let (no, final) ← if more.head? == some "{" then block body more else read more
       return (.branch cond yes no, final)
     return (.branch cond yes (.literal .unit), tail)
-  | "unless"::rest => do
-    let (cond, start) ← read rest
-    let (no, tail) ← block body start
-    return (.branch cond (.literal .unit) no, tail)
   | "revert"::rest => do
     let (value, tail) ← read rest
     return (.apply "revert" [] [value], tail)

@@ -82,7 +82,7 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version (p : Reading.Profile) := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","d18e476a926c457847005134fb92c61876448164"),("base","76e6e5af66ba1135ac304c12f71e1ce7498d57fc"),
+  ("language","050fb3ef0174407a33b3856eabb0d8e1a8663f04"),("base","8746fcbd7f7506ef710d729a4108df5e3eca828e"),
   ("ir","b01661c96ce6e6e40f2b9e16305f0d4a98c8ac69"),("model","65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c"),
   ("fork","Osaka"),("profile",toJson p.name),
   ("entryGasLimitExclusive",toJson (p.gasLimit.map Nat.repr)),
@@ -769,10 +769,11 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
   -- A region can supply the proof even for a closed linear sequence.
   -- Follow its actual source tree before considering the fixed schedule.
   match plan with
-  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput, choices, updates⟩ =>
-    let tree := spanIndex e.document out
+  | some ⟨e, some sites, edits, decisions, memory, cleanup, calls, _, layoutInput, choices, updates, branchInput⟩ =>
+    let prior := branchInput.getD e.document
+    let tree := spanIndex prior out branchInput.isSome
     let earlier := {tree with main := beforeUpdates [0] tree.main updates}
-    let index := expandCalls earlier e.document.functions calls
+    let index := expandCalls earlier prior.functions calls
     let unshared := match choices with
       | none => index.root
       | some (_,trace) => beforeChoices [0] index.root trace
@@ -786,15 +787,15 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
     -- A folded pointer can also hide the identity of a copied slice.
     -- The original shape supplies the layout facts. The positions
     -- come from the final pair of projections after all rewrites.
-    let layouts := match layoutInput,edits,calls,choices,maps.regions.isEmpty with
-      | none,none,none,none,true => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
-      | _,_,_,_,_ =>
-        let tracked := (edits.map Prod.fst <|> choices.map Prod.fst <|> calls.map Prod.fst).getD e.document.body
+    let layouts := match layoutInput,edits,calls,choices,maps.regions.isEmpty,branchInput with
+      | none,none,none,none,true,none => Layouts.analyzeWithSpans e.document out.formalSpans out.readingSpans maps.masks
+      | _,_,_,_,_,_ =>
+        let tracked := (edits.map Prod.fst <|> choices.map Prod.fst <|> calls.map Prod.fst).getD prior.body
         let body := layoutInput.getD tracked
         let loc := findSyntax original (layoutInput.map (·,tracked))
         Layouts.analyzeOccurrences body maps.masks loc sites.routes e.document.entryGas
           (finalOperation e.document)
-    ("structured",rows.toList,maps.completed rows out.text,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
+    ("structured",rows.toList,maps.completed rows out.text,layouts,issuesIn p tree prior,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with
     | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[],#[],#[])

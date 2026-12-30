@@ -25,26 +25,35 @@ inductive SpanIndex where
 private inductive Shape where
   | node (arity : Nat)
   | group (fees : List EvmLang.High.Fee)
+  | swapped
+  | negation
 
 /-- Enumerate node arities in postorder as in the two projections.
     Keep the prices of grouped meters so each source step can select
     its own integer even if the neighboring prices are equal. -/
-private def shapes (tail : List Shape) : EvmLang.High.Expr → List Shape
+private def shapes (oriented : Bool) (tail : List Shape) : EvmLang.High.Expr → List Shape
   | .literal _ | .var _ | .buffer | .nextIter => .node 0::tail
   | .meter fs v =>
       let kind := match fs with
         | _::_ => Shape.group fs
         | _ => Shape.node 1
-      shapes (kind::tail) v
-  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes (.node 1::tail) v
+      shapes oriented (kind::tail) v
+  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes oriented (.node 1::tail) v
   | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
-  | .forIn _ a b | .builder _ a b => shapes (shapes (.node 2::tail) b) a
-  | .branch c a b => shapes (shapes (shapes (.node 3::tail) b) a) c
+  | .forIn _ a b | .builder _ a b => shapes oriented (shapes oriented (.node 2::tail) b) a
+  | .branch c a b =>
+    if oriented && FlipGuard.shouldFlip a b then
+      -- Read the printed order. Recreate the original child order
+      -- when the branch is complete. A complemented test keeps its
+      -- two operands, whereas a logical negation adds a unary node.
+      let arms := shapes oriented (shapes oriented (.swapped::tail) a) b
+      shapes oriented (if (FlipGuard.inverseTest? c).isSome then arms else .negation::arms) c
+    else shapes oriented (shapes oriented (shapes oriented (.node 3::tail) b) a) c
   | .tuple xs | .apply _ _ xs | .invoke _ xs => arguments (.node xs.length::tail) xs
 where
   arguments (acc : List Shape) : List EvmLang.High.Expr → List Shape
     | [] => acc
-    | e::es => shapes (arguments acc es) e
+    | e::es => shapes oriented (arguments acc es) e
 
 /-- The VM consumes one fee per step. Split the single syntax span into
     matching locations without changing either public projection. -/
@@ -79,12 +88,19 @@ structure Forest where
   main : SpanIndex
   functions : Array SpanIndex
 
-def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output) : Forest := Id.run do
+/-- All offsets and physical paths come from the published text.
+    Earlier source passes still ask for operands in the original order. -/
+def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output)
+    (oriented : Bool := false) : Forest := Id.run do
   let mut stack := []
   let text := out.text.toUTF8
-  let kinds := doc.functions.foldr (fun f acc => shapes acc f.body) (shapes [] doc.body)
+  let kinds := doc.functions.foldr (fun f acc => shapes oriented acc f.body) (shapes oriented [] doc.body)
   for a in out.formalSpans, b in out.readingSpans, kind in kinds do
     match kind with
+    | .negation => continue
+    | .swapped =>
+      let yes::no::test::rest := stack | return ⟨.missing,#[]⟩
+      stack := SpanIndex.node a b [test,yes,no]::rest
     | .node n =>
       let (children,rest) := collectChildren [] n stack
       stack := SpanIndex.node a b children::rest

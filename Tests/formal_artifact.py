@@ -11,7 +11,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-BIN = Path(__file__).resolve().parents[1] / ".lake/build/bin/decompile"
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / ".lake/build/bin/decompile"
+PINS = {p["name"]: p["rev"] for p in json.loads((ROOT / "lake-manifest.json").read_text())["packages"]}
 HEADER = "evm-lang osaka message evm64\n"
 SUM = "60296001015f5260205ff3"
 
@@ -29,6 +31,9 @@ def artifact(source, profile=None):
                          "hir", "disassembly", "mapping", "layouts"}
     assert data["versions"]["schema"] == "evm-decompiler-artifact"
     assert data["versions"]["producer"] == "lean-evm-decompiler"
+    for key, package in [("language", "lean_evm_lang"), ("base", "lean_evm_decompiler_base"),
+                         ("ir", "lean_evm_ir"), ("model", "evm_semantics")]:
+        assert data["versions"][key] == PINS[package], (key, data["versions"][key])
     if data["formal"]["status"] == "certified":
         for view in ("text", "reading"):
             assert not re.search(r"evm\.(?:mload|mstore8?|mcopy|msize|\w+copy|\w+\.memory)\(",
@@ -926,8 +931,8 @@ def check_field_comparisons(temp):
     # These reversed tests keep their intervening price list strictly
     # after the timestamp read and before the comparison.
     for src, op, fees in [
-        ("3642811161000b575f5ffd5b5f5500", "<", "3, 3, 3, 10"),
-        ("364281111561000c575f5ffd5b5f5500", ">=", "3, 3, 3, 3, 10"),
+        ("3642811161000b575f5ffd5b5f5500", ">=", "3, 3, 3, 10"),
+        ("364281111561000c575f5ffd5b5f5500", "<", "3, 3, 3, 3, 10"),
     ]:
         packet = artifact(src)
         doc = packet["formal"]
@@ -968,7 +973,7 @@ def check_combined_guards(temp):
         first, second = (sites[pc, "statement"] for pc in gates)
         left = f"(evm.callvalue() == {literal})"
         right = "(x0 >= 32)"
-        assert f'unless ({left} && {right}) {{ revert hex"" }};' in doc["reading"]
+        assert f'if !(({left} && {right})) {{ revert hex"" }};' in doc["reading"]
         assert doc["reading"][first["readingStart"]:first["readingEnd"]] == left
         assert doc["reading"][second["readingStart"]:second["readingEnd"]] == right
         assert doc["text"][first["start"]:first["end"]] == (
@@ -1043,8 +1048,8 @@ def check_short_circuit_sites(data, first_pc, second_pc, join_pc):
             assert rows[second - 2]["opcode"] == 0x54
             assert term(load).startswith("evm.sload(slot.mapping(slot.mapping(")
             assert first["end"] < load["start"] < load["end"] < other["start"]
-            snippet = f["reading"][first["readingStart"]:test["readingEnd"]]
-            assert snippet.startswith(a + " || {") and snippet.endswith("unless " + flag)
+            snippet = f["reading"][first["readingStart"]:test["readingEnd"]+1]
+            assert snippet.startswith(a + " || {") and snippet.endswith(f"if !({flag})")
             assert snippet.count("evm.sload(") == 1
             assert [o["pc"] for o in other["origins"]] == [1971, 1970]
             assert [o["pc"] for o in test["origins"]] == [1977, 1973]
@@ -1269,9 +1274,21 @@ def structured_contracts(temp):
     assert [r["pc"] for r in trailing["disassembly"]] == [0, 1]
     assert verify(path, trailing, source="005b")["ok"]
 
+    # Replay the previous canonical spelling with the exact same
+    # checkpoints. Also reject a renamed guard with the old polarity.
+    guard = "346007575f5ffd5b00"
+    tail = ' @gas(3, 10) 0) { @gas(2, 2) revert hex"" };\n@gas(1) stop'
+    for profile in ("evm64", "unrestricted"):
+        prefix = f'evm-lang osaka message {profile}\n@code(hex"{guard}")\n'
+        current = prefix + "if (evm.callvalue() ==" + tail
+        assert cli("--formal", "--reading-context", profile, guard).decode() == current
+        verify_text(path.with_suffix(".evm"), guard, current)
+        for stale in ("unless (evm.callvalue() !=", "if (evm.callvalue() !="):
+            verify_text(path.with_suffix(".evm"), guard, prefix + stale + tail, 1)
+
     proxy = "363d3d373d3d3d363d73" + "11"*20 + "5af43d82803e903d91602b57fd5bf3"
     for source, uses in [
-        ("346007575f5ffd5b00", ["unless (evm.callvalue() != 0)", 'revert hex""', "stop"]),
+        (guard, ["if (evm.callvalue() == 0)", 'revert hex""', "stop"]),
         ("34600557005b5f5ffd", ["if (evm.callvalue() != 0)", 'revert hex""', "stop"]),
         ("61ab", ["stop"]),
         ("5f", ["stop"]),
@@ -1327,7 +1344,7 @@ def structured_contracts(temp):
         ("60205f5f333c60205ff3", ["evm.accountCode("]),
         ("60205f5f3960205ff3", ["evm.code()"]),
         (proxy, ["evm.calldata()", "evm.gas()", "evm.delegatecall_into(", "buffer.view(",
-                 "slice(evm.returndata(),", "unless ", "revert slice_zero_padded", "return slice_zero_padded"]),
+                 "slice(evm.returndata(),", "if !(x9)", "revert slice_zero_padded", "return slice_zero_padded"]),
     ]:
         data = artifact(source)
         formal = data["formal"]
@@ -1635,7 +1652,7 @@ def check_layout_evidence(temp):
     [signed] = parameters(guarded("80", "5f13"))
     assert signed["candidate"] == "int256" and signed["evidence"] == ["head", "byUse"]
     assert {(u["role"], u["operation"]) for u in signed["uses"]} == {
-        ("signed", "evm.sgt"), ("zero", "!=")}
+        ("signed", "evm.sgt"), ("zero", "==")}
     assert parameters(guarded("80", "600713"))[0]["candidate"] == "unknown"
     assert all(p["candidate"] == "unknown" for p in parameters(guarded("80", "6024355f13")))
     for write in ("55", "5d"):
@@ -1653,18 +1670,22 @@ def check_layout_evidence(temp):
 
     # Guard orientation and the exact spans survive rendering and replay.
     # A small checked domain is compatible with several ABI declarations.
-    for test, op, left, limit in [("60058110", "<", True, "5"), ("80600511", ">", False, "5"),
-                                  ("6005811115", "<=", True, "6"), ("8060051015", ">=", False, "6")]:
+    for test, op, left, limit in [("60058110", ">=", True, "5"), ("80600511", "<=", False, "5"),
+                                  ("6005811115", ">", True, "6"), ("8060051015", "<", False, "6")]:
         source = guarded(test, "602002")
         data = artifact(source)
         [arg] = data["layouts"][0]["params"]
         bound = arg["upperBound"]
         assert arg["candidate"] == "unknown" and "validated" not in arg["evidence"]
         assert bound["operation"] == op and bound["wordFirst"] is left and bound["exclusive"] == limit
+        assert bound["below"] is False  # The visible condition now selects the failing arm.
         for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
             formula = data["formal"][view][bound[lo]:bound[hi]]
             assert re.fullmatch(r"\(" + (r"x\d+ " + op + " 5" if left else "5 " + op + r" x\d+") + r"\)", formula)
         assert verify(temp / "limit.json", data, source=source)["ok"]
+        bound["below"] = True
+        assert verify(temp / "limit.json", data, 1, source)["mismatches"] == ["layouts"]
+        bound["below"] = False
         bound["exclusive"] = "256"
         assert verify(temp / "limit.json", data, 1, source)["mismatches"] == ["layouts"]
     assert "upperBound" not in parameters(guarded("60058111", "602002"))[0]
@@ -1683,7 +1704,7 @@ def check_layout_evidence(temp):
     [amount] = parameters(send + "84602a5af15000")
     assert amount["candidate"] == "uint256" and amount["bits"] is None
     assert {(u["role"], u["operation"]) for u in amount["uses"]} == {
-        ("unsigned", ">"), ("value", "evm.call_into")}
+        ("unsigned", "<="), ("value", "evm.call_into")}
     assert parameters(send + "5f602a5af15000")[0]["candidate"] == "unknown"
 
     # An unused scalar may disappear, while the actual input narrowing
@@ -2002,8 +2023,8 @@ def check_layouts(temp):
                 if b"@use(" in full:
                     # The shift is now an executable operand. The read
                     # retains its original local and sampling checkpoint.
-                    assert re.fullmatch(rb"\(0x70cc73e8 == \(@use\(x[0-9]+\) >> 224\)\)", full)
-                    assert visible == b"(0x70cc73e8 == (evm.calldataload(0) >> 224))"
+                    assert re.fullmatch(rb"\(0x70cc73e8 != \(@use\(x[0-9]+\) >> 224\)\)", full)
+                    assert visible == b"(0x70cc73e8 != (evm.calldataload(0) >> 224))"
                 else:
                     assert visible == full and visible
         assert verify(temp / "layout.json", data, source=src)["layouts"] == "replayed"
@@ -2138,6 +2159,21 @@ def check_shared_errors(temp):
     assert [doc["text"][m["start"]:m["end"]] for m in jumps] == ["8", "8"]
     verify_text(temp / "shared.evm", source, doc["text"])
     assert verify(temp / "shared.json", data, source=source)["ok"]
+
+    # The old keyword inside a payload is data. Both branches, their
+    # original order and the condition must survive in the two views.
+    literal = (init + bytes([second, 0x57]) + packet(b"unless false", dest)
+               + b"\x5b" + packet(b"amount", dest) + shared).hex()
+    both = artifact(literal)["formal"]
+    assert both["reading"].endswith(
+        'if (evm.callvalue() != 0) {\n  revert abi.error_words(buffer, ascii"amount")\n'
+        '} else {\n  revert abi.error_words(buffer, ascii"unless false")\n}')
+    text = both["text"]
+    assert 'if (evm.callvalue() != @gas(3, 10) 0) {' in text
+    assert text.index('ascii"amount"') < text.index("} else {") < text.index('ascii"unless false"')
+    verify_text(temp / "literal.evm", literal, text)
+    verify_text(temp / "literal.evm", literal, text.replace('ascii"unless false"', 'ascii"unless true"'), 1)
+
     # An invalid destination must not borrow the other arm's frame.
     damaged = bytearray.fromhex(source)
     damaged[second - 2] = dest + 1
@@ -2153,12 +2189,12 @@ def check_storage_and_constants(temp):
     data = artifact(source)
     formal = data["formal"]
     rows = formal["certificate"]["rows"]
-    assert "unless (abi.head(1) >= x0)" in formal["reading"]
-    for pc, expected in [(2, "abi.head(0)"), (5, "abi.head(1)"), (6, "(abi.head(1) >= x0)")]:
+    assert "if (abi.head(1) < x0)" in formal["reading"]
+    for pc, expected in [(2, "abi.head(0)"), (5, "abi.head(1)"), (6, "(abi.head(1) < x0)")]:
         [loc] = [m for m in data["mapping"] if m["role"] == "value" and rows[m["step"]]["pc"] == pc]
         assert formal["reading"][loc["readingStart"]:loc["readingEnd"]] == expected
     assert verify(temp / "inverted.json", data, source=source)["mapping"] == "replayed"
-    verify_text(temp / "inverted.evm", source, formal["text"].replace(" >= ", " < "), 1)
+    verify_text(temp / "inverted.evm", source, formal["text"].replace(" < ", " >= "), 1)
 
     # A four-byte constant used to keep a comparison in its own word.
     # After eliminating that binding, the original comparison and the
@@ -2166,8 +2202,8 @@ def check_storage_and_constants(temp):
     # byte projections and every price. PUSH0 with EQ puts zero on
     # the left. PUSH0 with POP leaves the original flag in place.
     for opcode, positive, inverse in (("14", "==", "!="), ("10", "<", ">="), ("11", ">", "<=")):
-        cases = (("5f5015610013", inverse, 15, "2"), ("5f50610012", positive, 14, "2"),
-                 ("5f14610012", inverse, 14, "3"), ("5f1415610013", positive, 15, "3"))
+        cases = (("5f5015610013", positive, 15, "2"), ("5f50610012", inverse, 14, "2"),
+                 ("5f14610012", positive, 14, "3"), ("5f1415610013", inverse, 15, "3"))
         for suffix, op, pc, price in cases:
             source = "6004356312345678" + opcode + suffix + "575f5ffd5b602a5f5260205ff3"
             data = artifact(source)
@@ -3199,7 +3235,7 @@ def check_account_tests(temp):
     doc = data["formal"]
     rows = doc["certificate"]["rows"]
     assert "functions" not in doc["certificate"]
-    assert doc["reading"].startswith('unless (evm.extcodesize(1) != 0) { revert hex"" };')
+    assert doc["reading"].startswith('if (evm.extcodesize(1) == 0) { revert hex"" };')
     assert doc["text"].count("evm.extcodesize(") == 1
     assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
     sites = {rows[m["step"]]["pc"]: m for m in data["mapping"]}
@@ -3216,10 +3252,10 @@ def check_account_tests(temp):
     verify_text(temp / "account.evm", source, doc["text"][:at] + "4" + doc["text"][at+1:], 1)
     unpriced = artifact("5f353b158015600c575f80fd5b5000")
     free = unpriced["formal"]
-    assert "unless (evm.extcodesize(evm.calldataload(0)) != 0)" in free["reading"]
+    assert "if (evm.extcodesize(evm.calldataload(0)) == 0)" in free["reading"]
     rows = free["certificate"]["rows"]
     for pc, expected in [(1, "evm.calldataload(0)"), (2, "evm.extcodesize(evm.calldataload(0))"),
-                         (8, "(evm.extcodesize(evm.calldataload(0)) != 0)")]:
+                         (8, "(evm.extcodesize(evm.calldataload(0)) == 0)")]:
         [link] = [m for m in unpriced["mapping"] if rows[m["step"]]["pc"] == pc]
         assert free["reading"][link["readingStart"]:link["readingEnd"]] == expected
         assert ("evm.calldataload" if pc == 1 else "evm.extcodesize") in free["text"][link["start"]:link["end"]]
@@ -4108,8 +4144,8 @@ def check_paid_guards(temp):
     assert flag and mask["role"] == failure["role"] == "statement"
     for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
         word = f"@use({flag[1]})" if view == "text" else f"bool.word({flag[2]})"
-        assert formal[view][mask[lo]-7:mask[lo]] == "unless "
-        assert re.fullmatch(rf"\(\({re.escape(word)} & x\d+\) == 0\)", formal[view][mask[lo]:mask[hi]])
+        assert formal[view][mask[lo]-3:mask[lo]] == "if "
+        assert re.fullmatch(rf"\(\({re.escape(word)} & x\d+\) != 0\)", formal[view][mask[lo]:mask[hi]])
         assert first_call[lo] == failure[lo] + 7 and first_call[hi] == failure[hi]
     prices = dict(groups(formal["text"]))
 
@@ -4420,7 +4456,7 @@ def check_branch_ranges(temp):
     jump = "346100108110600c575f5ffd5b56" + "5b00" * 40
     data = artifact(jump)
     formal = data["formal"]
-    assert "x0 < 16" in formal["reading"]
+    assert 'if (x0 >= 16) { revert hex"" };' in formal["reading"]
     assert "x0 == 12" in formal["reading"] and "x0 == 14" in formal["reading"]
     assert "evm.stack_underflow(8)" in formal["reading"] and "evm.bad_jump()" in formal["reading"]
     assert "x0 == 16" not in formal["reading"]
@@ -4429,7 +4465,7 @@ def check_branch_ranges(temp):
     assert {r["pc"] for r in rows if r["opcode"] == 0x5b} == {12, 14}
     assert verify(temp / "guarded.json", data, source=jump)["ok"]
     verify_text(temp / "guarded.evm", jump, formal["text"])
-    verify_text(temp / "guarded.evm", jump, formal["text"].replace("x0 < 16", "x0 < 17"), 1)
+    verify_text(temp / "guarded.evm", jump, formal["text"].replace("x0 >= 16", "x0 >= 17"), 1)
 
     # A repeated zero test can render a second dynamic destination
     # irrelevant. Keep its operand evaluation and the second JUMPI fee.
@@ -4473,16 +4509,16 @@ def checked_regions(temp):
         ("5f35158015600e575f5260205ff35b5f5260205ff3",
          ["if (evm.calldataload(0) != 0)", "uint256>(0)", "uint256>(1)"], ["bool.word("]),
         ("5f5f5f5f5f5f5ff11580156011575f5ffd5b5f5260205ff3",
-         ["let (x0, _) = evm.call_into(", "unless x0", "uint256>(0)"], ["bool.word("]),
+         ["let (x0, _) = evm.call_into(", "if !(x0)", "uint256>(0)"], ["bool.word("]),
         ("5f3515155f5260205ff3", ["bool.word((evm.calldataload(0) != 0))"], ["bool.word((bool.word("]),
         # A stack cleanup may keep the call flag, keep an unrelated
         # caller word, or discard the flag before checking that word.
         ("60016002600360045f5f5f5f5f5f5ff193505050501515601d575f5ffd5b00",
-         ["unless x0", "evm.call_into("], ["bool.word("]),
+         ["if !(x0)", "evm.call_into("], ["bool.word("]),
         ("3360015f5f5f5f60015f5ff19050156018575f5260205ff35b5f5ffd",
          ["if !(x1)", "return pack_bytes<uint256>(x0)"], ["bool.word("]),
         ("335f5f5f5f5f5f5ff1506010575f5ffd5b00",
-         ["evm.call_into(", "unless (x0 != 0)"], ["let (", "bool.word("]),
+         ["evm.call_into(", "if (x0 == 0)"], ["let (", "bool.word("]),
         ("5f35600914155f5260205ff3", ["bool.word((9 != evm.calldataload(0)))"], ["let "]),
         ("5f35600910155f5260205ff3", ["bool.word((9 >= evm.calldataload(0)))"], ["let "]),
         ("5f35600918155f5260205ff3", ["bool.word((9 == evm.calldataload(0)))"], [" ^ "]),
@@ -4558,7 +4594,7 @@ def checked_regions(temp):
         # the quotient cannot take the reciprocal path a second time.
         ("600e5f358060ff1c6038576015565b5f5260205ff35b5f600a821215603457"
          "602e82606481602957fe5b056015565b91505090565b5090565b5f5ffd",
-         ["(x0 >> 255)", "unless (x0 != 0) { invalid }", "evm.sdiv(100, x0)"], []),
+         ["(x0 >> 255)", "if (x0 == 0) { invalid }", "evm.sdiv(100, x0)"], []),
     ]
     for source, required, forbidden in cases:
         data = artifact(source)
@@ -4819,7 +4855,7 @@ def router_roundtrip(temp):
     data = artifact(source)
     formal = data["formal"]
     assert formal["status"] == "certified", formal.get("reason")
-    for word in ("while ", "x6 = (x6 - 32)", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
+    for word in ("while ", "x6 = (x6 - 32)", "if !(", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
         assert word in formal["reading"], word
     assert "@gas(" not in formal["reading"]
     assert "@inline" not in formal["reading"] and "@use(" not in formal["reading"]
@@ -5032,7 +5068,7 @@ def router_roundtrip(temp):
     assert fees[-1]["end"] < operand["start"]
     for view, lo, hi in (("text", "start", "end"), ("reading", "readingStart", "readingEnd")):
         assert formal[view][operand[lo]:operand[hi]] == "x0"
-        assert formal[view][:operand[lo]].endswith(" + 32) <= ")
+        assert formal[view][:operand[lo]].endswith(" + 32) > ")
 
     # Moving a copy length and a repeated CALLDATASIZE into a slice
     # does not move their distinct fees into the caller's first use.
@@ -5107,7 +5143,7 @@ def router_roundtrip(temp):
         match = re.fullmatch(r" *let \((x\d+), (x\d+)\) = ", source_line)
         assert match and match[1] != match[2]
         assert formal["reading"][use["readingEnd"]:].splitlines()[1].strip() == (
-            f'unless {match[2]} {{ revert hex"" }};')
+            f'if !({match[2]}) {{ revert hex"" }};')
         end = formal["text"].index("};", use["end"])
         [site] = [m for m in exits if use["end"] < m["start"] < end]
         assert formal["text"][site["start"]:site["end"]] == 'revert hex""'
@@ -5270,7 +5306,8 @@ def router_roundtrip(temp):
     assert re.search(r"let \(x(\d+), _\) = evm\.call_into\([^\n]*\n\s*"
                      r"\(x\1 \|\| revert f\d+\(evm\.returndatasize\(\), evm\.returndata\(\)\)\);",
                      formal["reading"])
-    assert "unless (bool.word((bool.word(" not in formal["reading"]
+    assert "bool.word((bool.word(" not in formal["reading"]
+    assert "unless " not in formal["reading"] and "unless " not in formal["text"]
     assert re.search(r"revert f\d+\(evm\.returndatasize\(\), evm\.returndata\(\)\)", formal["reading"])
     assert re.search(r"if \(0x2751cec == x\d+\)", formal["reading"])
     assert not re.search(r"if [^\n]+ \{\s*1\s*\} else \{\s*0\s*\}", formal["reading"])
