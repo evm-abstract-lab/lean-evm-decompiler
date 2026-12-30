@@ -19,20 +19,24 @@ def prepare (facts : List Fact) : Prepared facts :=
     original order and their original refusal budgets. -/
 def Prepared.normalize {facts : List Fact} (context : Prepared facts)
     (expression : Expr) : Expr :=
-  Scalars.normalize (Ranges.pass context.scalarFacts (Scalars.normalize expression))
+  Ranges.finish context.scalarFacts (Scalars.normalize expression)
 
 theorem Prepared.normalize_eq {facts : List Fact} (context : Prepared facts)
     (expression : Expr) : context.normalize expression = Ranges.normalize facts expression := by
-  simp only [Prepared.normalize,context.checked,Ranges.normalize]
+  simp only [Prepared.normalize,context.checked,Ranges.normalize_eq,Ranges.finish_eq]
 
-/-- Every transported range uses the same scalar-fact expansion. Order and
-    duplicates are intentional: this is the original complete fact list. -/
+/-- The suffix of `scalarFacts` already contains the first scalar pass for
+    each original entry. Finish range refinement on that suffix in order,
+    keeping all original spellings, duplicate keys and ranges. -/
 def Prepared.facts {facts : List Fact} (context : Prepared facts) : List Fact :=
-  facts ++ facts.map (fun (expression,range) => (context.normalize expression,range))
+  let scalarFacts := context.scalarFacts
+  facts ++ (scalarFacts.drop facts.length).map (fun (scalar,range) =>
+    (Ranges.finish scalarFacts scalar,range))
 
 theorem Prepared.facts_eq {facts : List Fact} (context : Prepared facts) :
     context.facts = Ranges.facts facts := by
-  simp only [Prepared.facts,Prepared.normalize_eq,Ranges.facts]
+  simp only [Prepared.facts,context.checked,Scalars.facts,List.drop_left,
+    List.map_map,Function.comp_def,Ranges.facts,Ranges.normalize_eq,Ranges.finish_eq]
 
 /-- The context is shared only while the fact list is unchanged. Each lazy
     choice receives the original branch assumption and its own fresh context;

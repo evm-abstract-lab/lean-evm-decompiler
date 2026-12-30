@@ -26,13 +26,14 @@ private theorem size_eval {d src s env} (r : Ready src s) :
     (compute (rev := [.uint s.activeWords,.uint 32]) r mul)))
 
 /-- MSIZE observes the high-water mark of paid expansion in bytes.
-    The buffer may be shorter, including after a read of zero-padded bytes. -/
-def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MSIZE none)
-    (cap : rest.length+1 ≤ 1024) (id : Nat) (fresh : Fresh id rest)
-    (tail : Region src (pc+1) (.local id::rest) port) : Region src pc rest port where
+    The buffer may be shorter, including after a read of zero-padded bytes.
+    Paying the fixed fee leaves every protected word unchanged. -/
+def paidSizeFramed {src pc port cells} (rest : List Arg) (site : Dispatcher.Valid src pc .MSIZE none)
+    (cap : rest.length+1 ≤ 1024) (id : Nat) (fresh : Fresh id rest) (safe : floor port ≤ id)
+    (tail : Framed src (pc+1) (.local id::rest) port cells) : Framed src pc rest port cells where
   body := .bind false [some id] (.meter [.fixed 2] sizeExpr) tail.body
   closes := by
-    intro d s env ks vs r vals sc inside
+    intro d s env ks vs r vals facts sc inside
     let lo := raw s pc vs
     let k := Kont.bind [some id] tail.body
     let work := Expr.meter [.fixed 2] sizeExpr
@@ -59,8 +60,8 @@ def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MS
           some (machine next ((id,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
       exact Open.join ⟨0,Steps.one step⟩
         (scopes enter (scopes high (scopes (afterFee live) (computed.finish ⟨0,Steps.one bind⟩))))
-        (tail.closes d next _ (.pop 1::ks) _ live (pushLocal fresh vals (v := v)) sc
-          (sc.extend [(id,.uint v)] env ks inside))
+        (tail.closes d next _ (.pop 1::ks) _ live (pushLocal fresh vals (v := v)) facts sc
+          (sc.push (.uint v) inside safe))
     · have low : Osaka.next lo = fault lo := by
         apply source.trans
         simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]
@@ -70,5 +71,10 @@ def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MS
       rw [if_neg paid] at high
       exact Open.join ⟨0,Steps.one step⟩ (scopes enter ⟨0,Steps.one high⟩)
         (Open.done (r.raw pc vs).faultDone r.faultDone)
+
+def paidSize {src pc port} (rest : List Arg) (site : Dispatcher.Valid src pc .MSIZE none)
+    (cap : rest.length+1 ≤ 1024) (id : Nat) (fresh : Fresh id rest) (safe : floor port ≤ id)
+    (tail : Region src (pc+1) (.local id::rest) port) : Region src pc rest port :=
+  (paidSizeFramed rest site cap id fresh safe (tail.frame [])).region
 
 end Decompiler.High.Flow.Bytes

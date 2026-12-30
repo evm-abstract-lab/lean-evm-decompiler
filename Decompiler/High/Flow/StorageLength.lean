@@ -1,3 +1,4 @@
+import Decompiler.High.WordAlignment
 import Decompiler.High.Flow.ZeroBranch
 import Decompiler.High.Flow.ByteValues
 import Decompiler.Reading.ScalarViews
@@ -14,7 +15,7 @@ open DecompilerBase.Formal (Row)
 open Dispatcher (Valid)
 
 private def chargeEach (rows : List Row) (e : Expr) :=
-  rows.foldr (fun row body => Expr.meter [.fixed row.cost] body) e
+  rows.foldr (fun row body => prependFee (.fixed row.cost) body) e
 
 /-- A short sequence acting on one input above an untouched stack.
     The maximum live height of this decoder is four words plus that stack. -/
@@ -53,11 +54,10 @@ private def extend {src pc before op imm} (c : Chain src pc before)
 
 private def push? {src pc before} (c : Chain src pc before) (value : UInt256)
     (room : ∀ v, (before v).length+1 ≤ 4) : Option (Chain src pc (fun v => value::before v)) := do
-  let (.Push op,imm) ← DecompilerBase.Formal.decode src c.next.toNat | none
-  let ⟨(x,width),encoding⟩ ← pushInput? op imm
-  if valid : x = value ∧ Valid src c.next (.Push op) imm then
-    return extend c valid.2 (c.next+UInt256.ofNat width) _ room (fun _ _ => rfl)
-      (fun s _ _ h => paidPush op imm value width (valid.1 ▸ encoding) s c.next _ h)
+  let ⟨x,p⟩ ← pushAt? src c.next
+  if valid : x = value then
+    return extend c p.site (c.next+UInt256.ofNat p.width) _ room (fun _ _ => rfl)
+      (fun s _ _ h => paidPush p.op p.imm value p.width (valid ▸ p.encoding) s c.next _ h)
   else none
 
 private def step? {src pc before} (c : Chain src pc before) (op : Operation)
@@ -121,24 +121,6 @@ theorem value (v : UInt256) :
 private def increment (v : UInt256) : UInt256 := UInt256.add 31 v
 private def quotient (v : UInt256) : UInt256 := UInt256.div (increment v) 32
 
-private theorem clearLowFive (x : UInt256) :
-    UInt256.land (UInt256.lnot 31) x = UInt256.mul (UInt256.div x 32) 32 := by
-  let mask := (UInt256.lnot 31).toNat
-  have lower : (mask &&& x.toNat) % 2^5 = 0 := by
-    rw [Nat.and_mod_two_pow,show mask % 2^5 = 0 by decide,Nat.zero_and]
-  have upper : (mask &&& x.toNat) / 2^5 = x.toNat / 32 := by
-    rw [Nat.and_div_two_pow,show mask / 2^5 = 2^251-1 by decide,Nat.and_comm,
-      Nat.and_two_pow_sub_one_of_lt_two_pow]
-    exact (Nat.div_lt_iff_lt_mul (by decide : 0 < 2^5)).mpr x.val.isLt
-  have shape : mask &&& x.toNat = x.toNat / 32 * 32 := by
-    have split := Nat.mod_add_div (mask &&& x.toNat) (2^5)
-    rw [lower,upper,Nat.zero_add,Nat.mul_comm] at split
-    exact split.symm
-  apply congrArg UInt256.mk
-  apply Fin.ext
-  change (mask &&& x.toNat)%UInt256.size = (x.toNat / 32 * 32)%UInt256.size
-  rw [shape]
-
 /-- The mask may be a pushed word or computed using NOT. Restrict the
     otherwise equivalent arithmetic to a single observed input. -/
 private def mask? {src pc} (c : Chain src pc (fun v => [increment v])) :
@@ -155,7 +137,7 @@ private def mask? {src pc} (c : Chain src pc (fun v => [increment v])) :
     (by intro v; simp only [List.length_cons,List.length_nil]; decide)
     (fun _ _ => rfl) (by
       intro s v ws h
-      have eq : UInt256.land (UInt256.lnot 31) (increment v) = ceil32Word v := clearLowFive _
+      have eq : UInt256.land (UInt256.lnot 31) (increment v) = ceil32Word v := WordAlignment.clearLowFive _
       dsimp only
       rw [← eq]; rfl)
   return (result,heights)
@@ -203,7 +185,7 @@ private theorem before {d cut x a b} (live : State.isDone x = false)
 private def lower {src pc port id} (name : String) (result : UInt256 → UInt256)
     (c : Chain src pc (fun v => [result v]))
     (exactValue : ∀ v, pureValues name [] [.uint v] = some [.uint (result v)])
-    (head : Arg) (rest : List Arg) (room : rest.length+4 ≤ 1024) (fresh : Fresh id rest)
+    (head : Arg) (rest : List Arg) (room : rest.length+4 ≤ 1024) (fresh : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src c.next (.local id::rest) port) : Region src pc (head::rest) port where
   body := .bind false [some id] (chargeEach c.rows (.apply name [] [head.expr])) tail.body
   closes := by
@@ -226,7 +208,7 @@ private def lower {src pc port id} (name : String) (result : UInt256 → UInt256
         some (machine t ((id,.uint (result v))::env) (.pop 1::ks) (.eval tail.body),[]) :=
       liveStep live rfl
     exact before (live.raw c.next _).live ((get _).then (Silent.one bind))
-      (tail.closes d t _ _ _ live (pushLocal fresh kept) sc (sc.extend [(id,.uint (result v))] env ks inside))
+      (tail.closes d t _ _ _ live (pushLocal fresh kept) sc (sc.push (.uint (result v)) inside safe))
 
 structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat) where
   next : UInt256
@@ -234,7 +216,7 @@ structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat) wh
   leading : List Row
   last : Row
   heights : List Nat
-  lift : ∀ {port}, Region src next (.local id::rest) port → Region src pc slots port
+  lift : ∀ {port}, floor port ≤ id → Region src next (.local id::rest) port → Region src pc slots port
 
 private def plan? {src pc id} (name : String) (result : UInt256 → UInt256)
     (c : Chain src pc (fun v => [result v]))

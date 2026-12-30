@@ -99,14 +99,23 @@ inductive Arg where
   /-- A checked range on a live word. A negative word excludes the signed
       minimum, for which modular negation does not change the sign. -/
   | signed (id : Nat) (negative : Bool)
+  /-- A half-open interval on the unsigned representation. Facts live on
+      the operand, so an unrelated binding with the same ID cannot use them. -/
+  | bounded (id lo hi : Nat)
+  /-- Only the low bits of a loaded word have a known producer. The
+      high bytes may still come from an earlier write to the buffer. -/
+  | fragment (id bits low : Nat)
+  /-- A finite set of original return words. At a shared region both
+      the producing edge and the consuming transfer check membership. -/
+  | choices (id : Nat) (labels : List Nat)
   deriving Repr, DecidableEq
 
 def Arg.expr : Arg → Expr
   | .literal v => .literal (.uint v)
-  | .local n | .signed n _ => .var n
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. | .choices n _ => .var n
 
 def Arg.binding : Arg → Option Nat
-  | .local n | .signed n _ => some n
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. | .choices n _ => some n
   | .literal _ => none
 
 def Arg.inRange (negative : Bool) (v : UInt256) : Bool :=
@@ -121,6 +130,42 @@ def Arg.word (env : Locals) : Arg → Option UInt256
   | .signed n neg => do
     let .uint v ← env.lookup n | none
     if inRange neg v then some v else none
+  | .bounded n lo hi => do
+    let .uint v ← env.lookup n | none
+    if lo ≤ v.toNat ∧ v.toNat < hi then some v else none
+  | .fragment n bits low => do
+    let .uint v ← env.lookup n | none
+    if v.toNat % 2^bits = low then some v else none
+  | .choices n labels => do
+    let .uint v ← env.lookup n | none
+    if labels.contains v.toNat then some v else none
+
+theorem Arg.choices_word {env : Locals} {n labels v} :
+    word env (.choices n labels) = some v ↔
+      env.lookup n = some (.uint v) ∧ v.toNat ∈ labels := by
+  cases found : env.lookup n with
+  | none => simp [word,found]
+  | some value =>
+    cases value <;> simp [word,found]
+    grind
+
+theorem Arg.fragment_word {env : Locals} {n bits low v} :
+    word env (.fragment n bits low) = some v ↔
+      env.lookup n = some (.uint v) ∧ v.toNat % 2^bits = low := by
+  cases found : env.lookup n with
+  | none => simp [word,found]
+  | some val =>
+    cases val <;> simp [word,found]
+    grind
+
+theorem Arg.bounded_word {env : Locals} {n lo hi v} :
+    word env (.bounded n lo hi) = some v ↔
+      env.lookup n = some (.uint v) ∧ lo ≤ v.toNat ∧ v.toNat < hi := by
+  cases found : env.lookup n with
+  | none => simp [word,found]
+  | some val =>
+    cases val <;> simp [word,found]
+    grind
 
 theorem Arg.signed_word {env : Locals} {n neg v} :
     word env (.signed n neg) = some v ↔ env.lookup n = some (.uint v) ∧ inRange neg v = true := by
@@ -250,25 +295,157 @@ theorem Open.closeBack {d : Document} {recur outer : State → Machine → Prop}
   · exact .inl (.inr done)
   · exact .inr more
 
-/-- A port preserves literal return addresses and passes all remaining
-    source words as values. It carries no instruction selector. -/
-structure Port where
-  pc : UInt256
-  fixed : List (Option UInt256)
-  exit : Option (UInt256 × List (Option UInt256)) := none
+/-- The lexical suffix of a branch result. The region may only introduce
+    names at or above the cutoff. This prevents a new binding in one arm
+    from shadowing a value which is read after the join. -/
+structure Saved where
+  args : List Arg
+  limit : Nat
+  below : ∀ a ∈ args, ∀ n, a.binding = some n → n < limit
   deriving Repr, DecidableEq
 
-def Port.inLoop (header : Port) (after : Option Port) : Port :=
-  {header with exit := after.map (fun p => (p.pc,p.fixed))}
+def Saved.empty : Saved := ⟨[],0,by simp⟩
 
-def Port.accepts : List (Option UInt256) → List UInt256 → Prop
+namespace Bounds
+
+def interval : Arg → Nat × Nat
+  | .literal v => (v.toNat,v.toNat+1)
+  | .bounded _ lo hi => (lo,hi)
+  | .signed _ false => (0,UInt256.size/2)
+  | .signed _ true => (UInt256.size/2+1,UInt256.size)
+  | .fragment _ _ low => (low,UInt256.size)
+  | .choices .. => (0,UInt256.size)
+  | .local _ => (0,UInt256.size)
+
+theorem within {env a x} (read : Arg.word env a = some x) :
+    (interval a).1 ≤ x.toNat ∧ x.toNat < (interval a).2 := by
+  have fits : x.toNat < UInt256.size := x.val.isLt
+  cases a with
+  | literal v => cases read; exact ⟨Nat.le_refl _,Nat.lt_succ_self _⟩
+  | bounded => exact (Arg.bounded_word.mp read).2
+  | signed id neg =>
+    have ok := (Arg.signed_word.mp read).2
+    cases neg <;> simp [Arg.inRange,interval] at ok ⊢ <;> omega
+  | fragment id bits low =>
+    have known := (Arg.fragment_word.mp read).2
+    exact ⟨known ▸ Nat.mod_le ..,fits⟩
+  | «local» | choices => exact ⟨Nat.zero_le _,fits⟩
+
+end Bounds
+
+/-- Constraints on the actual words crossing a join. An interval is
+    accepted only when every incoming word lies in the proposed range.
+    A label remains an exact constant to resolve subsequent transfers. -/
+inductive Parameter where
+  | any
+  | exactWord (word : UInt256)
+  | bounded (lo hi : Nat)
+  | choices (labels : List Nat)
+  deriving Repr, DecidableEq
+
+def Parameter.accepts (v : UInt256) : Parameter → Prop
+  | .any => True
+  | .exactWord x => v = x
+  | .bounded lo hi => lo ≤ v.toNat ∧ v.toNat < hi
+  | .choices labels => v.toNat ∈ labels
+
+def Parameter.bind (n : Nat) : Parameter → Arg
+  | .any => .local n
+  | .exactWord x => .literal x
+  | .bounded lo hi => .bounded n lo hi
+  | .choices labels => .choices n labels
+
+/-- A port passes a prefix of the source stack, preserving any fixed jump
+    labels within it. The remaining words must equal the captured operands. -/
+structure Outlet where
+  pc : UInt256
+  fixed : List Parameter
+  saved : Saved := .empty
+  deriving Repr, DecidableEq
+
+/-- Absolute memory words required on arrival at a shared region. A
+    requirement applies to the entire word in the actual EVM buffer. -/
+abbrev Cells := List (UInt256 × UInt256)
+
+def HoldsCells (cells : Cells) (mem : ByteArray) : Prop :=
+  ∀ p v, (p,v) ∈ cells → MachineState.readWord mem p.toNat = v
+
+theorem emptyCells (mem : ByteArray) : HoldsCells [] mem := by simp [HoldsCells]
+
+/-- A named region of a multi-entry loop. Its tag only selects a
+    syntactic arm. The actual incoming values still have to satisfy
+    the parameter constraints at the physical destination. -/
+structure Route where
+  pc : UInt256
+  tag : UInt256
+  fixed : List Parameter
+  padding : Nat
+  cells : Cells := []
+  deriving Repr, DecidableEq
+
+namespace Route
+
+/-- Constants are already part of the destination interface. Retain
+    exactly the components for which the edge supplies a value. -/
+def arity : List Parameter → Nat
+  | [] => 0
+  | .exactWord _::fs => arity fs
+  | _::fs => arity fs + 1
+
+def project {α : Type} : List Parameter → List α → List α
+  | .exactWord _::fs,_::xs => project fs xs
+  | _::fs,x::xs => x :: project fs xs
+  | _,_ => []
+
+/-- Number the nonconstant registers from the bottom. Growing or
+    shrinking a caller's active operands leaves the preserved registers
+    at exactly the same addresses. -/
+def ordered {α : Type} (r : Route) (ws : List α) := (project r.fixed ws).reverse
+
+def send (r : Route) (ws : List UInt256) (keep : Nat := 0) :=
+  r.tag :: ((r.ordered ws).drop keep ++ List.replicate r.padding 0)
+
+end Route
+
+structure Port extends Outlet where
+  exit : Option Outlet := none
+  routes : List Route := []
+  index : Std.HashMap Nat (List {r : Route // r ∈ routes}) := {}
+  deriving Repr
+
+instance : BEq Port where
+  beq a b := a.toOutlet == b.toOutlet && a.exit == b.exit && a.routes == b.routes
+
+/-- Every item in a lookup bucket carries membership in the actual
+    destination list. An index miss can only suppress a candidate. -/
+def Port.many (header : Outlet) (rs : List Route) : Port :=
+  let index := rs.attach.foldr (fun r m =>
+    m.alter r.val.pc.toNat (fun old => some (r::old.getD []))) ({} : Std.HashMap Nat (List {r : Route // r ∈ rs}))
+  ⟨header,none,rs,index⟩
+
+/-- Both continuations can refer to immutable locals of an enclosing
+    scope. Every new binding must be fresh for both sets of captures. -/
+def floor : Option Port → Nat
+  | none => 0
+  | some h => max h.saved.limit (h.exit.elim 0 (·.saved.limit))
+
+theorem Port.own (h : Port) : h.saved.limit ≤ floor (some h) := Nat.le_max_left ..
+
+theorem Port.outside {h : Port} {q} (found : h.exit = some q) : q.saved.limit ≤ floor (some h) := by
+  simp only [floor,found,Option.elim]
+  exact Nat.le_max_right ..
+
+def Port.inLoop (header : Port) (after : Option Port) : Port :=
+  {header with exit := (after.filter (·.routes.isEmpty)).map Port.toOutlet, routes := [], index := {}}
+
+def Port.accepts : List Parameter → List UInt256 → Prop
   | [],[] => True
-  | none::fs,_::xs => accepts fs xs
-  | some v::fs,x::xs => v=x ∧ accepts fs xs
+  | f::fs,x::xs => f.accepts x ∧ accepts fs xs
   | _,_ => False
 
 def yieldExpr : List Arg → Expr
   | [] => .literal .unit
+  | [arg] => arg.expr
   | args => .tuple (args.map Arg.expr)
 
 def yielded (vs : List UInt256) : List Scalar :=
@@ -278,21 +455,33 @@ structure Scope (src : ByteArray) (port : Option Port) (d : Document) where
   cut : State → Machine → Prop
   values : ∀ x y, cut x y → ∃ vs, y.control = .values vs
   valid : Locals → List Kont → Prop
-  extend : ∀ added env ks, valid env ks → valid (added++env) (.pop added.length::ks)
-  arrive : ∀ (p : Port), port = some p → ∀ s env ks xs,
-    Ready src s → Port.accepts p.fixed xs → valid env ks →
-    Open d cut (raw s p.pc xs) ⟨s,.values (yielded xs),env,ks⟩
-  leave : ∀ pc fixed, port.bind Port.exit = some (pc,fixed) → ∀ s env ks xs,
-    Ready src s → Port.accepts fixed xs → valid env ks →
-    Open d cut (raw s pc xs) ⟨s,.transfer (some (yielded xs)),env,ks⟩
+  extend : ∀ added env ks, valid env ks → (∀ n ∈ added.map Prod.fst, floor port ≤ n) →
+    valid (added++env) (.pop added.length::ks)
+  arrive : ∀ (p : Port), port = some p → p.routes = [] → ∀ s env ks xs kept,
+    Ready src s → Port.accepts p.fixed xs → arguments env p.saved.args = some kept → valid env ks →
+    Open d cut (raw s p.pc (xs++kept)) ⟨s,.values (yielded (Route.project p.fixed xs)),env,ks⟩
+  forward : ∀ (p : Port), port = some p → ∀ r ∈ p.routes, ∀ s env ks xs,
+    Ready src s → Port.accepts r.fixed xs → HoldsCells r.cells s.memory →
+    arguments env p.saved.args = some ((r.ordered xs).take p.saved.args.length) →
+    valid env ks →
+    Open d cut (raw s r.pc xs) ⟨s,.values (yielded (r.send xs p.saved.args.length)),env,ks⟩
+  leave : ∀ q, port.bind Port.exit = some q → ∀ s env ks xs kept,
+    Ready src s → Port.accepts q.fixed xs → arguments env q.saved.args = some kept → valid env ks →
+    Open d cut (raw s q.pc (xs++kept)) ⟨s,.transfer (some (yielded (Route.project q.fixed xs))),env,ks⟩
+
+theorem Scope.push {src port d env ks n} (sc : Scope src port d) (v : Scalar)
+    (inside : sc.valid env ks) (safe : floor port ≤ n) :
+    sc.valid ((n,v)::env) (.pop 1::ks) :=
+  sc.extend [(n,v)] env ks inside (by simpa using safe)
 
 def rootScope (src : ByteArray) (d : Document) : Scope src none d where
   cut _ _ := False
   values _ _ impossible := impossible.elim
   valid _ _ := True
-  extend _ _ _ _ := True.intro
+  extend _ _ _ _ _ := True.intro
   arrive _ impossible := by contradiction
-  leave _ _ impossible := by contradiction
+  forward _ impossible := by contradiction
+  leave _ impossible := by contradiction
 
 /-- Every invocation of a suffix accounts for all of its actual events,
     including a gas failure inside the suffix. Lexical cleanup frames below a
@@ -305,6 +494,23 @@ def Closes (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Po
 structure Region (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port := none) where
   body : Expr
   closes : Closes src pc slots port body
+
+/-- A region conditional on word facts. Such a region is admissible
+    only after each incoming transfer establishes the requested words. -/
+structure Framed (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : Option Port)
+    (cells : Cells) where
+  body : Expr
+  closes : ∀ d s env ks vs, Ready src s → arguments env slots = some vs → HoldsCells cells s.memory →
+    ∀ sc : Scope src port d, sc.valid env ks →
+      Open d sc.cut (raw s pc vs) ⟨s,.eval body,env,ks⟩
+
+def Region.frame {src pc slots port} (r : Region src pc slots port) (cells : Cells) :
+    Framed src pc slots port cells :=
+  ⟨r.body,fun d s env ks vs ready vals _ => r.closes d s env ks vs ready vals⟩
+
+def Framed.region {src pc slots port} (r : Framed src pc slots port []) :
+    Region src pc slots port :=
+  ⟨r.body,fun d s env ks vs ready vals => r.closes d s env ks vs ready vals (emptyCells _)⟩
 
 theorem scopes {d : Document} {a b z : Machine} {es : List Event}
     (step : d.step a = some (b,[])) (tail : Segment (language d) b es z) :

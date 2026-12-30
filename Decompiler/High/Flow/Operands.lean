@@ -57,7 +57,7 @@ private theorem readInput {env a args vs} (ok : arguments env (a::args) = some v
   unfold arguments at *
   cases h : a.word env <;> cases rest : args.mapM (Arg.word env) <;> simp_all [List.mapM_cons]
 
-private theorem InputShape.evaluate {d src s env ks} (r : Ready src s) (t : Target) (shape : InputShape) :
+theorem InputShape.evaluate {d src s env ks} (r : Ready src s) (t : Target) (shape : InputShape) :
     ∀ (args : List Arg) (vs : List UInt256) (rev : List Scalar), arguments env args = some vs →
     Silent d (machine s env ks (.args t rev (shape.exprs args)))
       (machine s env ks (.args t ((shape.values vs).reverse ++ rev) [])) := by

@@ -35,6 +35,10 @@ private def demand (b : Body) (pc : Nat) (fuel : Nat) : Nat :=
         .system .INVALID | .system .SELFDESTRUCT then return own
     return max own (i.required + (demand b dst n - i.produced))
 
+/-- The shared depth estimate chooses a cut only. Both the collector and
+    the validator independently check the actual span before using it. -/
+def spanDemand (b : Body) (pc : Nat) := demand b pc spanFuel
+
 structure Expansion where
   /-- A hit reuses all point-local rules and interior edges already visited. -/
   fresh : List Point
@@ -52,7 +56,7 @@ structure SummaryCache where
 def SummaryCache.expand (c : SummaryCache) (b : Body) (entry : Point) : Expansion × SummaryCache := Id.run do
   let (depth,c) := match c.depths[entry.1]? with
     | some d => (d,c)
-    | none => let d := demand b entry.1 spanFuel; (d,{c with depths := c.depths.insert entry.1 d})
+    | none => let d := spanDemand b entry.1; (d,{c with depths := c.depths.insert entry.1 d})
   let tail := entry.2.stack.drop depth
   if !tail.isEmpty then
     let prefix_ := {entry.2 with stack := entry.2.stack.take depth}

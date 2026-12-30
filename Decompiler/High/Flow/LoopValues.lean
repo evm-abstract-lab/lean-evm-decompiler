@@ -3,10 +3,40 @@ import Decompiler.High.Flow.Primitive
 namespace Decompiler.High.Flow.Loops
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 
-def fitsLayout : List (Option UInt256) → List Arg → Bool
+private def fitsWord (a : Arg) : Parameter → Bool
+  | .any => true
+  | .exactWord v => a == .literal v
+  | .choices labels => match a with
+    | .literal v => labels.contains v.toNat
+    | .choices _ known => known.all labels.contains
+    | _ => false
+  | .bounded lo hi =>
+    let r := Bounds.interval a
+    lo ≤ r.1 && r.2 ≤ hi
+
+private theorem fitsWord_value {f a env x} (ok : fitsWord a f = true)
+    (read : Arg.word env a = some x) : f.accepts x := by
+  cases f with
+  | any => trivial
+  | exactWord v =>
+    have same : a = .literal v := by simpa [fitsWord] using ok
+    subst a; cases read; rfl
+  | choices labels =>
+    cases a <;> try contradiction
+    case literal v =>
+      cases read
+      exact List.contains_iff_mem.mp ok
+    case choices id known =>
+      have mem := (Arg.choices_word.mp read).2
+      exact List.contains_iff_mem.mp ((List.all_eq_true.mp (show known.all labels.contains = true from ok)) _ mem)
+  | bounded lo hi =>
+    have inside := Bounds.within read
+    simp only [fitsWord,Bool.and_eq_true,decide_eq_true_eq] at ok
+    exact ⟨Nat.le_trans ok.1 inside.1,Nat.lt_of_lt_of_le inside.2 ok.2⟩
+
+def fitsLayout : List Parameter → List Arg → Bool
   | [],[] => true
-  | none::fs,_::xs => fitsLayout fs xs
-  | some v::fs,.literal w::xs => v == w && fitsLayout fs xs
+  | f::fs,a::xs => fitsWord a f && fitsLayout fs xs
   | _,_ => false
 
 theorem fitsLayout_words {fs args} (yes : fitsLayout fs args = true) {env xs}
@@ -16,31 +46,24 @@ theorem fitsLayout_words {fs args} (yes : fitsLayout fs args = true) {env xs}
     cases args with
     | nil => cases read; trivial
     | cons => contradiction
-  | cons fix fs ih =>
+  | cons f fs ih =>
     cases args with
-    | nil => cases fix <;> contradiction
+    | nil => contradiction
     | cons a args =>
       rw [arguments_cons] at read
       cases av : a.word env <;> simp [av] at read
       cases tail : arguments env args <;> simp [tail] at read
       subst xs
-      cases fix with
-      | none => exact ih yes tail
-      | some v =>
-        cases a with
-        | «local» | signed => contradiction
-        | literal w =>
-          have ok : v=w ∧ fitsLayout fs args = true := by simpa [fitsLayout] using yes
-          cases av
-          exact ⟨ok.1,ih ok.2 tail⟩
+      rw [fitsLayout,Bool.and_eq_true] at yes
+      exact ⟨fitsWord_value yes.1 av,ih yes.2 tail⟩
 
 theorem acceptedLength {fs xs} (ok : Port.accepts fs xs) : fs.length = xs.length := by
   induction fs generalizing xs with
   | nil => cases xs <;> first | rfl | contradiction
   | cons f fs ih =>
     cases xs with
-    | nil => cases f <;> contradiction
-    | cons x xs => cases f <;> first | exact congrArg Nat.succ (ih ok) | exact congrArg Nat.succ (ih ok.2)
+    | nil => contradiction
+    | cons x xs => exact congrArg Nat.succ (ih ok.2)
 
 def locals (ns : List Nat) (values : List UInt256) : Locals := ns.zip (values.map Scalar.uint)
 
@@ -118,7 +141,13 @@ theorem yieldWords {d src s env ks base tail} (r : Ready src s)
     cases vs with
     | nil => have impossible := argLength vals; simp at impossible
     | cons v tailWords =>
-      exact (tuple_eval r vals).then (localScope.dropValues r _)
+      cases rest with
+      | nil =>
+        rw [arguments_cons] at vals
+        cases value : a.word env <;> simp [value,arguments] at vals
+        obtain ⟨rfl,rfl⟩ := vals
+        exact (Silent.one (arg_eval r value)).then (localScope.dropValues r _)
+      | cons => exact (tuple_eval r vals).then (localScope.dropValues r _)
 
 theorem Locally.dropTransfer {d src s env ks base tail} (ready : Ready src s)
     (inside : Locally base tail env ks) (result : List Scalar) :
@@ -141,22 +170,170 @@ theorem prepend {d : Document} {cut x y z} (live : State.isDone x = false)
   · simp_all
   · exact Open.join l (silent.finish r) more
 
-def back {src} (h : Port) (slots : List Arg) (matchOK : fitsLayout h.fixed slots = true) : Region src h.pc slots (some h) where
-  body := yieldExpr slots
-  closes := fun _ s env ks xs ready vals sc inside =>
-    prepend (ready.raw h.pc xs).live (yieldWords ready Locally.root slots xs vals)
-      (sc.arrive h rfl s env ks xs ready (fitsLayout_words matchOK vals) inside)
+/-- Binding new results never changes the meaning of a captured operand. -/
+theorem saved_extend {env : Locals} (saved : Saved) (added : Locals)
+    (safe : ∀ n ∈ added.map Prod.fst, saved.limit ≤ n) :
+    arguments (added++env) saved.args = arguments env saved.args := by
+  induction added with
+  | nil => rfl
+  | cons x xs ih =>
+    have free : Fresh x.1 saved.args := by
+      intro h
+      obtain ⟨a,mem,bind⟩ := List.mem_map.mp h
+      exact (Nat.not_lt.mpr (safe x.1 (by simp))) (saved.below a mem x.1 bind)
+    rw [List.cons_append,arguments_extend free]
+    exact ih (fun n m => safe n (List.mem_cons_of_mem _ m))
 
-def leaveLoop {src} {h : Port} {pc fixed} (known : h.exit = some (pc,fixed)) (slots : List Arg)
-    (matchOK : fitsLayout fixed slots = true) : Region src pc slots (some h) where
-  body := .exitLoop (yieldExpr slots)
+/-- A captured suffix has the same interpretation while evaluating either
+    edge of a branch and across the lexical frames of a loop iteration. -/
+def Stable (limit : Nat) (base current : Locals) : Prop :=
+  ∀ saved : Saved, saved.limit ≤ limit → arguments current saved.args = arguments base saved.args
+
+theorem Stable.refl {limit env} : Stable limit env env := fun _ _ => rfl
+
+theorem Stable.extend {limit base env} (s : Stable limit base env) (added : Locals)
+    (safe : ∀ n ∈ added.map Prod.fst, limit ≤ n) : Stable limit base (added++env) :=
+  fun saved h => (saved_extend saved added (fun n m => Nat.le_trans h (safe n m))).trans (s saved h)
+
+theorem projected_length {fs vs} (ok : Port.accepts fs vs) :
+    (Route.project fs vs).length = Route.arity fs := by
+  induction fs generalizing vs with
+  | nil => cases vs <;> rfl
+  | cons f fs ih =>
+    cases vs with
+    | nil => contradiction
+    | cons x vs =>
+      have rest := ih ok.2
+      cases f <;> simp only [Route.project,Route.arity,List.length_cons,rest]
+
+theorem projected {env fs args xs} (ok : Port.accepts fs xs)
+    (read : arguments env args = some xs) :
+    arguments env (Route.project fs args) = some (Route.project fs xs) := by
+  induction fs generalizing args xs with
+  | nil => cases args <;> cases xs <;> rfl
+  | cons f fs ih =>
+    cases args with
+    | nil => cases read; contradiction
+    | cons a args =>
+      rw [arguments_cons] at read
+      cases av : a.word env <;> simp [av] at read
+      cases tail : arguments env args <;> simp [tail] at read
+      subst xs
+      have rest := ih ok.2 tail
+      cases f <;> simp only [Route.project,arguments_cons,av,rest] <;> rfl
+
+/-- Send only the changing components of the active prefix. Each arrival has to exhibit the very
+    same captured operands. Matching a stack height alone is insufficient. -/
+def back {src} (h : Port) (ordinary : h.routes = []) (slots : List Arg)
+    (matchOK : fitsLayout h.fixed slots = true) :
+    Region src h.pc (slots++h.saved.args) (some h) where
+  body := yieldExpr (Route.project h.fixed slots)
   closes := by
     intro d s env ks xs ready vals sc inside
-    have enter : d.step (machine s env ks (.eval (.exitLoop (yieldExpr slots)))) =
-        some (machine s env (.leave::ks) (.eval (yieldExpr slots)),[]) := liveStep ready rfl
-    have give : d.step (machine s env (.leave::ks) (.values (yielded xs))) =
-        some (machine s env ks (.transfer (some (yielded xs))),[]) := liveStep ready rfl
-    apply prepend (ready.raw pc xs).live ((Silent.one enter).then ((yieldWords ready Locally.root slots xs vals).then (Silent.one give)))
-    exact sc.leave pc fixed known s env ks xs ready (fitsLayout_words matchOK vals) inside
+    rw [arguments_append] at vals
+    cases prefixOK : arguments env slots <;> simp [prefixOK] at vals
+    cases suffixOK : arguments env h.saved.args <;> simp [suffixOK] at vals
+    subst xs
+    exact prepend (ready.raw h.pc _).live (yieldWords ready Locally.root _ _ (projected (fitsLayout_words matchOK prefixOK) prefixOK))
+      (sc.arrive h rfl ordinary s env ks _ _ ready (fitsLayout_words matchOK prefixOK) suffixOK inside)
+
+private def input : Arg → Arg
+  | .literal v => .literal v
+  | .local n | .signed n _ | .bounded n .. | .fragment n .. | .choices n _ => .local n
+
+private theorem inputWord {env a v} (ok : Arg.word env a = some v) :
+    Arg.word env (input a) = some v := by
+  cases a with
+  | literal | «local» => exact ok
+  | signed => simp [input,Arg.word,(Arg.signed_word.mp ok).1]
+  | bounded => simp [input,Arg.word,(Arg.bounded_word.mp ok).1]
+  | fragment => simp [input,Arg.word,(Arg.fragment_word.mp ok).1]
+  | choices => simp [input,Arg.word,(Arg.choices_word.mp ok).1]
+
+private theorem reverseInputs {env args xs} (vals : arguments env args = some xs) :
+    arguments env args.reverse = some xs.reverse := by
+  induction args generalizing xs with
+  | nil => cases vals; rfl
+  | cons a args ih =>
+    rw [arguments_cons] at vals
+    cases hit : a.word env <;> cases more : arguments env args <;> simp [hit,more] at vals
+    subst xs
+    rw [List.reverse_cons,arguments_append,ih more,arguments_cons,hit,List.reverse_cons]
+    rfl
+
+private theorem divideInputs {env args xs} (vals : arguments env args = some xs) (n : Nat) :
+    arguments env ((args.take n).map input) = some (xs.take n) ∧
+    arguments env (args.drop n) = some (xs.drop n) := by
+  induction n generalizing args xs with
+  | zero => exact ⟨rfl,vals⟩
+  | succ n ih =>
+    cases args with
+    | nil => cases vals; exact ⟨rfl,rfl⟩
+    | cons a args =>
+      rw [arguments_cons] at vals
+      cases hit : a.word env <;> cases more : arguments env args <;> simp [hit,more] at vals
+      subst xs
+      obtain ⟨one,two⟩ := ih more
+      rw [List.take_succ_cons,List.map_cons,arguments_cons,inputWord hit,one]
+      exact ⟨rfl,two⟩
+
+/-- Omit only registers read back from their exact incoming names.
+    Require the prefix match at every arrival, after removing the
+    destination's own fixed constants. Retained range facts do not
+    license replacing a word with another word of the same width. -/
+def forwardCells? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+    (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
+    Option (Framed src r.pc slots (some h) r.cells) :=
+  let words := r.ordered slots
+  let n := h.saved.args.length
+  if keep : (words.take n).map input = h.saved.args then
+    some {
+      body := yieldExpr (.literal r.tag::(words.drop n ++ List.replicate r.padding (.literal 0)))
+      closes := by
+        intro d s env ks xs ready vals cells sc inside
+        have zeros (m : Nat) : arguments env (List.replicate m (.literal 0)) =
+            some (List.replicate m 0) := by
+          induction m with
+          | zero => rfl
+          | succ m ih => rw [List.replicate_succ,arguments_cons,ih,List.replicate_succ]; rfl
+        have ok := fitsLayout_words matchOK vals
+        have read : arguments env words = some (r.ordered xs) := reverseInputs (projected ok vals)
+        obtain ⟨same,after⟩ := divideInputs read n
+        rw [keep] at same
+        have send : arguments env (.literal r.tag::(words.drop n ++ List.replicate r.padding (.literal 0))) =
+            some (r.send xs n) := by
+          rw [arguments_cons,arguments_append,after,zeros]; rfl
+        exact prepend (ready.raw r.pc xs).live (yieldWords ready Locally.root _ _ send)
+          (sc.forward h rfl r chosen s env ks xs ready ok cells same inside) }
+  else none
+
+/-- The stack-only builder cannot transfer into a region with
+    undischarged memory requirements. -/
+def forward? {src} (h : Port) (r : Route) (chosen : r ∈ h.routes)
+    (slots : List Arg) (matchOK : fitsLayout r.fixed slots = true) :
+    Option (Region src r.pc slots (some h)) := do
+  if empty : r.cells = [] then
+    let result ← forwardCells? (src := src) h r chosen slots matchOK
+    return Framed.region (empty ▸ result)
+  none
+
+def leaveLoop {src} {h : Port} {q} (known : h.exit = some q) (slots : List Arg)
+    (matchOK : fitsLayout q.fixed slots = true) :
+    Region src q.pc (slots++q.saved.args) (some h) where
+  body := .exitLoop (yieldExpr (Route.project q.fixed slots))
+  closes := by
+    intro d s env ks xs ready vals sc inside
+    rw [arguments_append] at vals
+    cases prefixOK : arguments env slots <;> simp [prefixOK] at vals
+    cases suffixOK : arguments env q.saved.args <;> simp [suffixOK] at vals
+    rename_i sent kept
+    subst xs
+    have enter : d.step (machine s env ks (.eval (.exitLoop (yieldExpr (Route.project q.fixed slots))))) =
+        some (machine s env (.leave::ks) (.eval (yieldExpr (Route.project q.fixed slots))),[]) := liveStep ready rfl
+    have give : d.step (machine s env (.leave::ks) (.values (yielded (Route.project q.fixed sent)))) =
+        some (machine s env ks (.transfer (some (yielded (Route.project q.fixed sent)))),[]) := liveStep ready rfl
+    apply prepend (ready.raw q.pc _).live ((Silent.one enter).then
+      ((yieldWords ready Locally.root _ _ (projected (fitsLayout_words matchOK prefixOK) prefixOK)).then (Silent.one give)))
+    exact sc.leave q known s env ks sent kept ready (fitsLayout_words matchOK prefixOK) suffixOK inside
 
 end Decompiler.High.Flow.Loops

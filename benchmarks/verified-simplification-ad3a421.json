@@ -1,0 +1,2199 @@
+{
+  "baseline": "e7471f0187999c19cecdf3d54bc2e3a6f8f36619",
+  "core": "ad3a421629bb323396a4890eae90178adbf5a568",
+  "reader": "8b0967c601dcc116cd57a772dcae9fa41733bb11",
+  "base": "ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd",
+  "toolchain": "leanprover/lean4:v4.33.0",
+  "binaries": {
+    "baseline": "5c0ca68897a24d2a7cd6d53422248685ac5d8c1cb1f6770bed6610f9fddbb5ef",
+    "core": "027b8fc099410684f801e0d396e2802e0cc4a3ce01b735ea176e8f2064e0a471",
+    "reader": "a44e9ef69285cd4394788c96e587d475b384253ac9d6d8dac0eb45c0d9f249cc"
+  },
+  "primary": {
+    "inputs": 7936,
+    "before": 7875,
+    "after": 7880,
+    "common": 7875,
+    "added": [
+      "fresh448",
+      "final254",
+      "final767",
+      "final1948",
+      "blind584"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 1175033393,
+        "after": 765137696,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "chars": {
+        "before": 564168823,
+        "after": 372595611,
+        "smaller": 7549,
+        "larger": 0
+      },
+      "lines": {
+        "before": 12670575,
+        "after": 8809100,
+        "smaller": 7508,
+        "larger": 0
+      },
+      "long": {
+        "before": 43642,
+        "after": 22073,
+        "smaller": 1357,
+        "larger": 119
+      },
+      "wide": {
+        "before": 23751,
+        "after": 7888,
+        "smaller": 452,
+        "larger": 34
+      },
+      "letAll": {
+        "before": 9262421,
+        "after": 4189228,
+        "smaller": 7556,
+        "larger": 0
+      },
+      "bind": {
+        "before": 5690394,
+        "after": 3392358,
+        "smaller": 7505,
+        "larger": 1
+      },
+      "inline": {
+        "before": 3572027,
+        "after": 796870,
+        "smaller": 5753,
+        "larger": 51
+      },
+      "cursor": {
+        "before": 722478,
+        "after": 245583,
+        "smaller": 5822,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 555021,
+        "after": 240565,
+        "smaller": 3955,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 1702037,
+        "after": 1207932,
+        "smaller": 3897,
+        "larger": 2
+      }
+    },
+    "hirReasons": {
+      "structured instruction budget exhausted": 12,
+      "structured search work limit": 29,
+      "unresolved jump destination": 5,
+      "candidate crosses an enclosing continuation": 2,
+      "EVM stack capacity exceeded": 7,
+      "operand stack underflow in effectful instruction": 1
+    }
+  },
+  "confirmation": {
+    "inputs": 1024,
+    "before": 1015,
+    "after": 1017,
+    "common": 1015,
+    "added": [
+      "again410",
+      "again825"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 144827967,
+        "after": 95190305,
+        "smaller": 970,
+        "larger": 0
+      },
+      "chars": {
+        "before": 68930620,
+        "after": 46109139,
+        "smaller": 969,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1573418,
+        "after": 1103955,
+        "smaller": 963,
+        "larger": 0
+      },
+      "long": {
+        "before": 5255,
+        "after": 2198,
+        "smaller": 166,
+        "larger": 17
+      },
+      "wide": {
+        "before": 3312,
+        "after": 848,
+        "smaller": 57,
+        "larger": 7
+      },
+      "letAll": {
+        "before": 1149839,
+        "after": 517599,
+        "smaller": 970,
+        "larger": 0
+      },
+      "bind": {
+        "before": 700280,
+        "after": 416680,
+        "smaller": 961,
+        "larger": 1
+      },
+      "inline": {
+        "before": 449559,
+        "after": 100919,
+        "smaller": 736,
+        "larger": 9
+      },
+      "cursor": {
+        "before": 88459,
+        "after": 31002,
+        "smaller": 752,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 64681,
+        "after": 28398,
+        "smaller": 506,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 211994,
+        "after": 153502,
+        "smaller": 505,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-frozen-callers-20261226-v4",
+      "inputs": 1024,
+      "sampleHashesSha256": "c01dded1e7f5197eba845e3965a03aeb61af77e0c2ec2685aae2bcad8521b3f2",
+      "overlap": 0,
+      "excluded": 7936,
+      "selection": "Selected after freezing 459798859ba23054339ec26e880dd408baa61c29, after the nine original paired groups. All prior hashes excluded.",
+      "excludedHashesSha256": "1eede0790d784e703311d4a6e5ea17a0f60fc3534a7457ae89ea8248b12958ef"
+    }
+  },
+  "additional": {
+    "inputs": 1024,
+    "before": 1017,
+    "after": 1017,
+    "common": 1017,
+    "added": [],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 152220177,
+        "after": 100452867,
+        "smaller": 974,
+        "larger": 0
+      },
+      "chars": {
+        "before": 73406126,
+        "after": 49021398,
+        "smaller": 974,
+        "larger": 0
+      },
+      "lines": {
+        "before": 1648314,
+        "after": 1156510,
+        "smaller": 972,
+        "larger": 0
+      },
+      "long": {
+        "before": 4663,
+        "after": 2217,
+        "smaller": 162,
+        "larger": 18
+      },
+      "wide": {
+        "before": 2324,
+        "after": 703,
+        "smaller": 47,
+        "larger": 7
+      },
+      "letAll": {
+        "before": 1199982,
+        "after": 548853,
+        "smaller": 974,
+        "larger": 0
+      },
+      "bind": {
+        "before": 740615,
+        "after": 445558,
+        "smaller": 970,
+        "larger": 1
+      },
+      "inline": {
+        "before": 459367,
+        "after": 103295,
+        "smaller": 739,
+        "larger": 7
+      },
+      "cursor": {
+        "before": 92284,
+        "after": 32773,
+        "smaller": 752,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 65520,
+        "after": 28393,
+        "smaller": 507,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 219597,
+        "after": 154181,
+        "smaller": 504,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-lifted-decisions-4ec248b-20261227-v1",
+      "key": "unused7",
+      "inputs": 1024,
+      "excluded": 8960,
+      "excludedHashesSha256": "f77fc154e3855f20f548db8d74252ed636dc3e7a4faa1b8260552256ada9b3df",
+      "sampleHashesSha256": "39de6004a237ba85885b099bbc57e2a19c6436672b69952d0ff93f61a1d1ceec",
+      "candidate": "4ec248b5fc5e65404df8f70a9a91baee019360d0"
+    }
+  },
+  "reserve": {
+    "inputs": 2048,
+    "before": 2028,
+    "after": 2028,
+    "common": 2028,
+    "added": [],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 301398682,
+        "after": 194319734,
+        "smaller": 1942,
+        "larger": 0
+      },
+      "chars": {
+        "before": 145635130,
+        "after": 95211912,
+        "smaller": 1938,
+        "larger": 0
+      },
+      "lines": {
+        "before": 3246939,
+        "after": 2242191,
+        "smaller": 1926,
+        "larger": 0
+      },
+      "long": {
+        "before": 9264,
+        "after": 4523,
+        "smaller": 341,
+        "larger": 29
+      },
+      "wide": {
+        "before": 5502,
+        "after": 1912,
+        "smaller": 106,
+        "larger": 8
+      },
+      "letAll": {
+        "before": 2361183,
+        "after": 1069202,
+        "smaller": 1942,
+        "larger": 0
+      },
+      "bind": {
+        "before": 1445660,
+        "after": 862997,
+        "smaller": 1926,
+        "larger": 0
+      },
+      "inline": {
+        "before": 915523,
+        "after": 206205,
+        "smaller": 1508,
+        "larger": 11
+      },
+      "cursor": {
+        "before": 177740,
+        "after": 60734,
+        "smaller": 1526,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 157373,
+        "after": 63050,
+        "smaller": 1014,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 429884,
+        "after": 307814,
+        "smaller": 1032,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "lang-independent-guarded-words-c0c05ed-20261227-v2",
+      "key": "reserve8d",
+      "inputs": 2048,
+      "excluded": 9984,
+      "excludedHashesSha256": "dc11031190715a5a04713635e8f6ff635381d3ad38cc1378fba6ca34fa5debdd",
+      "sampleHashesSha256": "7c2a04e9e84046801422c4766a2aaebfa590c36148a3104694d7c4401d7d5a06",
+      "candidate": "c0c05ed55694662eac6ffa6f2ba9d9c4c0b29aad"
+    }
+  },
+  "reserve9": {
+    "inputs": 4096,
+    "before": 4069,
+    "after": 4070,
+    "common": 4069,
+    "added": [
+      "reserve92242"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 605617236,
+        "after": 399827186,
+        "smaller": 3911,
+        "larger": 0
+      },
+      "chars": {
+        "before": 291340825,
+        "after": 195833224,
+        "smaller": 3909,
+        "larger": 0
+      },
+      "lines": {
+        "before": 6540513,
+        "after": 4641533,
+        "smaller": 3894,
+        "larger": 0
+      },
+      "long": {
+        "before": 20954,
+        "after": 8455,
+        "smaller": 670,
+        "larger": 65
+      },
+      "wide": {
+        "before": 12873,
+        "after": 3980,
+        "smaller": 218,
+        "larger": 21
+      },
+      "letAll": {
+        "before": 4728693,
+        "after": 2187573,
+        "smaller": 3911,
+        "larger": 0
+      },
+      "bind": {
+        "before": 2889524,
+        "after": 1755202,
+        "smaller": 3889,
+        "larger": 3
+      },
+      "inline": {
+        "before": 1839169,
+        "after": 432371,
+        "smaller": 3013,
+        "larger": 19
+      },
+      "cursor": {
+        "before": 373978,
+        "after": 128996,
+        "smaller": 3065,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 294885,
+        "after": 127167,
+        "smaller": 2063,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 874665,
+        "after": 631512,
+        "smaller": 2042,
+        "larger": 0
+      }
+    },
+    "manifest": {
+      "seed": "correlated-returns-independent-2db9c15-20261227-v1",
+      "key": "reserve9",
+      "inputs": 4096,
+      "excluded": 12032,
+      "excludedHashesSha256": "0afa9f72ec7adde7937ffb315e572d61e793baafdd7948bf17a968bf241dcde7",
+      "sampleHashesSha256": "e2047e385799c4b551ce3863ca8e65350b6289604c651d43bbabc65d02855944",
+      "candidate": "2db9c15a682b3666d87a76430c97e94493f0ba0c"
+    }
+  },
+  "reserve10d": {
+    "inputs": 4096,
+    "before": 4061,
+    "after": 4065,
+    "common": 4061,
+    "added": [
+      "reserve10d1173",
+      "reserve10d2082",
+      "reserve10d2476",
+      "reserve10d3442"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 624889899,
+        "after": 409244503,
+        "smaller": 3879,
+        "larger": 0
+      },
+      "chars": {
+        "before": 300603158,
+        "after": 200043021,
+        "smaller": 3874,
+        "larger": 0
+      },
+      "lines": {
+        "before": 6720014,
+        "after": 4683756,
+        "smaller": 3856,
+        "larger": 0
+      },
+      "long": {
+        "before": 24714,
+        "after": 12159,
+        "smaller": 699,
+        "larger": 57
+      },
+      "wide": {
+        "before": 13697,
+        "after": 4634,
+        "smaller": 213,
+        "larger": 12
+      },
+      "letAll": {
+        "before": 4966697,
+        "after": 2249576,
+        "smaller": 3879,
+        "larger": 0
+      },
+      "bind": {
+        "before": 3037303,
+        "after": 1824032,
+        "smaller": 3856,
+        "larger": 0
+      },
+      "inline": {
+        "before": 1929394,
+        "after": 425544,
+        "smaller": 3020,
+        "larger": 20
+      },
+      "cursor": {
+        "before": 380349,
+        "after": 132344,
+        "smaller": 3043,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 289629,
+        "after": 129724,
+        "smaller": 2070,
+        "larger": 0
+      },
+      "conditions": {
+        "before": 898968,
+        "after": 636307,
+        "smaller": 2057,
+        "larger": 2
+      }
+    },
+    "manifest": {
+      "seed": "charged-copies-tables-225418c-20261227-b1",
+      "key": "reserve10d",
+      "inputs": 4096,
+      "excluded": 16128,
+      "excludedHashesSha256": "6297272cb388df70f9b5904e8c2ad7ecaf5b251c0e0012e276d5eab697d5611d",
+      "sampleHashesSha256": "2c1448157db152a1743bdab56d352ca368b1289613c9a29a41227e261e5e507e",
+      "candidate": "225418c4b7d4bf9510b01366d0e0e731a9ea3b65"
+    }
+  },
+  "reserve11d": {
+    "inputs": 4096,
+    "before": 4057,
+    "after": 4058,
+    "common": 4057,
+    "added": [
+      "reserve11d709"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 593200760,
+        "after": 393601985,
+        "smaller": 3883,
+        "larger": 0
+      },
+      "chars": {
+        "before": 282568376,
+        "after": 190775118,
+        "smaller": 3880,
+        "larger": 0
+      },
+      "lines": {
+        "before": 6380441,
+        "after": 4507705,
+        "smaller": 3865,
+        "larger": 0
+      },
+      "long": {
+        "before": 19167,
+        "after": 8513,
+        "smaller": 709,
+        "larger": 65
+      },
+      "wide": {
+        "before": 11328,
+        "after": 3586,
+        "smaller": 225,
+        "larger": 14
+      },
+      "letAll": {
+        "before": 4708014,
+        "after": 2168900,
+        "smaller": 3883,
+        "larger": 0
+      },
+      "bind": {
+        "before": 2891157,
+        "after": 1751786,
+        "smaller": 3864,
+        "larger": 0
+      },
+      "inline": {
+        "before": 1816857,
+        "after": 417114,
+        "smaller": 2992,
+        "larger": 24
+      },
+      "cursor": {
+        "before": 365788,
+        "after": 125353,
+        "smaller": 3024,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 265643,
+        "after": 122625,
+        "smaller": 2035,
+        "larger": 1
+      },
+      "conditions": {
+        "before": 855869,
+        "after": 618767,
+        "smaller": 2064,
+        "larger": 1
+      }
+    },
+    "manifest": {
+      "seed": "checked-entry-control-ad3a421-20261227-b2",
+      "key": "reserve11d",
+      "inputs": 4096,
+      "excluded": 20224,
+      "excludedHashesSha256": "3cd31a5ecf50587e9ec0edf24255181209bdae9d9163454d68d56c077bd0ca79",
+      "sampleHashesSha256": "39a2dfe49b4991c12f531f3e8516e9a4f4eae24a512833c31ec58b307015d5a7",
+      "candidate": "ad3a421629bb323396a4890eae90178adbf5a568"
+    }
+  },
+  "cold": {
+    "count": 7936,
+    "status": {
+      "certified": 7880,
+      "hir-only": 56
+    },
+    "baseline": {
+      "certified": 7875,
+      "hir-only": 61
+    },
+    "gained": [
+      "fresh448",
+      "final254",
+      "final767",
+      "final1948",
+      "blind584"
+    ],
+    "lost": [],
+    "comparison": {
+      "common": 7875,
+      "metrics": {
+        "ms": {
+          "baseline": {
+            "sum": 943258,
+            "p50": 56,
+            "p95": 492,
+            "max": 4774
+          },
+          "candidate": {
+            "sum": 728701,
+            "p50": 53,
+            "p95": 307,
+            "max": 2595
+          },
+          "lower": 6058,
+          "higher": 1137
+        },
+        "readingMs": {
+          "baseline": {
+            "sum": 969197,
+            "p50": 55,
+            "p95": 503,
+            "max": 5609
+          },
+          "candidate": {
+            "sum": 727608,
+            "p50": 53,
+            "p95": 301,
+            "max": 2576
+          },
+          "lower": 6005,
+          "higher": 1184
+        },
+        "replayMs": {
+          "baseline": {
+            "sum": 887368,
+            "p50": 55,
+            "p95": 410,
+            "max": 4470
+          },
+          "candidate": {
+            "sum": 722949,
+            "p50": 52,
+            "p95": 301,
+            "max": 2438
+          },
+          "lower": 5949,
+          "higher": 1207
+        },
+        "documentBytes": {
+          "baseline": {
+            "sum": 1175033393,
+            "p50": 45724,
+            "p95": 746068,
+            "max": 6140489
+          },
+          "candidate": {
+            "sum": 765137696,
+            "p50": 38250,
+            "p95": 435587,
+            "max": 2392627
+          },
+          "lower": 7556,
+          "higher": 0
+        },
+        "readingBytes": {
+          "baseline": {
+            "sum": 564168823,
+            "p50": 19042,
+            "p95": 369230,
+            "max": 3231602
+          },
+          "candidate": {
+            "sum": 372595611,
+            "p50": 15344,
+            "p95": 226070,
+            "max": 1440728
+          },
+          "lower": 7549,
+          "higher": 0
+        },
+        "readingLines": {
+          "baseline": {
+            "sum": 12670575,
+            "p50": 490,
+            "p95": 8355,
+            "max": 66818
+          },
+          "candidate": {
+            "sum": 8809100,
+            "p50": 392,
+            "p95": 5265,
+            "max": 34773
+          },
+          "lower": 7508,
+          "higher": 0
+        },
+        "longLines": {
+          "baseline": {
+            "sum": 43642,
+            "p50": 0,
+            "p95": 27,
+            "max": 946
+          },
+          "candidate": {
+            "sum": 22073,
+            "p50": 0,
+            "p95": 9,
+            "max": 910
+          },
+          "lower": 1357,
+          "higher": 119
+        },
+        "bindings": {
+          "baseline": {
+            "sum": 5690394,
+            "p50": 234,
+            "p95": 3645,
+            "max": 23344
+          },
+          "candidate": {
+            "sum": 3392358,
+            "p50": 150,
+            "p95": 1991,
+            "max": 12612
+          },
+          "lower": 7505,
+          "higher": 1
+        },
+        "conversions": {
+          "baseline": {
+            "sum": 361458,
+            "p50": 6,
+            "p95": 219,
+            "max": 4833
+          },
+          "candidate": {
+            "sum": 224075,
+            "p50": 5,
+            "p95": 137,
+            "max": 1965
+          },
+          "lower": 2896,
+          "higher": 4
+        }
+      }
+    }
+  },
+  "coldBySize": {
+    "0-1024": {
+      "common": 2341,
+      "ms": {
+        "before": {
+          "totalMs": 90673,
+          "medianMs": 38,
+          "p95Ms": 43
+        },
+        "after": {
+          "totalMs": 89668,
+          "medianMs": 38,
+          "p95Ms": 42
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 89782,
+          "medianMs": 38,
+          "p95Ms": 42
+        },
+        "after": {
+          "totalMs": 89044,
+          "medianMs": 38,
+          "p95Ms": 42
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 89689,
+          "medianMs": 38,
+          "p95Ms": 42
+        },
+        "after": {
+          "totalMs": 88920,
+          "medianMs": 38,
+          "p95Ms": 42
+        }
+      }
+    },
+    "1024-4096": {
+      "common": 1853,
+      "ms": {
+        "before": {
+          "totalMs": 101294,
+          "medianMs": 49,
+          "p95Ms": 67
+        },
+        "after": {
+          "totalMs": 93287,
+          "medianMs": 47,
+          "p95Ms": 62
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 101398,
+          "medianMs": 49,
+          "p95Ms": 67
+        },
+        "after": {
+          "totalMs": 92905,
+          "medianMs": 48,
+          "p95Ms": 62
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 99739,
+          "medianMs": 49,
+          "p95Ms": 67
+        },
+        "after": {
+          "totalMs": 93065,
+          "medianMs": 47,
+          "p95Ms": 62
+        }
+      }
+    },
+    "4096-8192": {
+      "common": 1676,
+      "ms": {
+        "before": {
+          "totalMs": 146979,
+          "medianMs": 78.0,
+          "p95Ms": 150
+        },
+        "after": {
+          "totalMs": 129954,
+          "medianMs": 70.0,
+          "p95Ms": 124
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 147846,
+          "medianMs": 78.0,
+          "p95Ms": 152
+        },
+        "after": {
+          "totalMs": 129943,
+          "medianMs": 70.0,
+          "p95Ms": 125
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 146774,
+          "medianMs": 77.0,
+          "p95Ms": 148
+        },
+        "after": {
+          "totalMs": 131081,
+          "medianMs": 70.0,
+          "p95Ms": 128
+        }
+      }
+    },
+    "8192-16384": {
+      "common": 1276,
+      "ms": {
+        "before": {
+          "totalMs": 235146,
+          "medianMs": 135.0,
+          "p95Ms": 435
+        },
+        "after": {
+          "totalMs": 178710,
+          "medianMs": 115.0,
+          "p95Ms": 339
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 240682,
+          "medianMs": 136.0,
+          "p95Ms": 466
+        },
+        "after": {
+          "totalMs": 178684,
+          "medianMs": 114.0,
+          "p95Ms": 330
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 225615,
+          "medianMs": 136.0,
+          "p95Ms": 398
+        },
+        "after": {
+          "totalMs": 181241,
+          "medianMs": 120.0,
+          "p95Ms": 331
+        }
+      }
+    },
+    "16384-50000": {
+      "common": 729,
+      "ms": {
+        "before": {
+          "totalMs": 369166,
+          "medianMs": 377,
+          "p95Ms": 1594
+        },
+        "after": {
+          "totalMs": 237082,
+          "medianMs": 253,
+          "p95Ms": 993
+        }
+      },
+      "readingMs": {
+        "before": {
+          "totalMs": 389489,
+          "medianMs": 378,
+          "p95Ms": 1767
+        },
+        "after": {
+          "totalMs": 237032,
+          "medianMs": 251,
+          "p95Ms": 1002
+        }
+      },
+      "replayMs": {
+        "before": {
+          "totalMs": 325551,
+          "medianMs": 341,
+          "p95Ms": 1455
+        },
+        "after": {
+          "totalMs": 228642,
+          "medianMs": 251,
+          "p95Ms": 925
+        }
+      }
+    }
+  },
+  "batchBelow1KiB": {
+    "baseline": [
+      {
+        "binary": "baseline",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 18070660974,
+        "cycles": 7921586296,
+        "cpuMs": 2467.72,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 18070607146,
+        "cycles": 7819087138,
+        "cpuMs": 2373.21,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 18070601032,
+        "cycles": 7813684380,
+        "cpuMs": 2370.5,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 18070604089,
+        "cycles": 7888478620,
+        "cpuMs": 2432.35,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      },
+      {
+        "binary": "baseline",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 18070660650,
+        "cycles": 7898484548,
+        "cpuMs": 2420.33,
+        "outputSha256": "20a34e4671ea5412ebbb89c10403e271d4879a9b466c8de3c1f116b1d2ce487b"
+      }
+    ],
+    "stage11": [
+      {
+        "binary": "stage11",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 14701779595,
+        "cycles": 6856029836,
+        "cpuMs": 2128.06,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 14701785095,
+        "cycles": 6888960808,
+        "cpuMs": 2141.8,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 14701779129,
+        "cycles": 6873980679,
+        "cpuMs": 2123.45,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 14701636903,
+        "cycles": 6809259064,
+        "cpuMs": 2091.43,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 14701668249,
+        "cycles": 6863476344,
+        "cpuMs": 2065.95,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      }
+    ]
+  },
+  "layouts": {
+    "old": {
+      "artifactBytes": 37103924730,
+      "links": 76208102,
+      "steps": 74583508,
+      "layoutCount": 112217,
+      "branchLinks": 112217,
+      "selectors": 112132,
+      "headLinks": 109470,
+      "words": 109286,
+      "singleCandidate": 67347,
+      "scalarCandidates": 59845,
+      "lengths": 9143,
+      "lengthLinks": 9143,
+      "inputs": 7936,
+      "certified": 7875,
+      "structured": 7594,
+      "arrays": 4462,
+      "fieldLinks": 3628,
+      "fields": 3611,
+      "conditionalWords": 1198,
+      "linear": 281,
+      "hir-only": 61,
+      "sharedBranchLinks": 24,
+      "indexedFields": 17
+    },
+    "new": {
+      "artifactBytes": 36136871815,
+      "links": 75451655,
+      "steps": 71006290,
+      "layoutCount": 112306,
+      "branchLinks": 112306,
+      "selectors": 112221,
+      "headLinks": 109578,
+      "words": 109394,
+      "singleCandidate": 81444,
+      "scalarCandidates": 73754,
+      "lengths": 9258,
+      "lengthLinks": 9258,
+      "inputs": 7936,
+      "certified": 7880,
+      "structured": 7599,
+      "arrays": 4504,
+      "fieldLinks": 3629,
+      "fields": 3612,
+      "conditionalWords": 2595,
+      "linear": 281,
+      "hir-only": 56,
+      "sharedBranchLinks": 33,
+      "indexedFields": 17
+    },
+    "gains": {
+      "singleCandidate": 14174,
+      "scalarCandidates": 13967,
+      "conditionalWords": 1397,
+      "lengths": 115,
+      "words": 108,
+      "selectors": 89,
+      "arrays": 42,
+      "fields": 1
+    },
+    "losses": {
+      "singleCandidate": 77,
+      "scalarCandidates": 58
+    },
+    "byUse": {
+      "total": 13205,
+      "dictionaryAgree": 11519,
+      "dictionaryDisagree": 0,
+      "notComparable": 1686
+    },
+    "observations": "Selector and word keys are counted per runtime. The dictionary is an external check on hints and cannot establish source types."
+  },
+  "samples": {
+    "weth9": [
+      404,
+      328
+    ],
+    "router02": [
+      7048,
+      4207
+    ]
+  },
+  "native": {
+    "focused": {
+      "programs": 342,
+      "steps": 2201193267,
+      "inputs": 19299900,
+      "normal": 6950924,
+      "reverted": 4869022,
+      "exceptions": 7479954,
+      "events": 31244225,
+      "storage": 8316361,
+      "calls": 1048174,
+      "enter": 826894,
+      "logs": 87464,
+      "gasReads": 838538,
+      "longArguments": 0,
+      "activeWordDifferences": 0
+    },
+    "named": {
+      "weth9": 240,
+      "router02": 180
+    },
+    "all": {
+      "binary": "027b8fc099410684f801e0d396e2802e0cc4a3ce01b735ea176e8f2064e0a471",
+      "oracle": "719013944838b45145ee0ee20d3383905992f8a03e746ad7544b315038a26423",
+      "defaultStream": "6618627148785ad1f64d44706b00e2d051b116cd7e5f3f1e80c70a0d4dd5a974",
+      "unrestrictedStream": "c7e8e5767c7c7a1072c18fadd3b491d4b2e2b659e36a7ebacf08178d8f223a7e",
+      "total": 7936,
+      "status": {
+        "certified": 7880,
+        "hir-only": 56
+      },
+      "replayedPerProfile": 7880,
+      "native": {
+        "selectors": 112179,
+        "inputs": 368057,
+        "normal": 181188,
+        "reverted": 165844,
+        "exceptional": 21025,
+        "events": 757757,
+        "storage": 321262,
+        "calls": 12595,
+        "entered": 11812,
+        "logs": 12273,
+        "gasReads": 19941,
+        "largePayloads": 0,
+        "activeWordDifferences": 0
+      },
+      "fields": [
+        "selectors",
+        "inputs",
+        "normal",
+        "reverted",
+        "exceptional",
+        "events",
+        "storage",
+        "calls",
+        "entered",
+        "logs",
+        "gasReads",
+        "largePayloads",
+        "activeWordDifferences"
+      ]
+    },
+    "withheld11": {
+      "binary": "027b8fc099410684f801e0d396e2802e0cc4a3ce01b735ea176e8f2064e0a471",
+      "oracle": "719013944838b45145ee0ee20d3383905992f8a03e746ad7544b315038a26423",
+      "defaultStream": "d46b7011a56b65cb570e48b3755ca110c04966f33423f6f3fb4e135a81da2b48",
+      "unrestrictedStream": "d64c3ff4e8e5e9576267409bab4c323efdef461abe2fd8068a22a0664a3002aa",
+      "total": 16384,
+      "status": {
+        "certified": 16255,
+        "hir-only": 129
+      },
+      "replayedPerProfile": 16255,
+      "native": {
+        "selectors": 232885,
+        "inputs": 763675,
+        "normal": 373963,
+        "reverted": 346619,
+        "exceptional": 43093,
+        "events": 1569006,
+        "storage": 668670,
+        "calls": 24761,
+        "entered": 23178,
+        "logs": 25377,
+        "gasReads": 39927,
+        "largePayloads": 1,
+        "activeWordDifferences": 9
+      },
+      "fields": [
+        "selectors",
+        "inputs",
+        "normal",
+        "reverted",
+        "exceptional",
+        "events",
+        "storage",
+        "calls",
+        "entered",
+        "logs",
+        "gasReads",
+        "largePayloads",
+        "activeWordDifferences"
+      ]
+    }
+  },
+  "verification": {
+    "theorems": [
+      "DecompilerBaseAcceptance.all_modes",
+      "DecompilerBaseAcceptance.default_entry",
+      "DecompilerBaseAcceptance.actual_execution",
+      "DecompilerBaseAcceptance.formal_text",
+      "DecompilerBaseAcceptance.formal_wire",
+      "DecompilerBaseAcceptance.high_command"
+    ],
+    "allowedAxioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ],
+    "positive": 2,
+    "negative": 13,
+    "chromium": 33,
+    "offline": 2
+  },
+  "previousCore": "c0c05ed55694662eac6ffa6f2ba9d9c4c0b29aad",
+  "priorCoreSha256": "27f04c624092eec6a37659769c7a6d2029e7cc2c85cb98d485cb2834cce0fe3e",
+  "coldPrevious": {
+    "count": 7936,
+    "status": {
+      "certified": 7880,
+      "hir-only": 56
+    },
+    "baseline": {
+      "certified": 7876,
+      "hir-only": 60
+    },
+    "gained": [
+      "fresh448",
+      "final254",
+      "final767",
+      "final1948"
+    ],
+    "lost": [],
+    "comparison": {
+      "common": 7876,
+      "metrics": {
+        "ms": {
+          "baseline": {
+            "sum": 802382,
+            "p50": 56,
+            "p95": 332,
+            "max": 2985
+          },
+          "candidate": {
+            "sum": 791451,
+            "p50": 56,
+            "p95": 317,
+            "max": 2531
+          },
+          "lower": 3622,
+          "higher": 3280
+        },
+        "readingMs": {
+          "baseline": {
+            "sum": 800308,
+            "p50": 55,
+            "p95": 336,
+            "max": 2689
+          },
+          "candidate": {
+            "sum": 791864,
+            "p50": 56,
+            "p95": 317,
+            "max": 2743
+          },
+          "lower": 3458,
+          "higher": 3374
+        },
+        "replayMs": {
+          "baseline": {
+            "sum": 787419,
+            "p50": 55,
+            "p95": 318,
+            "max": 2442
+          },
+          "candidate": {
+            "sum": 782116,
+            "p50": 56,
+            "p95": 314,
+            "max": 2357
+          },
+          "lower": 3462,
+          "higher": 3354
+        },
+        "documentBytes": {
+          "baseline": {
+            "sum": 782926841,
+            "p50": 38793,
+            "p95": 443351,
+            "max": 2468350
+          },
+          "candidate": {
+            "sum": 766298872,
+            "p50": 38250,
+            "p95": 435707,
+            "max": 2392627
+          },
+          "lower": 4579,
+          "higher": 456
+        },
+        "readingBytes": {
+          "baseline": {
+            "sum": 383924282,
+            "p50": 15473,
+            "p95": 232820,
+            "max": 1502847
+          },
+          "candidate": {
+            "sum": 373326568,
+            "p50": 15344,
+            "p95": 226083,
+            "max": 1440728
+          },
+          "lower": 4993,
+          "higher": 40
+        },
+        "readingLines": {
+          "baseline": {
+            "sum": 9466181,
+            "p50": 410,
+            "p95": 5346,
+            "max": 37817
+          },
+          "candidate": {
+            "sum": 8827678,
+            "p50": 392,
+            "p95": 5265,
+            "max": 34773
+          },
+          "lower": 4995,
+          "higher": 1
+        },
+        "longLines": {
+          "baseline": {
+            "sum": 22386,
+            "p50": 0,
+            "p95": 9,
+            "max": 910
+          },
+          "candidate": {
+            "sum": 22119,
+            "p50": 0,
+            "p95": 9,
+            "max": 910
+          },
+          "lower": 278,
+          "higher": 11
+        },
+        "bindings": {
+          "baseline": {
+            "sum": 3428019,
+            "p50": 156,
+            "p95": 2027,
+            "max": 12598
+          },
+          "candidate": {
+            "sum": 3397283,
+            "p50": 150,
+            "p95": 2007,
+            "max": 12612
+          },
+          "lower": 3324,
+          "higher": 1443
+        },
+        "conversions": {
+          "baseline": {
+            "sum": 246416,
+            "p50": 5,
+            "p95": 150,
+            "max": 2341
+          },
+          "candidate": {
+            "sum": 224745,
+            "p50": 5,
+            "p95": 137,
+            "max": 1965
+          },
+          "lower": 379,
+          "higher": 31
+        }
+      }
+    }
+  },
+  "previousDeployment": {
+    "inputs": 7936,
+    "before": 7876,
+    "after": 7880,
+    "common": 7876,
+    "added": [
+      "fresh448",
+      "final254",
+      "final767",
+      "final1948"
+    ],
+    "lost": [],
+    "onCommon": {
+      "formal": {
+        "before": 782926841,
+        "after": 766298872,
+        "smaller": 4579,
+        "larger": 456
+      },
+      "chars": {
+        "before": 383924282,
+        "after": 373326568,
+        "smaller": 4993,
+        "larger": 40
+      },
+      "lines": {
+        "before": 9466181,
+        "after": 8827678,
+        "smaller": 4995,
+        "larger": 1
+      },
+      "long": {
+        "before": 22386,
+        "after": 22119,
+        "smaller": 278,
+        "larger": 11
+      },
+      "wide": {
+        "before": 7932,
+        "after": 7932,
+        "smaller": 0,
+        "larger": 0
+      },
+      "letAll": {
+        "before": 4259516,
+        "after": 4195399,
+        "smaller": 4406,
+        "larger": 391
+      },
+      "bind": {
+        "before": 3428019,
+        "after": 3397283,
+        "smaller": 3324,
+        "larger": 1443
+      },
+      "inline": {
+        "before": 831497,
+        "after": 798116,
+        "smaller": 3304,
+        "larger": 561
+      },
+      "cursor": {
+        "before": 261052,
+        "after": 245979,
+        "smaller": 2816,
+        "larger": 485
+      },
+      "MLOAD": {
+        "before": 265222,
+        "after": 241063,
+        "smaller": 620,
+        "larger": 48
+      },
+      "conditions": {
+        "before": 1520020,
+        "after": 1210948,
+        "smaller": 3711,
+        "larger": 0
+      }
+    }
+  },
+  "allGroups": {
+    "inputs": 24320,
+    "before": 24122,
+    "after": 24135,
+    "common": 24122,
+    "added": 13,
+    "lost": 0,
+    "onCommon": {
+      "formal": {
+        "before": 3597188114,
+        "after": 2357774276,
+        "smaller": 23115,
+        "larger": 0
+      },
+      "chars": {
+        "before": 1726653058,
+        "after": 1149589423,
+        "smaller": 23093,
+        "larger": 0
+      },
+      "lines": {
+        "before": 38780214,
+        "after": 27144750,
+        "smaller": 22984,
+        "larger": 0
+      },
+      "long": {
+        "before": 127659,
+        "after": 60138,
+        "smaller": 4104,
+        "larger": 370
+      },
+      "wide": {
+        "before": 72787,
+        "after": 23551,
+        "smaller": 1318,
+        "larger": 103
+      },
+      "letAll": {
+        "before": 28376829,
+        "after": 12930931,
+        "smaller": 23115,
+        "larger": 0
+      },
+      "bind": {
+        "before": 17394933,
+        "after": 10448613,
+        "smaller": 22971,
+        "larger": 6
+      },
+      "inline": {
+        "before": 10981896,
+        "after": 2482318,
+        "smaller": 17761,
+        "larger": 141
+      },
+      "cursor": {
+        "before": 2201076,
+        "after": 756785,
+        "smaller": 17984,
+        "larger": 0
+      },
+      "MLOAD": {
+        "before": 1692752,
+        "after": 739922,
+        "smaller": 12150,
+        "larger": 1
+      },
+      "conditions": {
+        "before": 5193014,
+        "after": 3710015,
+        "smaller": 12101,
+        "larger": 5
+      }
+    },
+    "hirReasons": {
+      "structured instruction budget exhausted": 37,
+      "structured search work limit": 93,
+      "unresolved jump destination": 25,
+      "candidate crosses an enclosing continuation": 7,
+      "EVM stack capacity exceeded": 20,
+      "operand stack underflow in effectful instruction": 2,
+      "unresolved conditional destination": 1
+    }
+  },
+  "diagnostics": {
+    "closedPrograms": [
+      {
+        "id": "reserve91673",
+        "steps": 162,
+        "totalFee": 647,
+        "inputs": 651,
+        "insufficient": 647,
+        "activeWordDifferences": 639
+      },
+      {
+        "id": "reserve10d128",
+        "steps": 24,
+        "totalFee": 93,
+        "inputs": 97,
+        "insufficient": 93,
+        "activeWordDifferences": 73
+      },
+      {
+        "id": "reserve11d1242",
+        "steps": 4,
+        "totalFee": 18,
+        "inputs": 22,
+        "insufficient": 18,
+        "activeWordDifferences": 4
+      }
+    ],
+    "oversized": {
+      "id": "reserve11d3249",
+      "prefixBytes": 262144,
+      "requestedBytes": "455867355791650197326412238127320156238370893269403892517329811920608296960",
+      "memoryBytes": 196,
+      "start": 192,
+      "gas": 50000,
+      "operation": "evm.delegatecall_into",
+      "sourcePC": 653,
+      "input": "60df7f58000000000000000000000000000000000000000000000000000000000000004d000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000000040102030400000000000000000000000000000000000000000000000000000000",
+      "sourceHash": "c945134304da7c0977613846670a00c7418fd2ab698ed4be35def5422d96511a",
+      "theorem": "CallWindow.verify_sound",
+      "sourceSha256": "ba251c0cfed273958afd4cb3c7a4a3161ddae75973ad016ba27198ae0729eac7",
+      "kernelStatements": 6,
+      "positive": 5,
+      "negative": 2
+    }
+  },
+  "readerChecks": {
+    "primary": {
+      "count": 25428,
+      "links": 75451655,
+      "steps": 71006290,
+      "layouts": 112306,
+      "heads": 109578,
+      "branches": 112306,
+      "uses": 107994,
+      "bounds": 9990,
+      "intro": 121,
+      "eligible": 2,
+      "comparisonOnly": 5,
+      "conditional": 94,
+      "bytes": 36136871815,
+      "inputs": 7936,
+      "certified": 7880,
+      "sparse": 2
+    },
+    "bounded": {
+      "count": 141,
+      "links": 20124,
+      "steps": 19008,
+      "layouts": 26,
+      "heads": 35,
+      "branches": 26,
+      "uses": 42,
+      "bounds": 0,
+      "intro": 10,
+      "eligible": 0,
+      "comparisonOnly": 0,
+      "conditional": 2,
+      "bytes": 21555248,
+      "inputs": 342,
+      "certified": 342,
+      "sparse": 5
+    },
+    "unrestricted": {
+      "count": 141,
+      "links": 20124,
+      "steps": 19008,
+      "layouts": 26,
+      "heads": 35,
+      "branches": 26,
+      "uses": 42,
+      "bounds": 0,
+      "intro": 10,
+      "eligible": 0,
+      "comparisonOnly": 0,
+      "conditional": 0,
+      "bytes": 21552709,
+      "inputs": 342,
+      "certified": 342,
+      "sparse": 5
+    },
+    "validator": "c6baa8567124db9e373ecfcb6e954df9f1e2b7520fbd11e56a1c4ab2a0a9551b"
+  },
+  "catalog": {
+    "catalogSha256": "98cf655d3687ee72cf1f27192f3ed19c20fe2015de73389d99d45c2de8906143",
+    "cohort": {
+      "runtimes": 7875,
+      "selectorPositions": 112132,
+      "eligible": 94219,
+      "expectedHeads": 85702,
+      "absent": 17847,
+      "nonSimple": 66
+    },
+    "counts": {
+      "baseline": {
+        "selectors": 94219,
+        "surplusWords": 82,
+        "unresolved": 30979,
+        "same": 52856,
+        "different": 1699,
+        "unobserved": 168,
+        "classified": 54555,
+        "observed": 85534
+      },
+      "candidate": {
+        "selectors": 94219,
+        "surplusWords": 82,
+        "unresolved": 18872,
+        "same": 64996,
+        "different": 1666,
+        "unobserved": 168,
+        "classified": 66662,
+        "observed": 85534
+      }
+    },
+    "byUseAll": {
+      "byUse": 13205,
+      "exact": 11519,
+      "absent": 1686
+    }
+  },
+  "additionalStatements": 28,
+  "projectionCostsVsPrevious": [
+    {
+      "case": "weth9",
+      "mode": "e",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        25842562968,
+        14269471892
+      ],
+      "wall": [
+        3.3523,
+        1.7449
+      ],
+      "cpu": [
+        3.3363,
+        1.7891
+      ],
+      "rssKiB": [
+        101816,
+        101512
+      ],
+      "size": [
+        7858,
+        7858
+      ],
+      "lines": [
+        153,
+        153
+      ]
+    },
+    {
+      "case": "router02",
+      "mode": "e",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        85593548118,
+        68395437651
+      ],
+      "wall": [
+        16.1411,
+        13.2225
+      ],
+      "cpu": [
+        24.6023,
+        19.4238
+      ],
+      "rssKiB": [
+        299972,
+        300200
+      ],
+      "size": [
+        515551,
+        515551
+      ],
+      "lines": [
+        8293,
+        8293
+      ]
+    },
+    {
+      "case": "weth9",
+      "mode": "ssa",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        472928783,
+        472080974
+      ],
+      "wall": [
+        0.1017,
+        0.1043
+      ],
+      "cpu": [
+        0.1014,
+        0.1028
+      ],
+      "rssKiB": [
+        76612,
+        76568
+      ],
+      "size": [
+        40101,
+        40101
+      ],
+      "lines": [
+        1577,
+        1577
+      ]
+    },
+    {
+      "case": "router02",
+      "mode": "ssa",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        22024035223,
+        10121899798
+      ],
+      "wall": [
+        4.9603,
+        3.4387
+      ],
+      "cpu": [
+        6.8063,
+        3.438
+      ],
+      "rssKiB": [
+        172520,
+        165884
+      ],
+      "size": [
+        305046,
+        305046
+      ],
+      "lines": [
+        11025,
+        11025
+      ]
+    },
+    {
+      "case": "weth9",
+      "mode": "s",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        5208664705,
+        4520823761
+      ],
+      "wall": [
+        0.6612,
+        0.621
+      ],
+      "cpu": [
+        0.6894,
+        0.6545
+      ],
+      "rssKiB": [
+        95380,
+        96892
+      ],
+      "size": [
+        15234,
+        15234
+      ],
+      "lines": [
+        425,
+        425
+      ]
+    },
+    {
+      "case": "router02",
+      "mode": "s",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        61084110005,
+        48667869310
+      ],
+      "wall": [
+        12.388,
+        10.1888
+      ],
+      "cpu": [
+        19.8196,
+        16.2635
+      ],
+      "rssKiB": [
+        299216,
+        291400
+      ],
+      "size": [
+        200854,
+        200854
+      ],
+      "lines": [
+        4407,
+        4407
+      ]
+    },
+    {
+      "case": "dev10",
+      "mode": "e",
+      "count": 3,
+      "same": true,
+      "instructions": [
+        29682216641,
+        27244619373
+      ],
+      "wall": [
+        5.6943,
+        5.0619
+      ],
+      "cpu": [
+        7.9298,
+        6.9564
+      ],
+      "rssKiB": [
+        174524,
+        171356
+      ],
+      "size": [
+        754171,
+        754171
+      ],
+      "lines": [
+        8992,
+        8992
+      ]
+    }
+  ],
+  "projectionTimeouts": {
+    "comparisons": 23,
+    "limitSeconds": 90,
+    "previous": 23,
+    "candidate": 0,
+    "maximumCandidateSeconds": 28.556562215992017,
+    "selectedBy": "The 23 projection commands that exceeded the earlier 90 or 95 second screen, selected from a 516-command run. One extra previous-version dev46 trial was stopped at 601 seconds with no output and is outside these pairs."
+  },
+  "procedure": {
+    "source": "The nine primary groups use the launch order in StructuredResults.md. The six additional groups exclude all earlier code hashes. The last group was selected after freezing the implementation.",
+    "before": "The primary and additional coverage and size tables compare the baseline field against the core field. previousDeployment compares the last deployed core against the core field. Each size table counts common successes.",
+    "timing": "Each command used a fresh process and a 10 second wall-clock limit. Each of three workers used two logical CPUs. The two versions alternated first position by input. File caches were retained. The two paired runs overlapped on disjoint CPU sets. Part of the previous-core run also overlapped execution checks on other CPUs.",
+    "counts": "The layouts table deduplicates by runtime, selector and word. The reader checks include repeated occurrences. Five comparisons with variable operands were linked without relying on a literal zero.",
+    "scope": "The pinned acceptance theorem covers the actual HIR, optimized execution and delivery. Native checks are finite. The high-level contract observes events and terminal behavior. Terminal private memory counters and inferred ABI labels are separate checks.",
+    "command": "Use the CLI from the measured revision. Recheck the document against external runtime bytes using verify-text, verify and verify-exact.",
+    "checkpoints": "The two profiles replayed every certified document against its source. Execution comparisons use the default profile. The primary group also has parsed and exact JSON receipts. One interrupted JSON run resumed from completed receipts keyed by binary and input hash.",
+    "payload": "The reference comparison capped one attempted input at 262144 bytes. CallWindow.verify_sound and the native witness cover the full input by equality of the memory arrays, offset and length. Three closed linear programs retain expansion fees in a fixed schedule without materializing the private memory.",
+    "coldProfiles": "The cold export, reading and replay runs use the default evm64 context. All counts and sizes come from full output files.",
+    "batch": "The five-pair table uses baseline for e7471f0. The seven-pair table uses c0c05ed. Both use stage11 for ad3a421. Each median refers to just that pair of binaries.",
+    "priorTiming": "The two paired runs alternated the version order within each group. Measurements were concurrent on separate CPUs for part of the run. The small-file group can be dominated by process startup.",
+    "benchmarkNotes": "Upper-bound evidence in the reader includes fixed literals, a shift of one or a word complement. Each CLI view measurement keeps output identity separate from elapsed time."
+  },
+  "batchBelow1KiBvsPrevious": {
+    "c0c05ed": [
+      {
+        "binary": "c0c05ed",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 14659889051,
+        "cycles": 6839135425,
+        "cpuMs": 1996.02,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 14660196346,
+        "cycles": 6849180142,
+        "cpuMs": 1997.73,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 14659952209,
+        "cycles": 6988132622,
+        "cpuMs": 2056.26,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 14659956795,
+        "cycles": 6804043169,
+        "cpuMs": 2027.64,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 14660199210,
+        "cycles": 6800891448,
+        "cpuMs": 1984.63,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 5,
+        "inputs": 2341,
+        "userInstructions": 14659891462,
+        "cycles": 6863932024,
+        "cpuMs": 2002.0,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      },
+      {
+        "binary": "c0c05ed",
+        "trial": 6,
+        "inputs": 2341,
+        "userInstructions": 14660193294,
+        "cycles": 6897456047,
+        "cpuMs": 2044.58,
+        "outputSha256": "daae9182d6a29ecffada02233d7e2000e92ad71f9bdd2b03ee4d0f7c47b5b18f"
+      }
+    ],
+    "ad3a421": [
+      {
+        "binary": "stage11",
+        "trial": 0,
+        "inputs": 2341,
+        "userInstructions": 14701779965,
+        "cycles": 6813664785,
+        "cpuMs": 2020.91,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 1,
+        "inputs": 2341,
+        "userInstructions": 14701668191,
+        "cycles": 6799827768,
+        "cpuMs": 1983.33,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 2,
+        "inputs": 2341,
+        "userInstructions": 14701779645,
+        "cycles": 6791295404,
+        "cpuMs": 1986.29,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 3,
+        "inputs": 2341,
+        "userInstructions": 14701636272,
+        "cycles": 6904495785,
+        "cpuMs": 2012.19,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 4,
+        "inputs": 2341,
+        "userInstructions": 14701801990,
+        "cycles": 6812516820,
+        "cpuMs": 1990.63,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 5,
+        "inputs": 2341,
+        "userInstructions": 14701778917,
+        "cycles": 6858323104,
+        "cpuMs": 2000.2,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      },
+      {
+        "binary": "stage11",
+        "trial": 6,
+        "inputs": 2341,
+        "userInstructions": 14701635871,
+        "cycles": 6806600000,
+        "cpuMs": 1988.96,
+        "outputSha256": "6dfad4ec620d262d5a3e13b2c334d44c8b0d4b3b0ba54353368218653c7c791f"
+      }
+    ]
+  },
+  "primaryCohorts": [
+    {
+      "seed": "lang-coverage-v1",
+      "inputs": 256,
+      "sampleHashesSha256": "d2118c6bd95b587e38d17d2bb54a9523cba911ac2616513cd7373438888f651a",
+      "key": "dev"
+    },
+    {
+      "seed": "lang-coverage-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "48261c0b02e03baa3396c4d7488d817e4524ef7ff01b82ba30320c6c0b558746",
+      "key": "hold"
+    },
+    {
+      "seed": "lang-coverage-validation-v2",
+      "inputs": 512,
+      "sampleHashesSha256": "bdf92898544834c90414350da91544900faf011b9c9963e9dc7dcaa1d8fadf26",
+      "key": "val"
+    },
+    {
+      "seed": "lang-structured-next-holdout-v1",
+      "inputs": 512,
+      "sampleHashesSha256": "c0d77e274cf19041e285873602a015f5a032029bb2f1c16208612d85d832a3cb",
+      "key": "fresh"
+    },
+    {
+      "seed": "lang-projection-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "c1f4e6caef4cc6a24ede083d1715f4cb0e3aad77d2bf2fd97c1750b8814016c6",
+      "key": "extra"
+    },
+    {
+      "seed": "lang-final-structured-20261226-v1",
+      "inputs": 2048,
+      "sampleHashesSha256": "adaca5ad422a8b752bf2760f98813d24953b4714b76efa9b3e5e419de18b1ac3",
+      "excludedHashesSha256": "bd6c2f3bba8bb209bb99f7a806dafe77c4f35bb06d3f68908bb5c956090543d0",
+      "key": "final",
+      "excludedFile": "before-2048.hashes"
+    },
+    {
+      "seed": "lang-frozen-structured-20261226-v1",
+      "inputs": 1024,
+      "sampleHashesSha256": "f21ca6e58139f6d9c199b3c4487a2e2b55a9cdd726d3a5aa4df1dc443928e7af",
+      "excludedHashesSha256": "095524c80745ed646ad576f585440265c60f26c95ecbb4603d6cc1c736314ee8",
+      "key": "blind",
+      "excludedFile": "before-blind-1024.hashes"
+    },
+    {
+      "seed": "lang-frozen-word-recovery-20261226-v2",
+      "inputs": 1024,
+      "sampleHashesSha256": "ceb5b3b235fd6846d2049950ca8d5856092f34223e98adbe117cb5da367eb6ee",
+      "excludedHashesSha256": "ed845b2176920aed3a8289203a87b03f57cecac9b0dbfb3b591db06b028bc48e",
+      "key": "reserve",
+      "excludedFile": "before-reserve-1024.hashes"
+    },
+    {
+      "seed": "lang-frozen-layouts-20261226-v3",
+      "inputs": 1024,
+      "sampleHashesSha256": "d6d3731554bd87643c26f2985dbe9d4583680f3af5cae96e0699a7acb3553c3e",
+      "excludedHashesSha256": "adfe290dcb16515af195f958a6b5440ef68d969dc39926e849424b18f8d6669f",
+      "key": "sealed",
+      "excludedFile": "before-sealed-1024.hashes"
+    }
+  ]
+}

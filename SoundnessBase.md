@@ -50,8 +50,14 @@ structure Program extends toHIR : HIR.Program where
 不能把新阅读分析的捕获值替换称为原有已验证执行优化的扩展。
 回归同时检查实际捕获值的使用、原有字节表达式不退化、别名反例、显式内存效果和实际逐检查点执行。
 
-CLI、批量 worker 和独立阅读器继续使用同一个公共 `decompile`。字段继承保留现有恢复、显示
-及调用内存窗口功能。显示文本和原生编译产物的忠实性仍不由下面的逻辑函数定理自动保证。
+[`generateWith_eq`](Decompiler/High.lean) 对每一份字节码分别证明两件事。交付对象的 HIR
+等于公共 `decompile` 的 `.toHIR`，其中的高级输出也等于基础库对同一生产器的结果。
+生成高级文本时可以跳过不使用的执行计划。
+[命令行](Main.lean)分别通过 `commandWith`、`artifactBytes` 和
+`streamLine` 或 `streamJob` 输出程序、制品和批量记录。阅读器使用 `artifactWith`。
+[制品和批量记录证明](Decompiler/High/Artifact.lean)把这些路径接回同一个生成结果。
+`batch-worker` 和 HIR 视图仍使用包含执行计划的程序。
+下面的逻辑函数定理本身无法保证原生编译、进程输入输出或浏览器显示的忠实性。
 
 ## 固定契约
 
@@ -116,6 +122,40 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 计算表达式经 [纯计算证明](Decompiler/High/Pure.lean) 与源程序的确定结果相连。[输入长度判断](Decompiler/High/Dispatcher.lean) 必须证明所有可选后继才能构成完整文档。[分派证明](Decompiler/High/Selector.lean) 在普通执行入口将字节码执行关联到实际选择器比较、可达目标、剩余资源或异常退出。预编译合约入口由完整证书单独处理。局部定理不会使未验证的后继获得认证。
 
 高层位置和 HIR、指令、字节之间的导航可由原生程序重新生成。辅助映射、最小依赖集、网页渲染、文件系统读写和原生序列化不在上述六个目标内。
+
+## 与 Ethereum 执行规范交叉核对
+
+参考模型已经通过 `lean-evm-ir` 引入，固定到 [powdr 上游同一提交](https://github.com/powdr-labs/evm-semantics/commit/2f8714d6ba960a3de67720019b54513f5bc1a2e3)。
+[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd/DecompilerBase/Osaka.lean)
+在普通执行帧内对末尾被截断的 `PUSH` 补齐右侧零字节。例如 `6101` 将 `0x0100` 压栈，
+仍保留原来的两个代码字节。正式文档可以省去这个未使用的栈结果，保留相应的费用检查。
+
+### 指令失败前还剩的 Gas 会退给父调用吗
+
+假设入口只有 1 Gas，第一条指令是成本为 2 的 `PUSH0`。原始退出事件保留失败前的 1，
+便于区分不同的扣费顺序。父调用从这次异常拿回 0。若子调用执行的是 `REVERT`，
+则回滚状态并交还剩余 Gas 和回滚数据。
+
+[MessageResult.lean](benchmarks/MessageResult.lean) 中的 `resumed` 把这一规则关联到
+挂起普通调用的下一步 `Osaka.next`，同时核对父帧 Gas、返回数据和恢复后的世界状态。
+`verified` 从同一份文件的 `verifyText` 和解析结果出发，证明任意调用环境中
+两侧报告这类结果的条件等价。两个定理保留上面的完整观察要求。
+这里不处理创建时的代码存储费、整笔交易的 Gas 退款上限或交易费结算。
+
+### 独立实测
+
+[对照程序](benchmarks/compare_osaka.py)直接调用 [Ethereum 官方 Osaka 解释器](https://ethereum.github.io/execution-specs/src/ethereum/forks/osaka/vm/interpreter.py.html)。
+在已经执行过 `lake build` 的项目根目录，可以用独立的 Python 3.12 环境运行。
+普通构建、CLI 和网站均不依赖这个 Python 包。
+
+```sh
+uv run --no-project --python 3.12 --with ethereum-execution==2.20.0 python -B benchmarks/compare_osaka.py
+```
+
+对照范围为 47 份合成字节码、8 组输入和每组 205 个初始 Gas，共 77,080 次。
+检查项为退出方式、普通调用可以拿回的 Gas、返回字节和这组程序唯一写到的持久槽 0
+在提交或回滚后的值。另计失败时原始余额与栈顶的差异，保留实例运行与通用证明的区别。
+这些测试不能证明两个 EVM 模型在所有输入、所有操作码上等价。
 
 ## 验证与发布
 

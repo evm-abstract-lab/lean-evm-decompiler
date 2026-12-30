@@ -1,5 +1,5 @@
 import Decompiler.High.Flow.Exit
-import Decompiler.High.Flow.StoreBytes
+import Decompiler.High.Flow.WordPart
 import Decompiler.High.Flow.Stack
 
 namespace Decompiler.High.Flow.WordResult
@@ -29,14 +29,6 @@ private theorem wordAt (s : State) (p offset count v : UInt256) (cover : Covered
   apply Proof.Memory.inside_slice s.memory (data v) p.toNat offset.toNat count.toNat cover.2.1
   rw [show (data v).size = 32 from Proof.Memory.be32_size v]
   exact cover.2.2
-
-private theorem whole (v : UInt256) :
-    MachineState.readPadded (data v) 0 32 = data v := by
-  have size : (data v).size = 32 := Proof.Memory.be32_size v
-  apply Proof.Memory.bytes_ext (by simp [size])
-  intro i hi
-  have bound : i < 32 := by simpa using hi
-  rw [Proof.Memory.read_byte _ _ _ _ bound, Nat.zero_add]
 
 private def active (s : State) (p : UInt256) :=
   MachineState.activeWordsAfter s.activeWords.toNat p.toNat 32
@@ -113,30 +105,13 @@ private theorem terminalState (a : Exit) (s : State) (pc p offset count v : UInt
     (MachineState.readPadded (written s p v).memory offset.toNat count.toNat) = _
   rw [wordAt _ _ _ _ _ cover]
 
-private def payload (value : Arg) : Expr := .apply "pack_bytes" [.uint 256] [value.expr]
-
 private def result (p offset count : UInt256) (arg : Arg) : Expr :=
-  if count.toNat = 32 then payload arg
-  else Bytes.slice (payload arg) (.literal (.ofNat (offset.toNat - p.toNat))) (.literal count)
+  Bytes.wordPart arg (offset.toNat - p.toNat) count.toNat
 
 private theorem result_eval {d src s env p offset count v arg}
     (ready : Ready src s) (cover : Covered p offset count) (value : Arg.word env arg = some v) :
-    Bytes.Eval d s env (result p offset count arg) (Bytes.snapshot (part p offset count v)) := by
-  have get : Bytes.Eval d s env (payload arg) (Bytes.snapshot (data v)) :=
-    Bytes.unary ready (Bytes.word ready value) (Bytes.packValue false v)
-  unfold result part
-  split
-  · rename_i full
-    have start : offset.toNat - p.toNat = 0 := by unfold Covered at cover; omega
-    rw [start,full,whole]
-    exact get
-  · let relative := UInt256.ofNat (offset.toNat - p.toNat)
-    have same : relative.toNat = offset.toNat - p.toNat :=
-      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.sub_le _ _) offset.val.isLt)
-    have sliced := Bytes.slice_eval ready get (p := .literal relative) (n := .literal count)
-      (offset := relative) (count := count) rfl rfl
-    rw [same] at sliced
-    exact sliced
+    Bytes.Eval d s env (result p offset count arg) (Bytes.snapshot (part p offset count v)) :=
+  Bytes.wordPart_eval ready value _ _ (by unfold Covered at cover; omega)
 
 private theorem returned {d : Document} {cut src pc s env ks} (a : Exit)
     (p offset count v : UInt256) (rest : List UInt256) (cover : Covered p offset count)
@@ -160,16 +135,6 @@ private theorem returned {d : Document} {cut src pc s env ks} (a : Exit)
   exact Open.join ⟨0,Steps.one step⟩ (a.deliver ready get)
     (Open.done (a.done (r.raw pc rest) out) (a.done ready out))
 
-/-- A physical PUSH used to construct the final return window. -/
-structure PushStep (src : ByteArray) (pc v : UInt256) where
-  op : Operation.PushOp
-  imm : DecompilerBase.Formal.Imm
-  width : Nat
-  site : Valid src pc (.Push op) imm
-  encoding : if op.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1
-
-def PushStep.cost {src pc v} (p : PushStep src pc v) := Gas.baseCost .Osaka (.Push p.op)
-
 private theorem pushSource (op : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) (width : Nat) (v : UInt256)
     (encoding : if op.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1)
     (s : State) (pc : UInt256) (ws : List UInt256) :
@@ -188,12 +153,11 @@ private theorem throughPush {d : Document} {cut src pc value s env ks body} (ins
     (p v : UInt256) (ws : List UInt256) (ready : Ready src s) (capacity : ws.length+1 ≤ 1024)
     (tail : Open d cut (raw (written (deduct s ins.cost) p v) (pc+UInt256.ofNat ins.width) (value::ws))
       (machine (deduct s ins.cost) env ks (.eval body))) :
-    Open d cut (raw (written s p v) pc ws) (machine s env ks (.eval (.meter [.fixed ins.cost] body))) := by
+    Open d cut (raw (written s p v) pc ws) (machine s env ks (.eval (prependFee (.fixed ins.cost) body))) := by
   let source := written s p v
   have r := readyWritten ready p v
   have low := (instruction r ins.site capacity).trans (pushSource ins.op ins.imm ins.width value ins.encoding source pc ws)
-  have high := feeStep (d := d) (env := env) (ks := ks) ready ins.cost body
-  dsimp only at high
+  have high := firstStep ready (feeStep (d := d) (env := env) (ks := ks) ready ins.cost body)
   have quiet : ∀ x y, operationEvents (.Push ins.op) x y = [] := fun _ _ => rfl
   by_cases enough : ins.cost ≤ s.gasAvailable
   · rw [if_pos (show Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
@@ -203,7 +167,8 @@ private theorem throughPush {d : Document} {cut src pc value s env ks body} (ins
     have step := lowStep r low
     rw [instructionEvents r ins.site,quiet,observeLive next] at step
     rw [if_pos enough,observeLive (ready.deduct ins.cost)] at high
-    exact Open.join ⟨0,Steps.one step⟩ (scopes high ⟨0,Steps.one (afterFee (ready.deduct ins.cost))⟩) tail
+    obtain ⟨n,resume⟩ := resumeFirst (d := d) (env := env) (ks := ks) (ready.deduct ins.cost) body
+    exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high resume⟩ tail
   · rw [if_neg (show ¬ Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
     have step := lowStep r low
     rw [instructionEvents r ins.site,quiet,List.nil_append] at step
@@ -211,17 +176,6 @@ private theorem throughPush {d : Document} {cut src pc value s env ks body} (ins
     have same : observeExit (fault (raw source pc ws)) = observeExit (fault s) := rfl
     rw [same] at step
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc ws).faultDone ready.faultDone)
-
-private def pushAt? (src : ByteArray) (pc : UInt256) : Option (Σ v, PushStep src pc v) := do
-  let (.Push op,imm) ← DecompilerBase.Formal.decode src pc.toNat | none
-  if site : Valid src pc (.Push op) imm then
-    if zero : op.width.val = 0 then
-      return ⟨0,op,imm,1,site,by simp [zero]⟩
-    else
-      match h : imm with
-      | some (x,n) => return ⟨x,op,imm,n+1,site,by simp [zero,h]⟩
-      | none => none
-  else none
 
 structure Window (src : ByteArray) (pc p : UInt256) where
   count : UInt256
@@ -246,7 +200,7 @@ def window? (src : ByteArray) (pc p : UInt256) : Option (Window src pc p) := do
     No initial-memory, caller or gas assumption is used. -/
 def lift {src pc p port} (w : Window src pc p) (arg : Arg) (rest : List Arg)
     (site : Valid src pc .MSTORE none) (cap : rest.length+2 ≤ 1024) : Region src pc (.literal p::arg::rest) port where
-  body := .meter [memoryFee p] (.meter [.fixed w.length.cost] (.meter [.fixed w.address.cost]
+  body := prependFee (memoryFee p) (prependFee (.fixed w.length.cost) (prependFee (.fixed w.address.cost)
     (.apply w.action.bytesName [] [result p w.offset w.count arg])))
   closes := by
     intro d s env ks words ready read sc inside
@@ -261,10 +215,9 @@ def lift {src pc p port} (w : Window src pc p) (arg : Arg) (rest : List Arg)
     have low := (instruction ready site (show (p::v::ws).length+Operation.MSTORE.pushArity ≤ 1024+Operation.MSTORE.popArity by
       change ws.length+1+1+0 ≤ 1024+2; omega)).trans (sourceStore s pc p v ws)
     let last := Expr.apply w.action.bytesName [] [result p w.offset w.count arg]
-    let middle := Expr.meter [.fixed w.address.cost] last
-    let after := Expr.meter [.fixed w.length.cost] middle
-    have high := highStore (d := d) (env := env) (ks := ks) (e := after) ready p
-    dsimp only at high
+    let middle := prependFee (.fixed w.address.cost) last
+    let after := prependFee (.fixed w.length.cost) middle
+    have high := firstStep ready (highStore (d := d) (env := env) (ks := ks) (e := after) ready p)
     by_cases enough : storeCost s p ≤ s.gasAvailable
     · rw [if_pos enough] at low
       let next := expanded s p
@@ -282,7 +235,8 @@ def lift {src pc p port} (w : Window src pc p) (arg : Arg) (rest : List Arg)
         w.cover w.site exitCap live2 (show fits _ p from fitsExpanded s p) arg value
       have two := throughPush w.address p v (w.count::ws) live1 (by change ws.length+1+1 ≤ 1024; omega) endAt
       have one := throughPush w.length p v ws live (by omega) two
-      exact Open.join ⟨0,Steps.one step⟩ (scopes high ⟨0,Steps.one (afterFee live)⟩) one
+      obtain ⟨n,resume⟩ := resumeFirst (d := d) (env := env) (ks := ks) live after
+      exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high resume⟩ one
     · rw [if_neg enough] at low high
       have step := lowStep ready low
       rw [instructionEvents ready site] at step

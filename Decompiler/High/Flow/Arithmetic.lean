@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.SmallConstants
 import Decompiler.High.Flow.Scalar
 import Decompiler.High.Flow.ByteValues
 import EvmIR.IR.Scalar
@@ -79,7 +80,7 @@ private def ordered {α : Type} (f : IR.Binary) (a b : α) := if flip f then [b,
 
 private def rawBinaryExpr (f : IR.Binary) : List Arg → Expr
   | [a,b] =>
-    let e := Expr.apply (binaryName f) [] ((ordered f a b).map Arg.expr)
+    let e := Expr.apply (binaryName f) [] ((ordered f a b).map SmallConstants.compactArg)
     if booleanOp f then conditionWord e else e
   | _ => .literal (.uint 0)
 
@@ -109,17 +110,13 @@ private theorem trueWord (f : IR.Binary) (yes : booleanOp f = true) (x y : UInt2
 private theorem rawBinaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
     (ks : List Kont) (a b : Arg) (x y : UInt256) (va : a.word env = some x) (vb : b.word env = some y) :
     Silent d (machine s env ks (.eval (rawBinaryExpr f [a,b]))) (machine s env ks (.values [.uint (f.apply x y)])) := by
-  let e := Expr.apply (binaryName f) [] ((ordered f a b).map Arg.expr)
+  let e := Expr.apply (binaryName f) [] ((ordered f a b).map SmallConstants.compactArg)
   let val := if booleanOp f then Scalar.boolean (truth f x y) else .uint (f.apply x y)
   have read : arguments env (ordered f a b) = some (ordered f x y) := by
     unfold ordered; split <;> simp [arguments,List.mapM_cons,va,vb]
-  have evaluates (stack : List Kont) : Silent d (machine s env stack (.eval e)) (machine s env stack (.values [val])) := by
-    have enter := primArgs (d := d) (ks := stack) r (binaryName f) read
-    have doIt : d.step (machine s env stack (.args (.prim (binaryName f) []) ((ordered f x y).map Scalar.uint).reverse [])) =
-        some (machine s env stack (.values [val]),[]) := by
-      apply liveStep r
-      cases f <;> rfl
-    exact enter.then (Silent.one doIt)
+  have evaluates : Bytes.Eval d s env e val := by
+    apply Bytes.onWordsAs r SmallConstants.compactArg (SmallConstants.compactArg_eval r) read
+    cases f <;> rfl
   cases typed : booleanOp f with
   | false => simpa [rawBinaryExpr,typed,e,val] using evaluates ks
   | true =>
@@ -134,7 +131,9 @@ private def binaryExpr (f : IR.Binary) (args : List Arg) : Expr :=
   | [a,b] =>
     if f = .and ∧ a = .literal mask then .apply "cast" [.address] [b.expr]
     else if f = .and ∧ b = .literal mask then .apply "cast" [.address] [a.expr]
-    else rawBinaryExpr f args
+    else match SmallConstants.recover? f a b with
+      | some form => form.expr
+      | none => rawBinaryExpr f args
   | _ => rawBinaryExpr f args
 
 private theorem masked (v : UInt256) : (mask &&& v) = addressWord v := by
@@ -160,7 +159,9 @@ private theorem binaryHigh (f : IR.Binary) {d src s env} (r : Ready src s)
     have eq : mask = y := Option.some.inj vb
     subst y
     exact Bytes.unary r (Bytes.word r va) rfl ks
-  exact rawBinaryHigh f r ks a b x y va vb
+  cases h : SmallConstants.recover? f a b with
+  | some form => exact form.eval r va vb ks
+  | none => exact rawBinaryHigh f r ks a b x y va vb
 
 def binaryRule (f : IR.Binary) : Operator where
   op := op f
@@ -252,7 +253,7 @@ private def ternaryName : IR.Ternary → String | .addMod => "evm.addmod" | .mul
 
 def ternaryRule (f : IR.Ternary) : Operator where
   op := ternaryOp f
-  expr := fun args => .apply (ternaryName f) [] (args.map Arg.expr)
+  expr := fun args => .apply (ternaryName f) [] (args.map SmallConstants.compactArg)
   value := fun xs => f.apply (xs[0]?.getD 0) (xs[1]?.getD 0) (xs[2]?.getD 0)
   quiet := by intro s t; cases f <;> rfl
   source := by
@@ -262,8 +263,8 @@ def ternaryRule (f : IR.Ternary) : Operator where
   high := by
     intro src d s env ks args xs r vals arity
     obtain ⟨x,y,z,rfl⟩ := three xs (arity.trans (by cases f <;> rfl))
-    apply (primArgs (d := d) (ks := ks) r (ternaryName f) vals).then
-    apply Silent.one; apply liveStep r; cases f <;> rfl
+    exact Bytes.onWordsAs (name := ternaryName f) r SmallConstants.compactArg
+      (SmallConstants.compactArg_eval r) vals (by cases f <;> rfl) ks
 
 def operator? (operation : Operation) : Option Operator :=
   match operation with

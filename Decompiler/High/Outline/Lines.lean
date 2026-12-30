@@ -1,0 +1,226 @@
+import Decompiler.High.Outline.Payments
+
+/-!
+Move linear, private computations to an explicit function body. Every
+store becomes a fresh byte value. The old frame may have changed its
+memory while the function is still computing the next byte image.
+The two machines agree on all other state after every payment.
+-/
+namespace Decompiler.High.Outline
+open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Flow
+
+/-- The absence of a name represents assignment to the frame buffer. -/
+structure Line where
+  name : Option Nat
+  fees : List Fee
+  value : Expr
+
+def Line.wrap (line : Line) (tail : Expr) : Expr :=
+  match line.name with
+  | some n => .bind false [some n] (Meters line.fees line.value) tail
+  | none => .seq (Meters line.fees (.setBuffer line.value)) tail
+
+def block (lines : List Line) (tail : Expr) := lines.foldr Line.wrap tail
+
+def Line.after (ρ : Names) (line : Line) : Names :=
+  match line.name with
+  | some n => ρ.save n
+  | none => ρ.write
+
+structure Translation (ρ : Names) (line : Line) where
+  value : Value ρ line.value
+  fees : List Fee
+  prices : Prices ρ line.fees fees
+
+def translate (ρ : Names) (line : Line) : Option (Translation ρ line) := do
+  let value ← liftValue ρ line.value
+  let ⟨fees,prices⟩ ← liftPrices ρ line.fees
+  return ⟨value,fees,prices⟩
+
+def Translation.localLine {ρ line} (t : Translation ρ line) : Line :=
+  ⟨some ρ.next,t.fees,t.value.term⟩
+
+variable {d d' : Document} {s : State} {ρ : Names} {x y : Locals} {m : ByteArray}
+    {resume : Machine → Machine → Prop} {a b : List Kont} {u v e : Expr}
+
+/-- A moved pure computation returns the same scalar or the original
+    machine gets stuck after a finite, event-free prefix. -/
+theorem termValue {image} (live : s.isDone = false) (reads : Reads ρ x y)
+    (buf : image = true → y.lookup ρ.current = some (contents m))
+    (t : Term image ρ e) (after : ∀ val, Pair d d' resume
+      (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
+    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) := by
+  have left := evaluateWith (d := d) true x a
+    (show (withMemory s m).isDone = false from live) e t.source
+  have right := evaluate (d := d') y b live t.term t.pure
+  change Arrives _ _ ((readTerm (some (contents m)) x e).map _) at left
+  rw [t.equal reads buf] at left
+  cases result : compute y t.term with
+  | none =>
+    rw [result] at left
+    obtain ⟨u,path,active,bad⟩ := left
+    exact ⟨u,_,path,⟨0,.nil _⟩,active,live,.stuck bad⟩
+  | some val =>
+    rw [result] at left right
+    exact before left right (after val)
+
+theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
+    (t : Value ρ e) (after : ∀ val, Pair d d' resume
+      (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
+    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) :=
+  termValue live agreement.lookup agreement.buffer t after
+
+theorem letStep {n : Nat} (live : s.isDone = false) (val : Scalar) :
+    d.step (machine s x (.bind [some n] v::a) (.values [val])) =
+      some (machine s ((n,val)::x) (.pop 1::a) (.eval v),[]) := by
+  rw [step_live live]; cases val <;> rfl
+
+private theorem enter (live : s.isDone = false) (env : Locals) (ks : List Kont) (e : Expr) (pre : Bool) :
+    Silent d (Prepared s env ks e pre)
+      (machine s env (feeStack e ks) (.eval (feeOperand e))) := by
+  cases pre with
+  | true => exact ⟨0,.nil _⟩
+  | false =>
+    simp only [Prepared,Bool.false_eq_true,if_false]
+    cases e <;> first | exact ⟨0,.nil _⟩ | (apply Silent.one; rw [step_live live]; rfl)
+
+private theorem save {n fs} (t : Translation ρ ⟨some n,fs,e⟩)
+    (live : s.isDone = false) (agreement : Matches ρ x y m) (pre : Bool)
+    (after : ∀ z : State, z.isDone = false → z.memory = s.memory → ∀ val, Pair d d' resume
+      (machine (withMemory z m) ((n,val)::x) (.pop 1::a) (.eval u))
+      (machine z ((ρ.next,val)::y) (.pop 1::b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (Line.wrap ⟨some n,fs,e⟩ u) pre)
+      (machine s y b (.eval (t.localLine.wrap v))) := by
+  apply before (enter (show (withMemory s m).isDone = false from live) _ _ _ pre)
+    (enter live y b (t.localLine.wrap v) false)
+  change Pair _ _ _ (machine _ x (.bind [some n] u::a) (.eval (Meters fs e)))
+      (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees t.value.term)))
+  apply t.prices.run agreement.lookup live
+  intro z active preserved
+  apply value active agreement t.value
+  intro val
+  exact before (.one (letStep (s := withMemory z m) active val)) (.one (letStep active val)) (after z active preserved val)
+
+private theorem store {fs} (t : Translation ρ ⟨none,fs,e⟩)
+    (live : s.isDone = false) (agreement : Matches ρ x y m) (pre : Bool)
+    (after : ∀ z : State, z.isDone = false → z.memory = s.memory → ∀ bytes : Octets, Pair d d' resume
+      (machine (withMemory z ⟨bytes.toArray⟩) x a (.eval u))
+      (machine z ((ρ.next,.bytes bytes)::y) (.pop 1::b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (Line.wrap ⟨none,fs,e⟩ u) pre)
+      (machine s y b (.eval (t.localLine.wrap v))) := by
+  apply before (enter (show (withMemory s m).isDone = false from live) _ _ _ pre)
+    (enter live y b (t.localLine.wrap v) false)
+  change Pair _ _ _ (machine _ x (.next u::a) (.eval (Meters fs (.setBuffer e))))
+      (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees t.value.term)))
+  apply t.prices.run agreement.lookup live
+  intro z active preserved
+  have begin : d.step (machine (withMemory z m) x (.next u::a) (.eval (.setBuffer e))) =
+      some (machine (withMemory z m) x (.setBuffer::.next u::a) (.eval e),[]) := by
+    rw [step_live (show (withMemory z m).isDone = false from active)]; rfl
+  apply before (.one begin) ⟨0,.nil _⟩
+  apply value active agreement t.value
+  intro val
+  cases val <;> try
+    apply stuck
+    · exact active
+    · exact active
+    · rw [step_live (show (withMemory z m).isDone = false from active)]; rfl
+  rename_i bytes
+  let next := withMemory z ⟨bytes.toArray⟩
+  have put : d.step (machine (withMemory z m) x (.setBuffer::.next u::a) (.values [.bytes bytes])) =
+      some (machine next x (.next u::a) (.values [.unit]),[]) := by
+    rw [step_live (show (withMemory z m).isDone = false from active)]; rfl
+  have follow : d.step (machine next x (.next u::a) (.values [.unit])) =
+      some (machine next x a (.eval u),[]) := by rw [step_live (show next.isDone = false from active)]; rfl
+  exact before ((Silent.one put).then (.one follow)) (.one (letStep active (.bytes bytes))) (after z active preserved bytes)
+
+
+inductive Lowers : Names → List Line → Names → List Line → Prop where
+  | nil {ρ : Names} : Lowers ρ [] ρ []
+  | cons {ρ : Names} {out line ls rs} (t : Translation ρ line) :
+      Lowers (Line.after ρ line) ls out rs → Lowers ρ (line::ls) out (t.localLine::rs)
+
+structure Body (ρ : Names) (input : List Line) where
+  finalNames : Names
+  lines : List Line
+  lowered : Lowers ρ input finalNames lines
+
+def lower (ρ : Names) : (ls : List Line) → Option (Body ρ ls)
+  | [] => some ⟨ρ,[],.nil⟩
+  | a::as => do
+    let line ← translate ρ a
+    let rest ← lower (a.after ρ) as
+    return ⟨rest.finalNames,line.localLine::rest.lines,.cons line rest.lowered⟩
+
+def boundNames (ls : List Line) := (ls.filterMap Line.name).reverse
+def writes (ls : List Line) := ls.any (fun l => l.name.isNone)
+
+private theorem popStep (n : Nat) (ks : List Kont) :
+    List.replicate n (.pop 1) ++ .pop 1::ks = List.replicate (n+1) (.pop 1) ++ ks := by
+  induction n with
+  | zero => rfl
+  | succ n ih => rw [List.replicate_succ,List.cons_append,ih]; rfl
+
+private theorem popCons (n : Nat) (v : Scalar) (xs : Locals) (ks : List Kont) :
+    popMany xs (.pop 1::ks) = popMany (xs++[(n,v)]) ks := by
+  simp [popMany,popStep]
+
+/-- Returning to a loop also requires the previous local environment.
+    Each translated line contributes exactly one slot, including a
+    line that replaced the byte image and bound no source name. -/
+theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
+    (live : s.isDone = false) (h : Matches ρ x y m)
+    (pre : Bool) (canEnter : pre = true → ls ≠ [])
+    (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
+      z.drop rs.length = y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
+        (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
+      (machine s y b (.eval (block rs v))) := by
+  induction code generalizing s x y m a b pre with
+  | nil =>
+    cases pre with
+    | true => exact (canEnter rfl rfl).elim
+    | false => exact done s live rfl [] y m (by simp) rfl (fun _ => rfl) h
+  | @cons names finalNames line ls rs t _ ih =>
+    obtain ⟨name,fees,e⟩ := line
+    cases name with
+    | some n =>
+      apply save t live h pre
+      intro z active preserved val
+      apply ih active (h.save n val) false (by simp)
+      intro w active' kept xs zs mem restore bound same matched
+      have add : (xs++[(n,val)]).map Prod.fst = boundNames (⟨some n,fees,e⟩::ls) := by
+        simp [boundNames,show xs.map Prod.fst = (ls.filterMap Line.name).reverse from bound]
+      have unchanged : writes (⟨some n,fees,e⟩::ls) = false → mem = m := fun eq =>
+        same (by simpa [writes] using eq)
+      have next := done w active' (kept.trans preserved) (xs++[(n,val)]) zs mem
+        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add unchanged (by simpa using matched)
+      rw [popCons n val,popStep]
+      simpa using next
+    | none =>
+      apply store t live h pre
+      intro z active preserved bytes
+      apply ih active (h.write bytes) false (by simp)
+      intro w active' kept xs zs mem restore bound same matched
+      have add : xs.map Prod.fst = boundNames (⟨none,fees,e⟩::ls) := bound
+      have next := done w active' (kept.trans preserved) xs zs mem
+        (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add (by simp [writes]) matched
+      rw [popStep]
+      exact next
+
+/-- The caller's continuation receives just the results that were
+    bound, in reverse execution order. All function-local bindings are
+    released on return. A read-only region leaves the buffer unchanged. -/
+theorem Lowers.run {ls rs out} (code : Lowers ρ ls out rs)
+    (live : s.isDone = false) (h : Matches ρ x y m)
+    (pre : Bool) (canEnter : pre = true → ls ≠ [])
+    (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
+      xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
+        (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
+      (machine s y b (.eval (block rs v))) := by
+  exact code.frames live h pre canEnter fun t active mem xs z buf _ => done t active mem xs z buf
+
+end Decompiler.High.Outline

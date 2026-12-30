@@ -1,0 +1,396 @@
+import Decompiler.High.ArgumentPositions
+
+/-!
+Recover the occurrence tree expected by the physical site trace. An
+outlined body owns the internal operation spans. The invocation owns
+the leading prices, and the continuation follows the optional assignment
+of the new buffer. Keep both coordinates for every declaration and call.
+-/
+namespace Decompiler.High.Positions
+open EvmLang.High
+
+abbrev Pair := Span × Span
+
+structure Call where
+  function : Nat
+  location : Pair
+  statements : Nat
+
+structure Index where
+  root : SpanIndex
+  calls : Array Call := #[]
+
+/-- The first price list is on the first argument. All later lists are
+    on the corresponding expression in the declaration. Rebind only
+    the internal syntax path used for local data-flow facts. -/
+private def attach (path : Path) (meter body : SpanIndex) : Nat → SpanIndex
+  | 0 => body
+  | n+1 =>
+    match meter with
+    | .price f r a b next =>
+      .price {f with reversePath := path} {r with reversePath := path}
+        a b (attach path next body n)
+    | _ => .missing
+
+private structure Inside where
+  remaining : Nat
+  after : SpanIndex
+  changesBuffer : Bool
+  direct : Bool
+  terminal : Bool
+
+/-- The final primitive stays at its call site. The argument and the
+    prices immediately before it now occupy the function's last term. -/
+private def finalOperand (statement : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r a b next => .price f r a b (finalOperand statement next)
+  | term => group statement [term]
+
+private structure State where
+  pos : Nat := 0
+  pending : List Outline.Replacement
+  active : Option Inside := none
+  links : Array Call := #[]
+
+private structure Line where
+  value : SpanIndex
+  tail : SpanIndex
+  state : State
+
+private def line (path : Path) (defPos : SpanIndex) (within : Inside) (first : Option SpanIndex)
+    (state : State) (e : EvmLang.High.Expr) (writes : Bool) : Line :=
+  let price := defPos.child 0
+  let fees := (Outline.Occurrences.unmeter e).1
+  let body := if first.isSome || fees.isEmpty then price else price.afterMeter fees
+  let payload := if writes then group body [body] else body
+  let rhs := attach (0::path) (first.getD price) payload fees.length
+  let dirty := writes || within.changesBuffer
+  if within.remaining == 1 then
+    let tail := if within.terminal then finalOperand within.after (defPos.child 1)
+      else if dirty && !within.direct then within.after.child 1 else within.after
+    ⟨rhs,tail,{state with active := none}⟩
+  else
+    let next := {within with remaining := within.remaining-1, changesBuffer := dirty}
+    ⟨rhs,defPos.child 1,{state with active := some next}⟩
+
+/-- The old outer charge is now on the read. The former guard
+    payments are on its right operand, so they still follow the native
+    operation. Restore one meter per checkpoint for the site walker. -/
+private def accountGuard (path : Path) (test : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r first past next =>
+    .price {f with reversePath := path} {r with reversePath := path}
+      first past (accountGuard path test next)
+  | last =>
+    let cmp := test.child 0
+    let condition := group cmp [cmp.child 0,last]
+    group test [condition,test.child 1,test.child 2]
+
+/-- A shared decoder returns (word, success). Its result words are in
+    tuple slot zero. The caller owns the real REVERT. Restore each source
+    guard before its continuation, with the guard and failure prices still
+    pointing into the helper, in the same lexical payment order. -/
+private def checkedBody (failure : SpanIndex) (path : Path) (index : SpanIndex) :
+    EvmLang.High.Expr → SpanIndex
+  | .meter fs source =>
+    attach path index (checkedBody failure (0::path) (index.afterMeter fs) source) fs.length
+  | .bind _ _ _ body =>
+    group index [index.child 0,checkedBody failure (1::path) (index.child 1) body]
+  | .branch _ a b => group index [index.child 0,
+    checkedBody failure (1::path) (index.child 1) a,
+    checkedBody failure (2::path) (index.child 2) b]
+  | .seq (.meter fs (.branch _ _ exit)) tail =>
+    let check := index.afterMeter fs
+    let rejected := checkedBody failure (2::0::0::path) (check.child 1) exit
+    let decision := group check [check.down [0,0],.missing,rejected]
+    group index [attach (0::path) index decision fs.length,
+      checkedBody failure (1::path) (check.child 2) tail]
+  | .apply "revert" .. => failure
+  | _ => index.child 0
+termination_by structural e => e
+
+private def indexLines (path : Path) (pos : SpanIndex) (fs : List Fee) : List Outline.Line → SpanIndex
+  | [] =>
+    let pair := if fs.isEmpty then pos else pos.afterMeter fs
+    attach path pos (pair.child 0) fs.length
+  | line::rest =>
+    let first := pos.child 0
+    let value := if line.fees.isEmpty then first else first.afterMeter line.fees
+    let rhs := if line.name.isSome then value else group value [value]
+    group pos [attach (0::path) first rhs line.fees.length,indexLines (1::path) (pos.child 1) fs rest]
+
+/-- A private image changes the seed, break and step tuples. Drop
+    just the synthesized slots and reconstruct the original updates.
+    The guard, operands and dynamic charges still belong to the body. -/
+private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Expr)
+    (imageOnly : Bool) : SpanIndex :=
+  match Outline.IndexLoop.parse? source with
+  | none => .missing
+  | some ⟨p,_⟩ =>
+    let loop := head.child 1
+    let body := loop.child 0
+    let meter := body.child 0
+    let test := meter.afterMeter p.checks
+    let atTest := 0::0::1::path
+    let (ex,go) := if p.onTrue then (1,2) else (2,1)
+    let exit := test.child ex
+    let done := group exit [if imageOnly then .missing else exit.down [0,0]]
+    let step := indexLines (go::0::atTest) (test.child go) p.prices p.lines
+    let arms := if p.onTrue then [done,step] else [step,done]
+    let check := attach atTest meter (group test (test.child 0::arms)) p.checks.length
+    let update := body.child 1
+    let set := group update [update.child 0,update.down [1,1]]
+    group head [head.down [0,1],group loop [group body [check,set]]]
+
+private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
+    (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
+  if let some within := st.active then return line path pos within none st e writes
+  let edit::pending := st.pending | none
+  if let .account i := edit then
+    guard (i+1 == st.pos)
+    let test := pos.child 0
+    let compare := test.child 0
+    let meter := accountGuard (0::1::path) test (compare.child 1)
+    -- Pre-read AND evidence is indexed by the original binding path.
+    -- Its price now sits two levels deeper on the left of the test.
+    let read := compare.child 0
+    let fees := (Outline.Occurrences.unmeter e).1
+    let atRead := if fees.isEmpty then read else attach (0::path) read (read.afterMeter fees) fees.length
+    return ⟨atRead,group pos [meter,pos.child 1],{st with pending}⟩
+  let .call site := edit | none
+  guard (site.first + 1 == st.pos)
+  let helper ← defs[site.function]?
+  let head := helper.root
+  if site.form == .forwarded then
+    -- The actual size read and any prefix prices stay on argument zero.
+    -- The strict copy and terminal prices are inside the declaration.
+    let call := pos.child 0
+    let loc ← firstSpan call
+    let next := {st with pending,links := st.links.push ⟨site.function,loc,1⟩}
+    return ⟨call.child 0,finalOperand pos head,next⟩
+  if site.form == .wordSuffix || site.form == .wordImage then
+    -- The original loop and suffix form a single declaration, with
+    -- one commit in the caller. Only the seed and prefix remain there.
+    let imageOnly := site.form == .wordImage
+    let call := if imageOnly then pos.down [0,0] else pos.child 0
+    let loc ← firstSpan call
+    let prices := call.child 0
+    let head := if imageOnly then head else helper.atCall call
+    let loop := head.child 0
+    let seed := group call [call.child 1,call.child 2,call.child 3]
+    let source := group loop [seed,loop.child 1]
+    let amount := (Outline.Occurrences.unmeter e).1.length
+    let next := {st with
+      pending, pos := site.first+8,
+      links := st.links.push ⟨site.function,loc,site.count⟩}
+    let start := attach (0::path) prices source amount
+    if imageOnly then return ⟨start,pos.child 1,next⟩
+    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false⟩}⟩
+  if site.form == .selection || site.form == .checked ||
+      site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
+    let imageOnly := site.form == .indexImage
+    let fees := (Outline.Occurrences.unmeter e).1
+    let outer := if imageOnly then pos.down [0,0] else pos.child 0
+    -- The direct call carries its nonempty prefix on argument zero.
+    -- A nested call keeps the meter outside its installation block.
+    let direct := if imageOnly then true
+      else if site.form == .indexLoop then outer matches .node ..
+      else if site.form == .checked then !fees.isEmpty && (outer matches .node ..)
+      else site.form == .wordLoop && (outer matches .node _ _ [_,_,_,_])
+    let prices := if direct then outer.child 0 else outer
+    let value := if fees.isEmpty then outer else outer.afterMeter fees
+    let nested := site.form == .wordLoop || site.form == .indexLoop || site.form == .checked
+    let call := if direct then outer else if nested then value.child 0 else value
+    -- The seed tuple still belongs to this caller. Only the loop
+    -- resides in the function. Argument zero captures the byte image.
+    let head := if site.inputs.isEmpty then head else helper.atCall call
+    let head := if site.form == .wordLoop then
+        group head [group call [call.child 1,call.child 2,call.child 3],head.child 1]
+      else if site.form == .indexLoop || imageOnly then
+        indexHead (0::0::path) head (Outline.Occurrences.unmeter e).2 imageOnly
+      else if site.form == .checked then
+        let source := (Outline.Occurrences.unmeter e).2
+        let caller := if direct then pos else value
+        checkedBody (caller.down [1,0,2]) (if fees.isEmpty then 0::path else 0::0::path) head source
+      else head
+    let loc ← firstSpan call
+    let next := {st with
+      pending,pos := site.first + site.count,
+      links := st.links.push ⟨site.function,loc,site.count⟩}
+    let tail := if direct && !imageOnly then pos.down [1,1] else pos.child 1
+    return ⟨attach (0::path) prices head fees.length,tail,next⟩
+  let direct := site.live.isEmpty && site.form != .payload
+  let call := if direct then pos.down [0,0] else pos.child 0
+  let endAt := if site.form == .payload then pos else pos.child 1
+  let loc ← firstSpan call
+  let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
+  let head := if site.inputs.isEmpty then head else helper.atCall call
+  return line path head ⟨site.count,endAt,false,direct,site.form == .payload⟩ (some (call.child 0)) next e writes
+
+/-- A single word argument introduces no bindings. Its primitive, the
+    word itself, and all charges remain in the caller's projection. -/
+private def packed (pos : SpanIndex) (st : State) : State := Id.run do
+  let next := {st with pos := st.pos+1}
+  let .call site::pending := st.pending | return next
+  unless site.first == st.pos && site.form == .packing do return next
+  let some loc := firstSpan (pos.child 0) | return next
+  return {next with pending, links := st.links.push ⟨site.function,loc,1⟩}
+
+/-- The original branch has children [test, yes, no]. Short-circuit
+    syntax has [test, failure]. Restore the absent, unpriced unit slot
+    before walking the source paths, keeping the actual failure span
+    for both its helper invocation and the charges on the arguments. -/
+private def branchArms (pos : SpanIndex) (yes no : EvmLang.High.Expr) : SpanIndex × SpanIndex :=
+  match pos,yes,no with
+  | .node _ _ [_,failure],.literal .unit,_ => (.missing,failure)
+  | .node _ _ [_,failure],_,.literal .unit => (failure,.missing)
+  | _,_,_ => (pos.child 1,pos.child 2)
+
+/-- A cached length still owns the last price in its original meter.
+    The three image expressions used to be assignments to the buffer. -/
+private def replyOperand (path : Path) (sample store : Bool) : SpanIndex → SpanIndex
+  | .price f r first past rest =>
+    let child := match rest with
+      | .price .. => replyOperand path sample store rest
+      | last => if sample then .moved last else if store then group last [last] else last
+    .price {f with reversePath := path} {r with reversePath := path} first past child
+  | pos => pos
+
+private def replyStatements (path : Path) (pos : SpanIndex) : Nat → SpanIndex
+  | 0 => pos
+  | i+1 =>
+    let sample := i == 6 || i == 4 || i == 2
+    let write := i == 5 || i == 3 || i == 0
+    let value := replyOperand (0::path) sample write (pos.child 0)
+    group pos [value,replyStatements (1::path) (pos.child 1) i]
+
+private def replyDecision (path : Path) : SpanIndex → SpanIndex
+  | .price f r first past next => .price {f with reversePath := path} {r with reversePath := path}
+      first past (replyDecision (0::path) next)
+  | choice => group choice [choice.child 0,choice.child 1,replyStatements (2::path) (choice.child 2) 8]
+
+/-- The original two assignments share one call. Only the first size
+    sample and its leading prices live in the caller. -/
+private def replyCall? (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
+    Option (SpanIndex × SpanIndex × State) := do
+  let .call site::pending := st.pending | none
+  guard (st.active.isNone && site.first == st.pos && site.form == .replyBuffer)
+  let defPos ← defs[site.function]?
+  let call := pos.child 0
+  let loc ← firstSpan call
+  let next := {st with
+    pending,pos := site.first + site.count,
+    links := st.links.push ⟨site.function,loc,site.count⟩}
+  return (call.child 0,replyDecision (0::1::path) defPos.root,next)
+
+mutual
+private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
+    EvmLang.High.Expr → SpanIndex × State
+  | .literal _ | .var _ | .buffer | .nextIter => (pos,st)
+  | .bind _ _ a b | .seq a b =>
+    let ordinary := fun _ : Unit =>
+      let state := {st with pos := st.pos+1}
+      let writes := match (Outline.Occurrences.unmeter a).2 with | .setBuffer _ => true | _ => false
+      let parts := match relocated defs path pos state a writes with
+        | some entry => entry
+        | none =>
+          let (first,state) := expand defs (0::path) (pos.child 0) state a
+          ⟨first,pos.child 1,state⟩
+      let (tail,after) := expand defs (1::path) parts.tail parts.state b
+      (group pos [parts.value,tail],after)
+    match replyCall? defs path pos st with
+    | none => ordinary ()
+    | some (first,choice,afterCall) =>
+      match b with
+      | .bind _ _ _ rest =>
+        let (tail,after) := expand defs (1::1::path) (pos.down [1,1]) afterCall rest
+        (group pos [first,group pos [choice,tail]],after)
+      | _ => ordinary ()
+  | .meter fs e =>
+    let (body,st) := expand defs (0::path) (pos.afterMeter fs) st e
+    (attach path pos body fs.length,st)
+  | .assign _ e | .setBuffer e | .exitLoop e | .loop _ e =>
+    let (child,st) := expand defs (0::path) (pos.child 0) st e
+    (group pos [child],st)
+  | .andThen a b | .orElse a b | .forIn _ a b | .whileDo a b | .builder _ a b =>
+    let (first,st) := expand defs (0::path) (pos.child 0) st a
+    let (rest,st) := expand defs (1::path) (pos.child 1) st b
+    (group pos [first,rest],st)
+  | .branch c a b =>
+    let (onTrue,onFalse) := branchArms pos a b
+    let (test,st) := expand defs (0::path) (pos.child 0) st c
+    let (yes,st) := expand defs (1::path) onTrue st a
+    let (no,st) := expand defs (2::path) onFalse st b
+    (group pos [test,yes,no],st)
+  | .apply name fs xs =>
+    if (Outline.Packing.parse? (.apply name fs xs)).isSome then (pos,packed pos st)
+    else
+      let (args,st) := expandList defs path pos 0 st xs
+      (group pos args,st)
+  | .tuple xs | .invoke _ xs =>
+    let (args,st) := expandList defs path pos 0 st xs
+    (group pos args,st)
+termination_by structural e => e
+
+private def expandList (defs : Array Helper) (path : Path) (pos : SpanIndex) (i : Nat) (st : State) :
+    List EvmLang.High.Expr → List SpanIndex × State
+  | [] => ([],st)
+  | e::es =>
+    let (first,st) := expand defs (i::path) (pos.child i) st e
+    let (rest,st) := expandList defs path pos (i+1) st es
+    (first::rest,st)
+termination_by structural es => es
+end
+
+def expandCalls (tree : Forest) (functions : List Func) : Option (EvmLang.High.Expr × List Outline.Replacement) → Index
+  | none => ⟨tree.main,#[]⟩
+  | some (body,sites) =>
+    let defs := tree.functions.zipWith Helper.mk functions.toArray
+    let (root,st) := expand defs [0] tree.main {pending := sites} body
+    ⟨root,st.links⟩
+
+private def afterGroup (first : Nat) : SpanIndex → SpanIndex
+  | .price f r a b next =>
+    if f.first == first then afterGroup first next else .price f r a b next
+  | other => other
+
+private def consumer : SpanIndex → SpanIndex
+  | .moved use => consumer use
+  | other => other
+
+/-- Tracking keeps the statement layout but can replace a value with
+    a literal or a live local. That local is a valid value origin. It
+    cannot witness the arithmetic operation it replaced. Inspect only
+    paths requested by the layout analysis, before scalar movement. -/
+private def operationAt : EvmLang.High.Expr → List Nat → Option String
+  | .apply op ..,[] => some op
+  | .meter _ a,0::p | .setBuffer a,0::p | .assign _ a,0::p | .loop _ a,0::p
+  | .exitLoop a,0::p | .branch a _ _,0::p => operationAt a p
+  | .bind _ _ a b,i::p | .seq a b,i::p | .andThen a b,i::p | .orElse a b,i::p
+  | .whileDo a b,i::p | .forIn _ a b,i::p | .builder _ a b,i::p =>
+    if i == 0 then operationAt a p else if i == 1 then operationAt b p else none
+  | .branch _ a _,1::p | .branch _ _ a,2::p => operationAt a p
+  | .tuple xs,i::p | .apply _ _ xs,i::p | .invoke _ xs,i::p =>
+    xs[i]?.bind (fun child => operationAt child p)
+  | _,_ => none
+termination_by structural _ p => p
+
+/-- The codec roots the main body at zero and numbers declarations
+    from one. A moved use retains the final operator's syntax span. -/
+def finalOperation (doc : Document) (span : Span) : Option String := do
+  let i::children := span.reversePath.reverse | none
+  if i == 0 then return ← operationAt doc.body children
+  let f ← doc.functions[i-1]?
+  operationAt f.body children
+
+/-- The use analysis stores reverse paths, with one node per attribute
+    rather than one per individual price in an attribute. -/
+def findSyntax (index : SpanIndex) (tracked : Option (EvmLang.High.Expr × EvmLang.High.Expr))
+    (path : Path) : Option Pair := do
+  let 0::children := path.reverse | none
+  if let some (old,current) := tracked then
+    if let some op := operationAt old children then guard (operationAt current children == some op)
+  let result := children.foldl (fun here i => match consumer here with
+    | .price f r a b next => afterGroup f.first (.price f r a b next)
+    | atUse => atUse.child i) index
+  firstSpan (consumer result)
+
+end Decompiler.High.Positions

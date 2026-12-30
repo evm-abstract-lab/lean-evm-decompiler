@@ -14,7 +14,7 @@ open Dispatcher (Valid)
 private theorem read {src pc s d env ks rest ws port id}
     (site : Valid src pc .CALLDATALOAD none) (r : Ready src s)
     (kept : arguments env rest = some ws) (room : rest.length + 1 ≤ 1024)
-    (fresh : Fresh id rest) (tail : Region src (pc+1) (.local id::rest) port)
+    (fresh : Fresh id rest) (safe : floor port ≤ id) (tail : Region src (pc+1) (.local id::rest) port)
     (scope : Scope src port d) (inside : scope.valid env ks)
     (pos : UInt256) (name : String) (enters : EntersPrimitive name)
     (args : List Arg) (inputs : List UInt256) (vals : arguments env args = some inputs)
@@ -43,11 +43,11 @@ private theorem read {src pc s d env ks rest ws port id}
     rw [arrived] at low
     exact Open.join ⟨0,Steps.one low⟩ start
       (Open.before (r'.raw (pc+1) _).live bind
-        (tail.closes d hi _ _ _ r' (pushLocal fresh kept) scope (scope.extend [(id,.uint v)] env ks inside)))
+        (tail.closes d hi _ _ _ r' (pushLocal fresh kept) scope (scope.push (.uint v) inside safe)))
 
 def head {src pc port id} (index : UInt256) (rest : List Arg) (site : Valid src pc .CALLDATALOAD none)
     (bounded : 4+32*index.toNat < UInt256.size) (room : rest.length+1 ≤ 1024)
-    (fresh : Fresh id rest) (tail : Region src (pc+1) (.local id::rest) port) :
+    (fresh : Fresh id rest) (safe : floor port ≤ id) (tail : Region src (pc+1) (.local id::rest) port) :
     Region src pc (.literal (.ofNat (4+32*index.toNat))::rest) port where
   body := .bind false [some id] (.apply "abi.head" [] [.literal (.uint index)]) tail.body
   closes := by
@@ -57,7 +57,7 @@ def head {src pc port id} (index : UInt256) (rest : List Arg) (site : Valid src 
     cases vr : arguments env rest <;> simp [vr,Arg.word] at vals
     subst vs
     exact Open.before (r.raw pc _).live (liveStep r rfl)
-      (read site r vr room fresh tail scope inside pos "abi.head" (by intro _ _ _ _ _; rfl)
+      (read site r vr room fresh safe tail scope inside pos "abi.head" (by intro _ _ _ _ _; rfl)
         [.literal index] [index] rfl (head_read s index bounded))
 
 private theorem addFlip (a b : UInt256) : a + b = b + a := by
@@ -85,10 +85,10 @@ private theorem readPair {a b env vs rest flip}
 
 def field {src pc port id} (base : Arg) (index : UInt256) (rest : List Arg)
     (flip : Bool) (add : Valid src pc .ADD none) (load : Valid src (pc+1) .CALLDATALOAD none)
-    (room : rest.length+2 ≤ 1024) (fresh : Fresh id rest)
+    (room : rest.length+2 ≤ 1024) (fresh : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src (pc+1+1) (.local id::rest) port) :
     Region src pc (pair flip (.literal (32*index)) base ++ rest) port where
-  body := .bind false [some id] (.meter [.fixed 3] (.apply "abi.field" []
+  body := .bind false [some id] (prependFee (.fixed 3) (.apply "abi.field" []
     [base.expr,.literal (.uint index)])) tail.body
   closes := by
     intro d s env ks vs r vals scope inside
@@ -97,12 +97,12 @@ def field {src pc port id} (base : Arg) (index : UInt256) (rest : List Arg)
     subst delta
     have size : ws.length+2 ≤ 1024 := argLength vr ▸ room
     have args : arguments env [base,.literal index] = some [start,index] := by rw [arguments_cons,vb]; rfl
-    have run := read load (r.deduct 3) vr (by omega) fresh tail scope inside (32*index+start)
+    have run := read load (r.deduct 3) vr (by omega) fresh safe tail scope inside (32*index+start)
       "abi.field" (by intro _ _ _ _ _; rfl) [base,.literal index] [start,index] args (field_read _ _ _)
     have enter : d.step (machine s env ks (.eval (.bind false [some id]
-        (.meter [.fixed 3] (.apply "abi.field" [] [base.expr,.literal (.uint index)])) tail.body))) =
+        (prependFee (.fixed 3) (.apply "abi.field" [] [base.expr,.literal (.uint index)])) tail.body))) =
         some (machine s env (.bind [some id] tail.body::ks)
-          (.eval (.meter [.fixed 3] (.apply "abi.field" [] [base.expr,.literal (.uint index)]))),[]) :=
+          (.eval (prependFee (.fixed 3) (.apply "abi.field" [] [base.expr,.literal (.uint index)]))),[]) :=
       liveStep r rfl
     refine Open.before (r.raw pc _).live enter ?_
     refine ZeroBranch.advance r add (by cases flip <;> change ws.length+1+1+1 ≤ 1024+2 <;> omega)
@@ -115,10 +115,10 @@ def field {src pc port id} (base : Arg) (index : UInt256) (rest : List Arg)
 def element {src pc port id} (base index : Arg) (rest : List Arg) (flip : Bool)
     (mul : Valid src pc .MUL none) (add : Valid src (pc+1) .ADD none)
     (load : Valid src (pc+1+1) .CALLDATALOAD none)
-    (room : rest.length+3 ≤ 1024) (fresh : Fresh id rest)
+    (room : rest.length+3 ≤ 1024) (fresh : Fresh id rest) (safe : floor port ≤ id)
     (tail : Region src (pc+1+1+1) (.local id::rest) port) :
     Region src pc (pair flip (.literal 32) index ++ base::rest) port where
-  body := .bind false [some id] (.meter [.fixed 5] (.meter [.fixed 3]
+  body := .bind false [some id] (prependFee (.fixed 5) (prependFee (.fixed 3)
     (.apply "abi.element" [] [base.expr,index.expr]))) tail.body
   closes := by
     intro d s env ks vs r vals scope inside
@@ -132,10 +132,10 @@ def element {src pc port id} (base index : Arg) (rest : List Arg) (flip : Bool)
     subst remaining
     have size : ws.length+3 ≤ 1024 := argLength vr ▸ room
     have args : arguments env [base,index] = some [start,i] := by rw [arguments_cons,arguments_cons,br,vi]; rfl
-    have run := read load ((r.deduct 5).deduct 3) vr (by omega) fresh tail scope inside (32*i+start)
+    have run := read load ((r.deduct 5).deduct 3) vr (by omega) fresh safe tail scope inside (32*i+start)
       "abi.element" (by intro _ _ _ _ _; rfl) [base,index] [start,i] args (element_read _ _ _)
     let op := Expr.apply "abi.element" [] [base.expr,index.expr]
-    let charged := Expr.meter [.fixed 5] (.meter [.fixed 3] op)
+    let charged := prependFee (.fixed 5) (prependFee (.fixed 3) op)
     have enter : d.step (machine s env ks (.eval (.bind false [some id] charged tail.body))) =
         some (machine s env (.bind [some id] tail.body::ks) (.eval charged),[]) := liveStep r rfl
     refine Open.before (r.raw pc _).live enter ?_
@@ -151,7 +151,7 @@ structure Plan (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat) wh
   atLoad : UInt256
   rest : List Arg
   arithmetic : List DecompilerBase.Formal.Row
-  lift : ∀ {port}, Region src (atLoad+1) (.local id::rest) port → Region src pc slots port
+  lift : ∀ {port}, floor port ≤ id → Region src (atLoad+1) (.local id::rest) port → Region src pc slots port
 
 private def indexed? (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat)
     (scale index base : Arg) (rest : List Arg) (flip : Bool) :
@@ -161,7 +161,7 @@ private def indexed? (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : N
       Valid src pc .MUL none ∧ Valid src (pc+1) .ADD none ∧ Valid src (pc+1+1) .CALLDATALOAD none then
     let ⟨eq,room,free,mul,add,load⟩ := ok
     return ⟨pc+1+1,rest,[sourceRow src pc .MUL, sourceRow src (pc+1) .ADD],
-      fun t => eq ▸ element base index rest flip mul add load room free t⟩
+      fun safe t => eq ▸ element base index rest flip mul add load room free safe t⟩
   else none
 
 private def field? (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat)
@@ -172,7 +172,7 @@ private def field? (src : ByteArray) (pc : UInt256) (slots : List Arg) (id : Nat
   if ok : slots = pair flip (.literal (32*index)) base ++ rest ∧ rest.length+2 ≤ 1024 ∧
       Fresh id rest ∧ Valid src pc .ADD none ∧ Valid src (pc+1) .CALLDATALOAD none then
     let ⟨eq,room,free,add,load⟩ := ok
-    return ⟨pc+1,rest,[sourceRow src pc .ADD],fun t => eq ▸ field base index rest flip add load room free t⟩
+    return ⟨pc+1,rest,[sourceRow src pc .ADD],fun safe t => eq ▸ field base index rest flip add load room free safe t⟩
   else none
 
 /-- Only select a layout that reconstitutes the original byte offset.
@@ -187,7 +187,7 @@ def recognize (src : ByteArray) (pc : UInt256) (op : Operation) (slots : List Ar
     if ok : slots = .literal (.ofNat (4+32*i.toNat))::rest ∧ 4+32*i.toNat < UInt256.size ∧
         rest.length+1 ≤ 1024 ∧ Fresh id rest ∧ Valid src pc .CALLDATALOAD none then
       let ⟨eq,bound,room,free,load⟩ := ok
-      return ⟨pc,rest,[],fun t => eq ▸ head i rest load bound room free t⟩
+      return ⟨pc,rest,[],fun safe t => eq ▸ head i rest load bound room free safe t⟩
     else none
   | .ADD =>
     guard (src[pc.toNat+1]? == some 0x35)

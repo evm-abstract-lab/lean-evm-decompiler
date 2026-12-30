@@ -1,0 +1,385 @@
+import Decompiler.High.Outline.Fusion
+import Decompiler.High.Outline.WordShare
+import Decompiler.High.Outline.IndexShare
+import Decompiler.High.Outline.IndexImage
+import Decompiler.High.Outline.IndexInner
+import Decompiler.High.Outline.WordOuter
+import Decompiler.High.Outline.ReplyShare
+import Decompiler.High.Outline.AccountCheck
+import Decompiler.High.Outline.CheckedDirect
+import Decompiler.High.Simplify.Rewrite
+
+namespace Decompiler.High.Outline
+open EvmLang EvmLang.High DecompilerBase.Structured
+
+/-- A witness for the exact source prefix, constructed without ever
+    comparing or copying the remaining program. -/
+structure First (e : Expr) where
+  line : Line
+  tail : Expr
+  same : line.wrap tail = e
+
+def readLine : (e : Expr) → Option (First e)
+  | .bind false [some n] (.meter (f::fs) v) b =>
+    some ⟨⟨some n,f::fs,v⟩,b,rfl⟩
+  | .bind false [some n] v b => some ⟨⟨some n,[],v⟩,b,rfl⟩
+  | .seq (.meter (f::fs) (.setBuffer v)) b => some ⟨⟨none,f::fs,v⟩,b,rfl⟩
+  | .seq (.setBuffer v) b => some ⟨⟨none,[],v⟩,b,rfl⟩
+  | _ => none
+
+structure Prefix (e : Expr) where
+  lines : List Line
+  tail : Expr
+  same : block lines tail = e
+
+def readLines (e : Expr) : Nat → Option (Prefix e)
+  | 0 => some ⟨[],e,rfl⟩
+  | n+1 => do
+    let first ← readLine e
+    let rest ← readLines first.tail n
+    return ⟨first.line::rest.lines,rest.tail,by
+      change first.line.wrap (block rest.lines rest.tail) = e
+      rw [rest.same,first.same]⟩
+
+/-- At a terminal handoff the primitive has already consumed the
+    entire suffix. No new caller statement is emitted for the unit
+    remainder. Regular calls reuse the existing tail by construction. -/
+private def remainder {q ls names} (out : Delivery q ls names) (suffix : Expr) :
+    Option {e : Expr // out.source e = suffix} :=
+  match out with
+  | .values _ | .image .. => some ⟨suffix,rfl⟩
+  | .payload p .. =>
+    if exactTail : p.src.source = suffix then some ⟨.literal .unit,exactTail⟩ else none
+
+private def available? (q : Simplify.Scope) (j : Nat) :=
+  (List.range (min j 32)).findSome? fun i =>
+    let n := j-1-i
+    if q.visible n || q.reserved.contains n then none else some n
+
+private def copyImage (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j,some k,some l] (.meter fees e) u => do
+    let p ← WordLoop.parse? e
+    let id := site.function
+    if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.safe q = true ∧ fees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (WordLoop.imageDecl id p.template) then
+      return ⟨u,WordLoop.hidden q j,site.count,p.imageUse id fees,by
+        intro v more
+        obtain ⟨rfl,rfl,original,active,clean,safe,bill,found⟩ := ok
+        rw [← original]
+        exact .extract (p.imageOnly id j fees active clean safe bill found u v) more⟩
+    else none
+  | _ => none
+
+private def copyWithSuffix (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j,some k,some l] (.meter fees e) body => do
+    let p ← WordLoop.parse? e
+    let rest ← readLines body (site.count-8)
+    let post ← WordLoop.suffix? q j p.args rest.lines site.live
+    let id := site.function
+    if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.safe q = true ∧ fees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) =
+          some (WordLoop.extended id p.template (WordLoop.resultsTy post.results.live) post.tail) then
+      return ⟨rest.tail,post.results.next,site.count,post.invoke (p := p) id fees,by
+        intro v more
+        obtain ⟨rfl,rfl,original,active,clean,safe,bill,found⟩ := ok
+        have old := post.share (p := p) id fees active clean safe bill found rest.tail v
+        rw [original,rest.same] at old
+        exact .extract old more⟩
+    else none
+  | _ => none
+
+private def directIndex (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j] (.meter fees e) tail => do
+    let ⟨p,same⟩ ← IndexLoop.parse? e
+    let ns := site.inputs
+    let id := site.function
+    let plan ← IndexLoop.lower? p ns
+    if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        (∀ n ∈ ns, q.visible n = true) ∧ fees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (plan.declaration id (site.form != .indexImage)) then
+      if single : (site.form != .indexImage) = false then
+        return ⟨tail,ScopeAfter q [j] [],site.count,IndexLoop.commit ns id fees,by
+          intro v more
+          obtain ⟨active,clean,known,bill,found⟩ := ok
+          rw [single] at found
+          rw [← same]
+          exact .extract (plan.imageOnly id j fees active clean known bill found tail v) more⟩
+      else
+        have pair : (site.form != .indexImage) = true := by simpa using single
+        if site.live.isEmpty then
+          return ⟨tail,ScopeAfter q [j] [],site.count,IndexLoop.dropped ns id j fees,by
+            intro v more
+            obtain ⟨active,clean,known,bill,found⟩ := ok
+            rw [pair] at found
+            rw [← same]
+            exact .extract (plan.discard id j fees active clean known bill found tail v) more⟩
+        let tmp ← available? q j
+        if gap : tmp < j ∧ q.visible tmp = false ∧ q.clear [some j] = true then
+          return ⟨tail,IndexLoop.nextScope q j tmp,site.count,IndexLoop.caller ns id j tmp fees,by
+            intro v more
+            obtain ⟨active,clean,known,bill,found⟩ := ok
+            rw [pair] at found
+            rw [← same]
+            exact .extract (plan.direct id j tmp fees gap.1 gap.2.1 gap.2.2 active clean known bill found tail v) more⟩
+        else none
+    else none
+  | _ => none
+
+/-- Reuse a hole in the lexical numbering below the results. The
+    image can then be installed without introducing a nested block.
+    With no such name the call uses a local installation instead. -/
+private def directCopy (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j,some k,some l] (.meter fees e) tail => do
+    let p ← WordLoop.parse? e
+    let id := site.function
+    let tmp ← available? q j
+    if ok : k = j+1 ∧ l = j+2 ∧ p.source = e ∧ tmp < j ∧ q.visible tmp = false ∧
+        q.clear (WordLoop.names j) = true ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.safe q = true ∧ fees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (WordLoop.declaration id p.template) then
+      return ⟨tail,WordLoop.outerNext q j tmp,site.count,p.outerArg id j tmp fees,by
+        intro v more
+        obtain ⟨rfl,rfl,body,small,hidden,clear,active,clean,safe,bill,found⟩ := ok
+        rw [← body]
+        exact .extract (p.shareOuterArg id j tmp fees small hidden clear active clean safe bill found tail v) more⟩
+    else none
+  | _ => none
+
+/-- Check the two immutable bindings independently of the continuation.
+    The length name becomes the local image and cannot be read later. -/
+private def replaceReply (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some n] first (.bind false ns second tail) => do
+    let ⟨p,matched⟩ ← (ReplyBuffer.parse? n first second).attach
+    let id := site.function
+    if ok : ns = ReplyBuffer.oldNames n ∧ q.tracks = true ∧ q.subst.isEmpty = true ∧
+        p.prefixFees.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (ReplyBuffer.declaration id p.costs) then
+      return ⟨tail,p.next q,site.count,p.call id,by
+        intro v more
+        obtain ⟨rfl,active,clean,bills,decl⟩ := ok
+        rw [← ReplyBuffer.parsed matched tail]
+        exact .extract (p.share id active clean bills decl tail v) more⟩
+    else none
+  | _ => none
+
+/-- The direct and locally installed decoders must point to exactly the
+    same proved decision and capture precisely its free variables. -/
+private structure Decoder (q : Simplify.Scope) (ns : List Nat) (e : Expr) where
+  f : Func
+  image : Bool
+  code : Checked.Choice image (Selection.root image ns) e f.body
+  active : q.table ≠ []
+  clean : q.subst.isEmpty = true
+  known : ∀ n ∈ ns, q.visible n = true
+  found : q.table.find? (·.name == f.name) = some f
+  params : f.params.map Prod.fst = Selection.indices image ns
+
+private def decoder? (q : Simplify.Scope) (site : Use) (e : Expr) :
+    Option (Decoder q site.inputs e) := do
+  let ns := site.inputs
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  let image := f.params.head?.any (fun p => p.2 == .bytes)
+  let ⟨body,result⟩ ← Checked.lower image (Selection.root image ns) e
+  if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ n ∈ ns, q.visible n = true) ∧
+      f.name = site.function ∧ f.params.map Prod.fst = Selection.indices image ns ∧ f.body = body then
+    let ⟨active,clean,known,identity,params,same⟩ := ok
+    have chosen : Checked.Choice image (Selection.root image ns) e f.body := same.symm ▸ result
+    return ⟨f,image,chosen,active,clean,known,by rw [identity]; exact found,params⟩
+  else none
+
+private def directChecked (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some j] (.meter (g::gs) e) u => do
+    let tmp ← available? q j
+    let decoder ← decoder? q site e
+    let ns := site.inputs
+    let fees := g::gs
+    if ok : tmp < j ∧ q.visible tmp = false ∧ q.clear [some j] = true ∧
+        Selection.actuals decoder.image ns ≠ [] ∧ fees.all q.keepFee = true then
+      return ⟨u,ScopeAfter q [j,tmp] [j],site.count,
+        Checked.direct decoder.image ns decoder.f.name j tmp fees,by
+          intro v more
+          obtain ⟨small,hidden,clear,inputs,bill⟩ := ok
+          exact .extract (Checked.shareDirect j tmp fees decoder.code decoder.active decoder.clean
+            decoder.known decoder.found decoder.params small hidden clear inputs bill u v) more⟩
+    else none
+  | _ => none
+
+private def chooseCall (q : Simplify.Scope) (site : Use) (name : Nat) (e : Expr) :
+    Option {t : Expr // Simplify.Code q e t} := do
+  if site.form == .indexLoop then
+    let ⟨p,same⟩ ← IndexLoop.parse? e
+    let ns := site.inputs
+    let id := site.function
+    let plan ← IndexLoop.lower? p ns
+    if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ n ∈ ns, q.visible n = true) ∧
+        q.table.find? (·.name == id) = some (plan.declaration id) then
+      return ⟨IndexLoop.inside p.index id ns,by
+        obtain ⟨active,clean,known,found⟩ := ok
+        rw [← same]
+        exact .extract (plan.share id active clean known found _ _) (.literal .unit)⟩
+    else none
+  if site.form == .wordLoop then
+    let p ← WordLoop.parse? e
+    let id := site.function
+    if ok : p.source = e ∧ p.safe q = true ∧
+        q.table.find? (·.name == id) = some (WordLoop.declaration id p.template) then
+      return ⟨p.call id,by
+        rw [← ok.1]
+        exact .extract (p.share id ok.2.1 ok.2.2 _ _) (.literal .unit)⟩
+    else none
+  let ns := site.inputs
+  if site.form == .checked then
+    let t ← decoder? q site e
+    let temp := ns.foldl max name + 1
+    return ⟨Checked.receive temp (.invoke t.f.name (Selection.actuals t.image ns)),
+      .extract (Checked.share temp t.code t.active t.clean t.known t.found t.params _ _) (.literal .unit)⟩
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  let image := f.params.head?.any (fun p => p.2 == .bytes)
+  let ⟨body,result⟩ ← Selection.lower image (Selection.root image ns) e
+  if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ n ∈ ns, q.visible n = true) ∧
+      f.name = site.function ∧ f.params.map Prod.fst = Selection.indices image ns ∧ f.body = body then
+    return ⟨.invoke f.name (Selection.actuals image ns),by
+      obtain ⟨active,clean,known,identity,params,same⟩ := ok
+      have chosen : Selection.Selects image (Selection.root image ns) e f.body := same.symm ▸ result
+      have lookup : q.table.find? (·.name == f.name) = some f := by rw [identity]; exact found
+      exact .extract (Selection.share chosen active clean known lookup params _ _) (.literal .unit)⟩
+  else none
+
+private def selectedRhs (q : Simplify.Scope) (site : Use) (name : Nat) :
+    (e : Expr) → Option {t : Expr // Simplify.Code q e t}
+  | .meter fs body => do
+    let ⟨v,code⟩ ← chooseCall q site name body
+    if paid : fs.all q.keepFee then return ⟨.meter fs v,.meter paid code⟩
+    else none
+  | e => chooseCall q site name e
+
+private def selectAt (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false names rhs body => do
+    let ⟨out,code⟩ ← selectedRhs q site ((names.filterMap id).headD 0) rhs
+    if ok : q.clear names then
+      return ⟨body,q.extend (names.filterMap id),site.count,Expr.bind false names out,
+        fun tail => .bind ok code tail⟩
+    else none
+  | _ => none
+
+private def checkAt (q : Simplify.Scope) (e : Expr) : Option (Simplify.Step q e) := do
+  let m ← AccountCheck.parse? e
+  if ok : m.site.safe q then
+    return ⟨m.tail,m.site.next q,2,m.site.replacement,fun {v} h => .extract (m.share ok v) h⟩
+  else none
+
+def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
+  let site ← plan.sites[i]?
+  if site.form == .replyBuffer then return ← replaceReply q site e
+  if site.form == .indexImage then return ← directIndex q site e
+  if site.form == .indexLoop then return ← directIndex q site e <|> selectAt q site e
+  if site.form == .wordImage then return ← copyImage q site e
+  if site.form == .wordSuffix then return ← copyWithSuffix q site e
+  if site.form == .wordLoop then return ← directCopy q site e <|> selectAt q site e
+  if site.form == .checked then return ← directChecked q site e <|> selectAt q site e
+  if site.form == .selection then return ← selectAt q site e
+  if site.form == .forwarded then
+    let .bind false [some n] rhs tail := e | none
+    let p ← Forwarded.parse? n rhs tail
+    let id := site.function
+    if ok : Forwarded.source p = e ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+        p.front.all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (Forwarded.declaration id p.costs) then
+      return ⟨.literal .unit,Forwarded.next q p,1,fun _ => Forwarded.replacement p id,by
+        intro v h
+        rw [← ok.1]
+        exact .extract (Forwarded.share p id ok.2.1 ok.2.2.1 ok.2.2.2.1 ok.2.2.2.2 _ v) h⟩
+    else none
+  if site.form == .packing then
+    let p ← Packing.parse? e
+    let id := site.function
+    if ok : p.source = e ∧ Simplify.unaryOutput p.name [] = false ∧
+        q.table.find? (·.name == id) = some (Packing.declaration id p.bytes) then
+      return ⟨.literal .unit,q,1,fun _ => p.replacement id,by
+        intro v h
+        rw [← ok.1]
+        exact .extract (p.share id ok.2.1 ok.2.2 _ v) h⟩
+    else none
+  let first ← readLine e
+  let rest ← readLines first.tail (site.count-1)
+  let ending ← if site.form == .payload then Ending.parse? rest.tail |>.map some else some none
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  let image := f.params.head?.any (fun p => p.2 == .bytes)
+  let r ← recipe? q first.line rest.lines (Parameters.ofList image site.inputs) site.live ending
+  let ⟨checked⟩ ← declared? r site.function f found
+  let ⟨suffix,matched⟩ ← remainder r.outputs rest.tail
+  return ⟨suffix,r.outputs.next,site.count,r.use f.name,by
+    intro out h
+    have original : block (first.line::rest.lines) (r.outputs.source suffix) = e := by
+      rw [matched]
+      change first.line.wrap (block rest.lines rest.tail) = e
+      rw [rest.same,first.same]
+    exact Eq.mp (congrArg (fun input => Simplify.Code q input (r.use f.name out)) original)
+      (.extract (share r checked suffix out) h)⟩
+
+/-- A local account test introduces no declaration. Keep it distinct
+    from genuine function calls when indexing the final document. -/
+inductive Replacement where
+  | call (site : Use)
+  | account (first : Nat)
+
+def Plan.apply? (plan : Plan) (body : Expr) (checks := true) :
+    Option (Simplify.Result {table := plan.functions,checkNames := true} body) :=
+  Simplify.applyPlan {
+    outlining := true
+    endpoint := fun e => (Packing.parse? e).isSome
+    replace := fun q i e => replace plan q i e <|> if checks then checkAt q e else none
+  } plan.functions body
+
+structure Result where
+  evidence : Evidence
+  edits : List Replacement
+  typed : evidence.document.valid = true
+
+private def applyWith (e : Evidence) (plan : Plan) (checks : Bool) : Option Result := do
+  let r ← plan.apply? e.document.body checks
+  guard (!r.edits.removed.isEmpty)
+  let edits := r.edits.removed.reverse.map fun i => match plan.sites[i]? with
+    | some site => Replacement.call site
+    | none => Replacement.account i
+  guard (edits.countP (· matches .call _) == plan.sites.size)
+  let candidate := Simplify.publish e r
+  if ok : FastCheck.valid candidate.document then
+    return ⟨candidate,edits,by rw [← FastCheck.valid_eq]; exact ok⟩
+  else none
+
+def apply? (e : Evidence) (plan : Plan) : Option Result := do
+  guard (!plan.functions.isEmpty)
+  -- A later price or statement can still use the sampled value.
+  -- If the reduced scope fails, keep the original call-only plan.
+  applyWith e plan true <|> applyWith e plan false
+
+/-- Even a short procedure can check an account immediately before a
+    call. Proving this local rewrite needs a lexical scope but no helper.
+    The byte scan only schedules the checked traversal. -/
+private def hasAccountTest (src : ByteArray) : Bool := Id.run do
+  for i in [:src.size] do
+    if src[i]? == some 0x3b && (src[i+1]? == some 0x15 || src[i+1]? == some 0x80) then return true
+  return false
+
+def optimize? (e : Evidence) (share := true) : Option Result := do
+  let log := if share then Occurrences.scan e.document.body else #[]
+  let plan := if share then Search.collect log else {}
+  if plan.functions.isEmpty then
+    guard (hasAccountTest e.source)
+    applyWith e plan true
+  else
+    if let some fused := Fusion.merge? log plan then
+      if let some result := apply? e fused then return result
+    apply? e plan
+
+end Decompiler.High.Outline

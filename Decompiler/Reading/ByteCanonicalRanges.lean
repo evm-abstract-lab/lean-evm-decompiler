@@ -104,13 +104,78 @@ theorem pass_eval (env : SSA.Ref → UInt256) (facts : List Fact)
   | ternary op a b c ih jh kh => simp only [pass,Expr.eval,ih,jh,kh]
   | ref | lit | sampledHash | sampledUnary => rfl
 
+private def tailShape : Expr → Bool
+  | .binary 3 (.binary 2 (.binary 4 (.binary 1 _ _) _) _) _ => true
+  | _ => false
+
+private theorem tail_irrelevant (facts : List Fact) (e : Expr) (miss : tailShape e = false) :
+    tail facts e = e := by
+  unfold tail
+  split
+  · dsimp only
+    split
+    · rename_i shape
+      rw [shape.1] at miss
+      contradiction
+    · rfl
+  · rfl
+
+/-- Range facts can only matter at a mask or a candidate rounded-tail
+    subtraction. Sampled words are atomic in the original traversal. -/
+private def mayRefine : Expr → Bool
+  | .unary _ arg => mayRefine arg
+  | e@(.binary op left right) =>
+      op == 0x16 || tailShape e || mayRefine left || mayRefine right
+  | .ternary _ a b c => mayRefine a || mayRefine b || mayRefine c
+  | _ => false
+
+private theorem pass_unchanged (facts : List Fact) (e : Expr) (no : mayRefine e = false) :
+    pass facts e = e := by
+  induction e with
+  | ref | lit | sampledHash | sampledUnary => rfl
+  | unary op arg ih => rw [pass,ih no]
+  | ternary op a b c ih jh kh =>
+    simp only [mayRefine,Bool.or_eq_false_iff] at no
+    rw [pass,ih no.1.1,jh no.1.2,kh no.2]
+  | binary op left right ih jh =>
+    simp only [mayRefine,Bool.or_eq_false_iff,beq_eq_false_iff_ne] at no
+    rw [pass,ih no.1.2,jh no.2,if_neg no.1.1.1]
+    exact tail_irrelevant _ _ no.1.1.2
+
+/-- Check ranges after the original scalar pass. If that pass needs no
+    further changes, idempotence makes its result available directly. -/
+def finish (facts : List Fact) (scalar : Expr) : Expr :=
+  let result := pass facts scalar
+  if result == scalar then scalar else Scalars.normalize result
+
+theorem finish_eq (facts : List Fact) (expression : Expr) :
+    finish facts (Scalars.normalize expression) =
+      Scalars.normalize (pass facts (Scalars.normalize expression)) := by
+  unfold finish
+  dsimp only
+  split
+  · rename_i equal
+    rw [beq_iff_eq.mp equal,Scalars.normalize_idempotent]
+  · rfl
+
 def normalize (facts : List Fact) (expression : Expr) : Expr :=
-  Scalars.normalize (pass (Scalars.facts facts) (Scalars.normalize expression))
+  let scalar := Scalars.normalize expression
+  if mayRefine scalar then finish (Scalars.facts facts) scalar else scalar
+
+theorem normalize_eq (facts : List Fact) (expression : Expr) :
+    normalize facts expression =
+      Scalars.normalize (pass (Scalars.facts facts) (Scalars.normalize expression)) := by
+  unfold normalize
+  dsimp only
+  split
+  · exact finish_eq _ _
+  · rename_i absent
+    rw [pass_unchanged _ _ (Bool.eq_false_iff.mpr absent),Scalars.normalize_idempotent]
 
 theorem normalize_eval (env : SSA.Ref → UInt256) (facts : List Fact)
     (valid : FactsHold env facts) (expression : Expr) :
     (normalize facts expression).eval env = expression.eval env := by
-  rw [normalize,Scalars.normalize_eval,
+  rw [normalize_eq,Scalars.normalize_eval,
     pass_eval env (Scalars.facts facts) (Scalars.facts_sound env facts valid),Scalars.normalize_eval]
 
 /-- Transport checked scalar ranges to the rewritten spellings while keeping

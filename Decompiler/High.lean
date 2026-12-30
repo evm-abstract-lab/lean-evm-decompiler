@@ -1,4 +1,14 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.Track.Compile
+import Decompiler.High.Track.Decisions
+import Decompiler.High.Track.Repeat
+import Decompiler.High.Track.Choice
+import Decompiler.High.Track.CommonPass
+import Decompiler.High.ClosedCharges
+import Decompiler.High.Track.Initial
+import Decompiler.High.Track.Eliminate
+import Decompiler.High.Simplify.Rewrite
+import Decompiler.High.Outline.Rewrite
 import Decompiler.High.Publication
 import Decompiler.High.Entry
 import Decompiler.Soundness
@@ -37,20 +47,255 @@ private def recover {src : ByteArray} (a : DecompilerBase.Formal.Checked src {})
 structure Plan where
   evidence : Evidence
   sites : Option Flow.SiteTree := none
+  /-- The pre-edit lexical layout is used only to locate original sites.
+      The public certificate, checks, and both texts use the new body. -/
+  edits : Option (EvmLang.High.Expr × Simplify.Edits) := none
+  decisions : Track.Decisions.History := .same
+  memory : Track.Erase.History := .same
+  cleanup : Option (EvmLang.High.Expr × Simplify.Edits) := none
+  calls : Option (EvmLang.High.Expr × List Outline.Replacement) := none
+  typed : Publication.Typed evidence := none
+  /-- Exact constants no longer show which cursor produced an array
+      base. Keep its origin for layout analysis only. Prices and binder
+      locations are still indexed on the specialized tree. -/
+  layoutInput : Option EvmLang.High.Expr := none
+  choices : Option (EvmLang.High.Expr × Track.Choice.Trace) := none
+
+private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
+  let reduced := match Track.Erase.optimize? p.evidence.document.body with
+    | none => p
+    | some edit =>
+      {p with
+        evidence := Track.Erase.publish p.evidence edit
+        typed := none
+        -- Deleting a sequence shifts every surviving lexical path
+        -- below it. Restore those keys even without scalar removals.
+        edits := p.edits <|> some (p.evidence.document.body,{})
+        memory := edit.history
+        layoutInput := some original}
+  match Track.Initial.fold? reduced.evidence.document.body with
+  | none => reduced
+  | some edit =>
+    {reduced with
+      evidence := Track.Initial.publish reduced.evidence edit
+      memory := .initial reduced.memory
+      typed := none
+      layoutInput := some original}
+
+/-- A removed store can leave its operands unused or used only once.
+    Budget the second census by the number of changed memory sites. -/
+private def cleanupScalars (count : Nat) (p : Plan) : Plan := Id.run do
+  if count > 256 * p.memory.count then return p
+  let some out := Simplify.optimize? p.evidence.document.body | return p
+  return {p with
+    evidence := Simplify.publish p.evidence out
+    typed := none
+    cleanup := some (p.evidence.document.body,out.edits)}
+
+/-- Reconstruct the projected input for ABI observations separately
+    from the specialized program. A known condition must not make an
+    earlier selector, head or field unlocatable. -/
+private def project {src} (block : Flow.Block src 0 []) (prior : Thunk (List Layouts.Observation))
+    (p : Plan) : Option Plan := do
+  if !p.decisions.pruned then return p
+  let layout ← p.decisions.project block.region.body
+  guard (Layouts.covers (Layouts.observations layout block.sites.tree.routes) prior.get)
+  return {p with layoutInput := some layout}
+
+private def combine {src} (block : Flow.Block src 0 []) (p : Plan)
+    (e : Evidence) (history : Track.Decisions.History) : Option Plan := do
+  let decisions ← p.decisions.compose? history
+  return {evidence := e,sites := some block.sites.tree,decisions,layoutInput := some block.region.body}
+
+private def selectArms {src} (block : Flow.Block src 0 []) (p : Plan) : Option Plan := do
+  let edit ← Track.Decisions.optimize? p.evidence.document.body
+  combine block p (Track.Decisions.publish p.evidence edit) edit.history
+
+private def repeated {src} (block : Flow.Block src 0 []) (p : Plan) : Option Plan := do
+  let edit ← Track.Repeat.optimize? p.evidence.document.body
+  combine block p (Track.Repeat.publish p.evidence edit) edit.history
+
+/-- Check the combined history once against the original layout. If that
+    fails, retry the shorter histories before the version without branch
+    pruning. No location requirement is learned from a later rewrite. -/
+private def propagated {src} (block : Flow.Block src 0 []) (track branches : Bool) : Plan :=
+  let original : Plan := {evidence := block.evidence,sites := some block.sites.tree}
+  let prior : Thunk (List Layouts.Observation) := ⟨fun _ => block.observations⟩
+  let validate := project block prior
+  let attempt (allow : Bool) : Option Plan := Id.run do
+    let first := if track then
+      match Track.optimize? block.region allow with
+      | none => original
+      | some (e,history) => {original with
+          evidence := e,typed := none,decisions := history,layoutInput := some block.region.body}
+      else original
+    let sampled := if block.sites.count ≤ 65536 then selectArms block first else none
+    if branches then
+      if let some done := (repeated block (sampled.getD first)).bind validate then return some done
+    return sampled.bind validate <|> validate first
+  ((attempt branches) <|> attempt false).getD original
+
+/-- Two loops can justify sharing even in a small program. Use the
+    physical tree only for scheduling. Every proposed operation still
+    has to match the actual local bindings and charges. -/
+private def carriedLoops : Flow.SiteTree → Nat
+  | .loop empty _ t => (if empty then 0 else 1) + carriedLoops t
+  | .shared a b | .choice a b | .multiEntry a b | .branch _ _ a b => carriedLoops a + carriedLoops b
+  | .badIf _ t | .outerExit t | .routed _ _ _ t | .packed _ t | .wire _ _ _ t | .bind _ t
+  | .buffer _ t | .calculate _ t | .decoded _ _ t | .firstInput _ t | .action _ _ t => carriedLoops t
+  | _ => 0
+
+private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count : Nat)
+    (compact share : Bool) : Plan :=
+  let base := initial.evidence
+  let scalar : Plan := match Simplify.optimize? base.document.body with
+    | none => initial
+    | some out =>
+      {initial with
+        evidence := Simplify.publish base out
+        typed := none
+        edits := some (base.document.body,out.edits)}
+  let plan := if compact then
+      cleanupScalars count (compactMemory original scalar)
+    else scalar
+  let plan :=
+    if count > 65536 then plan else
+    match Track.Choice.optimize? plan.evidence share with
+    | some (fresh,trace) =>
+      {plan with evidence := fresh,typed := none,choices := some (plan.evidence.document.body,trace)}
+    | none => plan
+  match Outline.optimize? plan.evidence share with
+  | none => plan
+  | some compact =>
+    {plan with
+      evidence := compact.evidence
+      calls := some (plan.evidence.document.body,compact.edits)
+      typed := some ⟨compact.typed⟩}
+
+private def structured {src} (block : Flow.Block src 0 []) : Plan :=
+  let writes := src.data.contains 0x52 || src.data.contains 0x53
+  -- A store byte may be immediate data, or belong to a different
+  -- branch. An exit reached with a pristine image can still fold.
+  let exits := src.data.contains 0xf3 || src.data.contains 0xfd
+  let branches := block.sites.count ≤ 65536 && src.data.contains 0x57
+  let first := propagated block (src.data.contains 0x51 || exits || branches) branches
+  let initial := if block.sites.count ≤ 65536 && (src.data.contains 0x20 || src.data.contains 0x3b) then
+      match Track.Common.optimize? first.evidence with
+      | some fresh =>
+        {first with
+          evidence := fresh
+          typed := none
+          layoutInput := first.layoutInput <|> some first.evidence.document.body}
+      | none => first
+    else first
+  let copies := src.data.contains 0x5e || src.data.contains 0x37 ||
+    src.data.contains 0x39 || src.data.contains 0x3e
+  let share := block.sites.count ≥ 256 ||
+    (writes && block.sites.count ≥ 48 && src.data.contains 0x5b && carriedLoops block.sites.tree ≥ 2)
+  simplifyPlan initial (initial.layoutInput.getD block.region.body)
+    block.sites.count (writes || copies || initial.decisions.pruned) share
+
+/-- A closed empty result needs no stored bytes, but a store before
+    it can still expand memory. Keep the dynamic charge when the region
+    proof can hide the entire buffer and emit the same empty result.
+    This also retains the paid memory size across a later gas failure. -/
+private def emptyWindow? (src : ByteArray) (body : EvmLang.High.Expr) :
+    Option (Flow.Block src 0 []) := do
+  let .meter _ (.apply action [] [.literal (.bytes [])]) := body | none
+  guard (src.data.contains 0x52)
+  let endPath ← Flow.Immutable.closedPath? src
+  let .meter fees (.apply exit [] [.literal (.bytes [])]) := endPath.suffix.body | none
+  guard (exit == action && fees.any fun f => match f with | .memory 3 .. => true | _ => false)
+  return ⟨endPath.suffix.region,⟨.immutable endPath.sites,endPath.count,false,false,0⟩⟩
+
+/-- An alternative to an already-closed program must itself pass
+    the ordinary source, static and canonical text checks. Comparing
+    the formal projection avoids building a second full span index. -/
+private def admissiblePlan (src : ByteArray) (p : Plan) : Bool :=
+  (Publication.requestUsing Plan.evidence Plan.typed (.ok p) src true Prod.snd).toOption.isSome
+
+private def replaceClosed (src : ByteArray) (prior next : Plan) : Plan :=
+  if admissiblePlan src next then next else prior
+
+private theorem admissible_iff (src : ByteArray) (p : Plan) :
+    admissiblePlan src p =
+      (Publication.outputUsing Plan.evidence Plan.typed (.ok p) src).toOption.isSome := by
+  rw [admissiblePlan,Publication.requestUsing_eq,Publication.outputUsing_eq,Publication.request_eq]
+  generalize Publication.output _ _ = out
+  cases out <;> rfl
+
+/-- Upgrading the fee schedule of a closed path never loses a
+    publishable program, including when the replacement is rejected. -/
+private theorem replaceClosed_preserves (src : ByteArray) (prior next : Plan)
+    (ok : (Publication.outputUsing Plan.evidence Plan.typed (.ok prior) src).toOption.isSome = true) :
+    (Publication.outputUsing Plan.evidence Plan.typed (.ok (replaceClosed src prior next)) src).toOption.isSome =
+      true := by
+  rw [← admissible_iff] at ok ⊢
+  unfold replaceClosed
+  split <;> assumption
+
+/-- A jump reached after a load may use a return label held in
+    memory. Reconstruct the individual memory expansion checkpoints
+    even if a single closed path would suffice to compute the result.
+    Inspect only decoded, executed rows, never PUSH data or metadata. -/
+private def closedTransfer? (src : ByteArray) (rows : List DecompilerBase.Formal.Row) :
+    Option (Flow.Block src 0 []) := do
+  let first := rows.dropWhile (·.opcode != 0x51)
+  guard (first.any (fun row => row.opcode == 0x56 || row.opcode == 0x57))
+  if let some path := Flow.Immutable.transferPath? src rows.length then
+    return ⟨path.suffix.region,⟨.immutable path.sites,path.count,false,false,0⟩⟩
+  -- An unfamiliar instruction may require a materialized buffer.
+  -- Keep the existing closed form on refusal or excessive expansion.
+  let block ← Flow.compile src
+  guard (block.sites.count ≤ 2 * rows.length)
+  return block
+
+private def lineBreaks (body : String) : Nat :=
+  body.foldl (fun n ch => if ch == '\n' then n+1 else n) 0
+
+/-- Compare the completed reading projections after all scalar, memory
+    and helper rewrites. Return to the ordinary tree only when both
+    measures improve and the full formal document can be published. -/
+private def smallerReading (tree menu : Plan) : Bool :=
+  let a := (Emission.texts tree.evidence.document false).2
+  let b := (Emission.texts menu.evidence.document false).2
+  a.utf8ByteSize < b.utf8ByteSize && lineBreaks a < lineBreaks b
+
+private def preferMenu (src : ByteArray) (tree menu : Plan) : Bool :=
+  !(smallerReading tree menu && admissiblePlan src tree)
+
+private theorem preferMenu_iff (src : ByteArray) (tree menu : Plan) :
+    preferMenu src tree menu = false ↔ smallerReading tree menu = true ∧
+      (Publication.outputUsing Plan.evidence Plan.typed (.ok tree) src).toOption.isSome = true := by
+  simp [preferMenu,admissible_iff]
 
 def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
   let attach := Entry.attach profile
+  let region (block : Flow.Block src 0 []) : Plan :=
+    let plan := structured block
+    {plan with evidence := attach plan.evidence,typed := plan.typed}
+  let closed (e : Evidence) (rows : List DecompilerBase.Formal.Row) : Plan := Id.run do
+    if let some block := emptyWindow? src e.document.body then return region block
+    let existing : Plan := {evidence := attach e}
+    if let some revised := ClosedCharges.upgrade? e rows then
+      return replaceClosed src existing {evidence := attach revised}
+    return existing
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
-    match Dispatcher.evidence? src <|> Dispatcher.entryEvidence? src with
-    | some evidence => .ok { evidence := attach evidence }
+    match Dispatcher.evidence? src with
+    | some evidence => .ok (closed evidence [])
     | none =>
-      match Flow.analyze src with
-      | .ok block => .ok ⟨attach block.evidence,some block.sites.tree⟩
-      | .error err => .error ⟨some err.pc,none,err.reason⟩
+      if let some (evidence,rows) := Dispatcher.entryWithRows? src then
+        match closedTransfer? src rows with
+        | some block => .ok (replaceClosed src (closed evidence rows) (region block))
+        | none => .ok (closed evidence rows)
+      else
+        match Flow.analyzeUsing src region (preferMenu src) with
+        | .ok plan => .ok plan
+        | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
-    .ok { evidence := attach e }
+    .ok (closed e a.rows)
 
 def producerWith (p : Reading.Profile) : Producer := fun src => (prepare p src).map Plan.evidence
 
@@ -106,15 +351,19 @@ theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src o
 /-- Avoid running the layout analysis just to print the checked document.
     The equality below binds both choices to the actual public delivery. -/
 def commandWith (p : Reading.Profile) (full : Bool) (src : ByteArray) : Except Diagnostic String :=
-  Publication.text full (producerWith p) src
+  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src full Prod.snd
+
+private theorem commandWith_eq (p : Reading.Profile) (full : Bool) (src : ByteArray) :
+    commandWith p full src = Publication.text full (producerWith p) src :=
+  Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src full Prod.snd
 
 def command := commandWith .evm64
 
 theorem commandWith_correct (p : Reading.Profile) : CommandCorrect (generateWith p) (commandWith p) :=
-  fun full src => Publication.text_eq full (producerWith p) src
+  fun full src => (commandWith_eq p full src).trans (Publication.text_eq full (producerWith p) src)
 
 theorem high_command_correct : CommandCorrect generate command :=
-  fun full src => Publication.text_eq full producer src
+  commandWith_correct .evm64
 
 theorem commandWith_sound {p src text} (ok : commandWith p true src = .ok text) :
     FinalTextCorrect src text := by
@@ -129,24 +378,52 @@ theorem commandWith_sound {p src text} (ok : commandWith p true src = .ok text) 
 theorem command_sound {src text} (ok : command true src = .ok text) :
     FinalTextCorrect src text := commandWith_sound (p := .evm64) ok
 
+/-- The native language stream uses this path to recover both outputs
+    in one invocation, without constructing the navigation tables. -/
+def commandPair (p : Reading.Profile) (src : ByteArray) : Except Diagnostic (String × String) :=
+  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src false id
+
+theorem commandPair_correct (p : Reading.Profile) (src : ByteArray) :
+    commandPair p src = (generateWith p src).high.map (fun out => (out.text,out.reading)) :=
+  (Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src false id).trans
+    (Publication.request_eq false id (producerWith p) src)
+
+theorem commandPair_sound {p src text reading} (ok : commandPair p src = .ok (text,reading)) :
+    FinalTextCorrect src text ∧ commandWith p true src = .ok text ∧
+    commandWith p false src = .ok reading := by
+  rw [commandPair_correct] at ok
+  rw [commandWith_correct p true,commandWith_correct p false]
+  cases h : (generateWith p src).high with
+  | error _ => simp [h,Except.map] at ok
+  | ok out =>
+    simp [h,Except.map] at ok
+    obtain ⟨rfl,rfl⟩ := ok
+    exact ⟨(generatedWith h).1,rfl,rfl⟩
+
 private def replayProfile (text : String) : Reading.Profile :=
   if text.startsWith (EvmLang.High.headerFor .unrestricted ++ "\n") then .unrestricted else .evm64
 
 /-- Exact replay requires the complete supplied document, including hidden
     checkpoints. A matching folded expression alone cannot certify gas. -/
 def verifyText (source : ByteArray) (text : String) : Bool :=
-  match commandWith (replayProfile text) true source with
-  | .error _ => false
-  | .ok canonical => decide (canonical = text)
+  let p := replayProfile text
+  -- Sending a small AST across threads can cost more than the overlap.
+  if text.utf8ByteSize < 131072 then
+    match commandWith p true source with
+    | .error _ => false
+    | .ok canonical => decide (canonical = text)
+  else Publication.matchesSource (producerWith p) source text
+
+theorem verifyText_iff (source : ByteArray) (text : String) :
+    verifyText source text = true ↔ commandWith (replayProfile text) true source = .ok text := by
+  unfold verifyText
+  dsimp only
+  split
+  · cases commandWith (replayProfile text) true source <;> simp
+  · rw [commandWith_eq]; exact Publication.matchesSource_iff _ _ _
 
 theorem verifyText_sound {source : ByteArray} {text : String}
     (accepted : verifyText source text = true) : FinalTextCorrect source text := by
-  unfold verifyText at accepted
-  split at accepted
-  · contradiction
-  · rename_i canonical h
-    have same := of_decide_eq_true accepted
-    subst text
-    exact commandWith_sound h
+  exact commandWith_sound ((verifyText_iff source text).mp accepted)
 
 end Decompiler.High

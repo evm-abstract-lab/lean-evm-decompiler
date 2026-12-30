@@ -1,3 +1,4 @@
+import Decompiler.High.Flow.BranchFacts
 import Decompiler.High.Flow.Candidates
 import Decompiler.High.Flow.Stack
 
@@ -26,19 +27,19 @@ def Site.jumpPC {src pc} (b : Site src pc) := pc+1+UInt256.ofNat (b.width+1)
 
 /-- Validate the literal destination and transfer following an operation. -/
 def site? {src : ByteArray} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
-  let (.Push op,some (addr,width)) ← DecompilerBase.Formal.decode src (pc+1).toNat | none
-  if ok : op.width.val ≠ 0 ∧ Valid src (pc+1) (.Push op) (some (addr,width)) ∧
+  let ⟨(.Push op,some (addr,width)),site⟩ ← fetchSite? src (pc+1) | none
+  if ok : op.width.val ≠ 0 ∧
       Valid src (pc+1+UInt256.ofNat (width+1)) .JUMPI none ∧ g.targets.accepts addr.toNat = true then
-    return ⟨op,addr,width,ok.1,ok.2.1,ok.2.2.1,g.target ok.2.2.2⟩
+    return ⟨op,addr,width,ok.1,site,ok.2.1,g.target ok.2.2⟩
   else none
 
-/-- A return label followed by PUSH1 1 on the fallthrough path supplies a
+/-- A decoder ending with PUSH1 1 on the fallthrough path supplies a
     fresh success flag. The destination tests that flag or its negation.
     This lookahead chooses when to specialize. Only the checked sites and
     stack alias are used in the proof. -/
 def at? {src : ByteArray} (g : SourceInfo src) (pc : UInt256) : Option (Site src pc) := do
   let site ← site? g pc
-  guard (src[site.jumpPC.toNat+1]? == some 0x50 && Context.retests src site.addr.toNat)
+  guard (Context.splitStatus src site.jumpPC.toNat site.addr.toNat)
   return site
 
 /-- Discharge a single checkpoint at the actual stack values. Each of the
@@ -53,11 +54,10 @@ theorem advance {src s pc op imm} {vs : List UInt256} {doc cut env ks body endpo
         .ok (raw (deduct s (Gas.baseCost .Osaka op)) next ws))
     (select : Silent doc (machine (deduct s (Gas.baseCost .Osaka op)) env ks (.eval body)) endpoint)
     (tail : Open doc cut (raw (deduct s (Gas.baseCost .Osaka op)) next ws) endpoint) :
-    Open doc cut (raw s pc vs) (machine s env ks (.eval (.meter [.fixed (Gas.baseCost .Osaka op)] body))) := by
+    Open doc cut (raw s pc vs) (machine s env ks (.eval (prependFee (.fixed (Gas.baseCost .Osaka op)) body))) := by
   let cost := Gas.baseCost .Osaka op
   let lo := raw s pc vs
-  have high := feeStep (d := doc) (env := env) (ks := ks) r cost body
-  dsimp only at high
+  have high := firstStep r (feeStep (d := doc) (env := env) (ks := ks) r cost body)
   by_cases paid : cost ≤ s.gasAvailable
   · have low : Osaka.next lo = raw (deduct s cost) next ws := by
       apply (instruction r site cap).trans
@@ -67,8 +67,8 @@ theorem advance {src s pc op imm} {vs : List UInt256} {doc cut env ks body endpo
     have step := lowStep r low
     rw [instructionEvents r site,quiet,observeLive (live.raw next ws)] at step
     rw [if_pos paid,observeLive live] at high
-    obtain ⟨n,steps⟩ := select
-    exact Open.join ⟨0,Steps.one step⟩ (scopes high ⟨n,Steps.cons (a := []) (afterFee live) steps⟩) tail
+    obtain ⟨n,steps⟩ := (resumeFirst live body).then select
+    exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high steps⟩ tail
   · have low : Osaka.next lo = fault lo := by
       apply (instruction r site cap).trans
       simp only [runOp,dif_neg (show ¬Gas.baseCost .Osaka op ≤ (raw s pc vs).gasAvailable from paid)]
@@ -101,9 +101,9 @@ private theorem choose {doc src s env ks a v} (r : Ready src s) (value : Arg.wor
 def lift {src pc port} (b : Site src pc) (a : Arg) (rest : List Arg)
     (site : Valid src pc .ISZERO none) (room : rest.length + 3 ≤ 1024)
     (yes : Region src b.addr (.literal 0::rest) port)
-    (no : Region src (b.jumpPC+1) (a::rest) port) : Region src pc (a::a::rest) port where
-  body := .meter [.fixed 3] (.meter [.fixed (Gas.baseCost .Osaka (.Push b.push))]
-    (.meter [.fixed 10] (.branch (test a) yes.body no.body)))
+    (no : Region src (b.jumpPC+1) (BranchFacts.tighten a (1,UInt256.size)::rest) port) : Region src pc (a::a::rest) port where
+  body := prependFee (.fixed 3) (prependFee (.fixed (Gas.baseCost .Osaka (.Push b.push)))
+    (prependFee (.fixed 10) (.branch (test a) yes.body no.body)))
   closes := by
     intro doc s env ks vs r vals sc inside
     rw [arguments_cons,arguments_cons] at vals
@@ -136,7 +136,11 @@ def lift {src pc port} (b : Site src pc) (a : Arg) (rest : List Arg)
         subst v
         have known : arguments env (.literal 0::rest) = some (0::ws) := by rw [arguments_cons,rv]; rfl
         exact yes.closes doc _ env ks _ r₃ known sc inside
-      · have same : arguments env (a::rest) = some (v::ws) := by rw [arguments_cons,av,rv]; rfl
+      · rename_i nonzero
+        have ne : v.toNat ≠ 0 := fun h => nonzero (by cases v; exact congrArg UInt256.mk (Fin.ext h))
+        have same : arguments env (BranchFacts.tighten a (1,UInt256.size)::rest) = some (v::ws) := by
+          rw [arguments_cons,BranchFacts.tight av (by exact ⟨Nat.pos_of_ne_zero ne,v.val.isLt⟩),rv]
+          rfl
         exact no.closes doc _ env ks _ r₃ same sc inside
 
 end Decompiler.High.Flow.ZeroBranch

@@ -1,11 +1,10 @@
 import Decompiler.High.Flow.ZeroBranch
 import Decompiler.High.Flow.ByteValues
 
-/-! A branch for every possible remainder specializes a bounded table
-    lookup. Each arm is independently checked at its actual stack value. -/
+/-! A branch for every possible bounded index specializes a table lookup.
+    The index expression is paid and evaluated once, even for a large table. -/
 namespace Decompiler.High.Flow.IndexCases
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
-open Dispatcher (Valid)
 
 def test (e : Expr) (v : UInt256) : Expr := .apply "==" [] [e,.literal (.uint v)]
 
@@ -63,45 +62,33 @@ private theorem choose {src pc rest port doc s env e value ks} (r : Ready src s)
         obtain ⟨arm,ok,tail⟩ := ih (by simpa [eq] using mem)
         exact ⟨arm,ok,picked.then tail⟩
 
-private def remainder (a : Arg) (n : UInt256) : Expr :=
-  .apply "%" [] [a.expr,.literal (.uint n)]
-
-private theorem evaluated {src doc s env a value} (r : Ready src s)
-    (read : Arg.word env a = some value) (n : UInt256) :
-    Bytes.Eval doc s env (remainder a n) (.uint (value % n)) := by
-  intro ks
-  have args : arguments env [a,.literal n] = some [value,n] := by rw [arguments_cons,read]; rfl
-  exact (primArgs (d := doc) (ks := ks) r "%" args).then (Silent.one (liveStep r rfl))
-
-private theorem covered (value n : UInt256) (positive : 0 < n.toNat) :
-    value % n ∈ (List.range n.toNat).map UInt256.ofNat := by
-  have less : (value % n).toNat < n.toNat := by
-    change (UInt256.mod value n).toNat < n.toNat
-    rw [UInt256.mod,if_neg (show n.val.val ≠ 0 from Nat.ne_of_gt positive)]
-    exact Nat.mod_lt _ positive
-  exact List.mem_map.mpr ⟨_,List.mem_range.mpr less,by unfold UInt256.ofNat UInt256.toNat; simp⟩
-
-def lift {src pc rest port} (a : Arg) (n : UInt256)
-    (arms : List (Arm src (pc+1) rest port))
-    (site : Valid src pc .MOD none) (room : rest.length+1 ≤ 1024)
-    (positive : 0 < n.toNat) (all : arms.map Arm.index = (List.range n.toNat).map UInt256.ofNat) :
-    Region src pc (a::.literal n::rest) port where
-  body := .meter [.fixed 5] (casesOf (remainder a n) arms)
+/-- The bounds are established by the actual producer (MOD, AND, etc.).
+    A finite covering list selects an already-checked literal continuation.
+    All comparisons with that name take place silently in the same state. -/
+def bounded {src pc rest port} (id hi : Nat)
+    (arms : List (Arm src pc rest port))
+    (all : arms.map Arm.index = (List.range hi).map UInt256.ofNat) :
+    Region src pc (.bounded id 0 hi::rest) port where
+  body := casesOf (.var id) arms
   closes := by
     intro doc s env ks vs r vals sc inside
-    rw [arguments_cons,arguments_cons] at vals
-    cases av : a.word env <;> simp [av,show Arg.word env (.literal n) = some n from rfl] at vals
+    rw [arguments_cons] at vals
+    cases av : Arg.word env (.bounded id 0 hi) <;> simp [av] at vals
     cases rv : arguments env rest <;> simp [rv] at vals
     rename_i v ws
     subst vs
-    have size : ws.length + 1 ≤ 1024 := argLength rv ▸ room
-    have live := r.deduct 5
-    have mem : v % n ∈ arms.map Arm.index := by rw [all]; exact covered _ _ positive
-    obtain ⟨arm,eq,chosen⟩ := choose (doc := doc) (ks := ks) live (evaluated live av n) arms mem
-    refine ZeroBranch.advance r site (by change ws.length+1+1+1 ≤ 1024+2; omega)
-      (fun _ _ => rfl) (pc+1) (v%n::ws) (fun _ => rfl) chosen ?_
-    have target : arguments env (.literal arm.index::rest) = some (v%n::ws) := by
+    have mem : v ∈ arms.map Arm.index := by
+      rw [all]
+      exact List.mem_map.mpr ⟨_,List.mem_range.mpr (Arg.bounded_word.mp av).2.2,by
+        unfold UInt256.ofNat UInt256.toNat; simp⟩
+    obtain ⟨arm,eq,chosen⟩ := choose (doc := doc) (ks := ks) r (Bytes.word r av) arms mem
+    have target : arguments env (.literal arm.index::rest) = some (v::ws) := by
       rw [arguments_cons,rv,eq]; rfl
-    exact arm.region.closes doc _ _ _ _ live target sc inside
+    have tail := arm.region.closes doc _ _ _ _ r target sc inside
+    rcases Open.aligned _ _ tail with (⟨n,last,t,arrived⟩|done)|⟨es,l,h,lo,high,next⟩
+    · obtain ⟨k,steps⟩ := chosen.then (show Silent doc _ _ from ⟨n,t⟩)
+      exact Open.boundary ⟨k,last,steps,arrived⟩
+    · exact (Bool.false_ne_true ((r.raw pc _).live.symm.trans done.1)).elim
+    · exact Open.join lo (chosen.finish high) next
 
 end Decompiler.High.Flow.IndexCases

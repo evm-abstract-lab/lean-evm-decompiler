@@ -17,6 +17,17 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def has_jumpi(source: bytes) -> bool:
+    """Select a proof search order. Lean checks all instruction boundaries."""
+    pc = 0
+    while pc < len(source):
+        op = source[pc]
+        if op == 0x57:
+            return True
+        pc += 1 + (op - 0x5F if 0x60 <= op <= 0x7F else 0)
+    return False
+
+
 def theorem(source: bytes, document: bytes) -> str:
     # Only literal ASCII and LF can appear in canonical documents. Quoting
     # via JSON escapes quotes, backslashes and LF even for rejected inputs.
@@ -28,19 +39,42 @@ def theorem(source: bytes, document: bytes) -> str:
     profile = "unrestricted" if document.startswith(b"evm-lang osaka message unrestricted\n") else "evm64"
     data = ", ".join(map(str, source))
     literal = json.dumps(document.decode("ascii"))
-    return f"""import Decompiler.High
-import Lean.Util.CollectAxioms
-import Lean.Elab.Command
+    # Search order never authorizes a branch. Lean checks the producer
+    # and instruction boundaries for these exact bytes.
+    explicit = has_jumpi(source)
+    chars = ""
+    if re.search(rb"\bx[0-9]+\.\.x[0-9]+\b", document) or len(document) >= 384:
+        # Quote a character list to avoid reducing a large UTF-8 decoder.
+        # Preserve all helper definitions and proofs inside the saved file.
+        header = (ROOT / "scripts" / "FileReplay.lean").read_text(encoding="utf-8")
+        chars = f"private def file_characters : List Char := fileChars% {literal}\n"
+        makers = ["Decompiler.High.producerWith"]
+        if explicit:
+            makers.insert(0, "Decompiler.FileReplay.branches")
+        attempts = "".join(f"""  | apply Decompiler.FileReplay.sound (make := {make} .{profile}) file_characters
+    · rfl'
+    · decide +kernel
+""" for make in makers)
+    else:
+        module = "Decompiler.High.KernelReplay" if explicit else "Decompiler.High"
+        header = f"import {module}\nimport Lean.Util.CollectAxioms\nimport Lean.Elab.Command"
+        attempts = ""
+        if explicit:
+            attempts = f"""  | apply Decompiler.High.KernelReplay.sound (p := .{profile})
+    decide +kernel
+"""
+        attempts += """  | apply Decompiler.High.verifyText_sound
+    decide +kernel
+"""
+    return f"""{header}
 open Decompiler.High DecompilerBase.Structured
 set_option maxRecDepth 16384
 set_option maxHeartbeats 8000000
 private def delivered_source : ByteArray := ByteArray.mk #[{data}]
-theorem delivered_document :
+{chars}theorem delivered_document :
     DecompilerBase.Structured.FinalTextCorrect delivered_source {literal} := by
   first
-  | apply Decompiler.High.verifyText_sound
-    decide +kernel
-  -- The shared Keccak symbol is opaque. Decidable equality can get stuck
+{attempts}  -- The shared Keccak symbol is opaque. Decidable equality can get stuck
   -- comparing two identical symbolic digests. Reconstruct the producer's
   -- candidate and prove its result by definitional equality in that case.
   -- The entire supplied document must still parse to that exact candidate

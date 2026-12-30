@@ -8,17 +8,7 @@ open Decompiler
 -- Keep the native object's content hash sensitive to the preincluded header.
 private def batchWorkerStartupSource := include_str "BatchWorkerStartup.h"
 
-private def parseHex (text : String) : Except String ByteArray := do
-  let trimmed := text.trimAscii.toString
-  let clean := if trimmed.startsWith "0x" || trimmed.startsWith "0X" then
-    (trimmed.drop 2).toString else trimmed
-  let digits := clean.toList.filter (!·.isWhitespace)
-  unless digits.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')) do
-    throw "expected hexadecimal bytecode"
-  unless digits.length % 2 == 0 do throw "hex bytecode must contain complete bytes"
-  return EvmSemantics.Hex.hexToBytes (String.ofList digits)
-
-private def usage := "decompile [--formal|--artifact] [--reading-context evm64|unrestricted] (HEX | --file PATH | --stdin)\ndecompile (--reading|--source-order|--ssa|--ir) [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-worker"
+private def usage := "decompile [--formal|--artifact] [--reading-context evm64|unrestricted] (HEX | --file PATH | --stdin)\ndecompile (--reading|--source-order|--ssa|--ir) [--reading-context evm64|unrestricted] [--stats] [--contextual-memory] [--memory-diagnostics PATH] [--memory-contexts N] [--strategy dispatcher|code-duplication] (HEX | --file PATH | --stdin)\ndecompile verify-text DOCUMENT --source HEX\ndecompile verify-exact ARTIFACT.json --source HEX [--reading-context evm64|unrestricted]\ndecompile verify ARTIFACT.json [--source HEX]\ndecompile batch-lang [--jobs N] [--reading-context evm64|unrestricted]\ndecompile batch-worker"
 
 private structure Options where
   view : String := "high"
@@ -51,11 +41,58 @@ private def options (o : Options) : List String → Except String (Options × Li
   | "--strategy" :: _ => .error usage
   | rest => .ok (o,rest)
 
+private def streamOptions (profile : Option Reading.Profile) (jobs : Option Nat) :
+    List String → Option (Reading.Profile × Nat)
+  | [] => some (profile.getD .evm64, jobs.getD 1)
+  | "--reading-context" :: name :: more => do
+    guard profile.isNone
+    streamOptions (some (← Reading.Profile.parse name)) jobs more
+  | "--jobs" :: amount :: more => do
+    let n ← amount.toNat?
+    guard (jobs.isNone && n > 0)
+    streamOptions profile (some n) more
+  | _ => none
+
+/-- One physical line is one runtime, including the empty runtime.
+    Only writes depend on the previous write. A slow first input applies
+    backpressure after at most jobs outstanding lines, while even a lone
+    ready record can be flushed before getLine sees another request. -/
+private def languageStream (profile : Reading.Profile) (jobs : Nat) : IO UInt32 := do
+  let input ← IO.getStdin
+  let output ← IO.getStdout
+  let write := fun line : String => do
+    output.putStrLn line
+    output.flush
+  let mut index := 0
+  let mut last : Task (Except IO.Error Unit) := Task.pure (.ok ())
+  let mut pending : Std.Queue (Task (Except IO.Error Unit)) := ∅
+  repeat
+    if jobs > 1 && index ≥ jobs then
+      let some (oldest, rest) := pending.dequeue? | throw (IO.userError "empty batch queue")
+      if let .error err ← IO.wait oldest then throw err
+      pending := rest
+    let line ← input.getLine
+    if line.isEmpty then break
+    if jobs == 1 then
+      write (High.streamLine profile index line)
+    else
+      let record := High.streamJob profile index line
+      last ← IO.bindTask last fun previous => do
+        if let .error err := previous then throw err
+        IO.mapTask write record
+      pending := pending.enqueue last
+    index := index+1
+  if let .error err ← IO.wait last then throw err
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   if args == ["batch-worker"] then return ← BatchWorker.run
+  if let "batch-lang"::rest := args then
+    let some (profile, jobs) := streamOptions none none rest | IO.eprintln usage; return 2
+    return ← languageStream profile jobs
   if let "verify-text"::rest := args then
     let [path,"--source",bytes] := rest | IO.eprintln usage; return 2
-    let .ok source := parseHex bytes | IO.eprintln "invalid expected bytecode"; return 2
+    let .ok source := High.RuntimeInput.parse bytes | IO.eprintln "invalid expected bytecode"; return 2
     try
       let document ← IO.FS.readFile path
       let valid := High.verifyText source document
@@ -65,11 +102,27 @@ def main (args : List String) : IO UInt32 := do
       IO.println "verified: complete formal text matches the supplied source"
       return 0
     catch err => IO.eprintln (toString err); return 1
+  if let "verify-exact"::rest := args then
+    let path::"--source"::bytes::flags := rest | IO.eprintln usage; return 2
+    let profile? := match flags with
+      | [] => some Reading.Profile.evm64
+      | ["--reading-context", name] => Reading.Profile.parse name
+      | _ => none
+    let some profile := profile? | IO.eprintln usage; return 2
+    let .ok source := High.RuntimeInput.parse bytes | IO.eprintln "invalid expected bytecode"; return 2
+    try
+      let file ← IO.FS.readBinFile path
+      let some status := High.verifyArtifactBytes profile source file | do
+        IO.eprintln "rejected: bytes differ from the exact --artifact output"
+        return 1
+      IO.println s!"verified: exact artifact ({profile.name}, {status})"
+      return 0
+    catch err => IO.eprintln (toString err); return 1
   if let "verify"::rest := args then
     let (path,source) ← match rest with
       | [path] => pure (path,none)
       | [path,"--source",bytes] =>
-        let .ok raw := parseHex bytes | IO.eprintln "invalid expected bytecode"; return 2
+        let .ok raw := High.RuntimeInput.parse bytes | IO.eprintln "invalid expected bytecode"; return 2
         pure (path,some raw)
       | _ => IO.eprintln usage; return 2
     try
@@ -94,11 +147,11 @@ def main (args : List String) : IO UInt32 := do
     | ["--file", path] => IO.FS.readFile path
     | [hex] => pure hex
     | _ => IO.eprintln usage; return 2
-  match parseHex text with
+  match High.RuntimeInput.parse text with
   | .error reason => IO.eprintln reason; return 2
   | .ok runtime =>
     if artifact then
-      IO.println (High.artifactWith o.readingProfile runtime).compress
+      (← IO.getStdout).write (High.artifactBytes o.readingProfile runtime)
       return 0
     if o.view == "high" then
       match High.commandWith o.readingProfile full runtime with

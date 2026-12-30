@@ -1,6 +1,7 @@
 import Decompiler.SSA
 import Decompiler.Expression
 import Decompiler.Reading.SnapshotTargets
+import Decompiler.Reading.SnapshotScope
 
 namespace Decompiler.Reading.SnapshotControl
 
@@ -33,6 +34,31 @@ theorem next_absent (rows : Std.HashMap Nat SSA.Line) (discharged : Std.HashSet 
     next rows discharged destinations pc = none := by
   simp [next,absent]
 
+/-- Every field that affects the bounded lifetime traversal is part of the
+    key. Dependency order and repetitions are preserved. -/
+structure Request where
+  producer : Nat
+  consumer : Nat
+  dependencies : List Nat
+  budget : Nat
+  deriving DecidableEq, Hashable
+
+def Request.check (q : Request) (next : SnapshotScope.Next) : Bool :=
+  SnapshotScope.check next q.producer q.consumer q.dependencies q.budget
+
+/-- The dependent lookup compares the complete request. Each lazy answer is
+    tied to the exact successor relation, including unknown transfers. -/
+abbrev Queries (next : SnapshotScope.Next) :=
+  Std.DHashMap Request (fun q => Thunk {answer : Bool // answer = q.check next})
+
+def queryLimit := 4096
+
+/-- Suggesting a key never certifies a snapshot. Force the existing checked
+    traversal only when the caller actually asks that same question. -/
+def suggest {next : SnapshotScope.Next} (table : Queries next) (q : Request) : Queries next :=
+  if table.size ≥ queryLimit then table
+  else table.insertIfNew q ⟨fun _ => ⟨q.check next,rfl⟩⟩
+
 /-- The complete source relation is part of the cache's type. In particular,
     changing raw input refs, literal producers, discharged jumps or incoming
     destinations cannot reuse this table without a new equality proof. -/
@@ -41,12 +67,28 @@ structure Cache (rows : Std.HashMap Nat SSA.Line) (discharged : Std.HashSet Nat)
   entries : Std.HashMap Nat (Option (List Nat))
   correct : ∀ pc, entries.getD pc none =
     next rows discharged (SnapshotTargets.targets incoming) pc
+  queries : Option (Queries (fun pc => entries.getD pc none)) := none
+
+def Cache.query {rows : Std.HashMap Nat SSA.Line} {discharged : Std.HashSet Nat}
+    {incoming : SnapshotTargets.Input} (cache : Cache rows discharged incoming) (q : Request) : Bool :=
+  match cache.queries.bind (fun table => table.get? q) with
+  | some answer => answer.get.val
+  | none => q.check (fun pc => cache.entries.getD pc none)
+
+theorem Cache.query_eq {rows : Std.HashMap Nat SSA.Line} {discharged : Std.HashSet Nat}
+    {incoming : SnapshotTargets.Input} (cache : Cache rows discharged incoming) (q : Request) :
+    cache.query q = q.check (fun pc => cache.entries.getD pc none) := by
+  unfold query
+  split
+  · rename_i answer _
+    exact answer.get.property
+  · rfl
 
 def compute (rows : Std.HashMap Nat SSA.Line) (discharged : Std.HashSet Nat)
     (incoming : SnapshotTargets.Input) (targets : SnapshotTargets.Cache incoming) :
     Cache rows discharged incoming := by
   let destinations := fun pc => targets.entries.getD pc []
-  refine ⟨rows.map (fun pc _ => next rows discharged destinations pc),?_⟩
+  refine ⟨rows.map (fun pc _ => next rows discharged destinations pc),?_,none⟩
   intro pc
   rw [Std.HashMap.getD_map]
   cases found : rows[pc]? with

@@ -314,11 +314,66 @@ private theorem meter_step {doc : Document} {src s env ks fee t e}
              some (machine v env ks (.eval (.meter [] e)),observeExit v)) = _
   rw [charged]; rfl
 
-private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List Arg)
+/-- Specialization for forwarding a slice of the last result. The source
+    performs the copy. The target keeps the bytes as a value and the
+    caller must prove every subsequent use against the written image. -/
+theorem returnCopy {src pc d s env ks port len n} (rest : List UInt256)
+    (site : Valid src pc .RETURNDATACOPY none) (room : rest.length ≤ 1024)
+    (r : Ready src s) (amount : Arg.word env len = some n)
+    (sc : Scope src port d) (body : Expr)
+    (resume : ∀ t, Ready src t → t.returnData = s.returnData → n.toNat ≤ t.returnData.size →
+      let part := MachineState.readPadded t.returnData 0 n.toNat
+      let out := {t with memory := MachineState.writeBytes t.memory part 0}
+      Open d sc.cut (raw out (pc+1) rest) (machine t env ks (.eval body))) :
+    Open d sc.cut (raw s pc (0::0::n::rest))
+      (machine s env ks (.eval (meterFirst (.returnRange 3 (.const 0) (.const 0)
+        (Bytes.operand len) 3) body))) := by
+  let ret : Origin UInt256 := .returndata
+  let fee := (Origin.returndata : Origin Arg).fee (.literal 0) (.literal 0) len
+  let t := ret.payment s 0 0 n
+  have cap : (0::0::n::rest).length + Operation.RETURNDATACOPY.pushArity ≤
+      1024 + Operation.RETURNDATACOPY.popArity := by
+    change rest.length+1+1+1+0 ≤ 1024+3
+    omega
+  have low := lowStep r ((instruction r site cap).trans (source r ret pc 0 0 n rest))
+  have quiet : ∀ x y, operationEvents .RETURNDATACOPY x y = [] := fun _ _ => rfl
+  rw [instructionEvents r site,quiet,List.nil_append] at low
+  have zero : Arg.word env (.literal 0) = some 0 := rfl
+  have cost : charge env s fee = some t := charge_eq s .returndata zero zero amount
+  have enter := enterFee (d := d) (env := env) (ks := ks) r fee body
+  have high := firstStep r (meter_step (doc := d) (ks := feeStack body ks) (e := feeOperand body) r cost)
+  dsimp only at low
+  rcases payment_result r ret 0 0 n with ⟨live,within⟩ | ended
+  · have running : t.isRunning = true := by simp [t,State.isRunning,live.running]
+    have same : t.returnData = s.returnData := by
+      unfold t Origin.payment checkpoint pay
+      split <;> try rfl
+      split <;> rfl
+    have fits : n.toNat ≤ t.returnData.size := by
+      simpa [Origin.outside,ret,show (0 : UInt256).toNat = 0 from rfl] using within
+    have next := ready_write live ret 0 0 n
+    rw [if_pos running,observeLive (next.raw _ rest)] at low
+    rw [observeLive live] at high
+    exact Open.join ⟨0,Steps.one low⟩ (enter.finish ⟨0,Steps.one high⟩)
+      (resumeFee live sc (next.raw (pc+1) rest).live body (resume t live same fits))
+  · have halted : ¬t.isRunning = true := by
+      intro running
+      change t.isDone = true at ended
+      simp [State.isDone,State.isHalted,running] at ended
+    rw [if_neg halted] at low
+    exact Open.join ⟨0,Steps.one low⟩ (enter.finish ⟨0,Steps.one high⟩) (Open.done ended ended)
+
+private def liftWith {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List Arg)
     (site : Valid src pc x.op none)
     (cap : (x.args dst pos len rest).length + x.op.pushArity ≤ 1024 + x.op.popArity)
-    (tail : Region src (pc+1) rest port) : Region src pc (x.args dst pos len rest) port where
-  body := .seq (.meter [x.fee dst pos len] (x.body dst pos len)) tail.body
+    (bodyAfter : Expr)
+    (resumeAt : ∀ doc t env ks ws y d p n, Ready src t → Resolves env x y →
+      Arg.word env dst = some d → Arg.word env pos = some p → Arg.word env len = some n →
+      Ready src (y.write t d p n) → arguments env rest = some ws →
+      ∀ sc : Scope src port doc, sc.valid env ks →
+        Open doc sc.cut (raw (y.write t d p n) (pc+1) ws) (machine (y.write t d p n) env ks (.eval bodyAfter))) :
+    Region src pc (x.args dst pos len rest) port where
+  body := .seq (.meter [x.fee dst pos len] (x.body dst pos len)) bodyAfter
   closes := by
     intro doc s env ks vs r input sc inside
     have actual := instruction r site (argLength input ▸ cap)
@@ -334,10 +389,10 @@ private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List
     have quiet : ∀ u v, operationEvents y.op u v = [] := by cases y <;> intros <;> rfl
     rw [instructionEvents r site,quiet,List.nil_append] at low
     let t := y.payment s d p n
-    let k := Kont.next tail.body
+    let k := Kont.next bodyAfter
     let body := x.body dst pos len
     let operation := Expr.meter [x.fee dst pos len] body
-    have enter : doc.step (machine s env ks (.eval (.seq operation tail.body))) =
+    have enter : doc.step (machine s env ks (.eval (.seq operation bodyAfter))) =
         some (machine s env (k::ks) (.eval operation),[]) := liveStep r rfl
     have high := meter_step (doc := doc) (ks := k::ks) (e := body) r
       (charge_eq s h toWord fromWord count)
@@ -350,16 +405,41 @@ private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List
       rw [observeLive live] at high
       have write := write_steps (doc := doc) (ks := k::ks) live h toWord fromWord count within
       have resume : doc.step (machine out env (k::ks) (.values [.unit])) =
-          some (machine out env ks (.eval tail.body),[]) := liveStep next rfl
+          some (machine out env ks (.eval bodyAfter),[]) := liveStep next rfl
       exact Open.join ⟨0,Steps.one low⟩ (scopes enter (scopes high
         (scopes (afterFee live) (write.finish ⟨0,Steps.one resume⟩))))
-        (tail.closes doc out env ks remaining next keep sc inside)
+        (resumeAt doc t env ks remaining y d p n live h toWord fromWord count next keep sc inside)
     · have halted : ¬t.isRunning = true := by
         intro running
         change t.isDone = true at ended
         simp [State.isDone,State.isHalted,running] at ended
       rw [if_neg halted] at low
       exact Open.join ⟨0,Steps.one low⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done ended ended)
+
+private def lift {src pc port} (x : Origin Arg) (dst pos len : Arg) (rest : List Arg)
+    (site : Valid src pc x.op none)
+    (cap : (x.args dst pos len rest).length + x.op.pushArity ≤ 1024 + x.op.popArity)
+    (tail : Region src (pc+1) rest port) : Region src pc (x.args dst pos len rest) port :=
+  liftWith x dst pos len rest site cap tail.body
+    (fun doc _ env ks ws _ _ _ _ _ _ _ _ _ => tail.closes doc _ env ks ws)
+
+/-- Hand the next step the actual image written by a constant CODECOPY.
+    The previous bytes outside the copied range remain unconstrained. -/
+def codeThen {src pc port} (dst pos len : UInt256) (rest : List Arg)
+    (site : Valid src pc .CODECOPY none) (room : rest.length ≤ 1024)
+    (body : Expr)
+    (resumeAt : ∀ doc s env ks ws, Ready src s → arguments env rest = some ws →
+      ∀ old, s.memory = MachineState.writeBytes old (MachineState.readPadded src pos.toNat len.toNat) dst.toNat →
+      ∀ sc : Scope src port doc, sc.valid env ks →
+        Open doc sc.cut (raw s (pc+1) ws) (machine s env ks (.eval body))) :
+    Region src pc (.literal dst::.literal pos::.literal len::rest) port :=
+  liftWith .code (.literal dst) (.literal pos) (.literal len) rest site
+    (by change rest.length+1+1+1+0 ≤ 1024+3; omega) body (by
+      intro doc t env ks ws y d p n live h writeAt fromAt size next read
+      cases h
+      cases writeAt; cases fromAt; cases size
+      apply resumeAt doc _ env ks ws next read t.memory
+      simp only [Origin.write,Origin.data,live.code])
 
 /-- Each recognized transfer contributes one atomic fee and one byte-value
     assignment. The certificate covers all input bytes, aliases and gas. -/

@@ -141,13 +141,12 @@ private def equation? (facts : Facts) (op : IR.Binary) (a b : Arg) :
     exact term.property p⟩
 
 private structure Recipe (src : ByteArray) (i : Image) where
-  slot : UInt256
+  slot : Option UInt256
   basis : Arg
   facts : Facts
   writes : List ErrorFrame.Patch
   sound : ∀ {env base mem}, Holds src base env i mem →
-    let p := MachineState.readWord base slot.toNat
-    Arg.word env basis = some p ∧ Agrees env p facts ∧ mem = ErrorFrame.applyWrites p base writes
+    ∃ p, Arg.word env basis = some p ∧ Agrees env p facts ∧ mem = ErrorFrame.applyWrites p base writes
 
 private theorem appendWrite (p : UInt256) (m : ByteArray) (ws : List ErrorFrame.Patch)
     (k : UInt256) (data : ByteArray) :
@@ -167,8 +166,8 @@ private def rememberArithmetic {src i} (r : Recipe src i) (op : IR.Binary) (a b 
       intro env base mem h
       cases h with
       | arithmetic before first second result =>
-        obtain ⟨pos,known,eq⟩ := r.sound before
-        refine ⟨pos,?_,eq⟩
+        obtain ⟨p,pos,known,eq⟩ := r.sound before
+        refine ⟨p,pos,?_,eq⟩
         intro arg val hit
         rcases List.mem_cons.mp hit with pair|old
         · cases pair; rw [t.property known first second]; exact result
@@ -176,12 +175,12 @@ private def rememberArithmetic {src i} (r : Recipe src i) (op : IR.Binary) (a b 
 
 private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
   | .read .initial (.literal slot) basis =>
-    some ⟨slot,basis,[(basis,.address 0)],[],by
+    some ⟨some slot,basis,[(basis,.address 0)],[],by
       intro env base mem h
       cases h with
       | read before pos value =>
         cases before; cases pos
-        refine ⟨value,?_,rfl⟩
+        refine ⟨_,value,?_,rfl⟩
         intro arg t hit
         cases List.mem_singleton.mp hit
         simp [ErrorFrame.Term.eval,ErrorFrame.add_zero,value]⟩
@@ -192,6 +191,18 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
       cases h with
       | read before _ _ => exact r.sound before⟩
   | .arithmetic prev op a b v => return rememberArithmetic (← replay? src prev) op a b v
+  | .store .initial dst (.literal v) =>
+    some ⟨none,dst,[(dst,.address 0)],[⟨0,IR.be32 v⟩],by
+      intro env base mem h
+      cases h with
+      | store before pos value =>
+        cases before
+        cases value
+        refine ⟨_,pos,?_,?_⟩
+        · intro a t hit
+          cases List.mem_singleton.mp hit
+          simp [ErrorFrame.Term.eval,ErrorFrame.add_zero,pos]
+        · simp [ErrorFrame.applyWrites,ErrorFrame.add_zero,show UInt256.ofNat 0 = 0 by rfl]⟩
   | .store prev dst v => do
     let r ← replay? src prev
     let offset ← addr? r.facts dst
@@ -200,8 +211,8 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
       intro env base mem h
       cases h with
       | store before pos value =>
-        obtain ⟨basis,known,eq⟩ := r.sound before
-        refine ⟨basis,known,?_⟩
+        obtain ⟨ptr,basis,known,eq⟩ := r.sound before
+        refine ⟨ptr,basis,known,?_⟩
         rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
           Option.some.inj (value.symm.trans (word.property known))]⟩
   | .copy prev dst off size => do
@@ -215,12 +226,29 @@ private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
       intro env base mem h
       cases h with
       | copy before pos place count =>
-        obtain ⟨basis,known,eq⟩ := r.sound before
-        refine ⟨basis,known,?_⟩
+        obtain ⟨ptr,basis,known,eq⟩ := r.sound before
+        refine ⟨ptr,basis,known,?_⟩
         rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
           Option.some.inj (place.symm.trans (start.property known)),
           Option.some.inj (count.symm.trans (len.property known))]⟩
   | _ => none
+
+/-- Re-express a chain of cursor increments as a single offset from
+    the original sample. This includes wrapped additions. For a pending
+    end pointer, place the constant on the left for the length formula. -/
+def address? (src : ByteArray) (i : Image) (a b : Arg) (width : Nat) :
+    Option (Inputs src i .add a b) := do
+  let r ← replay? src i
+  let ⟨.address delta,eq⟩ ← equation? r.facts .add a b | none
+  if delta.toNat == width then
+    return ⟨.literal delta,r.basis,by
+      intro base env mem x y h av bv
+      obtain ⟨_,baseRead,known,_⟩ := r.sound h
+      exact ⟨delta,_,rfl,baseRead,(Reading.WordLayout.add_comm ..).trans (eq known av bv)⟩⟩
+  return ⟨r.basis,.literal delta,by
+    intro base env mem x y h av bv
+    obtain ⟨_,baseRead,known,_⟩ := r.sound h
+    exact ⟨_,delta,baseRead,rfl,eq known av bv⟩⟩
 
 /-- Reuse the HIR word equations to fold constant offsets, e.g.
     (base+36) - (base+4) = 32 including when an address wraps. -/
@@ -229,19 +257,47 @@ def constant? (src : ByteArray) (i : Image) (op : IR.Binary) (a b : Arg) :
       Arg.word env a = some x → Arg.word env b = some y → value = op.apply x y} := do
   let r ← replay? src i
   let ⟨.literal value,eq⟩ ← equation? r.facts op a b | none
-  return ⟨value,fun h left right => eq (r.sound h).2.1 left right⟩
+  return ⟨value,by
+    intro base env mem x y h left right
+    obtain ⟨_,_,known,_⟩ := r.sound h
+    exact eq known left right⟩
 
 /-- The HIR scan proposes a concrete packet. Authorize it only after
     checking its patches against the actual values from the current path. -/
 def projection? (src : ByteArray) (frame : ErrorFrame.Frame) (i : Image) : Option (Projection src i) := do
   let r ← replay? src i
-  guard (r.slot.toNat == frame.slot)
+  guard (r.slot.any (·.toNat == frame.slot))
   if verified : r.writes = frame.sourceWrites.map (·.patch) then
     return ⟨expr frame.encoding r.basis,by
       intro d s env mem p n off count ready holds pos len
-      obtain ⟨basis,_,eq⟩ := r.sound holds
+      obtain ⟨_,basis,_,eq⟩ := r.sound holds
       rw [eq,verified,← frame.checked.1]
       exact get ready basis pos len frame.encoding⟩
   else none
+
+/-- A selector staged at the first store is enough to justify searching
+    for a message. Only a successful patch comparison supplies a view. -/
+def startsMessage : Image → Bool
+  | .store .initial _ (.literal v) => v.toNat == 0x08c379a0 * 2^224
+  | .store prev .. | .copy prev .. | .arithmetic prev .. | .read prev .. => startsMessage prev
+  | _ => false
+
+/-- Some compilers keep the original payload address in a local and
+    never reload the cursor. Compare every actual patch with a candidate
+    encoding, then read the actual window, even for overlapping writes
+    and arbitrary preexisting bytes. -/
+def stored? (src : ByteArray) (i : Image) : Option (Projection src i) := do
+  guard (startsMessage i)
+  let r ← replay? src i
+  let length ← r.writes[2]?
+  guard (length.offset == 36 && length.bytes.size == 32)
+  let n := Data.Bytes.bytesToBigEndianNat length.bytes
+  guard (n ≤ 256)
+  let ⟨encoding,valid⟩ ← ErrorFrame.encoding? r.writes (68 + ((n+31)/32)*32)
+  return ⟨expr encoding r.basis,by
+    intro d s env mem p n off count ready holds pos len
+    obtain ⟨_,basis,_,eq⟩ := r.sound holds
+    rw [eq,← valid.1]
+    exact get ready basis pos len encoding⟩
 
 end Decompiler.High.Flow.Immutable.Errors

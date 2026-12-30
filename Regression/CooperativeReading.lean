@@ -35,6 +35,20 @@ private def repeatedProjection : IO Unit := do
     unless result.finalizeReport.status == .closed && inputs.length == 3 &&
         ([0,1,3] : List Nat).all (fun pc => inputs.count (.word pc) == 1) do
       throw (IO.userError "repeated reading cleanup lost or duplicated an opaque jump's tail")
+  -- Exercise the dependency collector, its worklist order, and the
+  -- finalizer together. The ordering lemma by itself does not tell us
+  -- whether an implicit input reaches the next real closure round.
+  -- These are open SSA fragments with entry parameters, not complete
+  -- programs starting with values on a fresh EVM stack.
+  for i in [:16] do
+    let swap := projectionView [⟨UInt8.ofNat (0x90+i),[]⟩,⟨0x56,[]⟩]
+    let expected := List.range (i+2)
+    unless swap.finalizeReport.status == .closed && !swap.readingFallback &&
+        swap.finalizeReport.limited &&
+        (swap.depths.getD 0 []).mergeSort == expected &&
+        swap.flow.operationInputs.getD 0 [] == expected.map (SSA.Ref.entry 0) &&
+        swap.finalize.sameFinalRelations swap do
+      throw (IO.userError s!"unstable implicit parameter order after SWAP{i+1}")
   -- The checked layout needs the computed value by its producer name. A
   -- one-use inliner must not immediately undo that demand before sourceExpr.
   let expression := projectionView
