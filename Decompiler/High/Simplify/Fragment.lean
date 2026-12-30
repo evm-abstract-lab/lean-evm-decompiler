@@ -91,6 +91,13 @@ def afterChoice (tail : Option Expr) (ks : List Kont) : List Kont :=
   | none => ks
   | some u => .next u::ks
 
+/-- A condition in statement position can keep the ordinary choice
+    or produce a discarded Boolean in place of a passing unit. -/
+inductive StatementChoice : Expr → Expr → Expr → Expr → Kont → Prop where
+  | both {yes no a b} : StatementChoice yes no a b (.choose a b)
+  | orElse {no a b} : StatementChoice (.literal .unit) no a b (.choose (.literal (.boolean true)) b)
+  | andThen {yes a b} : StatementChoice yes (.literal .unit) a b (.choose a (.literal (.boolean false)))
+
 /-- A fragment may hand control back at its lexical successor or just
     before the same primitive consumes its last argument. The latter
     still executes the primitive on both machines. -/
@@ -111,6 +118,14 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
       Resume q next x y a b u v
         (machine s (xs++x) (.choose yes no::afterChoice tail (popMany xs a)) (.values vs))
         (machine s (ys++y) (.choose yes' no'::afterChoice tail' (popBlock ys b)) (.values vs))
+  /-- Both outcomes are consumed by the corresponding sequence.
+      The success value cannot escape through a different frame. -/
+  | statement {s xs ys vs yes no a' b' k tail tail'} : Extension q next xs ys →
+      u = .tuple [yes,no,tail] → v = .tuple [a',b',tail'] →
+      StatementChoice yes no a' b' k →
+      Resume q next x y a b u v
+        (machine s (xs++x) (.choose yes no::.next tail::popMany xs a) (.values vs))
+        (machine s (ys++y) (k::.next tail'::popBlock ys b) (.values vs))
   /-- The source keeps the loop's tuple below the suffix bindings.
       The fused call returns only the suffix results. -/
   | hiddenBlock {s mid hidden xs ys} : Extension q mid hidden [] → Extension mid next xs ys →

@@ -241,11 +241,18 @@ private def terminal? (next : Expr) : Option Terminal := do
   let code := exit.fees.foldl feeHash term.code
   return ⟨exit,code,(exit.fees.foldl feeReads []).reverse ++ term.reads.reverse,term.weight⟩
 
-/-- Keep the full operands of a guard only when another guard
-    follows a three-way binding. Do not retain the caller's tail. -/
-structure GuardInfo where
-  width : Nat
-  triple : Option (Expr × List (Option Nat) × Expr × Expr)
+/-- A shared test may move the read which feeds it into the same
+    declaration. Neither price list is part of the search key. -/
+structure Predicate where
+  key : UInt64
+  inputs : List Nat
+  fees : List Fee
+  test : Expr
+
+inductive GuardInfo where
+  | message (width : Nat) (triple : Option (Expr × List (Option Nat) × Expr × Expr))
+  | predicate (check : Predicate)
+  | lastIndex (key : UInt64) (address result middleWidth gate : Nat)
 
 structure Site where
   line : Line
@@ -276,10 +283,13 @@ structure Site where
   mayInline : Bool := false
   /-- Count expression reads independently of the fee-only last use. -/
   visible : Nat := 0
-  /-- Present only for an error frame in the failing arm of a guard. -/
+  /-- A guard can share its predicate or its failure payload. -/
   guarded : Option GuardInfo := none
 
-def Site.guardMessageBytes (s : Site) := s.guarded.map (·.width)
+def Site.guardMessageBytes (s : Site) : Option Nat :=
+  match s.guarded with
+  | some (.message width _) => some width
+  | _ => none
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -296,6 +306,25 @@ def unmeter : Expr → List Fee × Expr
   | .meter fs e => (fs,e)
   | e => ([],e)
 
+/-- Limit the proposal to a substantial byte decode with a single
+    local in its address. The final check independently lowers both
+    expressions and looks up the exact declaration at the selected ID. -/
+private def predicate? (n : Nat) (rhs next : Expr) (key : UInt64) : Option GuardInfo := do
+  let .apply "unpack_bytes" _ [.apply "slice_zero_padded" [] [.buffer,.var addr,.literal (.uint _)]] := rhs | none
+  match next with
+  | .seq (.meter fs (.branch test _ _)) _ =>
+    let .apply _ [] [_,_] := test | none
+    let cond ← shape {code := key} test
+    guard (cond.reads.contains n)
+    let inputs := (addr::cond.reads.reverse.filter (· != n)).eraseDups
+    guard (inputs.length ≤ 3)
+    return .predicate ⟨cond.code,inputs,fs,test⟩
+  | .bind false [some j] (.meter gs (.apply "-" [] [.var i,.literal (.uint k)]))
+      (.seq (.meter hs (.branch (.apply "<" [] [.var a,.var b]) _ _)) _) =>
+    guard (i == n && k == 1 && j != n && a == j && b == n && !gs.isEmpty && !hs.isEmpty)
+    return .lastIndex (mixHash key 41) addr j gs.length hs.length
+  | _ => none
+
 private def site (name : Option Nat) (v next : Expr) : Option Site := do
   let (fees,rhs) := unmeter v
   let value ← match name with
@@ -308,6 +337,9 @@ private def site (name : Option Nat) (v next : Expr) : Option Site := do
     line := ⟨name,fees,value⟩,term := term.code,full,operands := term.reads.reverse,
     charges := (fees.foldl feeReads []).reverse,weight := term.weight,next := more,
     mayInline := mayJoin name value next
+    guarded := match name with
+      | some n => predicate? n value next term.code
+      | none => none
     ending := if more || name.isNone then none else terminal? next}
 
 private structure Choice where
@@ -571,7 +603,7 @@ private def markGuard (log : Log) (front tail : Expr) : Expr → Log
           | .bind false [some a,some b,k] rhs (.seq back _) =>
             some (front,[some a,some b,k],rhs,back)
           | _ => none
-        {s with guarded := some ⟨frame.val.message.length,triple⟩}
+        {s with guarded := some (.message frame.val.message.length triple)}
   | _ => log
 
 mutual

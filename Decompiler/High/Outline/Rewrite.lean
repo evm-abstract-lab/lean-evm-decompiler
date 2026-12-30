@@ -14,9 +14,11 @@ import Decompiler.High.Outline.ReplyShare
 import Decompiler.High.Outline.AccountCheck
 import Decompiler.High.Outline.CheckedDirect
 import Decompiler.High.Simplify.Rewrite
+import Decompiler.High.Outline.GuardLast
 
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High DecompilerBase.Structured
+local notation "Expr" => EvmLang.High.Expr
 
 local instance : DecidableEq Expr := ExactMatch.expression
 local instance : DecidableEq Func := ExactMatch.declaration
@@ -275,7 +277,7 @@ private def selectAt (q : Simplify.Scope) (site : Use) :
   | .bind false names rhs body => do
     let ⟨out,code⟩ ← selectedRhs q site ((names.filterMap id).headD 0) rhs
     if ok : q.clear names then
-      return ⟨body,q.extend (names.filterMap id),site.count,Expr.bind false names out,
+      return ⟨body,q.extend (names.filterMap id),site.count,EvmLang.High.Expr.bind false names out,
         fun tail => .bind ok code tail⟩
     else none
   | _ => none
@@ -445,6 +447,8 @@ private def nestedAt (q : Simplify.Scope) (site : Use) (id count arity word : Na
 
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
+  if let .lastIndex .. := site.form then return ← GuardLast.replace? q site.function site.inputs e
+  if let .predicate _ := site.form then return ← GuardRead.replace? q site.function site.inputs e
   if let .nested id count arity word := site.form then
     return ← nestedAt q site id count arity word e
   if let .guarded err := site.form then return ← guardedAt q site err e
@@ -551,8 +555,13 @@ private def hasAccountTest (src : ByteArray) : Bool := Id.run do
 
 def optimize? (e : Evidence) (share := true) : Option Result := do
   let log := if share then Occurrences.scan e.document.body else #[]
-  let plan := if share then Search.collect log else {}
+  let (plan,tests) := if share then Search.collectWithTests log else ({},[])
+  let attempt (p : Plan) := match Search.withTests? tests p with
+    | some extra => apply? e extra <|> apply? e p
+    | none => apply? e p
   if plan.functions.isEmpty then
+    if let some extra := Search.withTests? tests plan then
+      if let some result := apply? e extra then return result
     guard (hasAccountTest e.source)
     applyWith e plan true
   else
@@ -560,16 +569,16 @@ def optimize? (e : Evidence) (share := true) : Option Result := do
     if let some paired := ImageChain.merge? log (fused.getD plan) then
       let combined := (Guarded.merge? log paired).getD paired
       if let some nested := Nested.merge? log combined then
-        if let some result := apply? e nested then return result
-      if let some result := apply? e combined then return result
+        if let some result := attempt nested then return result
+      if let some result := attempt combined then return result
     let base := fused.getD plan
     let guarded := Guarded.merge? log base
     if let some paired := Nested.merge? log (guarded.getD base) then
-      if let some result := apply? e paired then return result
+      if let some result := attempt paired then return result
     if let some joined := guarded then
-      if let some result := apply? e joined then return result
+      if let some result := attempt joined then return result
     if let some compact := fused then
-      if let some result := apply? e compact then return result
-    apply? e plan
+      if let some result := attempt compact then return result
+    attempt plan
 
 end Decompiler.High.Outline

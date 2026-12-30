@@ -202,6 +202,13 @@ private def splice (tail : SpanIndex) : Nat → SpanIndex → SpanIndex
   | 0,_ => tail
   | n+1,head => group head [head.child 0,splice tail n (head.child 1)]
 
+/-- Keep the arity of a shortened statement. The later traversal
+    uses the original unit arm to put the failure back on its side. -/
+private def checkedTest (branch test : SpanIndex) : SpanIndex :=
+  match branch with
+  | .node _ _ [_,exit] => group branch [test,exit]
+  | _ => group branch [test,branch.child 1,branch.child 2]
+
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     (st : State) (statement : @& EvmLang.High.Expr) (e : EvmLang.High.Expr) (writes : Bool) :
     Option Line := do
@@ -240,6 +247,42 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   guard (site.first + 1 == st.pos)
   let helper ← defs[site.function]?
   let head := helper.root
+  if let .lastIndex middleWidth gate := site.form then
+    -- The result tuple owns both the nonempty check and the predecessor.
+    -- All three charges and the actual failure remain at the use.
+    let call := pos.child 0
+    let loc ← firstSpan call
+    let body := helper.atCall call
+    let nonempty := body.down [1,0]
+    let previous := body.down [1,1]
+    let front := (Outline.Occurrences.unmeter e).1
+    let price := call.child 0
+    let middle := price.afterMeter front
+    let finalPrice := middle.down (List.replicate middleWidth 0)
+    let read := attach (0::path) price (body.child 0) front.length
+    let derived := attach (0::1::path) middle previous middleWidth
+    let branch := pos.down [1,0]
+    let comparison := group nonempty [previous,nonempty.child 0]
+    let test := checkedTest branch comparison
+    let before := attach (0::1::1::path) finalPrice test gate
+    let tail := group pos [derived,group (pos.child 1) [before,pos.down [1,1]]]
+    return ⟨read,tail,{st with pending,links := st.links.push ⟨site.function,loc,site.count⟩}⟩
+  if let .predicate width := site.form then
+    -- The read and comparison belong to the helper. Both original
+    -- price lists precede the first argument, and the caller retains
+    -- the branch and both outcomes. The old sequence consumes its
+    -- own cursor on the next visit.
+    let branch := pos.child 0
+    let call := branch.child 0
+    let loc ← firstSpan call
+    let body := helper.atCall call
+    let price := call.child 0
+    let front := (Outline.Occurrences.unmeter e).1
+    let read := attach (0::path) price (body.child 0) front.length
+    let check := checkedTest branch (body.child 1)
+    let gate := attach (0::1::path) (price.afterMeter front) check width
+    return ⟨read,group pos [gate,pos.child 1],{st with
+      pending,links := st.links.push ⟨site.function,loc,site.count⟩}⟩
   if let .nested id count _ _ := site.form then
     let caller := pos.child 0
     let loc ← firstSpan caller

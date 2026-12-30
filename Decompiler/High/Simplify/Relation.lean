@@ -263,6 +263,22 @@ private theorem Stacks.choose {decls q x y a b yes no yes' no'} {tail tail' : Op
     · exact stack
     · exact .push stack (.next (by assumption))
 
+private theorem Stacks.statement {decls q x y a b yes no yes' no' k u v}
+    (stack : Stacks decls q x y a b)
+    (code : Code q (.tuple [yes,no,u]) (.tuple [yes',no',v]))
+    (frame : StatementChoice yes no yes' no' k) :
+    Stacks decls q x y (.choose yes no::.next u::a) (k::.next v::b) := by
+  cases code with
+  | extract h _ => have bad := h.statement; contradiction
+  | tuple args =>
+    cases args with | cons left rest =>
+    cases rest with | cons right more =>
+    cases more with | cons tail _ =>
+    cases frame with
+    | both => exact .push (.push stack (.next tail)) (.choose left right)
+    | orElse => exact .guard true stack right tail
+    | andThen => exact .guard false stack left tail
+
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
@@ -286,6 +302,9 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
   | choose ext left right =>
     rw [left,right] at body
     exact ⟨_,.values ((Stacks.fragment stack ext).choose body)⟩
+  | statement ext left right frame =>
+    rw [left,right] at body
+    exact ⟨_,.values ((Stacks.fragment stack ext).statement body frame)⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
   | aroundTuple front hidden suffix =>
     exact ⟨_,.eval (.fragment (.hidden (.fragment stack front) hidden) suffix) body⟩

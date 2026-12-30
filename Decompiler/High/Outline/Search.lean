@@ -38,6 +38,8 @@ inductive Form where
   | guarded (errors : Nat)
   | nested (callee count arity result : Nat)
   | wordWindow
+  | predicate (testPrices : Nat)
+  | lastIndex (calcPrices testPrices : Nat)
   deriving BEq, Inhabited
 
 structure Proposal where
@@ -179,7 +181,7 @@ private def returnsChoice : Expr → Bool
     Search bounded suffixes, omitting just the leading price from the
     key because that one stays with each invocation. Reuse the scan
     for isolated decisions, byte encoders and consecutive stores. -/
-private def completeGroups (log : Log) (groups : Array Group) : Array Group := Id.run do
+private def completeGroups (log : Log) (groups : Array Group) : Array Group × Buckets := Id.run do
   let mut buckets : Windows := {}
   let mut messages : Std.HashMap (UInt64 × Nat) (List Nat) := {}
   let mut selections : Buckets := {}
@@ -188,6 +190,7 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   let mut images : Std.HashMap ReplyBuffer.Costs (List Nat) := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
   let mut short : Windows := {}
+  let mut tests : Buckets := {}
   let mut literals := []
   for back in [:log.size] do
     let last := log.size-1-back
@@ -210,6 +213,12 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     if let some (size,key) := point.frame then
       messages := messages.alter (key,size) fun group => some (last::group.getD [])
       continue
+    if let some (.predicate test) := point.guarded then
+      if point.visible == 1 && point.last ≤ last+2 && !point.line.fees.isEmpty then
+        tests := tests.alter test.key fun starts => some (last::starts.getD [])
+    if let some (.lastIndex key ..) := point.guarded then
+      if point.visible == 2 && point.last ≤ last+3 && !point.line.fees.isEmpty then
+        tests := tests.alter key fun starts => some (last::starts.getD [])
     short := shortWindows log point last short
     if point.line.name.isNone then continue
     if point.operands.isEmpty && point.last > last && !point.line.fees.isEmpty &&
@@ -291,14 +300,14 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       else tiny := tiny.push g
   let mut sorted := result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred
   if literals.length ≥ 20 then sorted := sorted.push ⟨literals,1,7,0,.literalRead⟩
-  return sorted ++ singles.qsort preferred
+  return (sorted ++ singles.qsort preferred,tests)
 where
   preferred (a b : Group) :=
     a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
       (a.starts.headD 0 == b.starts.headD 0 &&
         ((a.form == .payload && b.form != .payload) || (a.form == b.form && a.count > b.count)))))
 
-private def groups (log : Log) : Array Group := Id.run do
+private def groups (log : Log) : Array Group × Buckets := Id.run do
   let mut out := #[]
   for (_,starts) in firstWindows log do
     let i::_::_ := starts | continue
@@ -682,7 +691,70 @@ private theorem capacity_le (frequent branch : Bool) (held : Nat) :
         capacity frequent branch held + held = 128) := by
   cases frequent <;> cases branch <;> simp [capacity] <;> omega
 
-def collect (log : Log) : Plan := Id.run do
+/-- Each additional family has a real declaration template and a set
+    of disjoint callers. The checked pass validates each invocation. -/
+structure Tests where
+  template : Func
+  callers : List Proposal
+
+private def testAt? (log : Log) (i : Nat) : Option (Func × Proposal) := do
+  let point ← log[i]?.join
+  let some n := point.line.name | none
+  match point.guarded with
+  | some (.predicate item) =>
+    let ρ := initial item.inputs
+    let v ← liftValue ρ point.line.value
+    let c ← liftValue (ρ.save n) item.test
+    let body := Expr.bind false [some ρ.next] v.term c.term
+    let f : Func := ⟨0,(Parameters.buffered item.inputs).signature,[.boolean],body⟩
+    return (f,⟨i,2,item.inputs,[],.predicate item.fees.length⟩)
+  | some (.lastIndex _ addr result middleWidth gate) =>
+    let ρ := initial [addr]
+    let v ← liftValue ρ point.line.value
+    let valid := Expr.apply "!=" [] [.var ρ.next,.literal (.uint 0)]
+    let last := Expr.apply "-" [] [.var ρ.next,.literal (.uint 1)]
+    let body := Expr.bind false [some ρ.next] v.term (.tuple [valid,last])
+    let f : Func := ⟨0,(Parameters.buffered [addr]).signature,[.boolean,.number],body⟩
+    return (f,⟨i,3,[addr],[result],.lastIndex middleWidth gate⟩)
+  | _ => none
+
+/-- Only consider tests after the ordinary search. Each family must
+    remove enough repeated text to pay for a new declaration. A hash
+    collision or a different pattern of repeated parameters cannot
+    justify a call to a different test. -/
+private def testFamilies (log : Log) (busy : Array Bool) (tests : Buckets) : List Tests := Id.run do
+  let mut out : List Tests := []
+  for (_,starts) in tests do
+    if starts.length < 8 then continue
+    let some i := starts.head? | continue
+    let some (f,prototype) := testAt? log i | continue
+    let available := starts.filter (fun i => freeAt busy i prototype.count)
+    if available.length < 8 then continue
+    unless FastCheck.infer {vars := f.params.map fun (n,t) => (n,(t,false))} f.body == some f.result do continue
+    let callers := available.filterMap fun j => do
+      let (other,p) ← testAt? log j
+      guard (p.count == prototype.count && other == f)
+      return p
+    if callers.length ≥ 8 then out := ⟨f,callers⟩::out
+  return out
+
+/-- Install extra tests after all ordinary callers and nested bodies
+    have been numbered. A failed call check leaves that plan available. -/
+def withTests? (tests : List Tests) (plan : Plan) : Option Plan := do
+  guard (!tests.isEmpty)
+  let mut table := plan.functions.toArray
+  let mut sites := plan.sites
+  for group in tests do
+    if table.size ≥ 128 then break
+    let id := table.size
+    table := table.push {group.template with name := id}
+    for p in group.callers do
+      for i in [p.first:p.first+p.count] do guard (!sites.contains i)
+      sites := sites.insert p.first ⟨p,id⟩
+  guard (sites.size > plan.sites.size)
+  return {plan with functions := table.toList,sites}
+
+def collectWithTests (log : Log) : Plan × List Tests := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
   let mut busy := Array.replicate log.size false
@@ -692,7 +764,7 @@ def collect (log : Log) : Plan := Id.run do
   -- A frequent reader or pair of scalar operations can save more
   -- than a much longer body with few callers. Reserve a few slots
   -- after the main table fills and require actual reuse per family.
-  let all := groups log
+  let (all,tests) := groups log
   let mut held := if all.size < 128 then 0 else min 16 (all.countP (frequentExit log))
   let mut agenda : Agenda := {}
   -- A deferral removes at least one start and can happen again only
@@ -873,7 +945,9 @@ def collect (log : Log) : Plan := Id.run do
       for offer in occurs do
         sites := sites.insert offer.first ⟨offer,id⟩
         for i in [offer.first:offer.first+offer.count] do busy := busy.set! i true
-  return number table sites saved
+  return (number table sites saved,testFamilies log busy tests)
+
+def collect (log : Log) : Plan := (collectWithTests log).1
 
 def search (e : Expr) := collect (scan e)
 
