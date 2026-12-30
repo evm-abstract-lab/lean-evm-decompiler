@@ -1,0 +1,247 @@
+import Decompiler.High.Flow.Immutable
+import Decompiler.Memory.ErrorFrame
+
+/-!
+Replay the HIR Error(string) analysis against the stack aliases actually
+used by the executable suffix. The proposed encoding must reproduce every
+ordered write. A projection reads the original memory only for uncovered
+positions. The original cursor reload and the final exit can request
+different intervals, including when a write overlaps the cursor itself.
+-/
+namespace Decompiler.High.Flow.Immutable.Errors
+open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
+open Decompiler.MemoryPresentation
+
+private def patch (w : ErrorFrame.Patch) : ErrorWindow.Patch := ⟨w.offset,w.bytes⟩
+
+private def copied : ErrorFrame.Body → Bool
+  | .copied => true
+  | .words => false
+
+private theorem sameWrites (e : ErrorFrame.Encoding) :
+    ErrorWindow.patches (copied e.body) e.message.toUTF8 = e.writes.map patch := by
+  cases e with
+  | mk message body =>
+    cases body <;> simp [ErrorWindow.patches,copied,ErrorFrame.Encoding.writes,patch,
+      IR.be32,Function.comp_def]
+
+private theorem sameByte (base : UInt256) (a : Nat) (ws : List ErrorFrame.Patch) :
+    ErrorWindow.newest base a (ws.map patch) = ErrorFrame.newest base a ws := by
+  induction ws with
+  | nil => rfl
+  | cons w ws ih =>
+    unfold ErrorWindow.newest at *
+    rw [List.map_cons,List.foldr_cons,ih]
+    rfl
+
+/-- The language builtin computes the HIR last-writer projection for
+    *any* window. The base is a word and each field address can wrap. -/
+theorem project (e : ErrorFrame.Encoding) (m : ByteArray) (p : UInt256) (start count : Nat) :
+    ErrorWindow.project (copied e.body) m p e.message.toUTF8 start count =
+      MachineState.readPadded (ErrorFrame.applyWrites p m e.writes) start count := by
+  rw [← ErrorFrame.window_bytes p e.writes start count m (fun j => m[start+j]?.getD 0) (by intros; rfl)]
+  unfold ErrorWindow.project
+  rw [sameWrites]
+  apply congrArg ByteArray.mk
+  apply congrArg (@Array.ofFn _ count)
+  funext i
+  simp only [MemoryBytes.Sequence.at,ErrorFrame.window,sameByte]
+  change _ = if i.val < count then
+    (match ErrorFrame.newest p (start+i.val) e.writes with
+      | some b => b | none => m[start+i.val]?.getD 0) else 0
+  rw [if_pos i.isLt]
+  cases ErrorFrame.newest p (start+i.val) e.writes <;> rfl
+
+private def name : ErrorFrame.Body → String
+  | .copied => "abi.error_copy_window"
+  | .words => "abi.error_words_window"
+
+private theorem value (e : ErrorFrame.Encoding) (m : ByteArray) (p off size : UInt256) :
+    pureValues (name e.body) [] [Bytes.snapshot m,.uint p,Bytes.snapshot e.message.toUTF8,.uint off,.uint size] =
+      some [Bytes.snapshot (MachineState.readPadded (ErrorFrame.applyWrites p m e.writes) off.toNat size.toNat)] := by
+  have primitive (kind : ErrorFrame.Body) (a b : List UInt8) :
+      pureValues (name kind) [] [.bytes a,.uint p,.bytes b,.uint off,.uint size] =
+        some [.bytes (ErrorWindow.project (copied kind) ⟨a.toArray⟩ p ⟨b.toArray⟩ off.toNat size.toNat).data.toList] := by
+    cases kind <;> rfl
+  rw [← project]
+  simp [Bytes.snapshot,primitive]
+
+private def expr (e : ErrorFrame.Encoding) (p off size : Arg) : EvmLang.High.Expr :=
+  .apply (name e.body) [] [.buffer,p.expr,.literal (Bytes.snapshot e.message.toUTF8),off.expr,size.expr]
+
+private theorem get {src d s env p off size b a n} (r : Ready src s)
+    (basis : Arg.word env p = some b) (pos : Arg.word env off = some a) (len : Arg.word env size = some n)
+    (e : ErrorFrame.Encoding) :
+    Bytes.Eval d s env (expr e p off size)
+      (Bytes.snapshot (MachineState.readPadded (ErrorFrame.applyWrites b s.memory e.writes) a.toNat n.toNat)) := by
+  intro ks
+  let literal := EvmLang.High.Expr.literal (Bytes.snapshot e.message.toUTF8)
+  let t := Target.prim (name e.body) []
+  have enter : d.step (machine s env ks (.eval (expr e p off size))) =
+      some (machine s env ks (.args t [] [.buffer,p.expr,literal,off.expr,size.expr]),[]) := liveStep r rfl
+  have data : Bytes.Eval d s env literal (Bytes.snapshot e.message.toUTF8) :=
+    fun _ => Silent.one (liveStep r rfl)
+  apply (Silent.one enter).then
+  apply (evalArg r r (Bytes.buffer r)).then
+  apply (evalArg r r (Bytes.word r basis)).then
+  apply (evalArg r r data).then
+  apply (evalArg r r (Bytes.word r pos)).then
+  apply (evalArg r r (Bytes.word r len)).then
+  exact Bytes.compute r (value e s.memory b a n)
+
+private abbrev Facts := List (Arg × ErrorFrame.Term)
+
+/-- Before the reload only literals and addresses are needed. Later
+    arithmetic need not be interpreted by this checker. Actual exit
+    bounds always come from the already verified live expressions. -/
+private def Agrees (env : Locals) (p : UInt256) (facts : Facts) : Prop :=
+  ∀ a t, (a,t) ∈ facts → Arg.word env a = some (t.eval p 0)
+
+private def search? (arg : Arg) : (facts : Facts) →
+    Option {t : ErrorFrame.Term // ∀ {env p}, Agrees env p facts → Arg.word env arg = some (t.eval p 0)}
+  | [] => none
+  | (a,t)::rest => do
+    if same : arg = a then
+      return ⟨t,fun ok => by subst arg; exact ok a t (List.mem_cons_self ..)⟩
+    else
+      let old ← search? arg rest
+      return ⟨old.val,fun ok => old.property (fun x v hit => ok x v (List.mem_cons_of_mem _ hit))⟩
+
+private def term? (facts : Facts) (a : Arg) :
+    Option {t : ErrorFrame.Term // ∀ {env p}, Agrees env p facts → Arg.word env a = some (t.eval p 0)} :=
+  match a with
+  | .literal x => some ⟨.literal x,fun _ => rfl⟩
+  | other => search? other facts
+
+private def addr? (facts : Facts) (a : Arg) :
+    Option {k : UInt256 // ∀ {env p}, Agrees env p facts → Arg.word env a = some (UInt256.add p k)} := do
+  let ⟨.address k,ok⟩ ← term? facts a | none
+  return ⟨k,ok⟩
+
+private def word? (facts : Facts) (a : Arg) :
+    Option {x : UInt256 // ∀ {env p}, Agrees env p facts → Arg.word env a = some x} := do
+  let ⟨.literal x,ok⟩ ← term? facts a | none
+  return ⟨x,ok⟩
+
+private def equation? (facts : Facts) (op : IR.Binary) (a b : Arg) :
+    Option {t : ErrorFrame.Term // ∀ {env p x y}, Agrees env p facts →
+      Arg.word env a = some x → Arg.word env b = some y → t.eval p 0 = op.apply x y} := do
+  let left ← term? facts a
+  let right ← term? facts b
+  let term ← (show Option {v : ErrorFrame.Term // ∀ p,
+      v.eval p 0 = op.apply (left.val.eval p 0) (right.val.eval p 0)} from
+    match op with
+    | .add => (ErrorFrame.plus left.val right.val).map fun r => ⟨r.val,fun p => r.property p 0⟩
+    | .sub => (ErrorFrame.minus left.val right.val).map fun r => ⟨r.val,fun p => r.property p 0⟩
+    | _ => none)
+  return ⟨term.val,by
+    intro env p x y ok ax by'
+    rw [← Option.some.inj ((left.property ok).symm.trans ax),
+      ← Option.some.inj ((right.property ok).symm.trans by')]
+    exact term.property p⟩
+
+private structure Recipe (src : ByteArray) (i : Image) where
+  slot : UInt256
+  basis : Arg
+  facts : Facts
+  writes : List ErrorFrame.Patch
+  sound : ∀ {env base mem}, Holds src base env i mem →
+    let p := MachineState.readWord base slot.toNat
+    Arg.word env basis = some p ∧ Agrees env p facts ∧ mem = ErrorFrame.applyWrites p base writes
+
+private theorem appendWrite (p : UInt256) (m : ByteArray) (ws : List ErrorFrame.Patch)
+    (k : UInt256) (data : ByteArray) :
+    ErrorFrame.applyWrites p m (ws ++ [⟨k.toNat,data⟩]) =
+      MachineState.writeBytes (ErrorFrame.applyWrites p m ws) data (UInt256.add p k).toNat := by
+  have same : UInt256.ofNat k.toNat = k := by unfold UInt256.ofNat UInt256.toNat; simp
+  simp [ErrorFrame.applyWrites,same]
+
+private def rememberArithmetic {src i} (r : Recipe src i) (op : IR.Binary) (a b out : Arg) :
+    Recipe src (.arithmetic i op a b out) :=
+  match equation? r.facts op a b with
+  | none => ⟨r.slot,r.basis,r.facts,r.writes,by
+      intro env base mem h
+      cases h with
+      | arithmetic before _ _ _ => exact r.sound before⟩
+  | some t => ⟨r.slot,r.basis,(out,t.val)::r.facts,r.writes,by
+      intro env base mem h
+      cases h with
+      | arithmetic before first second result =>
+        obtain ⟨pos,known,eq⟩ := r.sound before
+        refine ⟨pos,?_,eq⟩
+        intro arg val hit
+        rcases List.mem_cons.mp hit with pair|old
+        · cases pair; rw [t.property known first second]; exact result
+        · exact known _ _ old⟩
+
+private def replay? (src : ByteArray) : (i : Image) → Option (Recipe src i)
+  | .read .initial (.literal slot) basis =>
+    some ⟨slot,basis,[(basis,.address 0)],[],by
+      intro env base mem h
+      cases h with
+      | read before pos value =>
+        cases before; cases pos
+        refine ⟨value,?_,rfl⟩
+        intro arg t hit
+        cases List.mem_singleton.mp hit
+        simp [ErrorFrame.Term.eval,ErrorFrame.add_zero,value]⟩
+  | .read prev p v => do
+    let r ← replay? src prev
+    return ⟨r.slot,r.basis,r.facts,r.writes,by
+      intro env base mem h
+      cases h with
+      | read before _ _ => exact r.sound before⟩
+  | .arithmetic prev op a b v => return rememberArithmetic (← replay? src prev) op a b v
+  | .store prev dst v => do
+    let r ← replay? src prev
+    let offset ← addr? r.facts dst
+    let word ← word? r.facts v
+    return ⟨r.slot,r.basis,r.facts,r.writes ++ [⟨offset.val.toNat,IR.be32 word.val⟩],by
+      intro env base mem h
+      cases h with
+      | store before pos value =>
+        obtain ⟨basis,known,eq⟩ := r.sound before
+        refine ⟨basis,known,?_⟩
+        rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
+          Option.some.inj (value.symm.trans (word.property known))]⟩
+  | .copy prev dst off size => do
+    let r ← replay? src prev
+    let offset ← addr? r.facts dst
+    let start ← word? r.facts off
+    let len ← word? r.facts size
+    guard (len.val.toNat ≤ 256)
+    let bytes := MachineState.readPadded src start.val.toNat len.val.toNat
+    return ⟨r.slot,r.basis,r.facts,r.writes ++ [⟨offset.val.toNat,bytes⟩],by
+      intro env base mem h
+      cases h with
+      | copy before pos place count =>
+        obtain ⟨basis,known,eq⟩ := r.sound before
+        refine ⟨basis,known,?_⟩
+        rw [appendWrite,← eq,Option.some.inj (pos.symm.trans (offset.property known)),
+          Option.some.inj (place.symm.trans (start.property known)),
+          Option.some.inj (count.symm.trans (len.property known))]⟩
+  | _ => none
+
+/-- Reuse the HIR word equations to fold constant offsets, e.g.
+    (base+36) - (base+4) = 32 including when an address wraps. -/
+def constant? (src : ByteArray) (i : Image) (op : IR.Binary) (a b : Arg) :
+    Option {value : UInt256 // ∀ {base env mem x y}, Holds src base env i mem →
+      Arg.word env a = some x → Arg.word env b = some y → value = op.apply x y} := do
+  let r ← replay? src i
+  let ⟨.literal value,eq⟩ ← equation? r.facts op a b | none
+  return ⟨value,fun h left right => eq (r.sound h).2.1 left right⟩
+
+/-- The HIR scan proposes a concrete packet. Authorize it only after
+    checking its patches against the actual values from the current path. -/
+def projection? (src : ByteArray) (frame : ErrorFrame.Frame) (i : Image) : Option (Projection src i) := do
+  let r ← replay? src i
+  guard (r.slot.toNat == frame.slot)
+  if verified : r.writes = frame.sourceWrites.map (·.patch) then
+    return ⟨expr frame.encoding r.basis,by
+      intro d s env mem p n off count ready holds pos len
+      obtain ⟨basis,_,eq⟩ := r.sound holds
+      rw [eq,verified,← frame.checked.1]
+      exact get ready basis pos len frame.encoding⟩
+  else none
+
+end Decompiler.High.Flow.Immutable.Errors

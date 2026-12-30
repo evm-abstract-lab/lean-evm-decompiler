@@ -166,13 +166,40 @@ python3 scripts/replay_formal.py sum.evm --source "$src" --save-proof Sum.lean
 第一条命令打印 `return pack_bytes<uint8>((3 + 2))`。同一份文档的完整文本为
 
 ```text
-evm-lang osaka message
+evm-lang osaka message evm64
 @gas(3, 3, 3, 2, 6, 3, 2, 0) return pack_bytes<uint8>((3 + 2))
 ```
 
-`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按外部字节码重新生成规范全文，任何改动都拒绝。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
+`--formal` 保留资源注解，末尾没有换行。每个检查点分别扣费，可以区分同样可见的计算在不同初始 Gas 下的失败位置。原生 `verify-text` 按文件首行声明的入口策略和外部字节码重新生成规范全文，逐字节比较。默认正文是同一棵语法树的可读投影，单独存储它会丢失资源语义。
 
 `replay_formal.py` 为外部字节码和文件的实际内容构造 Lean 定理，由内核核对 `FinalTextCorrect`。若模型中的不透明哈希阻止直接归约，重放器会尝试在相同的符号输入上证明等式。该证明依赖固定模型中的 Keccak 语义。它不验证本机密码库。内核资源不足或表达式无法归约时，脚本会报错。原生验证成功不会替代内核证明。
+
+### 入口 gas 与结构化字节
+
+默认的 `evm64` 和 HIR 阅读器采用同一个条件，即新调用的入口 gas 严格小于 2⁶⁴。要允许任意非负整数，可以执行
+
+```sh
+"$cli" --formal --reading-context unrestricted "$src" > unrestricted.evm
+"$cli" verify-text unrestricted.evm --source "$src"
+"$cli" --artifact --reading-context unrestricted "$src" > unrestricted.json
+"$cli" verify unrestricted.json --source "$src"
+```
+
+入口策略随文件、版本和证书一起重放。语言的 `runChecked` 在进入消息前检查预算。两个策略的逐步执行证明都覆盖任意初始 gas，耗尽 gas 的位置、子调用和原始费用检查点保持一致。[策略和证明](Decompiler/High/Entry.lean)
+
+默认模式下，如果可达状态能负担一次非空内存扩展，那么访问的自然数终点严格小于 2⁴²。`formal.certificate.excludedAccesses` 列出结构化程序中违反该必要条件的常量区间，位置按完整文件和可读正文的 UTF-8 字节计。它不判断该位置是否可达，也不推断空区间的起点或动态指针的下界。可用 `34650400000000005200` 对比这两个模式。无上限模式仍逐项扣费。[内存扩展推导](Decompiler/Reading/Resources.lean)
+
+结构化生成器直接复用 HIR 的错误帧、打包哈希和外部调用布局分析。扫描器只提出候选，生成器逐条核对写入顺序、费用、指针重读和继续执行的程序。对 Router02，`abi.packed_window<address, address>` 描述两个相邻的地址字段。`abi.packed_store<bytes4, uint256>` 表示一次选择器和参数的成组写入。字段可能互相覆盖，每个实际写入仍有 32 字节。调用的目标、实际起点和长度由原程序给出。
+
+`abi.error_copy_window` 只复制消息内容，可能保留原缓冲区的尾字节。`abi.error_words_window` 写入补零后的完整字。若写入影响了游标，两个表达式都按重读后的起点和长度取值。单凭入口预算无法排除这种重叠。[错误帧验证](Decompiler/High/Flow/ErrorWindow.lean) · [合并写入](Decompiler/High/Flow/PackedCompile.lean)
+
+### 简洁的高级语言
+
+默认正文将相邻、只用一次的短表达式展开到消费位置。WETH9 的 `symbol()` 用 `storage.bytes_length(evm.sload(1))` 解码存储头，`abi.dynamic_size(n)` 给出含长度字的对齐大小。`abi.cursor(buffer)` 从快照取出偏移 64 处的游标，保留被其他写入覆盖的可能。
+
+分支合并和循环中，`x3..x6` 包含两端的四个局部变量。`set x0..x2 = x3..x5` 依次完成三次赋值。完整错误帧可以写成 `revert abi.error_copy(buffer, ascii"BAD")`。正式文件通过 `@inline`、`@use` 和 `@frame` 还原原先的求值与收费顺序。旧版本的文件需由原版本复核。
+
+[代数化简、语言缩写与论文](LangCoverage.md#reducing-the-program) · [前后实测](LangCoverage.md#timing-the-two-revisions)
 
 ### 控制流与范围
 
@@ -184,19 +211,38 @@ evm-lang osaka message
 第一个例子能独立证明两个分支，得到
 
 ```text
-evm.mstore(64, 96);
 if (evm.calldatasize() < 4) {
-    revert hex""
+  revert hex""
 } else {
-    stop
+  stop
 }
 ```
 
 - [直线恢复](Decompiler/High/Recovery.lean) 支持常量、栈操作、算术、比较、位运算、PC、JUMPDEST、局部内存、MCOPY、KECCAK256 和显式 STOP、RETURN、REVERT。候选表达式必须证明计算出源程序的精确结果。无法保留计算结构时可使用已证明的字节常量。
-- [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。分支入口仍保留原始内存初始化，读取它可能影响结果。分析预算不限制程序入口 Gas。
+- [入口条件](Decompiler/High/Dispatcher.lean) 支持可变宽度的初始化与跳转目标。两个分支都必须在各自的 128 条指令分析预算内闭合。源侧使用初始化内容计算每个分支的返回值，高级程序只保留相应的资源检查点。分析预算不限制程序入口 Gas。
 - [选择器表](Decompiler/High/Selector.lean) 识别除法、掩码和顺序等值比较产生的分派。WETH9 能恢复 11 组比较位置与跳转目标。入口和分派证明止于后续指令，未验证存储更新、日志或外部调用等函数体。Router02 的树形分派在入口摘要中只列出长度判断。
 
-- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、内存、日志和消息调用。每次调用显式保留输入和输出内存窗口，子帧复用固定 Osaka 模型。失败报告提供实际指令位置。实现与语料测试见 [完整文档覆盖实验](LangCoverage.md)。
+- [上下文相关的完整程序恢复](Decompiler/High/Flow/Compile.lean) 沿经过检查的后继翻译栈上的值、算术、分支、存储、字节值、日志、消息调用、合约创建和异常退出。调用使用有类型的输入和回写视图，完整返回值保持为独立的字节快照，子帧复用固定 Osaka 模型。普通分支、单侧提前终止、共享后继与循环都有相应的证明规则。
+
+条件直接使用布尔比较，例如 `if (0x2751cec == x2)`。当运算需要数值结果时，`bool.word(test)` 将真假转为 1 或 0。带地址掩码的参数可以显示为 `cast<address>(x6)`。这些变换都保留原始收费检查点。
+
+`abi.head(2)` 读取调用数据中从第 68 字节开始的 32 字节。头部按字编号，静态元组可能占多个字。`abi.element(data, i)` 与 `abi.field(base, i)` 按字索引数组元素区和记录字段。完整 JSON 中的 `layouts` 列出选择器、候选类型、推断证据和两种视图的字节位置。类型推断与执行证明分开，复核时会重新计算布局并拒绝被修改的结果。
+
+Router02 已能生成完整的高级语言程序。可以把导出的文件交给独立的语言解释器，或用以下命令核对它和原始字节码的对应关系。
+
+```sh
+cli=.lake/build/bin/decompile
+"$cli" --formal --file Tests/Fixtures/router02.hex > router.evm
+"$cli" verify-text router.evm --source "$(cat Tests/Fixtures/router02.hex)"
+```
+
+完整导出仍会保留共享字节缓冲区和重复的内部函数体。内部函数的返回地址、栈布局和调用点会影响能否合并。无法证明的程序返回具体诊断，并保留 HIR。算法、覆盖率、耗时与 Gigahorse 对照实验见[完整文档覆盖实验](LangCoverage.md)。
+
+高级程序用 `pack_bytes` 与 `unpack_bytes` 表示编码和解码，用切片、不可变的字节值与显式共享的 `buffer` 表示跨语句的数据依赖。例如 `346040526002605efd` 写入一个字后，用末两个字节回滚，得到
+
+```text
+revert slice_zero_padded(pack_bytes<uint256>(evm.callvalue()), 30, 2)
+```
 
 若无法证明完整高级程序，默认命令和 `--formal` 返回非零，标准输出为空。`--artifact` 仍会提供 `hir-only` 诊断、精确 HIR、物理反汇编与字节码。入口匹配时，`formal.guard` 给出条件与后继位置，`selectors` 记录可用的选择器表。没有猜测的函数名，也没有填充未证明的分支。
 

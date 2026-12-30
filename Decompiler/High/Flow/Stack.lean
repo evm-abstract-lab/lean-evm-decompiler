@@ -39,6 +39,17 @@ private theorem liftSub {env slots vs picked} (vals : arguments env slots = some
     arguments env picked = some (picked.map (readWord env)) :=
   bound_iff.mpr ⟨fun a m => (bound_iff.mp vals).1 a (uses a m),rfl⟩
 
+def pushInput? (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) :
+    Option { result : UInt256 × Nat //
+      if p.width.val = 0 then result.1 = 0 ∧ result.2 = 1
+      else ∃ n, imm = some (result.1,n) ∧ result.2 = n+1 } := do
+  if empty : p.width.val = 0 then
+    return ⟨(0,1),by simp [empty]⟩
+  else
+    match h : imm with
+    | none => none
+    | some (v,n) => return ⟨(v,n+1),by simp [empty,h]⟩
+
 theorem paidPush (p : Operation.PushOp) (imm : DecompilerBase.Formal.Imm) (v : UInt256) (width : Nat)
     (encoding : if p.width.val = 0 then v = 0 ∧ width = 1 else ∃ n, imm = some (v,n) ∧ width = n+1)
     (s : State) (pc : UInt256) (vs : List UInt256) (paid : Gas.baseCost .Osaka (.Push p) ≤ s.gasAvailable) :
@@ -64,33 +75,51 @@ def push {src pc slots port} (p : Operation.PushOp) (imm : DecompilerBase.Formal
     · rw [arguments_cons,vals]; rfl
     · exact paidPush p imm v width encoding s pc vs h) tail
 
-def pop {src pc x slots port} (site : Valid src pc .POP none) (cap : (x::slots).length ≤ 1024+1)
-    (tail : Region src (pc+1) slots port) : Region src pc (x::slots) port :=
-  wiring site cap (fun _ _ => rfl) (fun s env vs _ vals _ => by
+theorem popStep {src pc x slots} :
+    ∀ s env vs, Ready src s → arguments env (x::slots) = some vs →
+      ∀ h : Gas.baseCost .Osaka .POP ≤ s.gasAvailable, ∃ ws,
+        arguments env slots = some ws ∧
+        callOperation .POP (raw s pc vs) ((raw s pc vs).consumeGas _ h) none =
+          .ok (raw (deduct s (Gas.baseCost .Osaka .POP)) (pc+1) ws) :=
+  fun s env vs _ vals _ => by
     rw [arguments_cons] at vals
     cases xv : x.word env <;> simp [xv] at vals
     cases rem : arguments env slots <;> simp [rem] at vals
     subst vs
-    exact ⟨_,rfl,rfl⟩) tail
+    exact ⟨_,rfl,rfl⟩
 
-def dup {src pc slots port} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]? = some x)
-    (site : Valid src pc (.Dup d) none)
-    (cap : slots.length+(.Dup d : Operation).pushArity ≤ 1024+(.Dup d : Operation).popArity)
-    (tail : Region src (pc+1) (x::slots) port) : Region src pc slots port :=
-  wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
+def pop {src pc x slots port} (site : Valid src pc .POP none) (cap : (x::slots).length ≤ 1024+1)
+    (tail : Region src (pc+1) slots port) : Region src pc (x::slots) port :=
+  wiring site cap (fun _ _ => rfl) popStep tail
+
+theorem dupStep {src pc slots} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]? = some x) :
+    ∀ s env vs, Ready src s → arguments env slots = some vs →
+      ∀ h : Gas.baseCost .Osaka (.Dup d) ≤ s.gasAvailable, ∃ ws,
+        arguments env (x::slots) = some ws ∧
+        callOperation (.Dup d) (raw s pc vs) ((raw s pc vs).consumeGas _ h) none =
+          .ok (raw (deduct s (Gas.baseCost .Osaka (.Dup d))) (pc+1) ws) :=
+  fun s env vs _ vals h => by
     obtain ⟨all,rfl⟩ := bound_iff.mp vals
     have mem : x ∈ slots := List.mem_of_getElem? found
     refine ⟨readWord env x :: slots.map (readWord env),?_,?_⟩
     · apply bound_iff.mpr
       exact ⟨by simpa using And.intro (all x mem) all,rfl⟩
     · simp only [callOperation,stepF.dup,raw,List.getElem?_map,found,Option.map_some]
-      rfl) tail
+      rfl
 
-def swap {src pc slots after port} (d : Operation.SwapOp) (found : slots.exchange 0 (d.idx.val+1) = some after)
-    (site : Valid src pc (.Swap d) none)
-    (cap : slots.length+(.Swap d : Operation).pushArity ≤ 1024+(.Swap d : Operation).popArity)
-    (tail : Region src (pc+1) after port) : Region src pc slots port :=
-  wiring site cap (fun _ _ => rfl) (fun s env vs _ vals h => by
+def dup {src pc slots port} (d : Operation.DupOp) (x : Arg) (found : slots[d.idx.val]? = some x)
+    (site : Valid src pc (.Dup d) none)
+    (cap : slots.length+(.Dup d : Operation).pushArity ≤ 1024+(.Dup d : Operation).popArity)
+    (tail : Region src (pc+1) (x::slots) port) : Region src pc slots port :=
+  wiring site cap (fun _ _ => rfl) (dupStep d x found) tail
+
+theorem swapStep {src pc slots after} (d : Operation.SwapOp) (found : slots.exchange 0 (d.idx.val+1) = some after) :
+    ∀ s env vs, Ready src s → arguments env slots = some vs →
+      ∀ h : Gas.baseCost .Osaka (.Swap d) ≤ s.gasAvailable, ∃ ws,
+        arguments env after = some ws ∧
+        callOperation (.Swap d) (raw s pc vs) ((raw s pc vs).consumeGas _ h) none =
+          .ok (raw (deduct s (Gas.baseCost .Osaka (.Swap d))) (pc+1) ws) :=
+  fun s env vs _ vals h => by
     obtain ⟨all,rfl⟩ := bound_iff.mp vals
     have uses : ∀ a ∈ after, a ∈ slots := by
       unfold List.exchange at found
@@ -107,7 +136,13 @@ def swap {src pc slots after port} (d : Operation.SwapOp) (found : slots.exchang
     have same := Decompiler.IR.Optimized.Values.exchange_map (readWord env) slots 0 (d.idx.val+1)
     rw [found] at same
     simp only [callOperation,stepF.swap,raw,← same,Option.map_some]
-    rfl) tail
+    rfl
+
+def swap {src pc slots after port} (d : Operation.SwapOp) (found : slots.exchange 0 (d.idx.val+1) = some after)
+    (site : Valid src pc (.Swap d) none)
+    (cap : slots.length+(.Swap d : Operation).pushArity ≤ 1024+(.Swap d : Operation).popArity)
+    (tail : Region src (pc+1) after port) : Region src pc slots port :=
+  wiring site cap (fun _ _ => rfl) (swapStep d found) tail
 
 def destination {src pc slots port} (site : Valid src pc .JUMPDEST none) (cap : slots.length ≤ 1024)
     (tail : Region src (pc+1) slots port) : Region src pc slots port :=

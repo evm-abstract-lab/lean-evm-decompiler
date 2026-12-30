@@ -1,5 +1,6 @@
 import Decompiler
 import Regression.HighDispatcher
+import Regression.HighFrames
 import Regression.HighSelector
 import Regression.Analysis
 import Regression.Stackless

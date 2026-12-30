@@ -10,8 +10,8 @@ def Message.op : Message → Operation
   | .call => .CALL | .callcode => .CALLCODE | .delegate => .DELEGATECALL | .staticCall => .STATICCALL
 
 def Message.name : Message → String
-  | .call => "evm.call.memory" | .callcode => "evm.callcode.memory"
-  | .delegate => "evm.delegatecall.memory" | .staticCall => "evm.staticcall.memory"
+  | .call => "evm.call_into" | .callcode => "evm.callcode_into"
+  | .delegate => "evm.delegatecall_into" | .staticCall => "evm.staticcall_into"
 
 def Message.ofOp : Operation → Option Message
   | .CALL => some .call | .CALLCODE => some .callcode | .DELEGATECALL => some .delegate

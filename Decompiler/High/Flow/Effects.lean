@@ -6,25 +6,22 @@ namespace Decompiler.High.Flow
 open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
 open Decompiler.IR (World EffectResult)
 
-/-- Explicit numerical operands use the same word, world and window kernels
-    already proved for HIR. The reference PC and unused operand stack never
-    become inputs to the expression language. -/
+/-- World effects use explicit word operands. Logs borrow one buffer view
+    followed by the topic words. The reference PC and unused operand stack
+    never become inputs to the expression language. -/
 inductive Effect where
-  | mload | sload | tload | gas | calldataload | hash
-  | mstore | mstore8 | mcopy | sstore | tstore | calldatacopy | codecopy | returndatacopy
-  | balance | extcodesize | extcodehash | extcodecopy | blockhash | blobhash | log0 | log1 | log2 | log3 | log4
+  | sload | tload | gas | calldataload | sstore | tstore
+  | balance | extcodesize | extcodehash | blockhash | blobhash
+  | log0 | log1 | log2 | log3 | log4
   deriving DecidableEq, Repr
 
 def Effect.op : Effect → Operation
-  | .mload => .MLOAD | .sload => .SLOAD | .tload => .TLOAD | .gas => .GAS
-  | .calldataload => .CALLDATALOAD | .hash => .KECCAK256
-  | .mstore => .MSTORE | .mstore8 => .MSTORE8 | .mcopy => .MCOPY
-  | .sstore => .SSTORE | .tstore => .TSTORE | .calldatacopy => .CALLDATACOPY
-  | .codecopy => .CODECOPY | .returndatacopy => .RETURNDATACOPY
+  | .sload => .SLOAD | .tload => .TLOAD | .gas => .GAS
+  | .calldataload => .CALLDATALOAD
+  | .sstore => .SSTORE | .tstore => .TSTORE
   | .balance => .BALANCE
   | .extcodesize => .EXTCODESIZE
   | .extcodehash => .EXTCODEHASH
-  | .extcodecopy => .EXTCODECOPY
   | .blockhash => .BLOCKHASH
   | .blobhash => .BLOBHASH
   | .log0 => .Log ⟨0⟩
@@ -34,38 +31,32 @@ def Effect.op : Effect → Operation
   | .log4 => .Log ⟨4⟩
 
 def Effect.name : Effect → String
-  | .mload => "evm.mload" | .sload => "evm.sload" | .tload => "evm.tload" | .gas => "evm.gas"
-  | .calldataload => "evm.calldataload" | .hash => "evm.keccak256.memory"
-  | .mstore => "evm.mstore" | .mstore8 => "evm.mstore8" | .mcopy => "evm.mcopy"
-  | .sstore => "evm.sstore" | .tstore => "evm.tstore" | .calldatacopy => "evm.calldatacopy"
-  | .codecopy => "evm.codecopy" | .returndatacopy => "evm.returndatacopy"
+  | .sload => "evm.sload" | .tload => "evm.tload" | .gas => "evm.gas"
+  | .calldataload => "evm.calldataload"
+  | .sstore => "evm.sstore" | .tstore => "evm.tstore"
   | .balance => "evm.balance"
   | .extcodesize => "evm.extcodesize"
   | .extcodehash => "evm.extcodehash"
-  | .extcodecopy => "evm.extcodecopy"
   | .blockhash => "evm.blockhash"
   | .blobhash => "evm.blobhash"
-  | .log0 => "evm.log0.memory"
-  | .log1 => "evm.log1.memory"
-  | .log2 => "evm.log2.memory"
-  | .log3 => "evm.log3.memory"
-  | .log4 => "evm.log4.memory"
+  | .log0 => "evm.emit0"
+  | .log1 => "evm.emit1"
+  | .log2 => "evm.emit2"
+  | .log3 => "evm.emit3"
+  | .log4 => "evm.emit4"
 
 def Effect.shape : Effect → Result
-  | .mload | .sload | .tload | .gas | .calldataload | .hash => .word
+  | .sload | .tload | .gas | .calldataload => .word
   | .balance | .extcodesize | .extcodehash | .blockhash | .blobhash => .word
   | _ => .unit
 
 def Effect.ofOp : Operation → Option Effect
-  | .MLOAD => some .mload | .SLOAD => some .sload | .TLOAD => some .tload | .GAS => some .gas
-  | .CALLDATALOAD => some .calldataload | .KECCAK256 => some .hash
-  | .MSTORE => some .mstore | .MSTORE8 => some .mstore8 | .MCOPY => some .mcopy
-  | .SSTORE => some .sstore | .TSTORE => some .tstore | .CALLDATACOPY => some .calldatacopy
-  | .CODECOPY => some .codecopy | .RETURNDATACOPY => some .returndatacopy
+  | .SLOAD => some .sload | .TLOAD => some .tload | .GAS => some .gas
+  | .CALLDATALOAD => some .calldataload
+  | .SSTORE => some .sstore | .TSTORE => some .tstore
   | .BALANCE => some .balance
   | .EXTCODESIZE => some .extcodesize
   | .EXTCODEHASH => some .extcodehash
-  | .EXTCODECOPY => some .extcodecopy
   | .BLOCKHASH => some .blockhash
   | .BLOBHASH => some .blobhash
   | .Log l =>
@@ -77,7 +68,6 @@ private def coreAt (a : Effect) (pc : UInt256) (w paid : IR.World) (xs : List UI
   match a.op with
   | .StackMemFlow op => IR.memoryStorage op pc w paid xs
   | .Env op => IR.environment op w paid xs
-  | .Keccak _ => IR.keccak paid xs
   | .Block op => IR.contextWord op paid xs
   | .Log l => IR.emitLog l.topics.val paid xs
   | _ => .error .InvalidInstruction
@@ -86,7 +76,7 @@ private abbrev core (a : Effect) := coreAt a 0
 
 private theorem independentPC (a : Effect) (pc : UInt256) (w paid : IR.World) (xs : List UInt256) :
     coreAt a pc w paid xs = core a w paid xs := by
-  cases a <;> rcases xs with _|⟨x,_|⟨y,_|⟨z,rest⟩⟩⟩ <;> rfl
+  cases a <;> rcases xs with _|⟨x,rest⟩ <;> rfl
 
 private def kernel (a : Effect) (s : State) (xs : List UInt256) : EffectResult :=
   let fee := Gas.baseCost .Osaka a.op
@@ -104,24 +94,15 @@ private theorem coreFrame (a : Effect) (s : State) (pc : UInt256) (xs rest : Lis
   have same : callOperation a.op t (t.consumeGas _ p) none =
       Proof.effectFrame t a.op.popArity (coreAt a t.pc t.toSharedState (t.consumeGas _ p).toSharedState (t.stack.take a.op.popArity)) := by
     cases a with
-    | mload => exact (Proof.memory_eq t .MLOAD fee p (by decide) (by decide)).symm
     | sload => exact (Proof.memory_eq t .SLOAD fee p (by decide) (by decide)).symm
     | tload => exact (Proof.memory_eq t .TLOAD fee p (by decide) (by decide)).symm
     | gas => exact (Proof.memory_eq t .GAS fee p (by decide) (by decide)).symm
     | calldataload => exact (Proof.env_eq t .CALLDATALOAD fee p).symm
-    | hash => exact (Proof.keccak_eq t fee p).symm
-    | mstore => exact (Proof.memory_eq t .MSTORE fee p (by decide) (by decide)).symm
-    | mstore8 => exact (Proof.memory_eq t .MSTORE8 fee p (by decide) (by decide)).symm
-    | mcopy => exact (Proof.memory_eq t .MCOPY fee p (by decide) (by decide)).symm
     | sstore => exact (Proof.memory_eq t .SSTORE fee p (by decide) (by decide)).symm
     | tstore => exact (Proof.memory_eq t .TSTORE fee p (by decide) (by decide)).symm
-    | calldatacopy => exact (Proof.env_eq t .CALLDATACOPY fee p).symm
-    | codecopy => exact (Proof.env_eq t .CODECOPY fee p).symm
-    | returndatacopy => exact (Proof.env_eq t .RETURNDATACOPY fee p).symm
     | balance => exact (Proof.env_eq t .BALANCE fee p).symm
     | extcodesize => exact (Proof.env_eq t .EXTCODESIZE fee p).symm
     | extcodehash => exact (Proof.env_eq t .EXTCODEHASH fee p).symm
-    | extcodecopy => exact (Proof.env_eq t .EXTCODECOPY fee p).symm
     | blockhash => exact (Proof.context_eq t .BLOCKHASH fee p).symm
     | blobhash => exact (Proof.context_eq t .BLOBHASH fee p).symm
     | log0 => exact (Proof.log_eq t ⟨0⟩ fee p).symm
@@ -151,7 +132,7 @@ set_option maxRecDepth 4096 in
 set_option maxHeartbeats 800000 in
 private theorem Effect.stage (a : Effect) {src s} (r : Ready src s) (xs : List UInt256)
     (arity : xs.length = a.op.popArity) :
-    native a.name (xs.map Scalar.uint) s =
+    native a.name ((inputShape a.op).values xs) s =
       let input := {s with stack := xs}
       let t := applyOperation a.op input
       collect a.op t (operationEvents a.op input t ++ observeExit t) := by
@@ -185,7 +166,7 @@ set_option maxRecDepth 4096 in
 set_option maxHeartbeats 800000 in
 private theorem Effect.staged (a : Effect) {src s} (r : Ready src s) (xs : List UInt256)
     (arity : xs.length = a.op.popArity) :
-    native a.name (xs.map Scalar.uint) s =
+    native a.name ((inputShape a.op).values xs) s =
       let t := raw s s.pc xs
       let y := DecompilerBase.Formal.finish t (Proof.effectFrame t a.op.popArity (kernel a s xs))
       collect a.op y (operationEvents a.op t y ++ observeExit y) := by
@@ -231,16 +212,6 @@ private theorem storeResult (paid : IR.World) (key value : UInt256) {w : IR.Worl
   split at h <;> cases h
   exact ⟨rfl,rfl⟩
 
-private theorem copied (paid : IR.World) (fromOffset toOffset len : UInt256) (data : ByteArray)
-    {w : IR.World} {out : Option UInt256} (h : IR.readBuffer paid fromOffset toOffset len data = .ok (w,out)) :
-    w.executionEnv = paid.executionEnv ∧ out = none := by
-  simp only [IR.readBuffer,IR.World.touch,expandBind,chargeBind] at h
-  try dsimp only at h
-  split at h <;> try contradiction
-  split at h <;> cases h
-  exact ⟨rfl,rfl⟩
-
-set_option linter.unusedSimpArgs false in
 private theorem coreShape (a : Effect) (s : State) (fee : Nat) (p : fee ≤ s.gasAvailable)
     (xs : List UInt256) {w : IR.World} {v : Option UInt256}
     (h : core a s.toSharedState (s.consumeGas fee p).toSharedState xs = .ok (w,v)) :
@@ -256,17 +227,10 @@ private theorem coreShape (a : Effect) (s : State) (fee : Nat) (p : fee ≤ s.ga
     split at h <;> try contradiction
     obtain ⟨env,rfl⟩ := storeResult _ _ _ h
     exact ⟨env,rfl⟩
-  case returndatacopy =>
-    rcases xs with _|⟨off,_|⟨fromOffset,_|⟨n,tail⟩⟩⟩ <;> try contradiction
-    change (if fromOffset.toNat+n.toNat > s.returnData.size then .error .InvalidMemoryAccess else
-      IR.readBuffer (s.consumeGas fee p).toSharedState fromOffset off n s.returnData) = _ at h
-    split at h <;> try contradiction
-    obtain ⟨env,rfl⟩ := copied _ _ _ _ _ h
-    exact ⟨env,rfl⟩
   all_goals
-    rcases xs with _|⟨x,_|⟨y,_|⟨z,_|⟨t,tail⟩⟩⟩⟩ <;>
-      simp only [core,coreAt,Effect.op,IR.memoryStorage,IR.environment,IR.keccak,IR.contextWord,IR.emitLog,IR.readBuffer,
-        IR.World.touch,IR.World.touchTwo,expandBind,chargeBind,Effect.shape,Result.isWord] at h ⊢
+    rcases xs with _|⟨x,_|⟨y,tail⟩⟩ <;>
+      simp only [core,coreAt,Effect.op,IR.memoryStorage,IR.environment,IR.contextWord,IR.emitLog,
+        IR.World.touch,expandBind,chargeBind,Effect.shape,Result.isWord] at h ⊢
   all_goals
     repeat first
       | contradiction
@@ -333,7 +297,7 @@ private theorem Effect.collects (a : Effect) {src s} (r : Ready src s)
 private theorem Effect.nativeModel (a : Effect) {src s} (r : Ready src s) (xs : List UInt256)
     (arity : xs.length = a.op.popArity) :
     let t := raw s s.pc xs; let y := runOp a.op t none
-    native a.name (xs.map Scalar.uint) s = collect a.op y (operationEvents a.op t y ++ observeExit y) := by
+    native a.name ((inputShape a.op).values xs) s = collect a.op y (operationEvents a.op t y ++ observeExit y) := by
   have eq := a.model s s.pc xs [] arity
   rw [List.append_nil] at eq
   dsimp only; rw [eq]; exact a.staged r xs arity

@@ -260,9 +260,6 @@ theorem source_path {s q} (ok : Matches s q) (i : Invocation) (reg : ordinary i)
   refine ⟨(branchPush q i).frame s i, localPays reg (.push q.dest.op) _ 3 p6 (by exact of_decide_eq_true rfl) rfl,?_⟩
   exact ⟨_,extraPays reg .jump p7 (by exact of_decide_eq_true rfl) (fun g h => jumpOutcome s q i g h valid),rfl⟩
 
-private def store (q : Guard) : Expr :=
-  .apply "evm.mstore" [] [.literal (.uint 64),.literal (.uint q.free.value)]
-
 private def readSize : Expr := .apply "evm.calldatasize" [] []
 
 private def condExpr (q : Guard) : Expr :=
@@ -270,13 +267,11 @@ private def condExpr (q : Guard) : Expr :=
   -- PUSH and JUMPI are silent and charge before choosing either arm.
   .apply "<" [] [readSize,.meter [.fixed 3,.fixed 3,.fixed 10] (.literal (.uint q.limit))]
 
-private def condition (q : Guard) (yes no : Expr) : Expr :=
-  .meter [.fixed 3] (.branch (condExpr q) yes no)
-
-/-- No synthetic jumps, embedded source bytes or invented arm semantics.
-    A caller supplies both complete bodies and proves the continuations. -/
+/-- The initializer is evaluated on the source side when recovering the arms.
+    Retain the two PUSHes, the atomic expansion/store fee and the threshold
+    PUSH as separate checkpoints before reading the input size. -/
 def document (q : Guard) (yes no : Expr) : Document :=
-  ⟨[],.seq (.meter [.fixed 3,.fixed 3] (store q)) (condition q yes no),[]⟩
+  ⟨[],.meter [.fixed 3,.fixed 3,.fixed 12,.fixed 3] (.branch (condExpr q) yes no),[],.evm64⟩
 
 private def mk (i : Invocation) (k : Local) (c : Control) (ks : List Kont) (g : Nat) : Machine :=
   ⟨k.frame .empty i g,c,[],ks⟩
@@ -324,62 +319,8 @@ private theorem meter (d : Document) (i : Invocation) (k : Local)
     simp only [t,pay,gas,if_neg low]
     rfl
 
-private def storedHigh (q : Guard) : Local := {stored q with pc := 1}
-private def readHigh (q : Guard) : Local := {stored q with pc := 2}
-private def scratch (q : Guard) : Local := {stack := [64,q.free.value]}
-
-private theorem writeCost (q : Guard) (i : Invocation) (g : Nat) :
-    applyOperation .MSTORE ((scratch q).frame .empty i g) =
-      if 12 ≤ g then (storedHigh q).frame .empty i (g-12)
-      else {(scratch q).frame .empty i g with halt := .Exception .OutOfGas} := by
-  have eff : effect? (scratch q) none .store = some ⟨12,.more (storedHigh q)⟩ := by
-    simp only [effect?,scratch,storedHigh,stored,storeEffect,Local.advance,Local.expand,initialMemory]
-    simp only [show (64:UInt256).toNat = 64 from rfl, Bool.false_eq_true,if_false, if_pos (by decide : 64+32 ≤ 4096), expansion]
-    congr 3
-  have eq := effect_correct _ .empty i g _ _ _ eff
-  have mid (t : State) :
-      applyOperation .MSTORE t = finish t (if h : Gas.baseCost t.fork .MSTORE ≤ t.gasAvailable
-        then stepF.stackMemFlow t (t.consumeGas _ h) .MSTORE else .error .OutOfGas) := by
-    unfold applyOperation
-    dsimp only
-    split <;> rfl
-  exact (mid _).trans eq
-
-private def writer (q : Guard) : Control :=
-  .args (.prim "evm.mstore" []) [.uint q.free.value,.uint 64] []
-
-set_option maxHeartbeats 1800000 in
-private theorem storePays (d : Document) (q : Guard) (i : Invocation) (ks : List Kont) :
-    Pays (language d) i (mk i start (.eval (.meter [] (store q))) ks)
-      (mk i (storedHigh q) (.values [.unit]) ks) 12 := by
-  let t := Target.prim "evm.mstore" []
-  let a := EvmLang.Scalar.uint 64
-  let b := EvmLang.Scalar.uint q.free.value
-  apply before (mk i start (.eval (store q)) ks) (fun _ => rfl)
-  apply before (mk i start (.args t [] [.literal a,.literal b]) ks) (fun _ => rfl)
-  apply before (mk i start (.eval (.literal a)) (.collect t [] [.literal b] :: ks)) (fun _ => rfl)
-  apply before (mk i start (.values [a]) (.collect t [] [.literal b] :: ks)) (fun _ => rfl)
-  apply before (mk i start (.args t [a] [.literal b]) ks) (fun _ => rfl)
-  apply before (mk i start (.eval (.literal b)) (.collect t [a] [] :: ks)) (fun _ => rfl)
-  apply before (mk i start (.values [b]) (.collect t [a] [] :: ks)) (fun _ => rfl)
-  apply before (mk i start (writer q) ks) (fun _ => rfl)
-  intro g
-  let s := (scratch q).frame .empty i g
-  let u := mk i start (writer q) ks g
-  have step : d.step u = afterNative u "evm.mstore"
-      (collect .MSTORE (applyOperation .MSTORE s) (observeExit (applyOperation .MSTORE s))) := by
-    change afterNative u "evm.mstore" (native "evm.mstore" [a,b] _) = _
-    rfl
-  dsimp only [s] at step
-  rw [writeCost] at step
-  constructor
-  · intro ok
-    rw [if_pos ok] at step
-    exact ⟨0,Steps.one step⟩
-  · intro low
-    rw [if_neg low] at step
-    exact ⟨⟨{s with halt := .Exception .OutOfGas},.values [],[],ks⟩,
-      ⟨0,Steps.one step⟩,rfl⟩
+/-- CALLDATASIZE is the only native operation in the structured guard. -/
+private def readHigh : Local := {pc := 1}
 
 private def right (q : Guard) : Expr :=
   .meter [.fixed 3,.fixed 3,.fixed 10] (.literal (.uint q.limit))
@@ -389,10 +330,10 @@ private def cmpTarget := Target.prim "<" []
 private def waitSize (q : Guard) (yes no : Expr) :=
   [Kont.collect cmpTarget [] [right q], .choose yes no]
 
-private theorem sizeCost (q : Guard) (i : Invocation) (g : Nat) :
-    let s := (storedHigh q).frame .empty i g
+private theorem sizeCost (i : Invocation) (g : Nat) :
+    let s := start.frame .empty i g
     applyOperation .CALLDATASIZE s =
-      if 2 ≤ g then { (readHigh q).frame .empty i (g-2) with stack := [sizeOfInput i] }
+      if 2 ≤ g then { readHigh.frame .empty i (g-2) with stack := [sizeOfInput i] }
       else {s with halt := .Exception .OutOfGas} := by
   dsimp only
   unfold applyOperation
@@ -407,9 +348,9 @@ private theorem sizeCost (q : Guard) (i : Invocation) (g : Nat) :
 set_option maxHeartbeats 1200000 in
 private theorem sizePays (d : Document) (q : Guard) (i : Invocation) (yes no : Expr) :
     Pays (language d) i
-      (mk i (storedHigh q) (.eval (.meter [] (.branch (condExpr q) yes no))) [])
-      (mk i (readHigh q) (.values [.uint (sizeOfInput i)]) (waitSize q yes no)) 2 := by
-  let k := storedHigh q
+      (mk i start (.eval (.meter [] (.branch (condExpr q) yes no))) [])
+      (mk i readHigh (.values [.uint (sizeOfInput i)]) (waitSize q yes no)) 2 := by
+  let k := start
   let ks := [Kont.choose yes no]
   let waiting := waitSize q yes no
   let args := Control.args (.prim "evm.calldatasize" []) [] []
@@ -454,13 +395,13 @@ private theorem afterStep {d : Document} {i : Invocation} {a b : Nat → Machine
 /-- The language reaches the chosen arm with no residual operands or locals.
     The interpreter's administrative PC counts native operations only. -/
 def resumeAt (q : Guard) (i : Invocation) (yes no : Expr) :=
-  mk i (readHigh q) (.eval (if q.short i then yes else no)) []
+  mk i readHigh (.eval (if q.short i then yes else no)) []
 
 /-- A public normal form for proving the next block, without unfolding
     any private evaluator lemmas or retaining guard-local bindings. -/
 theorem resumeAt_eq (q : Guard) (i : Invocation) (yes no : Expr) (g : Nat) :
     resumeAt q i yes no g =
-      ⟨({boundary q i with pc := 2} : Local).frame .empty i g,
+      ⟨({pc := 1} : Local).frame .empty i g,
         .eval (if q.short i then yes else no),[],[]⟩ := rfl
 
 private def waitLimit (i : Invocation) (yes no : Expr) :=
@@ -469,12 +410,12 @@ private def waitLimit (i : Invocation) (yes no : Expr) :=
 set_option maxHeartbeats 1800000 in
 private theorem choosePays (d : Document) (q : Guard) (i : Invocation) (yes no : Expr) :
     Pays (language d) i
-      (mk i (readHigh q) (.eval (.meter [.fixed 10] (.literal (.uint q.limit)))) (waitLimit i yes no))
+      (mk i readHigh (.eval (.meter [.fixed 10] (.literal (.uint q.limit)))) (waitLimit i yes no))
       (resumeAt q i yes no) 10 := by
   let a := EvmLang.Scalar.uint (sizeOfInput i)
   let b := EvmLang.Scalar.uint q.limit
   let ks := [Kont.choose yes no]
-  let k := readHigh q
+  let k := readHigh
   let waiting := waitLimit i yes no
   apply afterStep (mk i k (.values [.boolean (q.short i)]) ks) (fun _ => rfl)
   apply afterStep (mk i k (.args cmpTarget [b,a] []) ks) (fun _ => rfl)
@@ -489,14 +430,13 @@ theorem high_path (q : Guard) (yes no : Expr) (i : Invocation) (reg : ordinary i
     Path (language d) i (fun g => d.start (input {i with gas := g}))
       (resumeAt q i yes no) schedule := by
   let d := document q yes no
-  let ks := [Kont.next (condition q yes no)]
-  let k := readHigh q
+  let branch := Expr.branch (condExpr q) yes no
+  let k := readHigh
   let v := EvmLang.Scalar.uint q.limit
   let waiting := waitLimit i yes no
-  refine ⟨mk i start (.eval (.meter [.fixed 3] (store q))) ks,?_,?_⟩
+  refine ⟨mk i start (.eval (.meter [.fixed 3,.fixed 12,.fixed 3] branch)) [],?_,?_⟩
   · apply before (mk i start (.eval d.body) []) ?_
-    · apply before (mk i start (.eval (.meter [.fixed 3,.fixed 3] (store q))) ks) (fun _ => rfl)
-      exact meter d i _ _ _ _ _
+    · exact meter d i start 3 [.fixed 3,.fixed 12,.fixed 3] branch []
     · intro g
       let s := start.frame .empty i g
       have off : precompileActive s = false := reg
@@ -504,10 +444,8 @@ theorem high_path (q : Guard) (yes no : Expr) (i : Invocation) (reg : ordinary i
       simp only [transition,off,Bool.false_eq_true,if_false]
       rfl
   refine ⟨_,meter d i _ _ _ _ _,?_⟩
-  refine ⟨_,storePays d q i ks,?_⟩
-  refine ⟨mk i (storedHigh q) (.eval (.meter [] (.branch (condExpr q) yes no))) [],?_,?_⟩
-  · apply before (mk i (storedHigh q) (.eval (condition q yes no)) []) (fun _ => rfl)
-    exact meter d i _ _ _ _ _
+  refine ⟨_,meter d i _ _ _ _ _,?_⟩
+  refine ⟨_,meter d i _ _ _ _ _,?_⟩
   refine ⟨_,sizePays d q i yes no,?_⟩
   refine ⟨mk i k (.eval (.meter [.fixed 3,.fixed 10] (.literal v))) waiting,?_,?_⟩
   · apply before (mk i k (.args cmpTarget [.uint (sizeOfInput i)] [right q]) [.choose yes no])
@@ -561,9 +499,10 @@ theorem Path.exhausted {α : Type} {sys : System α} {i : Invocation} {a b : Nat
     · rename_i no
       exact (pay g).2 no
 
-/-- Either the chosen successor with the exact memory image, empty stack
-    and remaining gas, or the matching failure event at the first unpaid
-    checkpoint. A precompile invocation bypasses the dispatcher entirely. -/
+/-- At a paid cut the source retains the initialized memory and the
+    structured guard has no buffer. Both reach the chosen successor with
+    the same remaining gas. Otherwise both fail at the first unpaid
+    checkpoint. Precompile invocations bypass the guard. -/
 theorem sound {s q} (accepted : recognize s = some q)
     (yes no : Expr) (i : Invocation) (reg : ordinary i) :
     let d := document q yes no
@@ -589,7 +528,8 @@ theorem sound {s q} (accepted : recognize s = some q)
 
 /-- The caller of this rule must supply a simulation for *all* reachable
     successor pairs, including all input lengths and all gas left after
-    the guard. These are ordinary states at cuts, not new message entries.
+    the guard. In particular, any read of initialized source bytes must
+    be justified against the empty buffer at the structured cut.
     The relation may also contain cycles, reentry and nested calls. -/
 structure Continuations (s : ByteArray) (q : Guard) (yes no : Expr) where
   rel : State → Machine → Prop
@@ -674,7 +614,9 @@ theorem publishGuard_sound {s q yes no out} {accepted : recognize s = some q}
 
 /-! ## Bounded recovery of complete, closed arms
 
-Each branch starts in the actual post-guard memory image. A branch may
+Recovery starts each source branch in the exact post-guard memory image.
+The resulting expression carries the resolved bytes and costs, so the
+structured branch needs no copy of that memory. A branch may
 finish anywhere in the source. The byte after a terminal is not assumed
 to be executable, and branch targets need not be adjacent. Every accepted
 instruction still has a physical site in the original byte array.
@@ -882,7 +824,7 @@ def entryRows? (src : ByteArray) : Option (List Row) :=
 
 def entryEvidence? (src : ByteArray) : Option Evidence := do
   let a ← entryPath? src
-  let d : Document := ⟨[],a.body,[]⟩
+  let d : Document := ⟨[],a.body,[],.evm64⟩
   return ⟨src,d,ofFinite (by
     intro i
     cases active : precompileActive (i.start src) with
@@ -902,7 +844,7 @@ def entryEvidence? (src : ByteArray) : Option Evidence := do
     39 units of gas, when reaching the guard is possible but paying for a
     taken destination is not. -/
 private def closeArms {s q}
-    (yes : Arm s (readHigh q) (atArm q q.dest.value)) (no : Arm s (readHigh q) (atArm q q.fallthrough)) :
+    (yes : Arm s readHigh (atArm q q.dest.value)) (no : Arm s readHigh (atArm q q.fallthrough)) :
     Continuations s q yes.body no.body where
   rel x y := (x.isDone = true ∧ y.done = true) ∨ ∃ i : Invocation, ordinary i ∧
     ∃ g, x = (boundary q i).frame s i g ∧ y = resumeAt q i yes.body no.body g
@@ -921,26 +863,25 @@ private def closeArms {s q}
       simp only [boundary,Guard.successor,resumeAt,h,if_true]
       exact .inr ⟨es,u,v,left,right,.inl done⟩
 
-private structure Plan (s : ByteArray) where
-  guard : Guard
+private structure Plan (s : ByteArray) (guard : Guard) where
   matched : recognize s = some guard
-  yes : Arm s (readHigh guard) (atArm guard guard.dest.value)
-  no : Arm s (readHigh guard) (atArm guard guard.fallthrough)
+  yes : Arm s readHigh (atArm guard guard.dest.value)
+  no : Arm s readHigh (atArm guard guard.fallthrough)
 
 /-- Fuel limits the compiler, never the gas budget or invocation domain.
     An unsupported or unterminated arm makes the entire plan unavailable. -/
-private def plan? (s : ByteArray) : Option (Plan s) := do
+private def plan? (s : ByteArray) : Option (Σ q, Plan s q) := do
   match matched : recognize s with
   | none => none
   | some q =>
-    let yes ← arm? s (readHigh q) (atArm q q.dest.value) 128
-    let no ← arm? s (readHigh q) (atArm q q.fallthrough) 128
-    return ⟨q,matched,yes,no⟩
+    let yes ← arm? s readHigh (atArm q q.dest.value) 128
+    let no ← arm? s readHigh (atArm q q.fallthrough) 128
+    return ⟨q,⟨matched,yes,no⟩⟩
 
 /-- Source sites for the two branches, in short-input / long-input order.
     A shared tail may legitimately occur in both lists. -/
 def rows? (s : ByteArray) : Option (List Row × List Row) := do
-  let p ← plan? s
+  let ⟨_,p⟩ ← plan? s
   return (p.yes.rows,p.no.rows)
 
 theorem rows_physical {s yes no} (ok : rows? s = some (yes,no)) :
@@ -949,13 +890,14 @@ theorem rows_physical {s yes no} (ok : rows? s = some (yes,no)) :
   cases h : plan? s with
   | none => simp [h] at ok
   | some p =>
+    obtain ⟨q,p⟩ := p
     simp [h] at ok
     obtain ⟨rfl,rfl⟩ := ok
     exact ⟨p.yes.physical,p.no.physical⟩
 
 def evidence? (s : ByteArray) : Option Evidence := do
-  let p ← plan? s
-  return ⟨s,document p.guard p.yes.body p.no.body,
+  let ⟨q,p⟩ ← plan? s
+  return ⟨s,document q p.yes.body p.no.body,
     certificate p.matched (closeArms p.yes p.no)⟩
 
 def produce : Producer := fun s =>
