@@ -736,6 +736,44 @@ def check_word_loops(temp):
     verify_text(temp / "copy-image.evm", source, doc["text"].replace("  x11\n}", "  x0\n}"), 1)
 
 
+def check_loop_recheck_sites(temp):
+    # Entering the loop proves the repeated check succeeds. The disassembly
+    # retains the whole failure arm, including both pushes before REVERT.
+    # Inverting the second guard makes that arm reachable again.
+    for inverted, source in [
+        (False, "5f3560203581525f5b8151811015610025578151811061001d575f5ffd5b600101610008565b505000"),
+        (True, "5f3560203581525f5b815181101561002657815181101561001e575f5ffd5b600101610008565b505000"),
+    ]:
+        data = artifact(source)
+        doc = data["formal"]
+        assert doc["status"] == "certified" and "while " in doc["reading"]
+        assert ("revert " in doc["reading"]) == inverted
+        rows, links = doc["certificate"]["rows"], data["mapping"]
+        fail = 26 + int(inverted)
+        fault = [r for r in data["disassembly"] if fail <= r["pc"] < fail + 3]
+        assert [r["name"] for r in fault] == ["PUSH0", "PUSH0", "REVERT"]
+        expected = [r["pc"] for r in data["disassembly"] if inverted or r not in fault]
+        assert [r["pc"] for r in rows] == expected
+        assert {m["step"] for m in links} == set(range(len(rows)))
+        if not inverted:
+            # Two source reads and two jumps share one displayed predicate.
+            # All four charges remain distinct and in physical order.
+            fees = []
+            for pcs, role, price in [((10, 19), "value", "memory(3, x0, 32, 0)"),
+                                     ((17, 25), "statement", "10")]:
+                hits = [m for m in links if rows[m["step"]]["pc"] in pcs]
+                spans = [m for m in hits if m["role"] == role]
+                assert sorted(rows[m["step"]]["pc"] for m in spans) == list(pcs)
+                assert len({(m["readingStart"], m["readingEnd"]) for m in spans}) == 1
+                charges = [m for m in hits if m["role"] == "resource"]
+                assert sorted(rows[m["step"]]["pc"] for m in charges) == list(pcs)
+                assert all(doc["text"][m["start"]:m["end"]] == price for m in charges)
+                fees.extend(charges)
+            fees.sort(key=lambda m: m["step"])
+            assert all(a["end"] < b["start"] for a, b in zip(fees, fees[1:]))
+        verify_text(temp / "loop-recheck.evm", source, doc["text"])
+
+
 def check_overlapping_loop(temp):
     # Sixteen-byte overlap requires a fresh read on every visit. One
     # differing increment at the last use cannot share the same code.
@@ -5361,6 +5399,7 @@ def main():
         check_private_image()
         check_shared_decisions(path.parent)
         check_repeated_checks(path.parent)
+        check_loop_recheck_sites(path.parent)
         check_overlapping_loop(path.parent)
         check_image_inputs(path.parent)
         check_overlay_handoffs(path.parent)

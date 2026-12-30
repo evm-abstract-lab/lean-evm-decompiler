@@ -201,6 +201,9 @@ def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Sp
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match pos, children with
+  -- Rebuilding a dead statement must not turn its proof of
+  -- unreachability into an ordinary location lookup failure.
+  | .retired,_ => .retired
   | .window ..,_ => pos
   | .replayed f r _,[c,a,b] => .replayed f r [c,a,b]
   | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
@@ -271,6 +274,7 @@ where
 private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : Nat → SpanIndex
   | 0 => next
   | n+1 => match index with
+    | .retired => .retired
     | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
     | .node f r _ => .node f r [next]
     | _ => .missing
