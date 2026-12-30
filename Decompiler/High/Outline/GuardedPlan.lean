@@ -18,13 +18,12 @@ private structure Triple where
 
 private def adjacent? (log : Log) (plan : Plan) (first : Use) : Option Triple := do
   guard (first.first > 0 && first.form == .payload)
-  let tag ← (log[first.first]?.join).bind (·.guarded)
-  let code ← tag.triple
+  let .message _ (some code) ← (log[first.first]?.join).bind (·.guarded) | none
   let choice ← plan.sites[first.first + first.count]?
   guard (choice.form == .selection && choice.count == 1 && !choice.inputs.isEmpty)
   let last ← plan.sites[choice.first+2]?
   guard (last.form == .payload && last.function != first.function &&
-    (log[last.first]?.join).any (·.guarded.isSome))
+    (log[last.first]?.join).any (·.guardMessageBytes.isSome))
   return ⟨first,choice,last,code⟩
 
 private def typed (f : Func) : Bool :=

@@ -11,24 +11,25 @@ open EvmLang EvmLang.High EvmSemantics EVM Flow Simplify DecompilerBase.Structur
 abbrev names (x : Locals) := x.map Prod.fst
 
 structure Pending where
-  index : Nat
-  temp : Nat
+  job : Action
   keys : List Nat
   pops : List Nat
-  distinct : index ≠ temp
-  clear : index ∉ keys
+  clear : job.clear keys
   count : pops.sum = keys.length
 
 namespace Pending
 variable (p : Pending)
 
-def root (i t : Nat) (h : i ≠ t) : Pending := ⟨i,t,[],[],h,by simp,rfl⟩
+def root (job : Action) : Pending :=
+  ⟨job,[],[],by cases job <;> simp [Action.clear],rfl⟩
 
-def extend (ids : List Nat) (free : p.index ∉ ids) : Pending :=
-  ⟨p.index,p.temp,ids ++ p.keys,ids.length :: p.pops,p.distinct,
-    by simp [free,p.clear],by simp [p.count]⟩
+def extend (ids : List Nat) (free : p.job.clear ids) : Pending :=
+  ⟨p.job,ids ++ p.keys,ids.length :: p.pops,by
+    have old := p.clear
+    cases eq : p.job <;> rw [eq] at free old <;> simp [Action.clear] at free old ⊢ <;> grind,
+    by simp [p.count]⟩
 
-def saved := Kont.bind [some p.temp] (.assign p.index (.var p.temp))
+def saved := Kont.bind p.job.temps p.job.emit
 def left (a : List Kont) := p.pops.map Kont.pop ++ p.saved::a
 def right (b : List Kont) := p.pops.map Kont.pop ++ b
 
@@ -40,6 +41,8 @@ inductive Mode : Iteration → Iteration → Prop where
 
 inductive Frame : Kont → Kont → Prop where
   | bind {ns u v} : Change u v → Frame (.bind ns u) (.bind ns v)
+  | ignore {ns} {fs : List Fee} : fs.all fixed →
+      Frame (.bind ns (billedUnit fs)) (.next (billedUnit fs))
   | assign {n} : Frame (.assign n) (.assign n)
   | setBuffer : Frame .setBuffer .setBuffer
   | next {u v} : Change u v → Frame (.next u) (.next v)
@@ -61,19 +64,33 @@ inductive Frames : List Nat → List Kont → List Kont → Prop where
   | restore {env a b ks} : Frames (names env) a b →
       Frames ks (.restore env::a) (.restore env::b)
   | freeze {ks a b n} : Frames ks a b → Frames (n::ks) (.freeze n::a) (.freeze n::b)
-  | pendingNext {ks a b u v} (p : Pending) : Frames ks a b → Finish p.index u v →
+  | pendingNext {ks a b u v} (p : Pending) : Frames ks a b → Finish p.job u v →
       Frames (p.keys ++ ks) (.next u::p.left a) (.next v::p.right b)
   | pendingBind {ks a b u v ns} (p : Pending) : Frames ks a b →
-      p.index ∉ List.filterMap id ns → Finish p.index u v →
+      p.job.clear (List.filterMap id ns) → Finish p.job u v →
       Frames (p.keys ++ ks) (.bind ns u::p.left a) (.bind ns v::p.right b)
+  | pendingChoose {ks a b u v e f} (p : Pending) : Frames ks a b →
+      Finish p.job u v → Finish p.job e f →
+      Frames (p.keys ++ ks) (.choose u e::p.left a) (.choose v f::p.right b)
+  | pendingLeave {ks a b} (p : Pending) : Frames ks a b →
+      Frames (p.keys ++ ks) (.leave::p.left a) (.leave::p.right b)
 
 inductive Related (d : Document) : Nat → Machine → Machine → Prop where
   | start {s u v} : Change u v →
       Related d 0 (machine s [] [] (.start u)) (machine s [] [] (.start v))
   | eval {s x a b u v} : Frames (names x) a b → Change u v →
       Related d 1 (machine s x a (.eval u)) (machine s x b (.eval v))
+  | prepaid {s x a b w ns e u v fs gs} (job : Action) :
+      Frames (names x) a b → job.clear (List.filterMap id ns) → Finish job u v →
+      Related d 3
+        (machine s x (.bind job.temps job.emit::a) (.eval (.meter fs (.bind w ns (.meter gs e) u))))
+        (machine s x (.bind ns v::b) (.eval (.meter (fs ++ gs) e)))
+  | trailing {s x a b} (extra : Locals) {fs : List Fee} :
+      Frames (names x) a b → fs.all fixed →
+      Related d 0 (machine s (extra++x) (.pop extra.length::a) (.eval (billedUnit fs)))
+        (machine s x b (.eval (billedUnit fs)))
   | tail {s x ks a b u v} (p : Pending) : Frames ks a b →
-      names x = p.keys ++ ks → Finish p.index u v →
+      names x = p.keys ++ ks → Finish p.job u v →
       Related d 0 (machine s x (p.left a) (.eval u)) (machine s x (p.right b) (.eval v))
   | values {s x a b vs} : Frames (names x) a b →
       Related d 0 (machine s x a (.values vs)) (machine s x b (.values vs))

@@ -121,6 +121,16 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 
 计算表达式经 [纯计算证明](Decompiler/High/Pure.lean) 与源程序的确定结果相连。[输入长度判断](Decompiler/High/Dispatcher.lean) 必须证明所有可选后继才能构成完整文档。[分派证明](Decompiler/High/Selector.lean) 在普通执行入口将字节码执行关联到实际选择器比较、可达目标、剩余资源或异常退出。预编译合约入口由完整证书单独处理。局部定理不会使未验证的后继获得认证。
 
+本轮[语言变更](https://github.com/evm-abstract-lab/lean-evm-lang/pull/9)
+和[基础库升级](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/pull/13)
+改变了可接受的规范文本。`if` 的条件只求值一次，只有假分支的单位值可省略。
+高层语法树和执行规则不变，旧拼法不能绕过重新解析和规范重印。
+
+[最终分支方向](Decompiler/High/FlipGuard.lean)由可执行程序确定。`FlipGuard.preserve`
+把证书传给交换分支后的整个文档，涵盖函数调用、循环转移、失败与有序事件。
+[静态检查](Decompiler/High/FlipGuardValid.lean)另证 `valid` 在所有文档上保持不变。
+位置索引按实际显示顺序读取两个投影，再还原物理来源所需的分支次序。
+
 高层位置和 HIR、指令、字节之间的导航可由原生程序重新生成。辅助映射、最小依赖集、网页渲染、文件系统读写和原生序列化不在上述六个目标内。
 
 ## Lean 4.37.1 的依赖和复核
@@ -165,7 +175,7 @@ EthLib 的源码只在单独的对照命令中编译。
 ## 与 Ethereum 执行规范交叉核对
 
 实际参考模型通过 `lean-evm-ir` 引入，使用[组织内对原模型的移植](https://github.com/evm-abstract-lab/evm-semantics/tree/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c)。
-[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/76e6e5af66ba1135ac304c12f71e1ce7498d57fc/DecompilerBase/Osaka.lean)
+[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/8746fcbd7f7506ef710d729a4108df5e3eca828e/DecompilerBase/Osaka.lean)
 在普通执行帧内对末尾被截断的 `PUSH` 补齐右侧零字节。例如 `6101` 将 `0x0100` 压栈，
 仍保留原来的两个代码字节。正式文档可以省去这个未使用的栈结果，保留相应的费用检查。
 

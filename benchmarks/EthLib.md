@@ -150,7 +150,7 @@ python3.12 -B benchmarks/compare_logs.py --output log-observations.json
 
 两字节的程序 `61 01` 用 `PUSH2` 声明一个两字节常量，实际只剩 `01`。
 上游的原始 `stepF` 会压入 1。我们使用的
-[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/76e6e5af66ba1135ac304c12f71e1ce7498d57fc/DecompilerBase/Osaka.lean)
+[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/8746fcbd7f7506ef710d729a4108df5e3eca828e/DecompilerBase/Osaka.lean)
 在右边补一个零字节，保留代码原样。最终压入的是 `01 00`，也就是 256。
 EthLib 也得到 256，PC 前进到 3，扣除 3 Gas。
 
@@ -182,7 +182,7 @@ PC 加上指令宽度不发生 256 位回绕。结论包括整份数值栈、PC�
 ## 保留现有 sound 契约还要证明什么
 
 当前模型提供 [关系语义和可执行单步函数的双向证明](https://github.com/evm-abstract-lab/evm-semantics/blob/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c/EvmSemantics/EVM/StepDeterminism.lean)。
-[验收基础](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/76e6e5af66ba1135ac304c12f71e1ce7498d57fc/DecompilerBase/Formal/Equivalence.lean#L136-L147)
+[验收基础](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/8746fcbd7f7506ef710d729a4108df5e3eca828e/DecompilerBase/Formal/Equivalence.lean#L136-L147)
 还要求进展、有限前缀、完整结果、无限执行、静默后缀和事件流对应。HIR 另有
 [完整状态轨迹和后继要求](../SoundnessBase.md)。替换模型的工作包括以下三项。
 

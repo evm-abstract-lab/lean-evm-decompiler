@@ -44,7 +44,7 @@ private def finish (q : Cursor) :=
 private theorem peel (s : String) :
     EvmLang.High.tokenize s = finish ((forIn (m := Id) s.toList ([],"",false) advance).run) := rfl
 
-private def punctuation (c : Char) : Bool :=
+@[inline] private def punctuation (c : Char) : Bool :=
   c == '(' || c == ')' || c == '{' || c == '}' || c == ',' || c == ';' ||
   c == '<' || c == '>' || c == ':'
 
@@ -55,7 +55,7 @@ private theorem punctuation_eq (c : Char) :
   simp [punctuation,or_assoc]
 
 /-- Retain the shared literal for a punctuation token. -/
-private def mark (c : Char) : String :=
+@[inline] private def mark (c : Char) : String :=
   match c with
   | '(' => "(" | ')' => ")" | '{' => "{" | '}' => "}"
   | ',' => "," | ';' => ";" | '<' => "<" | '>' => ">" | ':' => ":"
@@ -118,7 +118,7 @@ private theorem ascii_eq {s : String} {first pos : s.Pos} (le : first ≤ pos) :
 /-- A single digit or operator is common enough to share its spelling.
     Check the actual character boundary before replacing an extraction,
     including when the document contains multibyte characters. -/
-private def tiny (c : Char) : String :=
+@[inline] private def tiny (c : Char) : String :=
   match c with
   | '0' => "0" | '1' => "1" | '2' => "2" | '3' => "3" | '4' => "4"
   | '5' => "5" | '6' => "6" | '7' => "7" | '8' => "8" | '9' => "9"
@@ -149,7 +149,7 @@ private theorem word_eq {s : String} (first pos : s.Pos) : word first pos = Stri
 /-- Keep an unfinished token as a range of the input. Only copy its bytes
     when it ends. Slice equality checks the five-byte prefix at quotes
     without copying long or malformed tokens containing repeated quotes. -/
-private def consume (s : String) (pos first : s.Pos) (le : first ≤ pos)
+private def consume (s : @& String) (pos first : s.Pos) (le : first ≤ pos)
     (done : List String) (quoted : Bool) : List String :=
   if h : pos = s.endPos then flush first pos done
   else

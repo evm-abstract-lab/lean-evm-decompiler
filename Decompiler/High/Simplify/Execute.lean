@@ -37,9 +37,9 @@ private theorem readName (live : s.isDone = false) (stack : Stacks d'.functions 
 
 /-- One price at a time, both in value position and immediately under
     a sequence frame. Each charge can independently halt the machine. -/
-private theorem metered {fees fees' : List Fee} (live : s.isDone = false)
+private theorem metered {rank} {fees fees' : List Fee} (live : s.isDone = false)
     (agree : q.agree x y) (safe : Bill q fees fees')
-    (body : Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)))
+    (body : Related d d' rank (machine s x a (.eval u)) (machine s y b (.eval v)))
     (tail : ∀ {t} {fs gs : List Fee}, Bill q fs gs →
       Related d d' 1 (machine t x a (.eval (.meter fs u))) (machine t y b (.eval (.meter gs v)))) :
     Advances d d' k (machine s x a (.eval (.meter fees u))) (machine s y b (.eval (.meter fees' v))) := by
@@ -88,6 +88,126 @@ private theorem reduced {limit op gs args} (live : s.isDone = false)
       exact fun {_ _} actual => Advances.segments (y' := machine s y b (.args (.prim op gs) [] args)) live ⟨n,path⟩ ⟨0,Steps.one step⟩
         (.closed (ready.trans live.symm) bad) actual
 
+/-- The initial binding may be malformed in an arbitrary machine
+    configuration. If a pure tuple cannot complete, explicitly follow
+    its silent prefix to the stuck state. This also covers projecting a
+    missing local that would get stuck sooner on the target. -/
+theorem prepareFinish (live : s.isDone = false) (p : Pending) (front : Locals)
+    (stack : Stacks d'.functions p.outer.scope x y a b) (len : front.length = p.pops.sum)
+    (shape : Finish p.outer.scope p.kind u v) :
+    ∃ i, Related d d' i (machine s (front++x) (p.left a) (.eval u))
+      (machine s (front++y) (p.right b) (.eval v)) := by
+  by_cases ready : ∀ items, u = .tuple items → readTerms (image s true) (front++x) items ≠ none
+  · exact ⟨_,.finish p front stack len shape ready⟩
+  simp only [Classical.not_forall,Classical.not_not] at ready
+  obtain ⟨items,rfl,absent⟩ := ready
+  have safe : admissibleList true 65536 items = true := by
+    generalize p.kind = keep at shape
+    cases shape with
+    | tuple ok => exact ok
+    | part left right _ => simp [admissibleList,left,right]
+  have run := evaluateList (d := d) true (front++x) (p.left a) live .tuple [] items safe
+  rw [absent] at run
+  obtain ⟨z,⟨n,path⟩,active,bad⟩ := run
+  have first : d.step (machine s (front++x) (p.left a) (.eval (.tuple items))) =
+      some (machine s (front++x) (p.left a) (.args .tuple [] items),[]) := (step_live live).trans rfl
+  exact ⟨_,.silent live (Steps.cons (a := []) first path) (.nil _) (.closed (active.trans live.symm) bad)⟩
+
+mutual
+private theorem sameTerm (eq : q.agree x y) (im : Option Scalar) (e : Expr)
+    (ok : Kept.available q e = true) : readTerm im x e = readTerm im y e := by
+  cases e <;> try rfl
+  case var n => exact eq.present (n := n) ok
+  case apply op fs args => rw [readTerm,readTerm,sameTerms eq im args ok]
+termination_by structural e
+
+private theorem sameTerms (eq : q.agree x y) (im : Option Scalar) (es : List Expr)
+    (ok : Kept.allAvailable q es = true) : readTerms im x es = readTerms im y es := by
+  cases es with
+  | nil => rfl
+  | cons e es =>
+    obtain ⟨first,rest⟩ := (Bool.and_eq_true _ _).mp ok
+    rw [readTerms,readTerms,sameTerm eq im e first,sameTerms eq im es rest]
+termination_by structural es
+end
+
+private theorem tuplePath {items : List Expr} {vs : List Scalar}
+    (live : s.isDone = false) (safe : admissibleList true 65536 items = true)
+    (got : readTerms (image s true) x items = some vs) :
+    Segment (language d) (machine s x a (.eval (.tuple items))) [] (machine s x a (.values vs)) := by
+  have first : d.step (machine s x a (.eval (.tuple items))) =
+      some (machine s x a (.args .tuple [] items),[]) := (step_live live).trans rfl
+  have output : d.step (machine s x a (.args .tuple (vs.reverse++[]) [])) =
+      some (machine s x a (.values vs),[]) := by
+    rw [step_live live,List.append_nil]
+    simp only [transition,List.reverse_reverse]
+    rfl
+  have run := evaluateList (d := d) true x a live .tuple [] items safe
+  rw [got] at run
+  obtain ⟨n,path⟩ := Silent.then run (.one output)
+  exact ⟨n,.cons (a := []) first path⟩
+
+private theorem wordPath {e : Expr} {w : Scalar}
+    (live : s.isDone = false) (safe : admissible true 65536 e = true)
+    (got : readTerm (image s true) x e = some w) :
+    Segment (language d) (machine s x a (.eval e)) [] (machine s x a (.values [w])) := by
+  have run := evaluateWith (d := d) true x a live e safe
+  rw [got] at run
+  obtain ⟨n,path⟩ := run
+  cases n with
+  | zero => cases path
+  | succ k => exact ⟨k,path⟩
+
+theorem Advances.finish (p : Pending) (front : Locals) (stack : Stacks d'.functions p.outer.scope x y a b)
+    (len : front.length = p.pops.sum) (shape : Finish p.outer.scope p.kind u v)
+    (ready : ∀ items, u = .tuple items → readTerms (image s true) (front++x) items ≠ none) :
+    Advances d d' 1 (machine s (front++x) (p.left a) (.eval u))
+      (machine s (front++y) (p.right b) (.eval v)) := by
+  by_cases live : s.isDone = false
+  · have eq := Omissions.prepend stack.agree front
+    generalize kind : p.kind = keep at shape
+    cases shape with
+    | @tuple _ items safe =>
+      obtain ⟨vs,got⟩ := Option.ne_none_iff_exists'.mp (ready items rfl)
+      have step : d'.step (machine s (front++y) (p.right b) (.eval (.literal .unit))) =
+          some (machine s (front++y) (p.right b) (.values [.unit]),[]) := (step_live live).trans rfl
+      exact fun hit => Advances.segments (d := d) (k := 1) (y' := machine s (front++y) (p.right b) (.values [.unit]))
+        live (tuplePath live safe got) ⟨0,Steps.one step⟩ (.landing p front stack len (kind.symm ▸ Landing.gone vs)) hit
+    | @part _ first l r left right available =>
+      have ok := ready [l,r] rfl
+      have safe : admissibleList true 65536 [l,r] = true := by simp [admissibleList,left,right]
+      cases got : readTerm (image s true) (front++x) l with
+      | none => simp [readTerms,got] at ok
+      | some a₁ =>
+        cases other : readTerm (image s true) (front++x) r with
+        | none => simp [readTerms,got,other] at ok
+        | some b₁ =>
+          have seen : readTerms (image s true) (front++x) [l,r] = some [a₁,b₁] := by simp [readTerms,got,other]
+          have prior := tuplePath (d := d) (a := p.left a) live safe seen
+          have word : readTerm (image s true) (front++y) (Kept.select first l r) =
+              some (Kept.select first a₁ b₁) := by
+            rw [← sameTerm eq _ _ available]
+            cases first <;> assumption
+          have keep : admissible true 65536 (Kept.select first l r) = true := by
+            cases first <;> assumption
+          exact fun hit => Advances.segments (d := d) (k := 1) (y' := machine s (front++y) (p.right b)
+            (.values [Kept.select first a₁ b₁])) live prior (wordPath live keep word)
+            (.landing p front stack len (kind.symm ▸ Landing.part first a₁ b₁)) hit
+    | price bill rest =>
+      subst keep
+      obtain ⟨i,entered⟩ := prepareFinish (d := d) live p front stack len rest
+      exact metered live eq bill entered (fun more => .finish p front stack len (.price more rest) (by simp))
+    | bind value body =>
+      subst keep
+      exact Advances.pair live rfl rfl (.eval (.leading p front stack len (.bind body)) value)
+    | seq value body =>
+      subst keep
+      exact Advances.pair live rfl rfl (.eval (.leading p front stack len (.next body)) value)
+    | branch test yes no =>
+      subst keep
+      exact Advances.pair live rfl rfl (.eval (.leading p front stack len (.choose yes no)) test)
+  · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
+
 theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v) :
     Advances d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v)) := by
   by_cases live : s.isDone = false
@@ -95,6 +215,13 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | literal | buffer => exact Advances.pair live rfl rfl (.values stack)
     | var n ok => exact readName live stack n ok
     | setBuffer h => exact Advances.pair live rfl rfl (.eval (.push stack .setBuffer) h)
+    | @ignored o ns fs e f u v used shape body =>
+      let p : Pending := ⟨o,.neither,.bind ns u,.next v,.gone used body,[]⟩
+      exact Advances.pair live rfl rfl (.finish p [] stack rfl shape (by simp))
+    | @component o n m first fs e f u v shape body =>
+      let p : Pending := ⟨o,.one first,.bind [some n,some m] u,
+        .bind [some (Kept.select first n m)] v,.part body,[]⟩
+      exact Advances.pair live rfl rfl (.finish p [] stack rfl shape (by simp))
     | bind safe first body => exact Advances.pair live rfl rfl (.eval (.push stack (.bind safe body)) first)
     | bindFlag kept fresh first body =>
       exact Advances.pair live rfl rfl (.eval (.push stack (.bindFlag kept fresh body)) first)
@@ -155,6 +282,13 @@ theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u
     case bindFlag kept fresh first body =>
       exact Advances.idle live rfl (.eval (.push stack (.bindFlag kept fresh body)) first) (by decide)
     case discard first body => exact Advances.idle live rfl (.discard stack first body) (by decide)
+    case ignored o ns fs e f u v used shape body =>
+      let p : Pending := ⟨o,.neither,.bind ns u,.next v,.gone used body,[]⟩
+      exact Advances.idle live rfl (.finish p [] stack rfl shape (by simp)) (by decide)
+    case component o n m first fs e f u v shape body =>
+      let p : Pending := ⟨o,.one first,.bind [some n,some m] u,
+        .bind [some (Kept.select first n m)] v,.part body,[]⟩
+      exact Advances.idle live rfl (.finish p [] stack rfl shape (by simp)) (by decide)
     case «omit» => apply Advances.enteredOmit live stack <;> assumption
     case extract =>
       apply Advances.fragment (pre := true) live stack <;> first | assumption | exact fun _ => prior

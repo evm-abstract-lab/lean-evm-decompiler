@@ -50,6 +50,35 @@ private def scalarNext (pc : Nat) (stk : Words) (scalar : IR.Scalar) : List Curs
   | .power,x::y::rest => [⟨pc,(do return (← x).expFast (← y))::rest⟩]
   | _,_ => []
 
+/-- Compile the walk's constant-opcode queries as constructor tests.
+    The fallback keeps complete equality for all parameterized operations. -/
+private def isOp (op wanted : Operation) : Bool := op == wanted
+
+@[inline] private def hasTag (op : @& Operation) : Operation → Bool
+  | .MSTORE => (op matches .MSTORE)
+  | .MSTORE8 => (op matches .MSTORE8)
+  | .JUMP => (op matches .JUMP)
+  | .JUMPI => (op matches .JUMPI)
+  | .PC => (op matches .PC)
+  | .CODESIZE => (op matches .CODESIZE)
+  | .RETURNDATACOPY => (op matches .RETURNDATACOPY)
+  | .MOD => (op matches .MOD)
+  | .AND => (op matches .AND)
+  | .CODECOPY => (op matches .CODECOPY)
+  | .ISZERO => (op matches .ISZERO)
+  | .REVERT => (op matches .REVERT)
+  | .INVALID => (op matches .INVALID)
+  | wanted => op == wanted
+
+@[csimp] private theorem isOp_eq : isOp = hasTag := by
+  funext op wanted
+  unfold hasTag
+  split <;> try rfl
+  all_goals
+    apply Bool.eq_iff_iff.mpr
+    rw [isOp,beq_iff_eq]
+    split <;> simp_all
+
 /-- General transfer with a supplied arithmetic result. The production
     call handles non-scalar instructions and always supplies `none`. -/
 @[inline] private def nextWithWord (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
@@ -70,18 +99,18 @@ private def scalarNext (pc : Nat) (stk : Words) (scalar : IR.Scalar) : List Curs
     let some swapped := stk.exchange 0 (k.idx.val+1) | return []
     return [⟨pc,swapped⟩]
   | .StackMemFlow .JUMP | .StackMemFlow .JUMPI =>
-    let cond := if op == .JUMP then some (1 : UInt256) else (stk[1]?).join
+    let cond := if isOp op .JUMP then some (1 : UInt256) else (stk[1]?).join
     let mut edges := []
     if cond != some 0 then
       if let some dst := stk.head?.join then
         if targets.accepts dst.toNat then edges := [⟨dst.toNat,remaining⟩]
-    if op == .JUMPI && (cond.isNone || cond == some 0) then
+    if isOp op .JUMPI && (cond.isNone || cond == some 0) then
       edges := ⟨pc,remaining⟩::edges
     return edges
   | .STOP | .RETURN | .REVERT | .INVALID | .SELFDESTRUCT => return []
   | _ =>
-    let result := if op == .PC then some (UInt256.ofNat c.pc)
-      else if op == .CODESIZE then some (UInt256.ofNat src.size)
+    let result := if isOp op .PC then some (UInt256.ofNat c.pc)
+      else if isOp op .CODESIZE then some (UInt256.ofNat src.size)
       else word
     return [⟨pc,if op.pushArity == 0 then remaining else result::remaining⟩]
 
@@ -96,6 +125,24 @@ def next (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
     | some f => scalarNext pc c.stack f
     | none => []
   | .CompBit kind => scalarNext pc c.stack (IR.Scalar.compare kind)
+  -- Common stack shapes check for underflow by destructuring the
+  -- consumed prefix. Preserve the tail without dropping it a second time.
+  | .Push p =>
+    let value := if p.width.val = 0 then some 0 else imm.map Prod.fst
+    [⟨pc,value::c.stack⟩]
+  | .JUMPDEST => [⟨pc,c.stack⟩]
+  | .POP =>
+    match c.stack with
+    | _::rest => [⟨pc,rest⟩]
+    | _ => []
+  | .MLOAD | .SLOAD =>
+    match c.stack with
+    | _::rest => [⟨pc,none::rest⟩]
+    | _ => []
+  | .MSTORE | .MSTORE8 | .SSTORE =>
+    match c.stack with
+    | _::_::rest => [⟨pc,rest⟩]
+    | _ => []
   -- The lookup below also checks the required height. SWAP replaces
   -- the head and one element of the tail without traversing twice.
   | .Dup k =>
@@ -126,6 +173,9 @@ private theorem next_eq (src : ByteArray) (targets : IR.Targets) (c : Cursor) (o
           return algebra.value values) := by
   obtain ⟨pc,stk⟩ := c
   cases op <;> try rfl
+  case StackMemFlow kind =>
+    cases kind <;> try rfl
+    all_goals rcases stk with _|⟨x,_|⟨y,ys⟩⟩ <;> rfl
   case Dup k =>
     cases h : stk[k.idx.val]? <;> simp [next,nextWithWord,Operation.popArity,h]
   case Swap k =>
@@ -381,16 +431,16 @@ private def dispatchHints (src : ByteArray) (targets : IR.Targets) (initial : Cu
     pending := rest
     if remaining == 0 || c.stack.length > 160 then continue
     let some (op,imm) := Fetch.decode src c.pc | continue
-    if (op == .MOD || op == .AND) && indexed src c.pc then
+    if (isOp op .MOD || isOp op .AND) && indexed src c.pc then
       if let a::b::tail := c.stack then
-        let bound := if op == .MOD then b.map (·.toNat) else (b <|> a).map (·.toNat+1)
+        let bound := if isOp op .MOD then b.map (·.toNat) else (b <|> a).map (·.toNat+1)
         if let some n := bound then
           if 1 < n && n ≤ indexLimit then
             for i in [:n] do
               let next : Cursor := ⟨c.pc+1,some (.ofNat i)::tail⟩
               pending := (next,remaining-1)::pending
             continue
-    if op == .CODECOPY then
+    if isOp op .CODECOPY then
       if let some dst::some off::some len::tail := c.stack then
         let pop := src[c.pc+1]? == some 0x50
         let push := if pop then c.pc+2 else c.pc+1
@@ -402,7 +452,7 @@ private def dispatchHints (src : ByteArray) (targets : IR.Targets) (initial : Cu
             pending := (next,remaining-1)::pending
             continue
     for child in next src targets c op imm do
-      if op == .JUMP then
+      if isOp op .JUMP then
         let k := key targets child
         if !seen.contains k then
           selected := child::selected
@@ -422,30 +472,30 @@ private abbrev ScanState := Option (Edges × Nat) × Cursor × Nat × Nat × Nat
   if c.pc != start.pc && src[c.pc]? == some 0x5b then
     return .done (some (⟨[c],none,false,untouched,none⟩,hidden),st.2)
   let some (op,imm) := Fetch.decode src c.pc | return .done (some (⟨[],none,true,untouched,none⟩,hidden),st.2)
-  if start.pc == 0 && (op == .MOD || op == .AND) && indexed src c.pc then
+  if start.pc == 0 && (isOp op .MOD || isOp op .AND) && indexed src c.pc then
     let entries := dispatchHints src targets c
     if !entries.isEmpty then return .done (some (⟨entries,none,false,0,none⟩,0),st.2)
   let mut writes := writes
   let mut selectorWord := selectorWord
   let mut copiedReply := copiedReply
-  if op == .MSTORE || op == .MSTORE8 then writes := writes+1
-  if op == .MSTORE then
+  if isOp op .MSTORE || isOp op .MSTORE8 then writes := writes+1
+  if isOp op .MSTORE then
     if let some tag := c.stack[1]?.join then
       -- A left-aligned selector stored as a word followed by an
       -- argument and REVERT is a common terminal error path.
       if tag.toNat ≥ 2^224 && tag.toNat % 2^224 == 0 then selectorWord := true
-  if op == .RETURNDATACOPY then copiedReply := true
+  if isOp op .RETURNDATACOPY then copiedReply := true
   let branches := next src targets c op imm
   let pops := op.popArity
   -- JUMPI hints can inspect a retained status or pending return label.
   -- DUP is a read even though its input stays at the same position.
-  let hidden := min hidden (height - if op == .JUMPI then 5 else pops)
+  let hidden := min hidden (height - if isOp op .JUMPI then 5 else pops)
   -- A DUP reads through the stack but does not replace its source.
   let mut untouched := untouched
   unless (match op with | .Dup _ => true | _ => false) do
     untouched := min untouched (height - pops)
   let height := height - pops + op.pushArity
-  if op == .JUMPI then
+  if isOp op .JUMPI then
     -- Re-entering the same sign test with a pending negation return
     -- should not create an unbounded chain of proposed call contexts.
     let nested := c.stack[4]?.join.any fun ret => negatedReturn? src c.pc == some ret
@@ -468,7 +518,7 @@ private abbrev ScanState := Option (Edges × Nat) × Cursor × Nat × Nat × Nat
       else branches
     return .done (some (⟨branches,some (key targets c),false,untouched,status⟩,hidden),
       c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
-  if op == .JUMP then
+  if isOp op .JUMP then
     return .done (some (⟨branches,none,false,untouched,none⟩,hidden),
       c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
   let [after] := branches | do
@@ -480,10 +530,10 @@ private abbrev ScanState := Option (Edges × Nat) × Cursor × Nat × Nat × Nat
     let prev := src[c.pc-1]?.getD 0
     let encoded := (prev == 0x81 && writes > 0) || (prev == 0x52 && writes > 1 && !selectorWord)
     let payload := encoded && !copiedReply && c.stack[1]?.join.isNone
-    return .done (some (⟨[],none,(op == .REVERT && !payload) || op == .INVALID,untouched,none⟩,hidden),
+    return .done (some (⟨[],none,(isOp op .REVERT && !payload) || isOp op .INVALID,untouched,none⟩,hidden),
       c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
   let kept := zeroTest && (match op with | .Push _ => true | _ => false)
-  let zeroTest := duplicated && op == .ISZERO
+  let zeroTest := duplicated && isOp op .ISZERO
   let duplicated := match op with | .Dup d => d.idx.val == 0 | _ => false
   return .yield (none,after,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
 

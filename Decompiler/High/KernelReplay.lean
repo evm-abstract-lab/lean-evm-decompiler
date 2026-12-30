@@ -16,7 +16,7 @@ open DecompilerBase.Formal (Imm)
 open Dispatcher (Valid)
 open private Decompiler.High.Layouts.aborts from Decompiler.High.Layouts
 open private Decompiler.High.Flow.scalar? Decompiler.High.Flow.primitive? Decompiler.High.Flow.intrins?
-  Decompiler.High.Flow.atPort Decompiler.High.Flow.capture
+  Decompiler.High.Flow.atPort Decompiler.High.Flow.capture Decompiler.High.Flow.boundedStep
   Decompiler.High.Flow.write? Decompiler.High.Flow.spend Decompiler.High.Flow.reject
   from Decompiler.High.Flow.Engine
 open private Decompiler.High.Flow.Predicate.Comparison Decompiler.High.Flow.Predicate.Comparison.eq
@@ -24,6 +24,9 @@ open private Decompiler.High.Flow.Predicate.Comparison Decompiler.High.Flow.Pred
   Decompiler.High.Flow.Predicate.Comparison.op
   Decompiler.High.Flow.Predicate.Suffix Decompiler.High.Flow.Predicate.Suffix.branch
   Decompiler.High.Flow.Predicate.Suffix.invert Decompiler.High.Flow.Predicate.Suffix.keeps
+  Decompiler.High.Flow.Predicate.Difference
+  Decompiler.High.Flow.Predicate.Difference.xor Decompiler.High.Flow.Predicate.Difference.sub
+  Decompiler.High.Flow.Predicate.Difference.op Decompiler.High.Flow.Predicate.different
   Decompiler.High.Flow.Predicate.binary Decompiler.High.Flow.Predicate.zero from Decompiler.High.Flow.Predicate
 
 /-- Recognize a literal jump following the predicate at `pc`. Consult
@@ -43,6 +46,11 @@ private def suffix? (src : ByteArray) (pc : UInt256) :
       (Decompiler.High.Flow.Predicate.Suffix.branch (← edge? src (pc+1)))
   else return Decompiler.High.Flow.Predicate.Suffix.branch (← edge? src pc)
 
+private def difference? : Operation → Option Decompiler.High.Flow.Predicate.Difference
+  | .XOR => some Decompiler.High.Flow.Predicate.Difference.xor
+  | .SUB => some Decompiler.High.Flow.Predicate.Difference.sub
+  | _ => none
+
 private def predicate? (src : ByteArray) (pc : UInt256) (op : Operation) (slots : List Arg) :
     Option (Decision src pc slots) := do
   if op == .JUMPI then
@@ -60,6 +68,18 @@ private def predicate? (src : ByteArray) (pc : UInt256) (op : Operation) (slots 
       if ok : Valid src pc .ISZERO none ∧
           rest.length + 2 + (Decompiler.High.Flow.Predicate.Suffix.keeps tail).toNat ≤ 1024 then
         return h ▸ Decompiler.High.Flow.Predicate.zero tail a rest ok.1 ok.2
+      else none
+    | _ => none
+  -- A directly consumed difference is a test for inequality. Retain
+  -- the reference decoder for both the immediate and its destination.
+  if let some kind := difference? op then
+    match h : slots with
+    | a::b::rest =>
+      guard (a != b && (a.binding.isSome || b.binding.isSome))
+      let jump ← edge? src pc
+      if ok : Valid src pc (Decompiler.High.Flow.Predicate.Difference.op kind) none ∧
+          rest.length+2 ≤ 1024 then
+        return h ▸ Decompiler.High.Flow.Predicate.different jump kind a b rest ok.1 ok.2
       else none
     | _ => none
   let cmp ← match op with
@@ -205,6 +225,11 @@ def buildUsing (headers : List (Nat × Nat)) (port : Option Port) (src : ByteArr
       if let some test := predicate? src pc op slots then
         unless test.jumpPC.toNat < test.addr.toNat do
           Decompiler.High.Flow.reject pc "backedge"
+        if (difference? op).isSome then
+          -- This decision also consumes the target PUSH and JUMPI.
+          let more+2 := fuel | Decompiler.High.Flow.reject pc "no remaining steps"
+          Decompiler.High.Flow.spend pc 2
+          return ← splitAt test fresh (fun h p xs n => buildUsing headers h src p xs n more) port
         return ← splitAt test fresh (fun h p xs n => buildUsing headers h src p xs n fuel) port
       -- A forward check can encounter the same ABI head, field, or
       -- indexed element as the ordinary producer. Charge the work of
@@ -305,6 +330,19 @@ def buildUsing (headers : List (Nat × Nat)) (port : Option Port) (src : ByteArr
             let some region := Transfers.compile? o site space tail.region
               | Decompiler.High.Flow.reject pc "copy"
             return ⟨region,.buffer row tail.sites⟩
+          -- A guard may restrict the operand to the mask's range. A
+          -- redundant mask still has its own checkpoint and source row.
+          if mask : o = .AND then
+            if let some step := Bounds.mask? slots (mask ▸ site) fresh safe then
+              return ← Decompiler.High.Flow.boundedStep row fresh next step
+          -- A difference followed by ISZERO forms an equality. The
+          -- second operation consumes its own work, fuel and price.
+          if (difference? o).isSome then
+            if let some bit := Predicate.bitPlan? slots site fresh safe then
+              let more+1 := fuel | Decompiler.High.Flow.reject pc "no remaining steps"
+              Decompiler.High.Flow.spend pc 1
+              let t ← buildUsing headers port src (pc+1+1) bit.args (fresh+1) more
+              return ⟨bit.lift t.region,.decoded [row] (sourceRow src (pc+1) .ISZERO) t.sites⟩
           if let some f := operator? o then
             if eq : f.op = o then
               return ← Decompiler.High.Flow.scalar? f (eq ▸ site) fresh safe (eq ▸ space) next

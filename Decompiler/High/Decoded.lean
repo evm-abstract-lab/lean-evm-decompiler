@@ -234,50 +234,84 @@ private def maxShortChars := 20
 
 private theorem expect_eq : expect = EvmLang.High.expect := rfl
 
+/-- Compare the delimiter directly at the first position, checking
+    that it accounts for the entire token even for non-ASCII input. -/
+@[inline] private def singleChar (s : String) (c : Char) : Bool :=
+  if h : s.startPos = s.endPos then false
+  else s.startPos.next h == s.endPos && s.startPos.get h == c
+
+private theorem singleChar_eq (s : String) (c : Char) :
+    singleChar s c = (s == String.singleton c) := by
+  unfold singleChar
+  split
+  · simp_all
+  · rename_i h
+    have ht := (s.startPos.splits_next_right h).copy_sliceFrom_eq
+    rw [String.sliceFrom_startPos,String.copy_toSlice] at ht
+    apply Bool.eq_iff_iff.mpr
+    rw [Bool.and_eq_true,beq_iff_eq,beq_iff_eq,beq_iff_eq]
+    constructor
+    · rintro ⟨last,rfl⟩
+      simpa [last] using ht
+    · intro eq
+      have hu := congrArg String.toList (ht.symm.trans eq)
+      simpa [and_comm] using hu
+
 /-- Test the next delimiter without constructing an option. -/
 @[inline] private def closed : List String → Bool
   | [] => false
-  | s::_ => s == ")"
+  | s::_ => singleChar s ')'
 
 private theorem closed_eq (tokens : List String) : closed tokens = (tokens.head? == some ")") := by
-  cases tokens <;> rfl
+  cases tokens <;> simp only [closed,singleChar_eq] <;> rfl
 
-/-- Count each item against the original budget. Keep a reversed prefix
-    to reuse consumed token cells instead of retaining recursive frames. -/
+/-- Count each item against the original budget. The reversed prefix
+    reuses consumed separator cells. Only an empty list may start with
+    a closing delimiter. Checking this on entry also rejects trailing
+    commas, with one lookahead per item. -/
 @[specialize] private def argumentLoop {α : Type}
     (item : List String → Option (α × List String)) :
     Nat → List α → List String → Option (List α × List String)
   | 0, _, _ => none
   | fuel+1, acc, tokens => do
-    if closed tokens then return (acc.reverse, tokens.drop 1)
+    if closed tokens then
+      guard acc.isEmpty
+      return ([], tokens.drop 1)
     let (x, rest) ← item tokens
     let sep::tail := rest | none
-    if sep == ")" then return (acc.reverseAux [x], tail)
-    guard (sep == "," && !closed tail)
-    argumentLoop item fuel (x::acc) tail
+    let more := x::acc
+    if singleChar sep ')' then return (more.reverse, tail)
+    guard (singleChar sep ',')
+    argumentLoop item fuel more tail
 
 private theorem argumentLoop_eq {α : Type} (item : List String → Option (α × List String))
     (fuel : Nat) (acc : List α) (tokens : List String) :
-    argumentLoop item fuel acc tokens = (EvmLang.High.separated item ")" fuel tokens).map
-      (fun out => (acc.reverse ++ out.1, out.2)) := by
+    argumentLoop item fuel acc tokens =
+      if closed tokens && !acc.isEmpty then none else
+      (EvmLang.High.separated item ")" fuel tokens).map
+        (fun out => (acc.reverse ++ out.1, out.2)) := by
   induction fuel generalizing acc tokens with
-  | zero => rfl
+  | zero => simp [argumentLoop,EvmLang.High.separated]
   | succ fuel ih =>
     rw [argumentLoop,EvmLang.High.separated]
-    simp only [closed_eq]
-    split
-    · simp
-    · cases item tokens with
+    rw [← closed_eq tokens]
+    cases closed tokens with
+    | true => cases acc <;> rfl
+    | false =>
+      simp only [Bool.false_and,Bool.false_eq_true,ite_false]
+      cases item tokens with
       | none => rfl
       | some p =>
         rcases p with ⟨x, _ | ⟨sep, tail⟩⟩
         · rfl
-        simp only [bind,Option.bind]
+        simp only [bind,Option.bind,singleChar_eq,show String.singleton ')' = ")" from rfl,
+          show String.singleton ',' = "," from rfl]
         split
-        · simp [List.reverseAux_eq]
+        · simp [List.reverse_cons]
         · rw [ih]
-          cases EvmLang.High.separated item ")" fuel tail <;>
-            simp [guard,bne,List.reverse_cons] <;> split <;> simp_all
+          by_cases comma : sep = "," <;> by_cases done : tail.head? = some ")" <;>
+            cases EvmLang.High.separated item ")" fuel tail <;>
+            simp [guard,bne,List.reverse_cons,closed_eq,comma,done] <;> rfl
 
 @[inline] private def arguments {α : Type}
     (item : List String → Option (α × List String)) (fuel : Nat) :=
@@ -480,10 +514,6 @@ private theorem atom_eq (read body : Reader) :
       let (no, final) ← if more.head? == some "{" then block body more else read more
       return (.branch cond yes no, final)
     return (.branch cond yes (.literal .unit), tail)
-  | "unless"::rest => do
-    let (cond, start) ← read rest
-    let (no, tail) ← block body start
-    return (.branch cond (.literal .unit) no, tail)
   | "revert"::rest => do
     let (value, tail) ← read rest
     return (.apply "revert" [] [value], tail)

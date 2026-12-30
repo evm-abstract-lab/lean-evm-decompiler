@@ -377,6 +377,7 @@ private structure CheckedBound where
   path : Path
   op : String
   first : Bool
+  constant : EvmSemantics.UInt256
   test : WordGuard
   scope : Path
   signBranch : Bool
@@ -1204,7 +1205,7 @@ private theorem return_test (s : Facts) (a b : EvmSemantics.UInt256) :
 private def comparison (op : String) (path : Path) (terms : List Expr) (i k : Nat) (first : Bool) : Scan Value := do
   let some test := WordGuard.normalize op first (.ofNat k) | return .unknown
   unless 0 < test.exclusive && test.exclusive < EvmSemantics.UInt256.size do return .unknown
-  let check : CheckedBound := ⟨path,op,first,test,(← get).scope,(← get).signBranch⟩
+  let check : CheckedBound := ⟨path,op,first,.ofNat k,test,(← get).scope,(← get).signBranch⟩
   -- The operation was already recorded as an unsigned use. An input
   -- which advanced on the backedge cannot supply a literal limit.
   if let some (Expr.var n) := terms[if first then 1 else 0]? then
@@ -2174,6 +2175,9 @@ private def displayOp (finalOp : Span → Option String) (u : Use) (site : Span 
   else if orderTest u.operation then
     if let some op := finalOp site.1 then
       if orderTest op then return op
+  else if u.operation == "==" || u.operation == "!=" then
+    if let some op := finalOp site.1 then
+      if op == "==" || op == "!=" then return op
   return u.operation
 
 private def describe (loc : Resolve) (finalOp : Span → Option String) (a : Param) : Option Lean.Json := do
@@ -2183,13 +2187,14 @@ private def describe (loc : Resolve) (finalOp : Span → Option String) (a : Par
   let lengthSite := if isArray then a.lengthRead.toList.flatMap (fun f => visibleRange loc f.path) else []
   let extra := if lengthSite.isEmpty then extra else ("lengthRead",Lean.Json.mkObj lengthSite)::extra
   let extra := match a.bound with
-    | some bound =>
-      let atCheck := visibleRange loc bound.path
-      if atCheck.isEmpty then extra else
-        ("upperBound",Lean.Json.mkObj (atCheck ++ [
-          ("operation",Lean.toJson bound.op), ("wordFirst",Lean.toJson bound.first),
-          ("exclusive",Lean.toJson (toString bound.test.exclusive)),
-          ("below",Lean.toJson bound.test.below)]))::extra
+    | some bound => Id.run do
+      let some site := visibleSpans loc bound.path | return extra
+      let shown := (finalOp site.1).getD bound.op
+      let some result := bound.test.displayed? shown bound.first bound.constant | return extra
+      return ("upperBound",Lean.Json.mkObj (range site ++ [
+        ("operation",Lean.toJson shown), ("wordFirst",Lean.toJson bound.first),
+        ("exclusive",Lean.toJson (toString bound.test.exclusive)),
+        ("below",Lean.toJson result.val)]))::extra
     | none => extra
   let located := a.uses.reverse.filterMap (·.locate loc)
   let word := kind == "word" && candidate == "unknown"

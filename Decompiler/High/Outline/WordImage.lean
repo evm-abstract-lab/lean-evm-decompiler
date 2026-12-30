@@ -10,21 +10,19 @@ open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Fl
 
 open private runPrices from Decompiler.High.Outline.Invoke
 
-def imageDecl (id : Nat) (c : Template) := extended id c [.bytes] (.var 15)
+def imageDecl (id : Nat) (c : Template) := extended id c [.bytes] (.var 11)
 
 def Site.imageUse (p : Site) (id : Nat) (fees : List Fee) (v : Expr) :=
   Expr.seq (.setBuffer (.invoke id (.meter fees .buffer::p.args))) v
 
 private theorem projectImage {d : Document} {s : State} {y z : Locals} {b : List Kont}
     (live : s.isDone = false) (buf : ByteArray) (w : Words) :
-    Silent d (machine s z (.bind slots (.var 15)::.restore y::b) (.values (w.values ++ [contents buf])))
+    Silent d (machine s (w.captured buf z) (.pop 4::.restore y::b) (.eval (.var 11)))
       (machine s y b (.values [contents buf])) := by
-  let env := w.locals 12 ((15,contents buf)::z)
   let ks := Kont.pop 4::.restore y::b
-  refine (Silent.one (b := machine s env ks (.eval (.var 15))) ?_).then
-    ((Silent.one (b := machine s env ks (.values [contents buf])) ?_).then
-      ((Silent.one (b := machine s z (.restore y::b) (.values [contents buf])) ?_).then
-        (.one (restoreStep live))))
+  refine (Silent.one (b := machine s (w.captured buf z) ks (.values [contents buf])) ?_).then
+    ((Silent.one (b := machine s z (.restore y::b) (.values [contents buf])) ?_).then
+      (.one (restoreStep live)))
   all_goals rw [step_live live]; rfl
 
 private theorem finishImage {d d' : Document} {q : Scope} {s : State} {x y : Locals}
@@ -32,8 +30,7 @@ private theorem finishImage {d d' : Document} {q : Scope} {s : State} {x y : Loc
     (clean : q.subst.isEmpty = true) (live : s.isDone = false) (buf : ByteArray) (w : Words) (z : Locals) :
     Pair d d' (Resume q (ScopeAfter q [j,j+1,j+2] []) x y a b u v)
       (machine (withMemory s buf) x (.bind (names j) u::a) (.values w.values))
-      (machine s z (.bind slots (.var 15)::.restore y::.setBuffer::.next v::b)
-        (.values (w.values ++ [contents buf]))) := by
+      (machine s (w.captured buf z) (.pop 4::.restore y::.setBuffer::.next v::b) (.eval (.var 11))) := by
   have ext : Extension q (ScopeAfter q [j,j+1,j+2] []) (w.locals j []) [] :=
     restored (Scope.tracks_table active) clean rfl (by simp) (by simp) (by simp)
   have ready : (withMemory s buf).isDone = false := live
@@ -82,7 +79,7 @@ theorem Site.imageOnly {q : Scope} (p : Site) (id j : Nat) (fees : List Fee)
       obtain ⟨_,_,⟨_,l⟩,⟨_,r⟩,done⟩ := h
       exact ⟨_,_,⟨_,l⟩,⟨_,r⟩,done⟩
     apply weaken
-    apply enterBufferNext p id [.bytes] (.var 15) running agree safe (by rw [← table]; exact found)
+    apply enterBufferNext p id [.bytes] (.var 11) running agree safe (by rw [← table]; exact found)
     intro args _
     apply runLocal (s := t) (m := t.memory) (env := params args t.memory) p.template p.base args running
     intro z ready buf out

@@ -14,9 +14,11 @@ import Decompiler.High.Outline.ReplyShare
 import Decompiler.High.Outline.AccountCheck
 import Decompiler.High.Outline.CheckedDirect
 import Decompiler.High.Simplify.Rewrite
+import Decompiler.High.Outline.GuardLast
 
 namespace Decompiler.High.Outline
 open EvmLang EvmLang.High DecompilerBase.Structured
+local notation "Expr" => EvmLang.High.Expr
 
 local instance : DecidableEq Expr := ExactMatch.expression
 local instance : DecidableEq Func := ExactMatch.declaration
@@ -275,7 +277,7 @@ private def selectAt (q : Simplify.Scope) (site : Use) :
   | .bind false names rhs body => do
     let ⟨out,code⟩ ← selectedRhs q site ((names.filterMap id).headD 0) rhs
     if ok : q.clear names then
-      return ⟨body,q.extend (names.filterMap id),site.count,Expr.bind false names out,
+      return ⟨body,q.extend (names.filterMap id),site.count,EvmLang.High.Expr.bind false names out,
         fun tail => .bind ok code tail⟩
     else none
   | _ => none
@@ -394,23 +396,24 @@ private def imageChainAt (q : Simplify.Scope) (site : Use) (width : Nat)
   let first ← readLine e
   let head ← readLines first.tail (width-1)
   match eq : head.tail with
-  | .bind false [some a,some b] (.meter (price::prices) raw) body =>
-    let ⟨choice,matched⟩ ← ImageChoice.parse? 2 raw
+  | .bind false names (.meter (price::prices) raw) body =>
+    let some a::more := names | none
+    let ⟨choice,matched⟩ ← ImageChoice.parse? names.length raw
     let rest ← readLines body (site.count-width-choice.span)
-    let p : ImageChain.Site := ⟨first.line,head.lines,a,b,price::prices,choice,rest.lines⟩
+    let p : ImageChain.Site := ⟨first.line,head.lines,a,more.head?.join,price::prices,choice,rest.lines⟩
     let c ← ImageChain.compile p site.inputs
     let r ← ImageChain.results? q p c.join.tail.finalNames site.live
     let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
-    if ok : p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
+    if ok : p.slots = names ∧ p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
         p.first.fees.all q.keepFee = true ∧ f.name = site.function ∧
         f.params.map Prod.fst = 0 :: List.range' 1 site.inputs.length ∧ f.body = c.body r.ids then
       return ⟨rest.tail,r.next,site.count,r.use f.name site.inputs,by
         intro out h
-        obtain ⟨_,known,bill,identity,params,same⟩ := ok
+        obtain ⟨slots,_,known,bill,identity,params,same⟩ := ok
         have original : p.source rest.tail = e := by
-          change first.line.wrap (block head.lines (.bind false [some a,some b]
+          change first.line.wrap (block head.lines (.bind false p.slots
             (.meter (price::prices) choice.source) (block rest.lines rest.tail))) = e
-          rw [matched,rest.same,← eq,head.same,first.same]
+          rw [slots,matched,rest.same,← eq,head.same,first.same]
         exact Eq.mp (congrArg (fun input =>
           Simplify.Code q input (r.use f.name site.inputs out)) original)
           (.extract (c.share r known bill (by rw [identity]; exact found) params same rest.tail out) h)⟩
@@ -444,6 +447,8 @@ private def nestedAt (q : Simplify.Scope) (site : Use) (id count arity word : Na
 
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
+  if let .lastIndex .. := site.form then return ← GuardLast.replace? q site.function site.inputs e
+  if let .predicate _ := site.form then return ← GuardRead.replace? q site.function site.inputs e
   if let .nested id count arity word := site.form then
     return ← nestedAt q site id count arity word e
   if let .guarded err := site.form then return ← guardedAt q site err e
@@ -550,8 +555,13 @@ private def hasAccountTest (src : ByteArray) : Bool := Id.run do
 
 def optimize? (e : Evidence) (share := true) : Option Result := do
   let log := if share then Occurrences.scan e.document.body else #[]
-  let plan := if share then Search.collect log else {}
+  let (plan,tests) := if share then Search.collectWithTests log else ({},[])
+  let attempt (p : Plan) := match Search.withTests? tests p with
+    | some extra => apply? e extra <|> apply? e p
+    | none => apply? e p
   if plan.functions.isEmpty then
+    if let some extra := Search.withTests? tests plan then
+      if let some result := apply? e extra then return result
     guard (hasAccountTest e.source)
     applyWith e plan true
   else
@@ -559,16 +569,16 @@ def optimize? (e : Evidence) (share := true) : Option Result := do
     if let some paired := ImageChain.merge? log (fused.getD plan) then
       let combined := (Guarded.merge? log paired).getD paired
       if let some nested := Nested.merge? log combined then
-        if let some result := apply? e nested then return result
-      if let some result := apply? e combined then return result
+        if let some result := attempt nested then return result
+      if let some result := attempt combined then return result
     let base := fused.getD plan
     let guarded := Guarded.merge? log base
     if let some paired := Nested.merge? log (guarded.getD base) then
-      if let some result := apply? e paired then return result
+      if let some result := attempt paired then return result
     if let some joined := guarded then
-      if let some result := apply? e joined then return result
+      if let some result := attempt joined then return result
     if let some compact := fused then
-      if let some result := apply? e compact then return result
-    apply? e plan
+      if let some result := attempt compact then return result
+    attempt plan
 
 end Decompiler.High.Outline

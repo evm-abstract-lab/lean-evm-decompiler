@@ -101,10 +101,50 @@ inductive Frame (q : Scope) : Kont → Kont → Prop where
 def guardChoice (pass : Bool) (skip : Scalar) (exit : Expr) : Kont :=
   if pass then .choose (.literal skip) exit else .choose exit (.literal skip)
 
+/-- The original arm returns all its slots to the old binding.
+    Its new continuation receives exactly the selected slots. -/
+inductive ResultFrame (o : Omissions) : Kept → Kont → Kont → Prop where
+  | gone {ns : List (Option Nat)} {u v} : ns.filterMap id ≠ [] →
+      Code (o.hide (ns.filterMap id)).scope u v →
+      ResultFrame o .neither (.bind ns u) (.next v)
+  | part {n m first u v} : Code (o.single n m first).scope u v →
+      ResultFrame o (.one first) (.bind [some n,some m] u) (.bind [some (Kept.select first n m)] v)
+
+structure Pending where
+  outer : Omissions
+  kind : Kept
+  fromFrame : Kont
+  toFrame : Kont
+  valid : ResultFrame outer kind fromFrame toFrame
+  pops : List Nat := []
+
+def Pending.left (p : Pending) (a : List Kont) :=
+  p.pops.map Kont.pop ++ p.fromFrame::a
+
+def Pending.right (p : Pending) (b : List Kont) :=
+  p.pops.map Kont.pop ++ p.toFrame::b
+
+def Pending.enter (p : Pending) (k : Nat) : Pending :=
+  {p with pops := k::p.pops}
+
+/-- A nonlocal transfer leaves both arms without binding a result. -/
+inductive Landing : Kept → Control → Control → Prop where
+  | gone (vs) : Landing .neither (.values vs) (.values [.unit])
+  | part (first : Bool) (x y) : Landing (.one first) (.values [x,y]) (.values [Kept.select first x y])
+  | escape (k : Kept) (vs) : Landing k (.transfer vs) (.transfer vs)
+
+inductive Leading (q : Scope) (keep : Kept) : Kont → Kont → Prop where
+  | bind {ns u v} : Finish q keep u v → Leading q keep (.bind ns u) (.bind ns v)
+  | choose {u v a b} : Finish q keep u v → Finish q keep a b → Leading q keep (.choose u a) (.choose v b)
+  | next {u v} : Finish q keep u v → Leading q keep (.next u) (.next v)
+
 inductive Stacks (decls : List Func) : Scope → Locals → Locals → List Kont → List Kont → Prop where
   | empty {checkNames} : Stacks decls {table := decls,checkNames} [] [] [] []
   | push {q x y a b k l} : Stacks decls q x y a b → Frame q k l →
       Stacks decls q x y (k::a) (l::b)
+  | leading {x y a b k l} (p : Pending) (front : Locals) :
+      Stacks decls p.outer.scope x y a b → front.length = p.pops.sum → Leading p.outer.scope p.kind k l →
+      Stacks decls p.outer.scope (front++x) (front++y) (k::p.left a) (l::p.right b)
   | guard {q x y a b e e' u v} (pass : Bool) :
       Stacks decls q x y a b → Code q e e' → Code q u v →
       Stacks decls q x y (guardChoice pass .unit e:: .next u::a)
@@ -147,7 +187,7 @@ theorem retainBlocks {xs ys left right} (stack : Stacks decls {} x y a b)
 theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
   induction stack with
   | empty => rfl
-  | counter _ _ _ _ _ ih => exact ih
+  | counter _ _ _ _ _ ih | leading _ _ _ _ _ ih => exact ih
   | push _ _ ih | guard _ _ _ _ ih | remove _ _ _ _ ih => exact ih
   | block xs _ _ ih => exact (Scope.extend_table ..).trans ih
   | hidden _ valid ih | fragment _ valid ih | grouped _ valid ih | twoBlocks _ _ _ valid _ ih =>
@@ -156,6 +196,7 @@ theorem library (stack : Stacks decls q x y a b) : q.table = decls := by
 theorem agree (stack : Stacks decls q x y a b) : q.agree x y := by
   induction stack with
   | empty => exact Scope.start _ _
+  | leading _ xs _ _ _ ih => exact Omissions.prepend ih xs
   | @counter p _ _ _ _ _ _ _ w _ _ _ _ ih =>
     exact ih.push [(p.index,w)] (fun _ _ => Nat.zero_le _)
   | push _ _ ih | guard _ _ _ _ ih => exact ih
@@ -183,6 +224,12 @@ theorem assign {n v next} (stack : Stacks decls q x y a b) (safe : q.limit ≤ n
   | push _ pair ih =>
     obtain ⟨after,put,rest⟩ := ih safe write
     exact ⟨after,put,.push rest pair⟩
+  | leading p xs prev len step ih =>
+    rcases writePrefix xs write with ⟨ys,same,rfl,put⟩|⟨rest,next,rfl,f⟩
+    · have size : ys.length = xs.length := by simpa using congrArg List.length same
+      exact ⟨_,put _,.leading p ys prev (size.trans len) step⟩
+    · obtain ⟨_,put,h⟩ := ih safe next
+      exact ⟨_,f _ _ put,.leading p xs h len step⟩
   | guard pass _ arm body ih =>
     obtain ⟨after,put,rest⟩ := ih safe write
     exact ⟨after,put,.guard pass rest arm body⟩

@@ -63,11 +63,11 @@ An edge back to a dominating header identifies a natural loop. The planner walks
 A conditional only needs a shared tuple where multiple paths meet. When one arm demonstrably terminates, the other arm can use the original locals directly. For example, `346007575f5ffd5b00` prints as
 
 ```text
-unless (evm.callvalue() != 0) { revert hex"" };
+if (evm.callvalue() == 0) { revert hex"" };
 stop
 ```
 
-The parser restores the empty unit arm. A proof with no return port on the failing arm justifies the separate continuation, including failure to pay for the original conditional.
+The parser restores the omitted false arm as unit. The executable transformation takes the complement of the comparison and exchanges the branches, preserving the actual failure path. A proof with no return port on the failing arm justifies the separate continuation, including failure to pay for the original conditional.
 
 ## Recovered transfers and effects
 
@@ -134,7 +134,7 @@ let x8 = abi.cursor(buffer);
 
 The length calculation checks the low bit even for malformed words. The padding calculation preserves both wrapping additions. The second storage observation still occurs in the program. Reusing its value would require a storage-version invariant and preservation of the warm read and its failure point. WETH9 keeps 28 SLOAD occurrences and 1,953 certificate rows.
 
-[The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
+[The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/050fb3ef0174407a33b3856eabb0d8e1a8663f04/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
 
 ## Input and artifact bytes
 

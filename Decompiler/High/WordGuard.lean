@@ -39,6 +39,23 @@ theorem normalize_iff {op : String} {first : Bool} {k : UInt256} {test : WordGua
     | change some [Scalar.boolean (decide (k.toNat ≤ v.toNat))] = some [.boolean false] ↔ v.toNat < k.toNat
   all_goals simp <;> omega
 
+/-- Reorienting a guard can change which Boolean outcome admits
+    values below the cutoff. Display that outcome only when the
+    printed comparison still proves the same exclusive bound. -/
+def displayed? (test : WordGuard) (op : String) (first : Bool) (k : UInt256) :
+    Option {below : Bool // normalize op first k = some ⟨test.exclusive,below⟩} :=
+  match normalize op first k with
+  | none => none
+  | some ⟨cut,flag⟩ =>
+    if same : cut = test.exclusive then some ⟨flag,by rw [← same]⟩ else none
+
+theorem displayed_iff (test : WordGuard) (op : String) (first : Bool) (k : UInt256)
+    (shown : {below : Bool // normalize op first k = some ⟨test.exclusive,below⟩})
+    (v : UInt256) :
+    pureValues op [] (if first then [.uint v,.uint k] else [.uint k,.uint v]) =
+      some [.boolean shown.val] ↔ v.toNat < test.exclusive :=
+  normalize_iff shown.property v
+
 /-- Both equality with zero and its complement can be expressed as
     unsigned order comparisons. The original orientation determines
     which Boolean result identifies zero. -/

@@ -29,6 +29,16 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 0 (machine s x a (.start u)) (machine s y b (.start v))
   | eval {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v))
+  /-- Until the selected value is delivered, both machines keep
+      the same locals above the pending result binder. -/
+  | finish {s x y a b u v} (p : Pending) (front : Locals) :
+      Stacks d'.functions p.outer.scope x y a b → front.length = p.pops.sum → Finish p.outer.scope p.kind u v →
+      (∀ items, u = .tuple items → readTerms (image s true) (front++x) items ≠ none) →
+      Related d d' 1 (machine s (front++x) (p.left a) (.eval u))
+        (machine s (front++y) (p.right b) (.eval v))
+  | landing {s x y a b c t} (p : Pending) (front : Locals) :
+      Stacks d'.functions p.outer.scope x y a b → front.length = p.pops.sum → Landing p.kind c t →
+      Related d d' 0 (machine s (front++x) (p.left a) c) (machine s (front++y) (p.right b) t)
   | discard {q s x y a b e e' u v} : Stacks d'.functions q x y a b → Discard q e e' → Code q u v →
       Related d d' 1 (machine s x (.next u::a) (.eval e)) (machine s y (.next v::b) (.eval e'))
   | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true → 0 < q.limit →
@@ -253,6 +263,22 @@ private theorem Stacks.choose {decls q x y a b yes no yes' no'} {tail tail' : Op
     · exact stack
     · exact .push stack (.next (by assumption))
 
+private theorem Stacks.statement {decls q x y a b yes no yes' no' k u v}
+    (stack : Stacks decls q x y a b)
+    (code : Code q (.tuple [yes,no,u]) (.tuple [yes',no',v]))
+    (frame : StatementChoice yes no yes' no' k) :
+    Stacks decls q x y (.choose yes no::.next u::a) (k::.next v::b) := by
+  cases code with
+  | extract h _ => have bad := h.statement; contradiction
+  | tuple args =>
+    cases args with | cons left rest =>
+    cases rest with | cons right more =>
+    cases more with | cons tail _ =>
+    cases frame with
+    | both => exact .push (.push stack (.next tail)) (.choose left right)
+    | orElse => exact .guard true stack right tail
+    | andThen => exact .guard false stack left tail
+
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
@@ -276,6 +302,9 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
   | choose ext left right =>
     rw [left,right] at body
     exact ⟨_,.values ((Stacks.fragment stack ext).choose body)⟩
+  | statement ext left right frame =>
+    rw [left,right] at body
+    exact ⟨_,.values ((Stacks.fragment stack ext).statement body frame)⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
   | aroundTuple front hidden suffix =>
     exact ⟨_,.eval (.fragment (.hidden (.fragment stack front) hidden) suffix) body⟩
@@ -352,6 +381,9 @@ theorem Advances.counter {p : Counter} {n s x y a b u v} (w : Scalar)
     | enter ext =>
       have again := Stacks.counter w stack check body tail
       exact ⟨_,.eval (again.privateTest ext) body⟩
+    | prepaid ext pos =>
+      have again := Stacks.counter w stack check body tail
+      exact entered (again.privateTest ext) body pos
   · have halt : s.isDone = true := Bool.not_eq_false .. |>.mp live
     apply Advances.inactive
     exact halt

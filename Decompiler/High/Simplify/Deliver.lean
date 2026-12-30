@@ -183,6 +183,113 @@ private theorem ignored {n} (live : s.isDone = false) (stack : Stacks d'.functio
           some (machine s y b (.eval v),[]) := rfl
       exact fun {_ _} hit => Advances.pair live step other (.eval (.fragment stack (Extension.hide n val)) body) hit
 
+private theorem discardBindings {o : Omissions} {ns : List (Option Nat)} {ws : List Scalar}
+    (live : s.isDone = false) (stack : Stacks d'.functions o.scope x y a b) (used : ns.filterMap id ≠ [])
+    (body : Code (o.hide (ns.filterMap id)).scope u v) :
+    Advances d d' k (machine s x (.bind ns u::a) (.values vs)) (machine s y (.next v::b) (.values ws)) := by
+  by_cases fits : ns.length == (valuesFor ns vs).length
+  · have perform : transition d (machine s x (.bind ns u::a) (.values vs)) =
+        some (machine s (added ns (valuesFor ns vs)++x)
+          (.pop (added ns (valuesFor ns vs)).length::a) (.eval u),[]) := by
+      rw [bindStep]
+      simp [fits,guard]
+    have names := names_added ns _ (eq_of_beq fits)
+    exact Advances.pair live perform rfl (.eval (.hidden stack (Extension.hideNames names used)) body)
+  · apply Advances.stuck
+    rw [step_live live,bindStep]
+    simp [fits,guard]
+
+private theorem preceding {l r} (live : s.isDone = false) (p : Pending) (front : Locals)
+    (stack : Stacks d'.functions p.outer.scope x y a b) (len : front.length = p.pops.sum) (frame : Leading p.outer.scope p.kind l r) :
+    Advances d d' k (machine s (front++x) (l::p.left a) (.values vs))
+      (machine s (front++y) (r::p.right b) (.values vs)) := by
+  cases frame with
+  | next body =>
+    obtain ⟨_,step⟩ := prepareFinish (d := d) live p front stack len body
+    exact Advances.pair live rfl rfl step
+  | @bind ns e f body =>
+    by_cases fits : ns.length == (valuesFor ns vs).length
+    · let xs := added ns (valuesFor ns vs)
+      have perform (doc env ks term) :
+          transition doc (machine s (front++env) (.bind ns term::ks) (.values vs)) =
+            some (machine s ((xs++front)++env) (.pop xs.length::ks) (.eval term),[]) := by
+        rw [bindStep]
+        simp [xs,fits,guard]
+      have longer : (xs++front).length = (p.enter xs.length).pops.sum := by
+        simp [Pending.enter,len]
+      obtain ⟨_,step⟩ := prepareFinish (d := d) live (p.enter xs.length) (xs++front) stack longer body
+      exact Advances.pair live (perform ..) (perform ..) step
+    · apply Advances.stuck
+      rw [step_live live,bindStep]
+      simp [fits,guard]
+  | choose yes no =>
+    rcases vs with _|⟨v,_|⟨w,vs⟩⟩ <;> try (apply Advances.stuck; rw [step_live live]; rfl)
+    all_goals cases v <;> try (apply Advances.stuck; rw [step_live live]; rfl)
+    rename_i flag
+    cases flag
+    · obtain ⟨_,step⟩ := prepareFinish (d := d) live p front stack len no
+      exact Advances.pair live rfl rfl step
+    · obtain ⟨_,step⟩ := prepareFinish (d := d) live p front stack len yes
+      exact Advances.pair live rfl rfl step
+
+private theorem component {o : Omissions} {first n m} {v₁ v₂ : Scalar}
+    (live : s.isDone = false) (stack : Stacks d'.functions o.scope x y a b)
+    (body : Code (o.single n m first).scope u v) :
+    Advances d d' k
+      (machine s x (.bind [some n,some m] u::a) (.values [v₁,v₂]))
+      (machine s y (.bind [some (Kept.select first n m)] v::b) (.values [Kept.select first v₁ v₂])) := by
+  have left : transition d (machine s x (.bind [some n,some m] u::a) (.values [v₁,v₂])) =
+      some (machine s ([(n,v₁),(m,v₂)]++x) (.pop 2::a) (.eval u),[]) := by rw [bindStep]; rfl
+  have right : transition d' (machine s y (.bind [some (Kept.select first n m)] v::b)
+      (.values [Kept.select first v₁ v₂])) =
+      some (machine s ([(Kept.select first n m,Kept.select first v₁ v₂)]++y) (.pop 1::b) (.eval v),[]) := by
+    rw [bindStep]
+    cases Kept.select first v₁ v₂ <;> rfl
+  exact fun {_ _} hit => Advances.pair live left right
+    (.eval (.grouped stack (Extension.single n m first v₁ v₂)) body) hit
+
+/-- Restore common lexical blocks one at a time before installing the
+    selected result. Escaping control never observes a new binding. -/
+theorem Advances.landing {c t} (p : Pending) (front : Locals) (stack : Stacks d'.functions p.outer.scope x y a b)
+    (len : front.length = p.pops.sum) (result : Landing p.kind c t) :
+    Advances d d' 0 (machine s (front++x) (p.left a) c) (machine s (front++y) (p.right b) t) := by
+  by_cases live : s.isDone = false
+  · obtain ⟨o,kind,l,r,stored,pops⟩ := p
+    cases pops with
+    | nil =>
+      have zero : front = [] := List.eq_nil_of_length_eq_zero len
+      subst front
+      change Landing kind c t at result
+      cases stored with
+      | gone used body =>
+        cases result with
+        | gone => exact discardBindings live stack used body
+        | escape => exact Advances.pair live rfl rfl (.transfer stack)
+      | part body =>
+        cases result with
+        | part => exact component live stack body
+        | escape => exact Advances.pair live rfl rfl (.transfer stack)
+    | cons n pops =>
+      let q : Pending := ⟨o,kind,l,r,stored,pops⟩
+      change front.length = (n::pops).sum at len
+      rw [List.sum_cons] at len
+      have enough : n ≤ front.length := by omega
+      have size : (front.drop n).length = q.pops.sum := by
+        change (front.drop n).length = pops.sum
+        rw [List.length_drop]; omega
+      have drop (doc : Document) (env : Locals) (ks : List Kont) (ctrl : Control)
+          (go : transition doc (machine s (front++env) (.pop n::ks) ctrl) =
+            some (machine s ((front++env).drop n) ks ctrl,[])) :
+          transition doc (machine s (front++env) (.pop n::ks) ctrl) =
+            some (machine s (front.drop n++env) ks ctrl,[]) := by
+        rw [go,List.drop_append_of_le_length enough]
+      change Landing kind c t at result
+      have resume : Related d d' 0 (machine s (front.drop n++x) (q.left a) c)
+          (machine s (front.drop n++y) (q.right b) t) := .landing q _ stack size result
+      cases result <;> exact Advances.pair live
+        (drop d x (q.left a) _ rfl) (drop d' y (q.right b) _ rfl) resume
+  · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
+
 private theorem deliver {l r} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (frame : Frame q l r) : Advances d d' k (machine s x (l::a) (.values vs)) (machine s y (r::b) (.values vs)) := by
   cases frame with
@@ -333,6 +440,7 @@ theorem Advances.values (stack : Stacks d'.functions q x y a b) :
     | counter w prev gate body tail =>
       exact Advances.updateCounter w live prev gate body tail
     | push prev frame => exact deliver live prev frame
+    | leading p xs prev len frame => exact preceding live p xs prev len frame
     | guard pass prev arm body => exact chooseGuard live pass prev arm body
     | remove prev _ _ _ => exact Advances.idle live rfl (.values prev) (Nat.lt_succ_self _)
     | hidden prev _ => exact popHidden live (.values prev) rfl
@@ -367,6 +475,8 @@ theorem Advances.transfer {result} (stack : Stacks d'.functions q x y a b) :
         have ret := Stacks.push prev (Frame.dropResult rfl tail)
         exact fun first => Advances.segments (by exact live) left right
           (.values (.block [(p.index,w)] ret (fun _ _ => Nat.zero_le _))) first
+    | leading p xs prev len frame =>
+      cases frame <;> exact Advances.pair live rfl rfl (.landing p xs prev len (.escape _ _))
     | push prev frame =>
       cases frame <;> try exact Advances.pair live rfl rfl (.transfer prev)
       rename_i body

@@ -51,6 +51,8 @@ private theorem advance (ok : Related d k l r) : Moves d k l r := by
   · cases ok with
     | start change => exact initial live change
     | eval stack change => exact Moves.eval live stack change
+    | prepaid job stack clear tail => exact Moves.prepaid live job stack clear tail
+    | trailing extra stack fees => exact Moves.trailing live extra stack fees
     | tail p stack shape finish => exact Moves.tail live p stack shape finish
     | values stack => exact Moves.values live stack rfl
     | transfer stack => exact Moves.transfer live stack rfl

@@ -149,6 +149,34 @@ private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Ex
     let check := attach atTest meter (group test (condition::arms)) p.checks.length
     group head [head.down [0,1],group loop [group loop [check,update]]]
 
+/-- Restore the source loop tree without manufacturing a second
+    tuple. The grouped advance prices stay before the first assignment,
+    but each ADD or SUB links to its own right-hand side. Only a
+    standalone helper still materializes the three returned words. -/
+private def wordHead (path : Path) (head call : SpanIndex) (source : EvmLang.High.Expr)
+    (standalone : Bool) : SpanIndex :=
+  match Outline.WordLoop.parse? source with
+  | none => .missing
+  | some p =>
+    let seed := group call [call.child 1,call.child 2,call.child 3]
+    let loop := head.down [1,0]
+    let meter := loop.child 0
+    let test := meter.afterMeter (p.template.guard.map Fee.fixed)
+    let atTest := 0::0::1::path
+    let payload := loop.child 1
+    let write := payload.child 1
+    let moves := write.child 1
+    let first := (moves.child 0).afterMeter (p.template.advance.map Fee.fixed)
+    let second := moves.down [1,0]
+    let third := moves.down [1,1]
+    let terms := group moves [first.child 0,second.child 0,third.child 0]
+    let step := attach (1::1::2::0::atTest) (moves.child 0) terms p.template.advance.length
+    let copy := group payload [payload.child 0,group write [write.child 0,step]]
+    let result := if standalone then head.down [1,1] else .missing
+    let gate := attach atTest meter (group test [test,group result [result],copy]) p.template.guard.length
+    let update := group moves [first,group second [second,group third [third,.missing]]]
+    group head [seed,group loop [group loop [gate,update]]]
+
 /-- Each source byte write has become a private binding in its
     original arm. Rebuild the setter node for the physical site walker.
     The appended image has no source operation or charge of its own. -/
@@ -162,7 +190,10 @@ private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → Spa
     group pos [first,imageArm (1::path) (pos.child 1) tail]
   | .meter fees last =>
     attach path pos (imageArm (0::path) (pos.afterMeter fees) last) fees.length
-  | _ => pos
+  | .tuple _ | .literal .unit => pos
+  -- A bare word is the first result. The appended byte image is
+  -- private to the helper and must not receive that word's source.
+  | _ => pos.child 0
 
 /-- The source was one straight-line block. Visit each original
     expression at its owning declaration and omit the private return
@@ -171,15 +202,26 @@ private def splice (tail : SpanIndex) : Nat → SpanIndex → SpanIndex
   | 0,_ => tail
   | n+1,head => group head [head.child 0,splice tail n (head.child 1)]
 
+/-- Keep the arity of a shortened statement. The later traversal
+    uses the original unit arm to put the failure back on its side. -/
+private def checkedTest (branch test : SpanIndex) : SpanIndex :=
+  match branch with
+  | .node _ _ [_,exit] => group branch [test,exit]
+  | _ => group branch [test,branch.child 1,branch.child 2]
+
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
-    (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
+    (st : State) (statement : @& EvmLang.High.Expr) (e : EvmLang.High.Expr) (writes : Bool) :
+    Option Line := do
   if let some within := st.active then
     if within.choiceAt == st.pos then
       -- Both original arms and the single join price belong to this
       -- declaration. Skip the arm-local sites exactly once.
       let (fees,raw) := Outline.Occurrences.unmeter e
       let .branch _ yes no := raw | none
-      let p ← Outline.ImageChoice.propose? 2 raw
+      -- The enclosing binding counts the source words. The helper's
+      -- extra byte result has no physical operation of its own.
+      let .bind false names .. := statement | none
+      let p ← Outline.ImageChoice.propose? names.length raw
       let price := pos.child 0
       let head := price.afterMeter fees
       let branch := 0::0::path
@@ -205,6 +247,42 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   guard (site.first + 1 == st.pos)
   let helper ← defs[site.function]?
   let head := helper.root
+  if let .lastIndex middleWidth gate := site.form then
+    -- The result tuple owns both the nonempty check and the predecessor.
+    -- All three charges and the actual failure remain at the use.
+    let call := pos.child 0
+    let loc ← firstSpan call
+    let body := helper.atCall call
+    let nonempty := body.down [1,0]
+    let previous := body.down [1,1]
+    let front := (Outline.Occurrences.unmeter e).1
+    let price := call.child 0
+    let middle := price.afterMeter front
+    let finalPrice := middle.down (List.replicate middleWidth 0)
+    let read := attach (0::path) price (body.child 0) front.length
+    let derived := attach (0::1::path) middle previous middleWidth
+    let branch := pos.down [1,0]
+    let comparison := group nonempty [previous,nonempty.child 0]
+    let test := checkedTest branch comparison
+    let before := attach (0::1::1::path) finalPrice test gate
+    let tail := group pos [derived,group (pos.child 1) [before,pos.down [1,1]]]
+    return ⟨read,tail,{st with pending,links := st.links.push ⟨site.function,loc,site.count⟩}⟩
+  if let .predicate width := site.form then
+    -- The read and comparison belong to the helper. Both original
+    -- price lists precede the first argument, and the caller retains
+    -- the branch and both outcomes. The old sequence consumes its
+    -- own cursor on the next visit.
+    let branch := pos.child 0
+    let call := branch.child 0
+    let loc ← firstSpan call
+    let body := helper.atCall call
+    let price := call.child 0
+    let front := (Outline.Occurrences.unmeter e).1
+    let read := attach (0::path) price (body.child 0) front.length
+    let check := checkedTest branch (body.child 1)
+    let gate := attach (0::1::path) (price.afterMeter front) check width
+    return ⟨read,group pos [gate,pos.child 1],{st with
+      pending,links := st.links.push ⟨site.function,loc,site.count⟩}⟩
   if let .nested id count _ _ := site.form then
     let caller := pos.child 0
     let loc ← firstSpan caller
@@ -246,16 +324,15 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     let loc ← firstSpan call
     let prices := call.child 0
     let head := if imageOnly then head else helper.atCall call
-    let loop := head.child 0
-    let seed := group call [call.child 1,call.child 2,call.child 3]
-    let source := group loop [seed,loop.child 1]
-    let amount := (Outline.Occurrences.unmeter e).1.length
+    let (fs,old) := Outline.Occurrences.unmeter e
+    let source := wordHead (0::0::path) head call old false
+    let amount := fs.length
     let next := {st with
       pending, pos := site.first+8,
       links := st.links.push ⟨site.function,loc,site.count⟩}
     let start := attach (0::path) prices source amount
     if imageOnly then return ⟨start,pos.child 1,next⟩
-    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
+    return ⟨start,head.down [1,1],{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
   if site.form == .selection || site.form == .checked ||
       site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
     let imageOnly := site.form == .indexImage
@@ -275,7 +352,8 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     -- resides in the function. Argument zero captures the byte image.
     let head := if site.inputs.isEmpty then head else helper.atCall call
     let head := if site.form == .wordLoop then
-        group head [group call [call.child 1,call.child 2,call.child 3],head.child 1]
+        wordHead (if fees.isEmpty then 0::path else 0::0::path) head call
+          (Outline.Occurrences.unmeter e).2 true
       else if site.form == .indexLoop || imageOnly then
         indexHead (0::0::path) head (Outline.Occurrences.unmeter e).2 imageOnly
       else if site.form == .checked then
@@ -435,11 +513,11 @@ mutual
 private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
     EvmLang.High.Expr → SpanIndex × State
   | .literal _ | .var _ | .buffer | .nextIter => (pos,st)
-  | .bind _ _ a b | .seq a b =>
+  | statement@(.bind _ _ a b) | statement@(.seq a b) =>
     let ordinary := fun _ : Unit =>
       let state := {st with pos := st.pos+1}
       let writes := match (Outline.Occurrences.unmeter a).2 with | .setBuffer _ => true | _ => false
-      let parts := match relocated defs path pos state a writes with
+      let parts := match relocated defs path pos state statement a writes with
         | some entry => entry
         | none =>
           let (first,state) := expand defs (0::path) (pos.child 0) state a

@@ -59,7 +59,7 @@ theorem Results.finish (c : Compiled p ns) (r : Results q p c.join.tail.finalNam
     Pair d d' (Resume q r.next x y a b u v)
       (machine (withMemory s m) (xs++(hidden++(front++x)))
         (popMany xs (.pop hidden.length::popMany front a)) (.eval u))
-      (machine s z (List.replicate c.join.tail.lines.length (.pop 1) ++ .pop (count c.join.drop)::
+      (machine s z (List.replicate c.join.tail.lines.length (.pop 1) ++ .pop (count p c.join.drop)::
         (List.replicate c.head.lines.length (.pop 1) ++ .restore y::r.cont v::b))
         (.eval (yieldValues (r.ids ++ [c.join.tail.finalNames.current])))) := by
   obtain ⟨ws,left,right⟩ := corresponding reached r.reads
@@ -92,7 +92,7 @@ theorem Results.finish (c : Compiled p ns) (r : Results q p c.join.tail.finalNam
   refine ⟨_,machine (withMemory s m) (add++y) (popBlock add b) (.eval v),⟨0,.nil _⟩,?_,live,live,.success (.aroundTuple pre middle ext)⟩
   apply (returned live (addLast right (reached.buffer c.join.image))).then
   have done := returnFromWith (d := d') (x := z) (y := y) (a := r.cont v::b) live
-    values c.join.tail.lines.length (count c.join.drop::List.replicate c.head.lines.length 1)
+    values c.join.tail.lines.length (count p c.join.drop::List.replicate c.head.lines.length 1)
   rw [List.map_cons,List.map_replicate,List.cons_append] at done
   exact done.then ((Silent.one (bindResult live width (by simp [ids]))).then commit)
 

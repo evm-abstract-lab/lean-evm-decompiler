@@ -648,12 +648,10 @@ private def compact (path : Path) (indent : String) (single : Bool) (e : Expr)
   | .branch cond yes no =>
     let deeper := EvmLang.High.deeperIndent indent
     let condition := compact (0::path) indent true cond ++ visible " "
-    match yes,no with
-    | .literal .unit,_ =>
-      visible "unless " ++ condition ++ EvmLang.High.arm indent no (compact (2::path) deeper false no)
-    | _,.literal .unit =>
+    match no with
+    | .literal .unit =>
       visible "if " ++ condition ++ EvmLang.High.arm indent yes (compact (1::path) deeper false yes)
-    | _,_ =>
+    | _ =>
       visible "if " ++ condition ++ EvmLang.High.brace indent (compact (1::path) deeper false yes) ++
         visible " else " ++ (if EvmLang.High.elseIf no then compact (2::path) indent true no
           else EvmLang.High.brace indent (compact (2::path) deeper false no))
@@ -997,20 +995,14 @@ private def expr (w : @& Writer) (s : State) (path : @& Path) (indent : @& Strin
       w.showText (w.args (w.showText s label) path 0 indent false ", " xs) ")"
   | .branch cond yes no =>
     let deeper := EvmLang.High.deeperIndent indent
-    let condition := fun lead => w.showText (w.expr (w.showText s lead) (child path 0 cond) indent true cond) " "
-    match yes,no with
-    | .literal .unit,_ =>
-      let s := condition "unless "
-      if EvmLang.High.immediateExit no then
-        w.showText (w.expr (w.showText s "{ ") (child path 2 no) deeper false no) " }"
-      else w.closeBlock (w.expr (w.openBlock s indent) (child path 2 no) deeper false no) indent
-    | _,.literal .unit =>
-      let s := condition "if "
+    let s := w.showText (w.expr (w.showText s "if ") (child path 0 cond) indent true cond) " "
+    match no with
+    | .literal .unit =>
       if EvmLang.High.immediateExit yes then
         w.showText (w.expr (w.showText s "{ ") (child path 1 yes) deeper false yes) " }"
       else w.closeBlock (w.expr (w.openBlock s indent) (child path 1 yes) deeper false yes) indent
-    | _,_ =>
-      let s := w.openBlock (condition "if ") indent
+    | _ =>
+      let s := w.openBlock s indent
       let s := w.showText (w.closeBlock (w.expr s (child path 1 yes) deeper false yes) indent) " else "
       if EvmLang.High.elseIf no then w.expr s (child path 2 no) indent true no
       else w.closeBlock (w.expr (w.openBlock s indent) (child path 2 no) deeper false no) indent

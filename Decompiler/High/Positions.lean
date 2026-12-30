@@ -25,26 +25,35 @@ inductive SpanIndex where
 private inductive Shape where
   | node (arity : Nat)
   | group (fees : List EvmLang.High.Fee)
+  | swapped
+  | negation
 
 /-- Enumerate node arities in postorder as in the two projections.
     Keep the prices of grouped meters so each source step can select
     its own integer even if the neighboring prices are equal. -/
-private def shapes (tail : List Shape) : EvmLang.High.Expr → List Shape
+private def shapes (oriented : Bool) (tail : List Shape) : EvmLang.High.Expr → List Shape
   | .literal _ | .var _ | .buffer | .nextIter => .node 0::tail
   | .meter fs v =>
       let kind := match fs with
         | _::_ => Shape.group fs
         | _ => Shape.node 1
-      shapes (kind::tail) v
-  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes (.node 1::tail) v
+      shapes oriented (kind::tail) v
+  | .assign _ v | .setBuffer v | .loop _ v | .exitLoop v => shapes oriented (.node 1::tail) v
   | .bind _ _ a b | .seq a b | .andThen a b | .orElse a b | .whileDo a b
-  | .forIn _ a b | .builder _ a b => shapes (shapes (.node 2::tail) b) a
-  | .branch c a b => shapes (shapes (shapes (.node 3::tail) b) a) c
+  | .forIn _ a b | .builder _ a b => shapes oriented (shapes oriented (.node 2::tail) b) a
+  | .branch c a b =>
+    if oriented && FlipGuard.shouldFlip a b then
+      -- Read the printed order. Recreate the original child order
+      -- when the branch is complete. A complemented test keeps its
+      -- two operands, whereas a logical negation adds a unary node.
+      let arms := shapes oriented (shapes oriented (.swapped::tail) a) b
+      shapes oriented (if (FlipGuard.inverseTest? c).isSome then arms else .negation::arms) c
+    else shapes oriented (shapes oriented (shapes oriented (.node 3::tail) b) a) c
   | .tuple xs | .apply _ _ xs | .invoke _ xs => arguments (.node xs.length::tail) xs
 where
   arguments (acc : List Shape) : List EvmLang.High.Expr → List Shape
     | [] => acc
-    | e::es => shapes (arguments acc es) e
+    | e::es => shapes oriented (arguments acc es) e
 
 /-- The VM consumes one fee per step. Split the single syntax span into
     matching locations without changing either public projection. -/
@@ -79,12 +88,19 @@ structure Forest where
   main : SpanIndex
   functions : Array SpanIndex
 
-def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output) : Forest := Id.run do
+/-- All offsets and physical paths come from the published text.
+    Earlier source passes still ask for operands in the original order. -/
+def spanIndex (doc : EvmLang.High.Document) (out : DecompilerBase.Structured.Output)
+    (oriented : Bool := false) : Forest := Id.run do
   let mut stack := []
   let text := out.text.toUTF8
-  let kinds := doc.functions.foldr (fun f acc => shapes acc f.body) (shapes [] doc.body)
+  let kinds := doc.functions.foldr (fun f acc => shapes oriented acc f.body) (shapes oriented [] doc.body)
   for a in out.formalSpans, b in out.readingSpans, kind in kinds do
     match kind with
+    | .negation => continue
+    | .swapped =>
+      let yes::no::test::rest := stack | return ⟨.missing,#[]⟩
+      stack := SpanIndex.node a b [test,yes,no]::rest
     | .node n =>
       let (children,rest) := collectChildren [] n stack
       stack := SpanIndex.node a b children::rest
@@ -185,6 +201,9 @@ def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Sp
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match pos, children with
+  -- Rebuilding a dead statement must not turn its proof of
+  -- unreachability into an ordinary location lookup failure.
+  | .retired,_ => .retired
   | .window ..,_ => pos
   | .replayed f r _,[c,a,b] => .replayed f r [c,a,b]
   | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
@@ -255,6 +274,7 @@ where
 private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : Nat → SpanIndex
   | 0 => next
   | n+1 => match index with
+    | .retired => .retired
     | .price f r first past rest => .price {f with reversePath := path} r first past (replaceAfter path rest next n)
     | .node f r _ => .node f r [next]
     | _ => .missing
@@ -264,6 +284,16 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
 private def resultSpans (path : EvmLang.High.Path) (pos : SpanIndex) :
     Track.TailAssign.Spine → SpanIndex × SpanIndex
   | .here => (pos.child 0,pos)
+  | .choice yes fees =>
+    -- The original pair was the result of this arm. Its two operands
+    -- are now the right sides of the two consecutive assignments.
+    let i := if yes then 1 else 2
+    let priced := pos.child i
+    let arm := if fees.isEmpty then priced else priced.afterMeter fees
+    let args := group arm [(arm.child 0).child 0,((arm.child 1).child 0).child 0]
+    let values := replaceAfter (i::path) priced args fees.length
+    (group pos [pos.child 0,if yes then values else pos.child 1,
+      if yes then pos.child 2 else values],arm)
   | .right rest =>
     let (old,write) := resultSpans (1::path) (pos.child 1) rest
     (group pos [pos.child 0,old],write)
@@ -277,6 +307,11 @@ def beforeUpdates (path : EvmLang.High.Path) (pos : SpanIndex) :
   | .assignment spine =>
     let (old,write) := resultSpans (0::path) pos spine
     group pos [old,group write [write]]
+  | .parallel header spine =>
+    let (tail,writes) := resultSpans (1::0::0::path) (pos.child 1) spine
+    let paid := pos.child 0
+    let body := group pos [paid.afterMeter header,tail]
+    group pos [replaceAfter (0::path) paid body header.length,writes]
   | .one t => group pos [beforeUpdates (0::path) (pos.child 0) t]
   | .price fees t =>
     replaceAfter path pos (beforeUpdates (0::path) (pos.afterMeter fees) t) fees.length
@@ -317,11 +352,29 @@ private def beforeCondition (path : EvmLang.High.Path) (pos : SpanIndex)
   group pos [replaceAfter (0::path) value select site.first.length,
     group next [replaceAfter (0::1::path) use test site.use.length,next.child 1]]
 
+/-- The original read and second jump still have separate payments.
+    Both physical reads share the predicate's retained operand. The
+    discarded failure arm has no reachable instruction in this loop. -/
+private def repeatedHeader (path : EvmLang.High.Path) (step test : SpanIndex)
+    (load : Track.WhileTest.Inlined) (r : Track.WhileTest.Rechecked) : SpanIndex :=
+  let paid := if r.inOperand then step.child 0 else step
+  let read := atUse (0::path) paid (test.down load.path) r.read.length
+  let gate := paid.afterMeter r.read
+  let cond := match firstSpan test with
+    | some (f,v) => SpanIndex.replayed f v [test,.missing,.retired]
+    | none => .missing
+  let check := replaceAfter (0::1::path) gate cond r.test.length
+  let first := gate.afterMeter r.test
+  let tail := if r.inOperand then group step [first,step.child 1] else first
+  group step [read,group step [check,tail]]
+
 /-- Restore the lexical shape of both result pairs after expanding the
     actual helper calls. Only the price prefix is split off the next
     operand. Each inactive alternative has a separate conditional price. -/
 def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Trace → SpanIndex
   | .same => pos
+  | .withoutResults => .missing
+  | .component first => group pos (if first then [pos,.missing] else [.missing,pos])
   | .series first last => beforeChoices path (beforeChoices path pos last) first
   | .condition site => beforeCondition path pos site
   | .field prices reverse =>
@@ -354,8 +407,18 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
       | some load =>
         let paid := inner.afterMeter load.fees
         let test := paid.afterMeter site.gate
-        let value := replaceAfter (0::0::head) inner (test.down load.path) load.fees.length
-        let check := replaceAfter (1::0::head) paid (branch test) site.gate.length
+        -- Keep both physical read prices when the predicate is shared.
+        let value := if site.rechecked.isSome then
+            atUse (0::0::head) inner (test.down load.path) load.fees.length
+          else replaceAfter (0::0::head) inner (test.down load.path) load.fees.length
+        let body := match site.rechecked with
+          | some r => repeatedHeader (2::0::1::0::head) (step.child 0) test load r
+          | none => step.child 0
+        let children := [test,group test [test.child 0],body]
+        let entered := match site.rechecked, firstSpan test with
+          | some _, some (f,r) => SpanIndex.replayed f r children
+          | _, _ => group test children
+        let check := replaceAfter (1::0::head) paid entered site.gate.length
         group inner [value,check]
       | none =>
         if !site.nested then branch inner else
@@ -394,7 +457,7 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     group pos [one,group pos [two,beforeChoices (1::1::path) (pos.child 1) more]]
   | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
   | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
-  | .pair a b =>
+  | .pair a b | .nestedPair a b =>
     group pos [beforeChoices (0::path) (pos.child 0) a,beforeChoices (1::path) (pos.child 1) b]
   | .arms a b =>
     group pos [pos.child 0,beforeChoices (1::path) (pos.child 1) a,beforeChoices (2::path) (pos.child 2) b]

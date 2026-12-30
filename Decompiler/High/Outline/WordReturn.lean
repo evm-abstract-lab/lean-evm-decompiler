@@ -27,13 +27,13 @@ private theorem resultTuple {d : Document} {s : State} (live : s.isDone = false)
 
 /-- The transfer skips the pending updates and is consumed by this loop's boundary. -/
 private theorem leaveFrame {d : Document} {s : State} (live : s.isDone = false)
-    (c : Template) (i : Nat) (captured : Bool) (x : Locals) (ks : List Kont) (vs : List Scalar)
-    (read : computeList x (results i captured) = some vs) :
-    Silent d (machine s x (frame c i captured ks) (.eval (.exitLoop (.tuple (results i captured)))))
+    (c : Template) (i : Nat) (x : Locals) (ks : List Kont) (vs : List Scalar)
+    (read : computeList x (results i false) = some vs) :
+    Silent d (machine s x (frame c i ks) (.eval (.exitLoop (.tuple (results i false)))))
       (machine s x ks (.values vs)) := by
-  let stack := frame c i captured ks
-  let boundary := Kont.boundary (.repeatBody (body c i captured))::ks
-  refine (Silent.one ?_).then ((resultTuple live i captured x (.leave::stack) vs read).then ?_)
+  let stack := frame c i ks
+  let boundary := Kont.boundary (.repeatBody (body c i))::ks
+  refine (Silent.one ?_).then ((resultTuple live i false x (.leave::stack) vs read).then ?_)
   · rw [step_live live]; rfl
   refine (Silent.one (b := machine s x stack (.transfer (some vs))) ?_).then
     ((Silent.one (b := machine s x boundary (.transfer (some vs))) ?_).then (.one ?_))
@@ -41,34 +41,37 @@ private theorem leaveFrame {d : Document} {s : State} (live : s.isDone = false)
 
 theorem leave {d : Document} {s : State} (live : s.isDone = false)
     (c : Template) (i : Nat) (x : Locals) (a : List Kont) (v : Words) :
-    Silent d (machine s (v.locals i x) (frame c i false (.pop 3::a))
+    Silent d (machine s (v.locals i x) (frame c i (.pop 3::a))
       (.eval (.exitLoop (.tuple (results i false))))) (machine s x a (.values v.values)) := by
-  apply (leaveFrame live c i false _ (.pop 3::a) _ (readRefs i x v)).then
+  apply (leaveFrame live c i _ (.pop 3::a) _ (readRefs i x v)).then
   apply Silent.one
   rw [step_live live]; rfl
 
-/-- Drop the loop's bindings and pass the three words and buffer to the
-    next continuation in the helper's own environment. -/
+/-- The false while condition returns unit. Enter the suffix while all
+    four current values are still bound, even after zero iterations. -/
 theorem leaveLocal {d : Document} {s : State} (live : s.isDone = false)
-    (c : Template) (m : ByteArray) (env : Locals) (b : List Kont) (v : Words) :
-    Silent d (machine s (v.captured m env) (frame c 4 true (.pop 4::b))
-      (.eval (.exitLoop (.tuple (results 4 true)))))
-      (machine s env b (.values (v.values ++ [contents m]))) := by
-  apply (leaveFrame live c 4 true (v.captured m env) (.pop 4::b) _ rfl).then
-  apply Silent.one
-  rw [step_live live]; rfl
+    (c : Template) (env : Locals) (tail : Expr) (b : List Kont) :
+    Silent d (machine s env (.boundary (.repeatBody (localBody c))::afterLoop tail b) (.eval quit))
+      (machine s env (.pop 4::b) (.eval tail)) := by
+  have now {k control r} (h : transition d (machine s env k control) = some (r,[])) :
+      Silent d (machine s env k control) r := .one ((step_live live).trans h)
+  apply Silent.then (now rfl)
+  apply Silent.then (now rfl)
+  apply Silent.then (now rfl)
+  exact (now rfl).then (now rfl)
 
 theorem restoreStep {d : Document} {s : State} {x y : Locals} {b : List Kont} {vs : List Scalar}
     (live : s.isDone = false) :
     d.step (machine s x (.restore y::b) (.values vs)) = some (machine s y b (.values vs),[]) := by
   rw [step_live live]; rfl
 
+/-- A standalone copy actually returns the tuple and drops its locals. -/
 theorem leaveCaptured {d : Document} {s : State} (live : s.isDone = false)
-    (c : Template) (m : ByteArray) (env y : Locals) (b : List Kont) (v : Words) :
-    Silent d (machine s (v.captured m env) (frame c 4 true (.pop 4::.restore y::b))
-      (.eval (.exitLoop (.tuple (results 4 true)))))
-      (machine s y b (.values (v.values ++ [contents m]))) :=
-  (leaveLocal live c m env (.restore y::b) v).then (.one (restoreStep live))
+    (m : ByteArray) (env y : Locals) (b : List Kont) (v : Words) :
+    Silent d (machine s (v.captured m env) (.pop 4::.restore y::b) (.eval finalWords))
+      (machine s y b (.values (v.values ++ [contents m]))) := by
+  apply (resultTuple live 4 true (v.captured m env) (.pop 4::.restore y::b) _ rfl).then
+  exact (Silent.one ((step_live live).trans rfl)).then (.one (restoreStep live))
 
 theorem commitResult {d : Document} {s : State} (live : s.isDone = false)
     (i : Nat) (m : ByteArray) (y : Locals) (b : List Kont) (v : Words) :

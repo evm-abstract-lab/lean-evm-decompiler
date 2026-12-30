@@ -133,11 +133,25 @@ private theorem argument_eq (x xs : Option (List Ty)) (ts : List Ty) :
   rcases x with _|(_|⟨t,_|⟨_,_⟩⟩) <;> try rfl
   cases ts <;> cases xs <;> simp
 
+/-- Fixed charges have no operands to resolve. Keep the pinned
+    predicate on every dynamic fee, in lexical order. -/
+private def validFees (vars : @& Bindings) (fees : @& List Fee) : Bool :=
+  match fees with
+  | [] => true
+  | .fixed _ :: more => validFees vars more
+  | f :: more => f.valid vars && validFees vars more
+
+private theorem validFees_eq (vars : Bindings) (fees : List Fee) :
+    validFees vars fees = fees.all (Fee.valid vars) := by
+  induction fees with
+  | nil => rfl
+  | cons f more ih => cases f <;> simp only [validFees,List.all_cons,ih] <;> rfl
+
 -- Use the checker's equations as the executable code. After unfolding one
 -- node, rewrite its child calls and signature lookup with their certified
 -- values. The remaining expression is exactly the value to return.
 mutual
-private def check (c : Context) (e : Expr) : Checked (EvmLang.High.infer c e) := by
+private def check (c : Context) (e : @& Expr) : Checked (EvmLang.High.infer c e) := by
   cases e <;> rw [EvmLang.High.infer]
   case literal v => exact oneType (Pure.ScalarKind v)
   case var n => exact readType n c.vars
@@ -147,18 +161,18 @@ private def check (c : Context) (e : Expr) : Checked (EvmLang.High.infer c e) :=
     exact ⟨_,rfl⟩
   all_goals
     simp only [Checked, ← (check _ _).property, ← (checkArgs _ _).property,
-      ← (bindOne _ _ _ _).property]
+      ← (bindOne _ _ _ _).property, ← validFees_eq]
     exact ⟨_,rfl⟩
 termination_by structural e
 
-private def checkArgs (c : Context) (es : List Expr) : Checked (EvmLang.High.inferArgs c es) := by
+private def checkArgs (c : Context) (es : @& List Expr) : Checked (EvmLang.High.inferArgs c es) := by
   cases es <;> rw [EvmLang.High.inferArgs]
   all_goals
     simp only [Checked, ← (check _ _).property, ← (checkArgs _ _).property]
     exact ⟨_,rfl⟩
 termination_by structural es
 
-private def matchArgs (c : Context) (es : List Expr) (ts : List Ty) :
+private def matchArgs (c : Context) (es : @& List Expr) (ts : List Ty) :
     Checked ((EvmLang.High.inferArgs c es).any (· == ts)) := by
   cases es with
   | nil => exact ⟨ts.isEmpty,by cases ts <;> rfl⟩

@@ -7,13 +7,13 @@ open EvmLang EvmLang.High EvmSemantics EVM DecompilerBase.Structured Simplify Fl
 /-- Bind all three outgoing scalars before updating the loop registers.
     Continue drops only the temporary bindings, leaving the outer locals intact. -/
 theorem back {d : Document} {s : State} (live : s.isDone = false)
-    (c : Template) (i : Nat) (captured : Bool) (x : Locals) (a : List Kont) (old next : Words) :
-    Silent d (machine s (old.locals i x) (frame c i captured a) (.values next.values))
-      (machine s (next.locals i x) a (.runLoop (.repeatBody (body c i captured)))) := by
-  let boundary := Kont.boundary (.repeatBody (body c i captured)) :: a
+    (c : Template) (i : Nat) (x : Locals) (a : List Kont) (old next : Words) :
+    Silent d (machine s (old.locals i x) (frame c i a) (.values next.values))
+      (machine s (next.locals i x) a (.runLoop (.repeatBody (body c i)))) := by
+  let boundary := Kont.boundary (.repeatBody (body c i)) :: a
   let ks := Kont.pop 3 :: boundary
   let env (w : Words) := next.locals (i+3) (w.locals i x)
-  have bind : d.step (machine s (old.locals i x) (frame c i captured a) (.values next.values)) =
+  have bind : d.step (machine s (old.locals i x) (frame c i a) (.values next.values)) =
       some (machine s (env old) ks (.eval (update i)),[]) := by
     rw [step_live live]; rfl
   have move (u v : Words) (n t : Nat) (val : Scalar) {rest : Expr}
@@ -35,7 +35,7 @@ theorem back {d : Document} {s : State} (live : s.isDone = false)
       ((Silent.one ?_).then ((Silent.one get).then ((Silent.one put).then (.one ?_))))
     all_goals rw [step_live live]; rfl
   have resume : Silent d (machine s (env next) ks (.eval .nextIter))
-      (machine s (next.locals i x) a (.runLoop (.repeatBody (body c i captured)))) := by
+      (machine s (next.locals i x) a (.runLoop (.repeatBody (body c i)))) := by
     refine (Silent.one (b := machine s (env next) ks (.transfer none)) ?_).then
       ((Silent.one (b := machine s (next.locals i x) boundary (.transfer none)) ?_).then (.one ?_))
     all_goals rw [step_live live]; rfl

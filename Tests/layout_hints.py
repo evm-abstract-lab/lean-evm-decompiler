@@ -167,7 +167,9 @@ def check_loop_inputs(target):
         key, earlier, first = p["uses"]
         assert key["role"] == "mappingKey"
         assert earlier["role"] == first["role"] == "unsigned"
-        assert earlier["operation"] == "<" and "loopInput" not in earlier
+        assert earlier["operation"] == ">=" and "loopInput" not in earlier
+        assert list(excerpts(doc, earlier)) == [
+            "(@gas(2, 3) evm.callvalue() >= @gas(3, 3, 10) x2)", "(evm.callvalue() >= x2)"]
         assert list(excerpts(doc, first["loopInput"])) == ["x2"] * 2
         assert list(excerpts(doc, first)) == ["(x7 / 10)"] * 2
         assert verify(target, doc, source=source)["behavior"] == "certified"
@@ -254,8 +256,8 @@ def check_padding():
 def check_field_order(path):
     # The comparison proof permits operand exchange. The exported ABI
     # use must describe the actual outer operator at both byte ranges.
-    for test, op, stale in (("10", ">", "<"), ("1015", "<=", ">="),
-                            ("11", "<", ">"), ("1115", ">=", "<=")):
+    for test, op, stale in (("10", "<=", ">="), ("1015", ">", "<"),
+                            ("11", ">=", "<="), ("1115", "<", ">")):
         for swap, expected in (("", op), ("90", stale)):
             source = branch(HEAD + "4281" + swap + test, "5f5ffd", "5f5500")
             doc = artifact(source)
@@ -513,10 +515,10 @@ def check_caller_uses():
 def check_zero_tests():
     # Only the real controlling comparison can explain a missing
     # x != 0. Pin both projections, including reversed predicates.
-    for test, op, expected in (("5f10", "<", "(0 < x2)"),
-                               ("5f9011", ">", "(x2 > 0)"),
-                               ("60011115", "<=", "(1 <= x2)"),
-                               ("6001901015", ">=", "(x2 >= 1)")):
+    for test, op, expected in (("5f10", ">=", "(0 >= x2)"),
+                               ("5f9011", "<=", "(x2 <= 0)"),
+                               ("60011115", ">", "(1 > x2)"),
+                               ("6001901015", "<", "(x2 < 1)")):
         doc = artifact(branch(HEAD + "80" + test, "5f80fd", "5f5500"))
         [word] = doc["layouts"][0]["params"]
         [use] = [u for u in word["uses"] if u["role"] == "zero"]

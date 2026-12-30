@@ -7,6 +7,7 @@ partial cases. The extra byte image is read only after the final result.
 namespace Decompiler.High.Outline.ImageChoice
 open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured Simplify
 open private Selection.tupleStep from Decompiler.High.Outline.Selection
+open private Arrives.before Arrives.chain from Decompiler.High.Simplify.Terms
 
 variable {d d' : Document} {s : State} {q : Scope} {x y z : Locals} {m : ByteArray}
   {a b : List Kont} {u v : Expr} {ns : List Nat} {ρ : Names} {es : List Expr}
@@ -44,23 +45,43 @@ private theorem simpleAppend {i limit : Nat} (small : i < limit) (ok : simpleLis
     obtain ⟨one,rest⟩ := (Bool.and_eq_true _ _).mp ok
     exact (Bool.and_eq_true _ _).mpr ⟨one,ih rest⟩
 
+/-- Both source shapes yield the same ordered list of scalar values.
+    The bare expression skips the tuple's collection steps. In either
+    case a failed pure read still gets stuck before returning. -/
+private theorem evaluateResult (allow scalar : Bool) {bound : Nat} (env : Locals) (ks : List Kont)
+    (live : s.isDone = false) (es : List Expr) (ok : admissibleList allow bound es = true) :
+    Arrives d (machine s env ks (.eval (result scalar es)))
+      ((readTerms (Simplify.image s allow) env es).map fun vs => machine s env ks (.values vs)) := by
+  have many : Arrives d (machine s env ks (.eval (.tuple es)))
+      ((readTerms (Simplify.image s allow) env es).map fun vs => machine s env ks (.values vs)) := by
+    have enter : d.step (machine s env ks (.eval (.tuple es))) =
+        some (machine s env ks (.args .tuple [] es),[]) := by rw [step_live live]; rfl
+    apply Arrives.before enter
+    apply Arrives.chain (evaluateList allow env ks live .tuple [] es ok)
+    · intro vals found
+      rw [found]
+      exact Silent.one (Selection.tupleStep d live env ks vals)
+    · intro fail; rw [fail]; rfl
+  cases scalar with
+  | false => exact many
+  | true =>
+    rcases es with _ | ⟨e,_ | ⟨_,_⟩⟩
+    · exact many
+    · have one := evaluateWith allow (d := d) env ks live e ((Bool.and_eq_true _ _).mp ok).1
+      rw [readTerms]
+      cases found : readTerm (Simplify.image s allow) env e <;> rw [found] at one <;> exact one
+    · exact many
+
 private theorem tuple {R : Machine → Machine → Prop} (live : s.isDone = false)
-    (matched : Matches ρ x z m) (image : ρ.image = true) (vs : Terms true ρ es)
+    (matched : Matches ρ x z m) (image : ρ.image = true) (vs : Terms true ρ es) (scalar : Bool)
     (done : ∀ vals, vals.length = es.length → Pair d d' R
       (machine (withMemory s m) x a (.values vals))
       (machine s z b (.values (vals ++ [contents m])))) :
-    Pair d d' R (machine (withMemory s m) x a (.eval (.tuple es)))
+    Pair d d' R (machine (withMemory s m) x a (.eval (result scalar es)))
       (machine s z b (.eval (.tuple (vs.terms ++ [.var ρ.current])))) := by
-  let old := withMemory s m
-  let args := vs.terms ++ [.var ρ.current]
-  have running : old.isDone = false := live
-  have left : d.step (machine old x a (.eval (.tuple es))) =
-      some (machine old x a (.args .tuple [] es),[]) := by rw [step_live running]; rfl
-  have right : d'.step (machine s z b (.eval (.tuple args))) =
-      some (machine s z b (.args .tuple [] args),[]) := by rw [step_live live]; rfl
-  apply before (.one left) (.one right)
-  have first := evaluateList (d := d) true x a running .tuple [] es vs.source
-  have second := evaluateList (d := d') false z b live .tuple [] args
+  have running : (withMemory s m).isDone = false := live
+  have first := evaluateResult (d := d) true scalar x a running es vs.source
+  have second := evaluateResult (d := d') false false z b live (vs.terms ++ [.var ρ.current])
     (simpleAppend (matched.bound image) vs.pure)
   change Arrives _ _ ((readTerms (some (contents m)) x es).map _) at first
   change Arrives _ _ ((computeList z (vs.terms ++ [.var ρ.current])).map _) at second
@@ -73,15 +94,13 @@ private theorem tuple {R : Machine → Machine → Prop} (live : s.isDone = fals
   | some vals =>
     rw [out] at first
     rw [appendImage (same.symm.trans out) (matched.buffer image)] at second
-    apply before first second
-    exact before (.one (Selection.tupleStep d running x a vals))
-      (.one (Selection.tupleStep d' live z b (vals ++ [contents m]))) (done vals (width out))
+    exact before first second (done vals (width out))
 
-private theorem finish (out : Destination) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
+private theorem finish (scalar : Bool) (out : Destination) (active : q.table ≠ []) (clean : q.subst.isEmpty = true)
     (live : s.isDone = false) (xs : Locals) (cnt : Nat) (matched : Matches ρ (xs++x) z m)
     (current : ρ.image = true) (vs : Terms true ρ es) (size : out.count = es.length) :
     Pair d d' (Resume q (out.next q) x y a b u v)
-      (machine (withMemory s m) (xs++x) (popMany xs (out.left u a)) (.eval (ending es)))
+      (machine (withMemory s m) (xs++x) (popMany xs (out.left u a)) (.eval (ending scalar es)))
       (machine s z (List.replicate cnt (.pop 1) ++ .restore y::out.right v b)
         (.eval (withImage es vs.terms ρ.current))) := by
   cases out with
@@ -101,7 +120,7 @@ private theorem finish (out : Destination) (active : q.table ≠ []) (clean : q.
     have more : es.isEmpty = false := List.isEmpty_eq_false_iff.mpr (fun eq =>
       nonempty (List.length_eq_zero_iff.mp (size.trans (by rw [eq]; rfl))))
     simp only [ending,withImage,more,Bool.false_eq_true,ite_false]
-    apply tuple live matched current vs
+    apply tuple live matched current vs scalar
     intro vals count
     exact Destination.valuesDone live active clean nonempty separate xs cnt vals (size.trans count.symm)
   | nested ids tmp nonempty separate distinct =>
@@ -109,7 +128,7 @@ private theorem finish (out : Destination) (active : q.table ≠ []) (clean : q.
     have more : es.isEmpty = false := List.isEmpty_eq_false_iff.mpr (fun eq =>
       nonempty (List.length_eq_zero_iff.mp (size.trans (by rw [eq]; rfl))))
     simp only [ending,withImage,more,Bool.false_eq_true,ite_false]
-    apply tuple live matched current vs
+    apply tuple live matched current vs scalar
     intro vals count
     exact Destination.scopedDone live active clean nonempty separate distinct xs cnt vals (size.trans count.symm)
 
@@ -119,12 +138,12 @@ theorem Lowered.run {arm : Arm} (t : Lowered arm ns) (out : Destination)
     Pair d d' (Resume q (out.next q) x y a b u v)
       (machine s x (out.left u a) (.eval arm.source))
       (machine s z (.restore y::out.right v b) (.eval t.body)) := by
-  refine t.code.lowered.run (d := d) (d' := d') (u := Meters arm.fees (ending arm.values))
+  refine t.code.lowered.run (d := d) (d' := d') (u := Meters arm.fees (ending arm.scalar arm.values))
     (v := Meters t.fees (withImage arm.values t.results.terms t.code.finalNames.current))
     live matched false (by simp) ?_
   intro state running _ xs env mem _ _ agreement
   apply t.paid.run agreement.lookup running
   intro last ready _
-  exact finish out active clean ready xs _ agreement t.buffer t.results size
+  exact finish arm.scalar out active clean ready xs _ agreement t.buffer t.results size
 
 end Decompiler.High.Outline.ImageChoice

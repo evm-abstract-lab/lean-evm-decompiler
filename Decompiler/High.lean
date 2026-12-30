@@ -1,4 +1,5 @@
 import Decompiler.High.Flow.Compile
+import Decompiler.High.FlipGuardValid
 import Decompiler.High.Track.Compile
 import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
@@ -63,6 +64,9 @@ structure Plan where
   layoutInput : Option EvmLang.High.Expr := none
   choices : Option (EvmLang.High.Expr × Track.Choice.Trace) := none
   updates : Track.TailAssign.Trace := .same
+  /-- The entry and helper bodies immediately before reorienting
+      conditionals. Only the location pass consults this document. -/
+  branchInput : Option EvmLang.High.Document := none
 
 private def compactMemory (original : EvmLang.High.Expr) (p : Plan) : Plan :=
   let reduced := match Track.Erase.optimize? p.evidence.document.body with
@@ -165,8 +169,8 @@ private def carriedLoops : Flow.SiteTree → Nat
     function table is fixed. The new document goes through the same
     type checker as the other proposals. -/
 private def directUpdates (p : Plan) : Plan := Id.run do
-  let some (_,changed) := p.choices | return p
-  unless changed.hasCounter do return p
+  let counter := p.choices.any (fun edit => edit.2.hasCounter)
+  unless counter || p.sites.any (fun tree => carriedLoops tree > 0) do return p
   let some edit := Track.TailAssign.optimize? p.evidence.document.body | return p
   let out := Track.TailAssign.publish p.evidence edit
   if h : FastCheck.valid out.document then
@@ -221,7 +225,7 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
     else scalar
   if count > 65536 then outlined plan share else
   match Track.Choice.optimize? plan.evidence share with
-  | none => outlined plan share
+  | none => directUpdates (outlined plan share)
   | some (fresh,trace) =>
     let candidate := {plan with
       evidence := fresh
@@ -234,7 +238,8 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   -- A store byte may be immediate data, or belong to a different
   -- branch. An exit reached with a pristine image can still fold.
   let exits := src.data.contains 0xf3 || src.data.contains 0xfd
-  let branches := block.sites.count ≤ 65536 && src.data.contains 0x57
+  let conditional := src.data.contains 0x57
+  let branches := block.sites.count ≤ 65536 && conditional
   let first := propagated block (src.data.contains 0x51 || exits || branches) branches
   let initial := if block.sites.count ≤ 65536 && (src.data.contains 0x20 || src.data.contains 0x3b) then
       match Track.Common.optimize? first.evidence with
@@ -249,8 +254,16 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
     src.data.contains 0x39 || src.data.contains 0x3e
   let share := block.sites.count ≥ 256 ||
     (writes && block.sites.count ≥ 48 && src.data.contains 0x5b && carriedLoops block.sites.tree ≥ 2)
-  simplifyPlan initial (initial.layoutInput.getD block.region.body)
+  let result := simplifyPlan initial (initial.layoutInput.getD block.region.body)
     block.sites.count (writes || copies || initial.decisions.pruned) share
+  -- Both ordinary publication and kernel-only branch replay use this
+  -- final tree. Earlier passes can still reason in source branch order.
+  if conditional then
+    {result with
+      evidence := FlipGuard.publish result.evidence
+      typed := FlipGuard.publishTyped result.typed
+      branchInput := some result.evidence.document}
+  else result
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region

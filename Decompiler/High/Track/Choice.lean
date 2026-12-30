@@ -19,6 +19,8 @@ open private Decompiler.High.Track.Repeat.bind Decompiler.High.Track.Repeat.mete
 
 inductive Trace where
   | same
+  | withoutResults
+  | component (first : Bool)
   | condition (site : Condition.Site)
   | guards (first second : List Fee) (inside : Bool) (body : Trace)
   | field (prices : List Fee) (reverse : Bool)
@@ -26,6 +28,7 @@ inductive Trace where
   | counter (prices : List Fee) (site : WhileTest.Site)
   | series (first last : Trace)
   | pair (first rest : Trace)
+  | nestedPair (first rest : Trace)
   | arms (yes no : Trace)
   | inside (child : Trace)
   | price (fees : List Fee) (body : Trace)
@@ -41,7 +44,15 @@ def Trace.changed : Trace → Bool
 def Trace.hasCounter : Trace → Bool
   | .counter .. => true
   | .price _ t | .inside t | .guards _ _ _ t => t.hasCounter
-  | .pair a b | .series a b | .arms a b => a.hasCounter || b.hasCounter
+  | .pair a b | .nestedPair a b | .series a b | .arms a b => a.hasCounter || b.hasCounter
+  | _ => false
+
+/-- A projection can enclose another binding on its result path.
+    Only these traces can benefit from a second, bounded visit. -/
+private def Trace.deferred : Trace → Bool
+  | .nestedPair .. => true
+  | .price _ t | .inside t | .series _ t => t.deferred
+  | .pair a b | .arms a b => a.deferred || b.deferred
   | _ => false
 
 private def fixed? : List Fee → Option (List Nat)
@@ -152,11 +163,22 @@ private inductive Pass where
   | guards
   | fields
   | counters
+  | results
   deriving BEq
+
+/-- Look for an inactive tuple arm. Leave the established pair and
+    condition sharing patterns to their dedicated passes. -/
+private def unusedCandidate : List (Option Nat) → EvmLang.High.Expr → Bool
+  | _::_::_, .meter _ (.branch _ (.tuple _) (.meter _ (.branch ..))) => true
+  | _::_::_, .meter _ (.branch _ (.tuple _) (.bind ..)) => true
+  | _::_::_, .meter _ (.branch _ (.bind ..) (.tuple _)) => true
+  | _::_::_, .meter _ (.branch _ (.tuple _) (.seq ..)) => true
+  | _::_::_, .meter _ (.branch _ (.seq ..) (.tuple _)) => true
+  | _,_ => false
 
 /-- Check for conditional words, repeated pairs and adjacent guards before traversing a whole body. -/
 private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
-  | .meter _ body | .loop _ body => possibleFor mode body
+  | .meter _ body | .loop _ body | .whileDo _ body => possibleFor mode body
   | .seq a b =>
     let pair := match b with
       | .seq second _ => (mode == .guards || mode == .both) && GuardPair.possible a second
@@ -164,26 +186,27 @@ private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
     pair || possibleFor mode a || possibleFor mode b
   | .branch _ a b => possibleFor mode a || possibleFor mode b
   | .bind w ns value body =>
-    let found := if mode == .guards || mode == .fields || mode == .counters then false else match w, ns, value with
-      | false, [some n], .meter _ (.branch _ (.literal (.uint z)) other) =>
-        if mode == .pairs then false else
-        let tail := match other with | .bind false [some _] _ t => t | e => e
-        match tail with
-        | .meter _ (.apply "bool.word" [] [_]) =>
-          let first := match body with | .seq a _ | .bind _ _ a _ => a | e => e
-          match first with
-          | .meter _ (.branch (.apply op [] [.var i,.literal (.uint r)]) _ _) =>
-            i == n && z == 0 && r == 0 && (op == "==" || op == "!=")
+    let found := if mode == .results then !w && unusedCandidate ns value else
+      if mode == .guards || mode == .fields || mode == .counters then false else match w, ns, value with
+        | false, [some n], .meter _ (.branch _ (.literal (.uint z)) other) =>
+          if mode == .pairs then false else
+          let tail := match other with | .bind false [some _] _ t => t | e => e
+          match tail with
+          | .meter _ (.apply "bool.word" [] [_]) =>
+            let first := match body with | .seq a _ | .bind _ _ a _ => a | e => e
+            match first with
+            | .meter _ (.branch (.apply op [] [.var i,.literal (.uint r)]) _ _) =>
+              i == n && z == 0 && r == 0 && (op == "==" || op == "!=")
+            | _ => false
           | _ => false
-        | _ => false
-      | false, [some _,some _], .meter _ (.branch c (.meter _ (.tuple [_,_])) (.meter _ (.tuple [_,_]))) =>
-        if mode == .flags then false else
-        let next := match body with | .seq _ tail => tail | e => e
-        match next with
-        | .bind false [some _,some _] (.meter _ (.branch test ..)) _ => c == test
-        | _ => false
-      | _,_,_ => false
-    found || ((mode == .counters || mode == .both) && WhileTest.possible value) ||
+        | false, [some _,some _], .meter _ (.branch c (.meter _ (.tuple [_,_])) (.meter _ (.tuple [_,_]))) =>
+          if mode == .flags then false else
+          let next := match body with | .seq _ tail => tail | e => e
+          match next with
+          | .bind false [some _,some _] (.meter _ (.branch test ..)) _ => c == test
+          | _ => false
+        | _,_,_ => false
+    found || (mode == .both && !w && unusedCandidate ns value) || ((mode == .counters || mode == .both) && WhileTest.possible value) ||
       ((mode == .fields || mode == .both) && FieldCompare.possible (.bind w ns value body)) ||
       possibleFor mode value || possibleFor mode body
   | _ => false
@@ -193,9 +216,9 @@ private def possible := possibleFor .both
 /-- Only a successful elimination can propose a new helper signature.
     Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
-  | .same | .field .. | .compare .. | .counter .. | .condition _ => keys
+  | .same | .withoutResults | .component _ | .field .. | .compare .. | .counter .. | .condition _ => keys
   | .inside t | .price _ t | .guards _ _ _ t => families keys t
-  | .pair a b | .arms a b | .series a b => families (families keys a) b
+  | .pair a b | .nestedPair a b | .arms a b | .series a b => families (families keys a) b
   | .reused value .. => family value :: keys
 
 private def promote? (keys : List UInt64)
@@ -331,6 +354,123 @@ private def fieldGuard? (recurse : Bool) (e : EvmLang.High.Expr) : Option (Edit 
     return ⟨out.target (some t.term),if t.trace.changed then .series edit (.pair .same t.trace) else edit,
       0,out.valid (by rw [h]; exact .cons t.valid .nil)⟩
 
+/-- The caller may keep one result or discard all of them. A price
+    operand is a read, even when the result is otherwise dead. -/
+private structure Finished (o : Omissions) (keep : Kept) (e : EvmLang.High.Expr) where
+  term : EvmLang.High.Expr
+  trace : Trace
+  valid : Finish o.scope keep e term
+
+private def projectTuple (o : Omissions) :
+    (keep : Kept) → (xs : List EvmLang.High.Expr) → Option (Finished o keep (.tuple xs))
+  | .one first,[a,b] =>
+    if ok : admissible true 65536 a = true ∧ admissible true 65536 b = true ∧
+        Kept.available o.scope (Kept.select first a b) = true then
+      some ⟨Kept.select first a b,.component first,.part ok.1 ok.2.1 ok.2.2⟩
+    else none
+  | .neither,xs =>
+    if ok : admissibleList true 65536 xs then some ⟨.literal .unit,.withoutResults,.tuple ok⟩ else none
+  | _,_ => none
+
+private abbrev Prefix (o : Omissions) := (e : EvmLang.High.Expr) → Option (Suffix o.scope e)
+
+private def finish? (o : Omissions) (go : Prefix o) (keep : Kept) : (e : EvmLang.High.Expr) → Option (Finished o keep e)
+  | .meter fs e => do
+    if paid : fs.all o.scope.keepFee then
+      let out ← finish? o go keep e
+      return ⟨.meter fs out.term,.price fs out.trace,.price (.keep paid) out.valid⟩
+    else none
+  | .seq a u => do
+    let out ← finish? o go keep u
+    let prefixEdit ← go a
+    return ⟨.seq prefixEdit.term out.term,.pair prefixEdit.trace out.trace,.seq prefixEdit.valid out.valid⟩
+  | .bind w ns a u => do
+    let out ← finish? o go keep u
+    let prefixEdit ← go a
+    let node := if !w && unusedCandidate ns a then Trace.nestedPair else Trace.pair
+    return ⟨.bind w ns prefixEdit.term out.term,node prefixEdit.trace out.trace,.bind prefixEdit.valid out.valid⟩
+  | .branch c a u => do
+    let yes ← finish? o go keep a
+    let no ← finish? o go keep u
+    let test ← Condition.keep o.scope rfl c
+    return ⟨.branch c yes.term no.term,.arms yes.trace no.trace,.branch test.down yes.valid no.valid⟩
+  | .tuple xs => projectTuple o keep xs
+  | _ => none
+termination_by structural e => e
+
+/-- Check the tail before committing to a projection. Each successful
+    choice extends the same omission list through later bindings. -/
+private structure Project (o : Omissions) (ns : List (Option Nat)) (a b : EvmLang.High.Expr) where
+  next : Omissions
+  prefixTerm : EvmLang.High.Expr → EvmLang.High.Expr
+  trace : Trace
+  checked : Code next.scope b b
+  valid : ∀ {v}, Code next.scope b v → Code o.scope (.bind false ns a b) (prefixTerm v)
+
+private def projectOne (o : Omissions) (go : Prefix o) (n m : Nat) (fs : List Fee) (value body : EvmLang.High.Expr)
+    (first : Bool) : Option (Project o [some n,some m] (.meter fs value) body) := do
+  let tail ← Condition.keep (o.single n m first).scope rfl body
+  let out ← finish? o go (.one first) (.meter fs value)
+  return ⟨o.single n m first,.bind false [some (Kept.select first n m)] out.term,
+    out.trace,tail.down,fun h => .component (o := o) out.valid h⟩
+
+private def project? (o : Omissions) (go : Prefix o) : (ns : List (Option Nat)) →
+    (a b : EvmLang.High.Expr) → Option (Project o ns a b)
+  | [some n,some m],.meter fs v,b => do
+    guard (n != m && unusedCandidate [some n,some m] (.meter fs v))
+    projectOne o go n m fs v b false <|> projectOne o go n m fs v b true
+  | ns,.meter fs v,b => do
+    guard (unusedCandidate ns (.meter fs v))
+    if used : ns.filterMap id ≠ [] then
+      let tail ← Condition.keep (o.hide (ns.filterMap id)).scope rfl b
+      let out ← finish? o go .neither (.meter fs v)
+      return ⟨o.hide (ns.filterMap id),.seq out.term,out.trace,tail.down,
+        fun h => .ignored (o := o) used out.valid h⟩
+    else none
+  | _,_,_ => none
+
+private def ignore? : (e : EvmLang.High.Expr) → Option (Edit e)
+  | .bind false ns a b => do
+    let p ← project? {} (fun e => do return .keep (← Decompiler.High.Track.Repeat.unchanged e).down) ns a b
+    return ⟨p.prefixTerm b,.pair p.trace .same,0,p.valid p.checked⟩
+  | _ => none
+
+namespace Suffix
+
+/-- No recursive speculation. If the untouched continuation is not
+    available under an omission, keep the binding and visit it once
+    under the original scope. Unchanged subtrees stay shared. -/
+private def trim (o : Omissions) : Nat → Prefix o
+  | 0,e => do return .keep (← Condition.keep o.scope rfl e).down
+  | fuel+1,.bind w ns a b => do
+    if readable : w = false then
+      if let some p := project? o (trim o fuel) ns a b then
+        let child ← trim p.next fuel b
+        return .edit (p.prefixTerm child.term) (.pair p.trace child.trace)
+          (by rw [readable]; exact p.valid child.valid)
+    if safe : o.scope.clear ns then
+      return pair (← trim o fuel a) (← trim o fuel b) (.bind w ns) .pair
+        (fun x y => .bind safe x y)
+    else none
+  | fuel+1,.seq a b => do return pair (← trim o fuel a) (← trim o fuel b) .seq .pair Code.seq
+  | fuel+1,.branch c a b => do
+    let test ← Condition.keep o.scope rfl c
+    return pair (← trim o fuel a) (← trim o fuel b) (.branch c) .arms (.branch test.down)
+  | fuel+1,.meter fs e => do
+    if paid : fs.all o.scope.keepFee then return wrap (← trim o fuel e) (.meter fs) (.price fs) (.meter paid)
+    else none
+  | fuel+1,.loop ks e => do return wrap (← trim o fuel e) (.loop ks) .inside Code.loop
+  | fuel+1,.whileDo c e => do
+    let test ← Condition.keep o.scope rfl c
+    return wrap (← trim o fuel e) (.whileDo c) (.pair .same) (.whileLoop test.down)
+  | _+1,e => do return .keep (← Condition.keep o.scope rfl e).down
+
+end Suffix
+
+private def projectAll (e : EvmLang.High.Expr) : Option (Edit e) := do
+  let out ← Suffix.trim {} 1024 e
+  return ⟨out.term,out.trace,0,out.valid⟩
+
 /-- A carried word-copy loop can already be shared. Leave the original
     tree available for that extraction when helper sharing is enabled. -/
 private def preserveIndexed : EvmLang.High.Expr → Bool
@@ -360,6 +500,8 @@ private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.H
       if mode == .both || (mode == .counters && !preserveIndexed e) then
         if let some out := WhileTest.candidate? e then
           return ⟨out.term,.counter out.prices out.site,0,out.valid⟩
+      if mode == .both then
+        if let some out := ignore? e then return out
       if mode == .fields || (mode == .both && !followedByPair e) then
         if let some out := fieldGuard? (mode == .both) e then return out
     else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
@@ -387,6 +529,11 @@ private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.H
       let t ← visitFor mode keys fuel body
       return ⟨.meter fs t.term,if t.trace.changed then .price fs t.trace else .same,
         t.ignored,Decompiler.High.Track.Repeat.meter t.valid⟩
+    | .whileDo c body =>
+      let test ← Decompiler.High.Track.Repeat.unchanged c
+      let t ← visitFor mode keys fuel body
+      return ⟨.whileDo c t.term,if t.trace.changed then .pair .same t.trace else .same,
+        t.ignored,.whileLoop test.down t.valid⟩
     | .loop ks body =>
       let t ← visitFor mode keys fuel body
       return ⟨.loop ks t.term,if t.trace.changed then .inside t.trace else .same,t.ignored,.loop t.valid⟩
@@ -427,7 +574,8 @@ private def continueWith (mode : Pass) (e : DecompilerBase.Structured.Evidence)
     Option (DecompilerBase.Structured.Evidence × Trace) := do
   let base := prior.map Prod.fst |>.getD e
   unless possibleFor mode base.document.body do return ← prior
-  let some fresh := visitFor mode [] 1024 base.document.body | return ← prior
+  let some fresh := (if mode == .results then projectAll base.document.body else
+    visitFor mode [] 1024 base.document.body) | return ← prior
   unless fresh.trace.changed do return ← prior
   let trace := match prior with
     | some (_,before) => Trace.series before fresh.trace
@@ -438,8 +586,10 @@ private def shared? (e : DecompilerBase.Structured.Evidence) :=
   let tests := continueWith .fields e (continueWith .guards e (continueWith .flags e (pairs? e)))
   -- A later loop may be in a continuation checked unchanged by the first.
   let first := continueWith .counters e tests
-  if first.any (fun r => r.2.hasCounter) then continueWith .counters e first
-  else first
+  let last := if first.any (fun r => r.2.hasCounter) then continueWith .counters e first
+    else first
+  let selected := continueWith .results e last
+  if selected.any (fun r => r.2.deferred) then continueWith .results e selected else selected
 
 def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
     Option (DecompilerBase.Structured.Evidence × Trace) :=

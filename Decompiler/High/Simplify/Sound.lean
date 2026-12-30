@@ -111,6 +111,8 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
   induction rel with
   | start stack body => exact initial stack body
   | eval stack code => exact Advances.eval stack code
+  | finish p front stack len shape ready => exact Advances.finish p front stack len shape ready
+  | landing p front stack len result => exact Advances.landing p front stack len result
   | discard stack first body => exact Advances.discard stack first body
   | inside stack code pre prior => exact Advances.inside stack code pre prior
   | values stack => exact Advances.values stack

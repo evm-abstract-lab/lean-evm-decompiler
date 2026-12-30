@@ -23,14 +23,14 @@ private theorem put (live : s.isDone = false) (c : Template) (i : Nat)
 private theorem setLocal (live : s.isDone = false) (c : Template) (v : Words)
     (w : Scalar) (bytes : Octets) :
     Silent d' (machine s ((10,w)::v.captured m y)
-        (.assign 11::bumped c 4::.pop 1::b) (.values [.bytes bytes]))
+        (.assign 11::.next (advanceLocal c 4)::.pop 1::b) (.values [.bytes bytes]))
       (machine s ((10,w)::v.captured ⟨bytes.toArray⟩ y) (.pop 1::b)
-        (.eval (.meter (c.advance.map Fee.fixed) (.tuple (advance c 4))))) := by
+        (.eval (advanceLocal c 4))) := by
   have same : contents ⟨bytes.toArray⟩ = .bytes bytes := by simp [contents]
   unfold Words.captured
   rw [same]
   refine (Silent.one (b := machine s ((10,w)::v.locals 4 ((11,.bytes bytes)::y))
-    (bumped c 4::.pop 1::b) (.values [.unit])) ?_).then (.one ?_)
+    (.next (advanceLocal c 4)::.pop 1::b) (.values [.unit])) ?_).then (.one ?_)
   all_goals rw [step_live live]; rfl
 
 private theorem runWrite (live : s.isDone = false) (c : Template) (i : Nat) (v : Words) (w : Scalar)
@@ -38,14 +38,14 @@ private theorem runWrite (live : s.isDone = false) (c : Template) (i : Nat) (v :
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       remaining u.size < remaining v.size →
       Pair d d' rel (machine (withMemory t buf) (v.locals i x) a (.values u.values))
-        (machine t (v.captured buf y) b (.values u.values))) :
+        (machine t (u.captured buf y) b (.values [.unit]))) :
     Pair d d' rel
       (machine (withMemory s m) ((i+6,w)::v.locals i x) (.pop 1::a) (.eval (write c i false)))
       (machine s ((10,w)::v.captured m y) (.pop 1::b) (.eval (write c 4 true))) := by
   let xs := (i+6,w)::v.locals i x
   let ys := (10,w)::v.captured m y
   let left := bumped c i::.pop 1::a
-  let right := bumped c 4::.pop 1::b
+  let right := Kont.next (advanceLocal c 4)::.pop 1::b
   have l : d.step (machine (withMemory s m) xs (.pop 1::a) (.eval (write c i false))) =
       some (machine (withMemory s m) xs left (.eval (.meter (access c.store (i+1)) (commit i false))),[]) := by
     rw [step_live (show (withMemory s m).isDone = false from live)]; rfl
@@ -81,7 +81,7 @@ theorem runCopy (live : s.isDone = false) (c : Template) (i : Nat) (v : Words)
     (after : ∀ (t : State), t.isDone = false → ∀ (buf : ByteArray) (u : Words),
       remaining u.size < remaining v.size →
       Pair d d' rel (machine (withMemory t buf) (v.locals i x) a (.values u.values))
-        (machine t (v.captured buf y) b (.values u.values))) :
+        (machine t (u.captured buf y) b (.values [.unit]))) :
     Pair d d' rel
       (machine (withMemory s m) (v.locals i x) a (.eval (copy c i false)))
       (machine s (v.captured m y) b (.eval (copy c 4 true))) := by
