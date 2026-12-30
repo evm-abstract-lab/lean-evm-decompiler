@@ -135,6 +135,81 @@ theorem inverseShape (c : Expr) :
     (inverseTest? (rewrite c)).isSome = (inverseTest? c).isSome := by
   rw [inverseTest_rewrite,Option.isSome_map]
 
+private inductive Edit {α : Type} (input output : α) where
+  | same (eq : input = output)
+  | new (value : α) (eq : value = output)
+
+namespace Edit
+
+variable {α β γ : Type} {x y : α} {a b : β}
+
+@[inline] private def value : Edit x y → α
+  | .same _ => x
+  | .new v _ => v
+
+private theorem correct (e : Edit x y) : e.value = y := by
+  cases e <;> assumption
+
+@[inline] private def wrap (f : α → β) : Edit x y → Edit (f x) (f y)
+  | .same eq => .same (congrArg f eq)
+  | .new v eq => .new (f v) (congrArg f eq)
+
+@[inline] private def pair (f : α → β → γ) (l : Edit x y) (r : Edit a b) :
+    Edit (f x a) (f y b) :=
+  match l,r with
+  | .same hl,.same hr => .same (by rw [hl,hr])
+  | _,_ => .new (f l.value r.value) (by rw [l.correct,r.correct])
+
+private def condition {c a b : Expr} (test : Edit c (rewrite c))
+    (yes : Edit a (rewrite a)) (no : Edit b (rewrite b)) :
+    Edit (.branch c a b) (rewrite (.branch c a b)) :=
+  if flip : shouldFlip a b then
+    .new (.branch (reverseTest test.value) no.value yes.value) (by
+      rw [test.correct,no.correct,yes.correct,rewrite,ite_eq_left flip])
+  else
+    match test,yes,no with
+    | .same t,.same y,.same n => .same (by
+      rw [rewrite,ite_eq_right flip,← t,← y,← n])
+    | _,_,_ => .new (.branch test.value yes.value no.value) (by
+      rw [test.correct,yes.correct,no.correct,rewrite,ite_eq_right flip])
+
+end Edit
+
+/- Keep the old nodes for prices, operands and subtrees with no
+   reoriented test. The location index can share them with the final
+   document until publication releases the original input. -/
+mutual
+private def update : (e : Expr) → Edit e (rewrite e)
+  | .literal _ | .var _ | .buffer | .nextIter => .same rfl
+  | .setBuffer e => .wrap Expr.setBuffer (update e)
+  | .bind w ns a b => .pair (Expr.bind w ns) (update a) (update b)
+  | .assign n e => .wrap (Expr.assign n) (update e)
+  | .seq a b => .pair Expr.seq (update a) (update b)
+  | .tuple items => .wrap Expr.tuple (updates items)
+  | .branch c a b => .condition (update c) (update a) (update b)
+  | .andThen a b => .pair Expr.andThen (update a) (update b)
+  | .orElse a b => .pair Expr.orElse (update a) (update b)
+  | .loop ks e => .wrap (Expr.loop ks) (update e)
+  | .whileDo c e => .pair Expr.whileDo (update c) (update e)
+  | .forIn n count e => .pair (Expr.forIn n) (update count) (update e)
+  | .exitLoop e => .wrap Expr.exitLoop (update e)
+  | .builder n init e => .pair (Expr.builder n) (update init) (update e)
+  | .apply op fs args => .wrap (Expr.apply op fs) (updates args)
+  | .invoke id args => .wrap (Expr.invoke id) (updates args)
+  | .meter fees e => .wrap (Expr.meter fees) (update e)
+termination_by structural e => e
+
+private def updates : (es : List Expr) → Edit es (rewriteList es)
+  | [] => .same rfl
+  | e::es => .pair List.cons (update e) (updates es)
+termination_by structural es => es
+end
+
+private def shared (e : Expr) := (update e).value
+
+@[csimp] private theorem rewrite_shared : rewrite = shared :=
+  funext fun e => (update e).correct.symm
+
 def function (f : Func) : Func := {f with body := rewrite f.body}
 
 def functions (fs : List Func) : List Func := fs.map function

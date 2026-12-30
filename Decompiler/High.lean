@@ -1,5 +1,5 @@
 import Decompiler.High.Flow.Compile
-import Decompiler.High.FlipGuard
+import Decompiler.High.FlipGuardValid
 import Decompiler.High.Track.Compile
 import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
@@ -400,7 +400,9 @@ private def search (profile : Reading.Profile) (src : ByteArray) : Except Diagno
     -- Reorient the executable tree after all substitutions and
     -- outlining. The final check always sees this very document.
     if src.data.contains 0x57 then
-      {plan with evidence := FlipGuard.publish original, typed := none, branchInput := some original.document}
+      {plan with evidence := FlipGuard.publish original
+                 typed := FlipGuard.publishTyped (e := original) plan.typed
+                 branchInput := some original.document}
     else {plan with evidence := original,typed := plan.typed}
   let closed (e : Evidence) (rows : List DecompilerBase.Formal.Row) : Plan := Id.run do
     if let some block := emptyWindow? src e.document.body then return region block
