@@ -238,7 +238,8 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
   -- A store byte may be immediate data, or belong to a different
   -- branch. An exit reached with a pristine image can still fold.
   let exits := src.data.contains 0xf3 || src.data.contains 0xfd
-  let branches := block.sites.count ≤ 65536 && src.data.contains 0x57
+  let conditional := src.data.contains 0x57
+  let branches := block.sites.count ≤ 65536 && conditional
   let first := propagated block (src.data.contains 0x51 || exits || branches) branches
   let initial := if block.sites.count ≤ 65536 && (src.data.contains 0x20 || src.data.contains 0x3b) then
       match Track.Common.optimize? first.evidence with
@@ -253,8 +254,16 @@ private def structured {src} (block : Flow.Block src 0 []) : Plan :=
     src.data.contains 0x39 || src.data.contains 0x3e
   let share := block.sites.count ≥ 256 ||
     (writes && block.sites.count ≥ 48 && src.data.contains 0x5b && carriedLoops block.sites.tree ≥ 2)
-  simplifyPlan initial (initial.layoutInput.getD block.region.body)
+  let result := simplifyPlan initial (initial.layoutInput.getD block.region.body)
     block.sites.count (writes || copies || initial.decisions.pruned) share
+  -- Both ordinary publication and kernel-only branch replay use this
+  -- final tree. Earlier passes can still reason in source branch order.
+  if conditional then
+    {result with
+      evidence := FlipGuard.publish result.evidence
+      typed := FlipGuard.publishTyped result.typed
+      branchInput := some result.evidence.document}
+  else result
 
 /-- A closed empty result needs no stored bytes, but a store before
     it can still expand memory. Keep the dynamic charge when the region
@@ -396,14 +405,7 @@ private def search (profile : Reading.Profile) (src : ByteArray) : Except Diagno
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
-    let original := attach plan.evidence
-    -- Reorient the executable tree after all substitutions and
-    -- outlining. The final check always sees this very document.
-    if src.data.contains 0x57 then
-      {plan with evidence := FlipGuard.publish original
-                 typed := FlipGuard.publishTyped (e := original) plan.typed
-                 branchInput := some original.document}
-    else {plan with evidence := original,typed := plan.typed}
+    {plan with evidence := attach plan.evidence,typed := plan.typed}
   let closed (e : Evidence) (rows : List DecompilerBase.Formal.Row) : Plan := Id.run do
     if let some block := emptyWindow? src e.document.body then return region block
     let existing : Plan := {evidence := attach e}

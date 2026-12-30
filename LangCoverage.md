@@ -63,11 +63,11 @@ An edge back to a dominating header identifies a natural loop. The planner walks
 A conditional only needs a shared tuple where multiple paths meet. When one arm demonstrably terminates, the other arm can use the original locals directly. For example, `346007575f5ffd5b00` prints as
 
 ```text
-unless (evm.callvalue() != 0) { revert hex"" };
+if (evm.callvalue() == 0) { revert hex"" };
 stop
 ```
 
-The parser restores the empty unit arm. A proof with no return port on the failing arm justifies the separate continuation, including failure to pay for the original conditional.
+The parser restores the omitted false arm as unit. The executable transformation takes the complement of the comparison and exchanges the branches, preserving the actual failure path. A proof with no return port on the failing arm justifies the separate continuation, including failure to pay for the original conditional.
 
 ## Recovered transfers and effects
 
