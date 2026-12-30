@@ -1,6 +1,6 @@
 import Decompiler.High.Track.ChoiceUnused
 import Decompiler.High.Track.ConditionJoin
-import Decompiler.High.Track.ReadTest
+import Decompiler.High.Track.GuardSuffix
 import Decompiler.High.Track.FieldCompare
 import Decompiler.High.Track.WhileEdit
 import Decompiler.High.Outline.Occurrences
@@ -20,7 +20,7 @@ open private Decompiler.High.Track.Repeat.bind Decompiler.High.Track.Repeat.mete
 inductive Trace where
   | same
   | condition (site : Condition.Site)
-  | guards (first second : List Fee) (body : Trace)
+  | guards (first second : List Fee) (inside : Bool) (body : Trace)
   | field (prices : List Fee) (reverse : Bool)
   | compare (prices : List Fee) (reverse sequenced : Bool)
   | counter (prices : List Fee) (site : WhileTest.Site)
@@ -40,7 +40,7 @@ def Trace.changed : Trace → Bool
     by a bare assignment. Keep the other programs off this traversal. -/
 def Trace.hasCounter : Trace → Bool
   | .counter .. => true
-  | .price _ t | .inside t | .guards _ _ t => t.hasCounter
+  | .price _ t | .inside t | .guards _ _ _ t => t.hasCounter
   | .pair a b | .series a b | .arms a b => a.hasCounter || b.hasCounter
   | _ => false
 
@@ -194,7 +194,7 @@ private def possible := possibleFor .both
     Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
   | .same | .field .. | .compare .. | .counter .. | .condition _ => keys
-  | .inside t | .price _ t | .guards _ _ t => families keys t
+  | .inside t | .price _ t | .guards _ _ _ t => families keys t
   | .pair a b | .arms a b | .series a b => families (families keys a) b
   | .reused value .. => family value :: keys
 
@@ -222,11 +222,114 @@ private def guards? (go : (e : EvmLang.High.Expr) → Option (Edit e)) :
   | .seq a (.seq b u) => do
     let ⟨p,earlier,later⟩ ← GuardPair.pick? a b
     let rest ← go u
-    return ⟨.seq p.joined rest.term,.guards p.first p.second rest.trace,
+    return ⟨.seq p.joined rest.term,.guards p.first p.second false rest.trace,
       rest.ignored,by
         rw [earlier,later]
         exact .extract (p.fragment _ _) rest.valid⟩
   | _ => none
+
+open private Condition.keep from Decompiler.High.Track.ConditionJoin
+
+/-- Unchanged subtrees remain shared. Check lexical safety and merge
+    any eligible guard pairs in the same traversal of the successor. -/
+private inductive Suffix (r : Simplify.Scope) (e : EvmLang.High.Expr) where
+  | keep : Code r e e → Suffix r e
+  | edit (term : EvmLang.High.Expr) (trace : Trace) : Code r e term → Suffix r e
+
+namespace Suffix
+variable {r : Simplify.Scope} {e f : EvmLang.High.Expr}
+
+private def term : Suffix r e → EvmLang.High.Expr
+  | .keep _ => e
+  | .edit t .. => t
+
+private def trace : Suffix r e → Trace
+  | .keep _ => .same
+  | .edit _ t _ => t
+
+private theorem valid (t : Suffix r e) : Code r e t.term := by
+  cases t <;> assumption
+
+@[inline] private def wrap (a : Suffix r e) (node : EvmLang.High.Expr → EvmLang.High.Expr)
+    (place : Trace → Trace)
+    (lift : ∀ {u}, Code r e u → Code r (node e) (node u)) : Suffix r (node e) :=
+  match a with
+  | .keep h => .keep (lift h)
+  | .edit t path h => .edit (node t) (place path) (lift h)
+
+@[inline] private def pair (a : Suffix r e) (b : Suffix r f)
+    (node : EvmLang.High.Expr → EvmLang.High.Expr → EvmLang.High.Expr)
+    (place : Trace → Trace → Trace)
+    (lift : ∀ {u v}, Code r e u → Code r f v → Code r (node e f) (node u v)) :
+    Suffix r (node e f) :=
+  match a,b with
+  | .keep x,.keep y => .keep (lift x y)
+  | _,_ => .edit (node a.term b.term) (place a.trace b.trace) (lift a.valid b.valid)
+
+private def site (p : ReadTest.Plan r) (rest : Trace) : Trace :=
+  .series (.pair .same (.guards p.first p.second false rest)) (.field p.first p.reverse)
+
+private def visit : (r : Simplify.Scope) → r.tracks = false →
+    (e : EvmLang.High.Expr) → Option (Suffix r e)
+  | r,off,.bind false [some n] value (.seq a (.seq b u)) => do
+    if let some out := ReadTest.pick? r n value a b then
+      let p := out.plan
+      let t ← visit p.scope off u
+      return .edit (.seq p.later t.term) (site p t.trace) (.extract (out.valid _ _) t.valid)
+    if safe : r.clear [some n] then
+      -- A short-circuit expression does not let the language display
+      -- a pending field as an inline operand. Keep that opportunity.
+      let rest ← if GuardPair.possible a b &&
+          FieldCompare.possible (.bind false [some n] value (.seq a (.seq b u))) then do
+          pure (pair (← visit r off a) (← visit r off (.seq b u)) .seq .pair Code.seq)
+        else visit r off (.seq a (.seq b u))
+      return pair (← visit r off value) rest (.bind false [some n]) .pair
+        (fun x y => .bind safe x (by simpa [Simplify.Scope.extend,off] using y))
+    else none
+  | r,off,.bind w ns a b => do
+    if safe : r.clear ns then
+      let rest ← visit r off b
+      return pair (← visit r off a) rest (.bind w ns) .pair
+        (fun x y => .bind safe x (by simpa [Simplify.Scope.extend,off] using y))
+    else none
+  | r,off,.seq a (.seq b u) => do
+    if let some p := GuardSuffix.pick? r a b then
+      let t ← visit r off u
+      return .edit (.seq p.term t.term) (.guards p.first p.second true t.trace) (p.valid t.valid)
+    return pair (← visit r off a) (← visit r off (.seq b u)) .seq .pair Code.seq
+  | r,off,.seq a b => do return pair (← visit r off a) (← visit r off b) .seq .pair Code.seq
+  | r,off,.branch c a b => do
+    let test ← Condition.keep r off c
+    return pair (← visit r off a) (← visit r off b) (.branch c) .arms (.branch test.down)
+  | r,off,.meter fs e => do
+    if ok : fs.all r.keepFee then
+      return wrap (← visit r off e) (.meter fs) (.price fs) (.meter ok)
+    else none
+  | r,off,.loop ks e => do return wrap (← visit r off e) (.loop ks) .inside Code.loop
+  | r,off,e => do return .keep (← Condition.keep r off e).down
+termination_by structural _ _ e => e
+end Suffix
+
+private def readGuard? : (e : EvmLang.High.Expr) → Option (Edit e)
+  | .bind false [some n] value (.seq a (.seq b u)) => do
+    let out ← ReadTest.pick? {} n value a b
+    let p := out.plan
+    let t ← Suffix.visit p.scope rfl u
+    return ⟨.seq p.later t.term,Suffix.site p t.trace,0,.extract (out.valid _ _) t.valid⟩
+  | _ => none
+
+private def fieldGuard? (recurse : Bool) (e : EvmLang.High.Expr) : Option (Edit e) := do
+  let out ← FieldCompare.candidate? e
+  match h : out.tail with
+  | none =>
+    return ⟨out.target none,.compare out.prices out.reverse false,0,out.valid (by rw [h]; exact .nil)⟩
+  | some u =>
+    let q := Simplify.Scope.hide out.id
+    let t ← if recurse then Suffix.visit q rfl u else do
+      pure (Suffix.keep (r := q) (← Condition.keep q rfl u).down)
+    let edit := Trace.compare out.prices out.reverse true
+    return ⟨out.target (some t.term),if t.trace.changed then .series edit (.pair .same t.trace) else edit,
+      0,out.valid (by rw [h]; exact .cons t.valid .nil)⟩
 
 /-- A carried word-copy loop can already be shared. Leave the original
     tree available for that extraction when helper sharing is enabled. -/
@@ -252,16 +355,13 @@ private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.H
         if let some out := Condition.candidate? e then
           return ⟨out.term,.condition out.trace,0,out.valid⟩
       if mode == .guards || mode == .both then
-        if let some out := ReadTest.candidate? e then
-          let first := Trace.pair .same (.guards out.first out.second .same)
-          return ⟨out.term,.series first (.field out.first out.reverse),0,out.valid⟩
+        if let some out := readGuard? e then return out
         if let some out := guards? (visitFor mode keys fuel) e then return out
       if mode == .both || (mode == .counters && !preserveIndexed e) then
         if let some out := WhileTest.candidate? e then
           return ⟨out.term,.counter out.prices out.site,0,out.valid⟩
       if mode == .fields || (mode == .both && !followedByPair e) then
-        if let some out := FieldCompare.candidate? e then
-          return ⟨out.term,.compare out.prices out.reverse out.sequenced,0,out.valid⟩
+        if let some out := fieldGuard? (mode == .both) e then return out
     else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
     match (dependent := true) e with
     | .bind w ns a b =>
@@ -320,7 +420,7 @@ private def pairs? (e : DecompilerBase.Structured.Evidence) :
   return (publish result out,first.trace)
 
 /-- Finish each class of substitutions before merging adjacent tests.
-    A checked field can close over its unchanged continuation, so fold
+    A field check processes later guards in its own scope, so fold
     the existing flags first. Each stage keeps its distinct origins. -/
 private def continueWith (mode : Pass) (e : DecompilerBase.Structured.Evidence)
     (prior : Option (DecompilerBase.Structured.Evidence × Trace)) :

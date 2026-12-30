@@ -590,13 +590,12 @@ stop
 
 ## 怎样从一个调用点读懂复制循环
 
-在 [Router02](Tests/Fixtures/router02.hex) 的 `0x38ed1739` 分支中，找到下面六行。
+在 [Router02](Tests/Fixtures/router02.hex) 的 `0x38ed1739` 分支中，找到下面五行。
 
 ```text
 let (x90, x94, x95, x93) = f39(buffer, x74, x48, x77, x80);
-let (x109, x107) = f8(x93, x90, x94, x95);
+let (x109, x110, x107) = f8(x93, x90, x94, x95);
 buffer = x107;
-let x110 = ((x95 + x94) - x109);
 let (x112, _) = evm.call_into(evm.gas(), x47, 0, buffer.view(x109, x110), buffer.view(x109, 0));
 let x111 = bool.word(x112);
 ```
@@ -607,9 +606,12 @@ let x111 = bool.word(x112);
 进入下一次调用前的费用。后面的 `buffer = x107` 仍然必要，外部调用会读这份新缓冲区。
 
 `f8` 的四个实参依次是刚得到的字节串、源游标、目标游标和剩余长度。函数体先复制整字，
-再掩码合并尾字，最后从更新后的偏移 64 处读取一个字。调用方把返回的两个结果
-分别当作调用输入的起点和新缓冲区。从输出末尾 `x95 + x94` 减去起点得到
-输入长度 `x110`。其后的外部调用和成功标记仍在调用方。
+再掩码合并尾字，从更新后的偏移 64 处读回调用输入的起点 `x109`。
+函数的第二个返回值 `x110` 是输入长度，第三个返回值 `x107` 是新缓冲区。
+[长度计算](Decompiler/High/Outline/EndOperand.lean)在函数中写成
+`((x3 + x2) - x22)`。代入实参就得到 `((x95 + x94) - x109)`。
+部分调用点已经知道末尾位置的常量值，先检查它与加法结果相同才能共用该函数。
+各处原有的加法费用仍在原来的位置。外部调用和成功标记仍在调用方。
 
 这个函数在当前全文中有 22 个调用点。能共用函数体的条件比「都是复制」更强。
 
@@ -626,7 +628,26 @@ let x111 = bool.word(x112);
 
 [WETH9](Tests/Fixtures/weth9.hex) 中有另一种形式。读取名称和代号的两条分支都执行
 `buffer = f0(buffer, x5, x18)`。函数内部用一个索引累加，调用方只拿到最后一份
-缓冲区。[索引循环证明](Decompiler/High/Outline/IndexImage.lean)独立检查了这个返回方式。
+缓冲区。两个调用点共用下面这段程序。
+
+```text
+fn f0(x0: bytes, x1: uint256, x2: uint256) -> bytes {
+  mut (x4, x3) = (x0, 0);
+  while (x3 < x1) {
+    let x6 = unpack_bytes<uint256>(slice_zero_padded(x4, (128 + x3), 32));
+    let x8 = overlay(x4, (x2 + x3), pack_bytes<uint256>(x6));
+    x3 = (x3 + 32);
+    x4 = x8
+  };
+  x4
+}
+```
+
+`x4` 是本轮输入，`x8` 是本轮写入的结果。下一轮从新的 `x4` 读取，
+这样源与目标重叠时也能读到前一轮写入的字节。
+[循环条件](Decompiler/High/Outline/IndexGate.lean)保留每次判断，
+[更新与退出](Decompiler/High/Outline/IndexRun.lean)覆盖返回索引和只返回字节串两种情况。
+[索引循环证明](Decompiler/High/Outline/IndexImage.lean)独立检查了这个返回方式。
 
 在名称分支，`x5` 是第一次从 0 号槽解码出的字节长度。`x8` 是返回数据将要使用的
 新游标。两者开始时分别写在 `[96,128)` 和 `[64,96)`。中间有一次存储复制循环，
@@ -1159,6 +1180,48 @@ uv run --no-project --python 3.12 --with ethereum-execution==2.20.0 python -B be
 才省去末项比较和不可达的失败路径。跳转仍按原位置收费。
 `check_memory_labels` 使用带有额外物理目标的程序，覆盖动态基址、
 两种初始化顺序、跨循环读取、子调用输出窗口和失败诊断。
+
+## 为什么跳转目标会多出一个地址
+
+这段程序从 calldata 取两个 32 字节的字，分别记为 `x` 和 `v`。
+调用金额为零时，在 `x` 处写入 53，在 `x + 32` 处写入 `v`。
+接下来它读出偏移 64 处的字，加上 64 并写回原处，又按读出的旧值写入 56 和零。
+最后，PC 52 的 JUMP 只使用从 `x` 读回的低四个字节。
+
+```sh
+src=34603a575f355f602060203560358452908301529060408051808201909152603881525f6020820152505b5f015163ffffffff16565b5b005bfe5b5f5f5b5500
+"$cli" "$src"
+"$cli" --formal "$src" > targets.evm
+"$cli" verify-text targets.evm --source "$src"
+```
+
+固定 `x = 63`。53 的最低字节位于偏移 94，下一字的最高字节位于偏移 95。
+它们正好是从偏移 64 读取的那个字的最后两个字节。
+
+| `v` 的值 | 这两个字节 | 加上 64 后 | 跳到 |
+| --- | --- | --- | --- |
+| `0xbf << 248` | `35 bf` | `35 ff` | PC 53 |
+| `0xc0 << 248` | `35 c0` | `36 00` | PC 54 |
+
+第二行的进位改变了地址。只收集直接写入的常量 53 和 56 会漏掉 54。
+把输入换成 `x = 32, v = 32`，写入 56 时会盖住原值，PC 56 后面是 INVALID。
+取 `x = 64, v = 0`，结果为零，跳转目的地无效。两条失败路径在程序中分别
+显示为 `invalid` 和 `evm.bad_jump()`。合法跳转的三笔 8 gas 分别位于各自的分支。
+
+[逐字节定理](Decompiler/High/Flow/Relative/Digits.lean)考虑增量、进位、重叠和整字回绕。
+[候选检查](Decompiler/High/Flow/Relative/Select.lean)为带掩码的读取保留可能的低位。
+各字节的选择彼此独立，组合后可能多出实际到不了的目标。
+[转移检查](Decompiler/High/Flow/Relative/Walk.lean)需要解释每一个保留的合法目标，
+并保留非法目的地的异常。检查不完整时继续给出 HIR 和诊断。
+
+另一种情形出现在子调用之后。即使返回数据长度 `r` 未知，成功通过
+`!(int256(r) < 32)` 仍然给出 `32 ≤ r < 2^255`。
+[长度界](Decompiler/High/Flow/Relative/Refine.lean)证明当基址不超过 `2^254` 时，
+把长度向上取整到 32 的倍数，再加上基址，仍留有超过 192 字节的余量。于是可以用同一个游标的相对偏移追踪对象。
+[写入记录](Decompiler/High/Flow/Relative/History.lean)只保留证明不受本次写入影响的字。
+
+[调度器](Decompiler/High/Flow/Compile.lean)等原有路径失败后再考虑这些办法。
+仅当原表恢复没有提出窗口时，才用它空出的额度检查一次新方案。
 
 ## 从内存取回返回地址再跳转
 

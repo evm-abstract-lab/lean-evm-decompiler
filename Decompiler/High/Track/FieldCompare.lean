@@ -224,17 +224,18 @@ variable (p : Plan)
 
 private def body := within p.tail (.meter p.fees (p.gate.run p.condition))
 private def source := EvmLang.High.Expr.bind false [some p.id] p.field p.body
-private def target := within p.tail (p.gate.run (p.test.joined p.field p.fees))
-private def suffix := EvmLang.High.Expr.tuple (p.gate.yes::p.gate.no::p.tail.toList)
+private def target (next : Option EvmLang.High.Expr) := within next (p.gate.run (p.test.joined p.field p.fees))
+private def suffix (next : Option EvmLang.High.Expr) := EvmLang.High.Expr.tuple (p.gate.yes::p.gate.no::next.toList)
 
-private theorem fragment : Fragment {} (hidden p.id) p.source p.target p.suffix p.suffix where
+private theorem fragment (next : Option EvmLang.High.Expr) :
+    Fragment {} (hidden p.id) p.source (p.target next) (p.suffix p.tail) (p.suffix next) where
   statement := rfl
   runs := by
     intro d d' _ s live x y eq a b pre bound
     cases pre with
     | true => exact False.elim (Nat.not_lt_zero _ (bound rfl))
     | false =>
-      apply beginDecision p.gate p.tail live ((step_live live).trans rfl)
+      apply beginDecision p.gate next live ((step_live live).trans rfl)
       apply Outline.before ⟨0,.nil _⟩ (p.test.start p.field p.fees live)
       apply field_ok p.supported live eq
       intro t w active _
@@ -246,29 +247,35 @@ private theorem fragment : Fragment {} (hidden p.id) p.source p.target p.suffix 
       apply p.test.finish ready (apart eq) (by simp [List.lookup])
       intro v
       exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,ready,ready,
-        .success (.choose (tail := p.tail) (tail' := p.tail) ext rfl rfl)⟩
+        .success (.choose (tail := p.tail) (tail' := next) ext rfl rfl)⟩
 
 end Plan
 
-structure Result (e : EvmLang.High.Expr) where
-  term : EvmLang.High.Expr
+/-- A comparison preserves both outcomes. A sequenced successor may
+    itself be rewritten under the hidden field's lexical scope. -/
+structure Prefix (e : EvmLang.High.Expr) where
+  id : Nat
   prices : List Fee
   reverse : Bool
-  sequenced : Bool
-  valid : Code {} e term
+  tail : Option EvmLang.High.Expr
+  target : Option EvmLang.High.Expr → EvmLang.High.Expr
+  valid : ∀ {v : Option EvmLang.High.Expr},
+    Codes (Scope.hide id) tail.toList v.toList → Code {} e (target v)
 
 private def select? (n : Nat) (field : EvmLang.High.Expr) (fs : List Fee)
     (c : EvmLang.High.Expr) (gate : Decision) (tail : Option EvmLang.High.Expr) :
-    Option (Result (.bind false [some n] field (within tail (.meter fs (gate.run c))))) := do
+    Option (Prefix (.bind false [some n] field (within tail (.meter fs (gate.run c))))) := do
   let t ← test? n c
   if ok : isField field = true ∧ fs.all (hidden n).keepFee = true then
     let p : Plan := ⟨n,field,fs,c,t,gate,tail,ok.1,ok.2⟩
-    let more ← Condition.keep (hidden n) rfl p.suffix
-    return ⟨p.target,fs,t.reverse,tail.isSome,.extract p.fragment more.down⟩
+    let yes ← Condition.keep (hidden n) rfl gate.yes
+    let no ← Condition.keep (hidden n) rfl gate.no
+    return ⟨n,fs,t.reverse,tail,p.target,fun rest =>
+      .extract (p.fragment _) (.tuple (.cons yes.down (.cons no.down rest)))⟩
   else none
 
 private def decision? (n : Nat) (field : EvmLang.High.Expr) (tail : Option EvmLang.High.Expr) :
-    (g : EvmLang.High.Expr) → Option (Result (.bind false [some n] field (within tail g)))
+    (g : EvmLang.High.Expr) → Option (Prefix (.bind false [some n] field (within tail g)))
   | .meter fs (.branch c a b) => select? n field fs c (.branch a b) tail
   | .meter fs (.orElse c b) => select? n field fs c (.orElse b) tail
   | .meter fs (.andThen c a) => select? n field fs c (.andThen a) tail
@@ -276,7 +283,7 @@ private def decision? (n : Nat) (field : EvmLang.High.Expr) (tail : Option EvmLa
 
 /-- Preserve the decision form and both arms. A remaining use of the
     private word anywhere in the suffix, even in a charge, vetoes the edit. -/
-def candidate? : (e : EvmLang.High.Expr) → Option (Result e)
+def candidate? : (e : EvmLang.High.Expr) → Option (Prefix e)
   | .bind false [some n] field (.seq g u) => decision? n field (some u) g
   | .bind false [some n] field g => decision? n field none g
   | _ => none

@@ -1,4 +1,5 @@
 import Decompiler.High.Outline.IndexLoop
+import Decompiler.High.Outline.IndexGate
 import Decompiler.High.Outline.Invoke
 
 /-!
@@ -28,22 +29,18 @@ def Site.rhs (p : Site) := Meters p.checks p.choice
 def Site.source (p : Site) := first p.index p.seed p.rhs
 
 /-- In the helper x0 is the initial image. The captured words follow,
-    then two loop variables and two names for the parallel update. -/
+    then the two mutable loop variables and the body locals. -/
 abbrev cursor (ns : List Nat) := (initial ns).next
 
 def loopNames (ns : List Nat) (i : Nat) : Names :=
-  let head := ((initial ns).save i).write
-  {head with next := head.next + 2}
+  ((initial ns).save i).write
 
 theorem atHead {ns i x env m} {buf : ByteArray}
     (h : Matches (initial ns) x env m) (w : Scalar) :
     Matches (loopNames ns i) (localWord i w x) (locals (cursor ns) w buf env) buf := by
   have bound := (h.save i w).write buf.data.toList
   rw [show (⟨buf.data.toList.toArray⟩ : ByteArray) = buf by simp] at bound
-  refine ⟨bound.buffer,fun enabled => Nat.lt_of_lt_of_le (bound.bound enabled) (Nat.le_add_right _ 2),?_⟩
-  intro n v key
-  obtain ⟨lt,agree⟩ := bound.lookup n v key
-  exact ⟨Nat.lt_of_lt_of_le lt (Nat.le_add_right _ 2),agree⟩
+  exact bound
 
 structure Lowered (p : Site) (ns : List Nat) where
   checks : List Fee
@@ -69,13 +66,15 @@ def lower? (p : Site) (ns : List Nat) : Option (Lowered p ns) := do
 variable {p : Site} {ns : List Nat}
 
 def Lowered.payload (t : Lowered p ns) :=
-  block t.code.lines (Meters t.prices (.tuple [t.step.term,.var t.code.finalNames.current]))
+  block t.code.lines (change (cursor ns) t.code.finalNames.current (Meters t.prices t.step.term))
 
-def Lowered.rhs (t : Lowered p ns) (withIndex := true) :=
-  Meters t.checks (decideArm t.test.term p.onTrue (finish (cursor ns) withIndex) t.payload)
+def Lowered.condition (t : Lowered p ns) :=
+  Meters t.checks (gate p.onTrue t.test.term).condition
+
+def Lowered.loopBody (t : Lowered p ns) := iteration t.condition t.payload
 
 def Lowered.declaration (t : Lowered p ns) (id : Nat) (withIndex := true) : Func :=
   ⟨id,(Parameters.buffered ns).signature,outputs withIndex,
-    second (cursor ns) p.seed (t.rhs withIndex) withIndex⟩
+    second (cursor ns) p.seed t.condition t.payload withIndex⟩
 
 end Decompiler.High.Outline.IndexLoop

@@ -67,8 +67,15 @@ private def Field (e : EvmLang.High.Expr) : Prop :=
       Pair d d' R (machine t x a (.values [.uint w])) (machine t y b (.values [.uint w]))) →
     Pair d d' R (machine s x a (.eval e)) (machine s y b (.eval e))
 
-private theorem getter (r : Flow.Read) : Field (.apply r.name [] []) := by
-  intro d d' s x y a b R live _ next
+/-- The primitive itself reads no lexical names. Any prices on the
+    path to it are checked in their own scope. -/
+private theorem getter (r : Flow.Read) {d d' : Document} {s : State}
+    {x y : Locals} {a b : List Kont} {R : Machine → Machine → Prop}
+    (live : s.isDone = false)
+    (next : ∀ {t : State} {w : UInt256}, t.isDone = false → t.memory = s.memory →
+      Pair d d' R (machine t x a (.values [.uint w])) (machine t y b (.values [.uint w]))) :
+    Pair d d' R (machine s x a (.eval (.apply r.name [] [])))
+      (machine s y b (.eval (.apply r.name [] []))) := by
   let c := Control.args (.prim r.name []) [] []
   have start (doc env ks) : Document.step doc (machine s env ks (.eval (.apply r.name [] []))) =
       some (machine s env ks c,[]) := by rw [step_live live]; rfl
@@ -121,7 +128,8 @@ private theorem field_ok {e : EvmLang.High.Expr} (ok : isField e = true) : Field
     cases fields <;> try contradiction
     cases args <;> try contradiction
     obtain ⟨r,_,rfl⟩ := List.mem_map.mp (List.contains_iff_mem.mp ok)
-    exact getter r
+    intro d d' s x y a b R live _ next
+    exact getter r live next
 termination_by structural e
 
 private theorem keep {q : Facts.Context} {n : Nat} {m : ByteArray} {x : Locals}

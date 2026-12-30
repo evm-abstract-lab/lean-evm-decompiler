@@ -284,6 +284,18 @@ private def expression := EvmLang.High.expression
 @[csimp] private theorem expression_eq : expression = Decoded.expression :=
   Decoded.expression_eq.symm
 
+@[inline] private def tokenBudget (n : Nat) : Option Unit :=
+  guard (n ≤ EvmLang.High.maxTokens + 4)
+
+private def fromBody (entryGas : EntryGas) (code : EvmLang.Octets)
+    (start : List String) : Option Document := do
+  let (fs, tail) ← declarations 1025 start
+  let main := match tail with
+    | "mut"::"buffer"::"="::"hex\"\""::";"::rest => rest
+    | _ => tail
+  let (body, []) ← expression EvmLang.High.maxNesting true main | none
+  return ⟨fs, body, code, entryGas⟩
+
 /-- The limit applies to the suffix after the four header tokens.
     Comparing the total with the adjusted limit saves a list traversal. -/
 @[specialize] private def decodeUsing (readCode : String → Option EvmLang.Octets)
@@ -292,22 +304,17 @@ private def expression := EvmLang.High.expression
   let (tokens,count) := counted text
   let "evm-lang"::"osaka"::"message"::policy::rest := tokens | none
   let entryGas ← EntryGas.parse policy
-  guard (count ≤ EvmLang.High.maxTokens + 4)
+  tokenBudget count
   let (code, start) ← match rest with
     | "@code"::"("::s::")"::tail => some (← readCode s, tail)
     | _ => some ([], rest)
-  let (fs, tail) ← declarations 1025 start
-  let main := match tail with
-    | "mut"::"buffer"::"="::"hex\"\""::";"::rest => rest
-    | _ => tail
-  let (body, []) ← expression EvmLang.High.maxNesting true main | none
-  return ⟨fs, body, code, entryGas⟩
+  fromBody entryGas code start
 
 private def decode := decodeUsing EvmLang.High.readHex
 
 private theorem decode_eq : decode = EvmLang.High.decode := by
   funext text
-  simp only [decode,decodeUsing,counted,tokenize_eq,EvmLang.High.decode,declarations,expression]
+  simp only [decode,decodeUsing,tokenBudget,fromBody,counted,tokenize_eq,EvmLang.High.decode,declarations,expression]
   split <;> simp [*,Nat.add_assoc]
   rfl
 
@@ -450,6 +457,196 @@ theorem roundtrips_eq (d : Document) (text : String) (printed : d.pretty = text)
     roundtrips d text = d.roundtrips text printed := by
   rw [roundtrips_decode]
   rfl
+
+section
+open EvmLang
+
+private def plainDigit (c : Char) : Bool :=
+  c != '"' && !c.isWhitespace && !punctuation c && c.utf8Size == 1
+
+private theorem plain (b : UInt8) :
+    plainDigit (EvmLang.hexHi b) = true ∧ plainDigit (EvmLang.hexLo b) = true := by
+  have h : ∀ i : Fin 16, plainDigit i.val.digitChar = true := by decide
+  exact ⟨h ⟨b.toNat / 16,by have := b.toNat_lt; omega⟩,h ⟨b.toNat % 16,by omega⟩⟩
+
+private theorem hex_width (code : Octets) :
+    (String.ofList (hexChars code)).utf8ByteSize = 2 * code.length := by
+  induction code with
+  | nil => rfl
+  | cons b bs ih =>
+    have h := plain b
+    simp [plainDigit] at h
+    rw [hexChars,String.ofList_cons,String.ofList_cons,String.utf8ByteSize_append,String.utf8ByteSize_append,
+      String.utf8ByteSize_singleton,String.utf8ByteSize_singleton,h.1.2,h.2.2,ih,List.length_cons]
+    omega
+
+private theorem plain_step (c : Char) (p : plainDigit c = true) (out : List String) (s : String) :
+    step (out,s,false) c = (out,s.push c,false) := by
+  simp [plainDigit] at p
+  simp [step,p.1.1.1,p.1.1.2,p.1.2]
+
+private theorem scan_hex (code : Octets) (out : List String) (s : String) :
+    (hexChars code).foldl step (out,s,false) =
+      (out,s ++ String.ofList (hexChars code),false) := by
+  induction code generalizing s with
+  | nil => simp [hexChars]
+  | cons b bs ih =>
+    have h := plain b
+    rw [hexChars,List.foldl_cons,List.foldl_cons,plain_step _ h.1,plain_step _ h.2,ih]
+    simp only [String.ofList_cons,String.push_eq_append,String.append_assoc]
+
+private theorem read_hex (code : Octets) :
+    EvmLang.High.readHex ("hex\"" ++ String.ofList (hexChars code) ++ "\"") = some code := by
+  let s := "hex\"" ++ String.ofList (hexChars code) ++ "\""
+  have h : s.startsWith "hex\"" && s.endsWith "\"" := by
+    rw [Bool.and_eq_true,String.startsWith_string_iff,String.endsWith_eq_endsWith_toSlice,
+      String.Slice.endsWith_string_iff]
+    constructor
+    · exact ⟨(String.ofList (hexChars code) ++ "\"").toList,by simp [s,String.append_assoc]⟩
+    · exact ⟨("hex\"" ++ String.ofList (hexChars code)).toList,by simp [s]⟩
+  have body : ((s.drop 4).dropEnd 1).copy.toList = hexChars code := by
+    rw [String.Slice.toList_copy_dropEnd,String.toList_copy_drop]
+    simp [s,show "hex\"".toList = ['h','e','x','"'] from rfl,show "\"".toList = ['"'] from rfl]
+  change EvmLang.High.readHex s = some code
+  simp [EvmLang.High.readHex,h,guard,body,EvmLang.parse_hexChars]
+
+
+
+private def prior (ps : List String) (q : Cursor) : Cursor := (q.1 ++ ps,q.2)
+
+private theorem prior_step (ps : List String) (q : Cursor) (c : Char) :
+    step (prior ps q) c = prior ps (step q c) := by
+  rcases q with ⟨done,s,b⟩
+  cases b
+  · by_cases head : (c == '"' && s == "ascii") = true
+    · simp only [prior,step,head,Bool.false_eq_true,↓reduceIte]
+    · cases ws : c.isWhitespace <;> cases pun : punctuation c <;> cases empty : s.isEmpty <;>
+        simp only [prior,step,ws,pun,empty,head,Bool.false_eq_true,↓reduceIte] <;> rfl
+  · rfl
+
+private theorem prior_finish (ps : List String) (cs : List Char) (q : Cursor) :
+    finish (cs.foldl step (prior ps q)) = ps.reverse ++ finish (cs.foldl step q) := by
+  induction cs generalizing q with
+  | nil =>
+    simp only [List.foldl_nil,finish,prior]
+    by_cases h : q.2.1.isEmpty = true <;> simp [h, List.reverse_append,List.append_assoc]
+  | cons c cs ih => rw [List.foldl_cons,List.foldl_cons,prior_step,ih]
+
+set_option maxRecDepth 8192 in
+private theorem at_code (p : EntryGas) :
+    (headerFor p ++ "\n@code(hex\"").toList.foldl step ([],"",false) =
+      (["(","@code",p.name,"message","osaka","evm-lang"],"hex\"",false) := by
+  cases p <;> rfl
+
+private theorem close_code (s : String) (ps : List String) :
+    "\")\n".toList.foldl step (ps,"hex\"" ++ s,false) =
+      (")"::("hex\"" ++ s ++ "\"")::ps,"",false) := by
+  have h : ("hex\"" ++ s == "ascii") = false := by
+    rw [beq_eq_false_iff_ne]
+    intro eq
+    have m := congrArg String.toList eq
+    rw [String.toList_append,show "hex\"".toList = ['h','e','x','"'] from rfl,
+      show "ascii".toList = ['a','s','c','i','i'] from rfl] at m
+    cases m
+  rw [show "\")\n".toList = ['"',')','\n'] from rfl]
+  simp only [List.foldl_cons,List.foldl_nil,step,h]
+  rfl
+
+
+/-- This prefix contributes exactly eight tokens. Neither the byte
+    literal nor the line break opens a quoted ASCII string in the body. -/
+private def lead (p : EntryGas) (bs : Octets) :=
+  headerFor p ++ "\n@code(hex\"" ++ String.ofList (hexChars bs) ++ "\")\n"
+
+private theorem leading (p : EntryGas) (bs : Octets) (body : String) :
+    tokenize (lead p bs ++ body) =
+      "evm-lang" :: "osaka" :: "message" :: p.name :: "@code" :: "(" ::
+        ("hex\"" ++ String.ofList (hexChars bs) ++ "\"") :: ")" :: tokenize body := by
+  rw [tokenize,lead,String.toList_append,String.toList_append,String.toList_append,
+    List.foldl_append,List.foldl_append,List.foldl_append,at_code,String.toList_ofList,scan_hex,close_code]
+  let done := [")","hex\"" ++ String.ofList (hexChars bs) ++ "\"","(","@code",
+    p.name,"message","osaka","evm-lang"]
+  exact prior_finish done body.toList ([],"",false)
+
+private def headerBytes (p : EntryGas) : Nat :=
+  match p with
+  | .evm64 => (headerFor .evm64 ++ "\n@code(hex\"").utf8ByteSize
+  | .unrestricted => (headerFor .unrestricted ++ "\n@code(hex\"").utf8ByteSize
+
+/-- A byte offset into the original file. The boundary proof lets the
+    scanner continue in place without copying the remaining text. -/
+private def atBody (d : Document) : String.Pos.Raw :=
+  ⟨headerBytes d.entryGas + 2 * d.code.length + "\")\n".utf8ByteSize⟩
+
+private theorem atBody_eq (d : Document) :
+    atBody d = (lead d.entryGas d.code).rawEndPos := by
+  apply String.Pos.Raw.ext
+  rw [String.byteIdx_rawEndPos,lead,String.utf8ByteSize_append,
+    String.utf8ByteSize_append,hex_width]
+  cases d with | mk fs body code p => cases p <;> rfl
+
+private def beginBody (d : Document) (text : String) (pi : d.pretty = text)
+    (nonempty : d.code.isEmpty = false) : text.Pos :=
+  ⟨atBody d, by
+    obtain ⟨t,h⟩ := Emission.pretty_starts_code d nonempty
+    rw [atBody_eq,← pi,h]
+    exact String.Pos.Raw.IsValid.append_right String.Pos.Raw.isValid_rawEndPos t⟩
+
+private theorem splitBody (d : Document) (text : String) (pi : d.pretty = text)
+    (nonempty : d.code.isEmpty = false) :
+    text = lead d.entryGas d.code ++ (text.sliceFrom (beginBody d text pi nonempty)).copy := by
+  obtain ⟨u,hu⟩ := Emission.pretty_starts_code d nonempty
+  have h : (beginBody d text pi nonempty).Splits (lead d.entryGas d.code) u :=
+    ⟨pi.symm.trans hu,atBody_eq d⟩
+  rw [h.copy_sliceFrom_eq]
+  exact h.eq_append
+
+private def scanBody (text : String) (pos : text.Pos) : List String × Nat :=
+  restore (consume text pos pos (String.Pos.le_refl _) [] false) [] 0
+
+private theorem scanBody_eq (text : String) (pos : text.Pos) :
+    scanBody text pos = counted (text.sliceFrom pos).copy := by
+  simp [scanBody,restore_eq,counted,consume_eq,extract_self,tokenize]
+  rw [← List.length_reverse,consume_eq,extract_self]
+
+/-- Consume the known prefix by its proved spelling and scan the
+    remainder normally. Keep both the file size and token limits. -/
+private def issued (d : Document) (text : String) (pi : d.pretty = text)
+    (nonempty : d.code.isEmpty = false) : Option Document := do
+  guard (text.utf8ByteSize ≤ EvmLang.High.maxDocumentBytes)
+  let (tokens,count) := scanBody text (beginBody d text pi nonempty)
+  tokenBudget (count + 8)
+  fromBody d.entryGas d.code tokens
+
+private theorem issued_eq (d : Document) (text : String) (pi : d.pretty = text)
+    (nonempty : d.code.isEmpty = false) :
+    issued d text pi nonempty = EvmLang.High.decode text := by
+  have t := splitBody d text pi nonempty
+  have leadEq := congrArg tokenize t
+  rw [leading] at leadEq
+  have entry : EntryGas.parse d.entryGas.name = some d.entryGas := by
+    cases d.entryGas <;> rfl
+  rw [issued,scanBody_eq,← decode_eq,decode,decodeUsing]
+  simp only [counted,leadEq,List.length_cons,entry,read_hex]
+  simp only [Option.bind_eq_bind,Option.bind_some,
+    show ∀ k : Nat, k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = k + 8 from fun _ => rfl]
+
+/-- Only an equality with this document's canonical rendering authorizes
+    the specialized check. Raw inputs still use the general decoder. -/
+def printedRoundtrip (d : Document) (text : String) (_pi : d.pretty = text) : Bool :=
+  roundtrips d text
+
+private def published (d : Document) (text : String) (pi : d.pretty = text) : Bool :=
+  if h : d.code.isEmpty = false then equal (issued d text pi h) d else roundtrips d text
+
+@[csimp] private theorem printedRoundtrip_eq : printedRoundtrip = published := by
+  funext d text pi
+  unfold published printedRoundtrip
+  split
+  · rw [issued_eq,equal,roundtrips_decode]
+  · rfl
+
+end
 
 def parseRaw (text : String) : Option Document := do
   let d ← decode text

@@ -281,11 +281,25 @@ private def record (src : ByteArray) (load : Nat) (path : Prefix)
       if reads > 2 then break
   return result
 
-/-- Schedule only straight-line memory histories, with at most one
-    immediate forward jump to a legal block entry. Do not cross joins
-    with conditional successors, calls, copies, or partial writes. The
-    checked prefix walker remains responsible for each step. -/
-def windows {src} (graph : SourceInfo src) (lost : Nat) : Std.HashMap Nat TableWindow := Id.run do
+/-- A stack rearrangement can expose a saved continuation. This only
+    proposes the next physical label. Packed.compileAt? must still find
+    that exact literal on top of the stack at the indicated JUMP. -/
+private def adjacent {src} (g : SourceInfo src) (previous jump : Nat) : Bool :=
+  let b := src[previous]?.getD 0
+  (b == 0x50 || (0x80 ≤ b && b ≤ 0x9f)) && previous+1 == jump &&
+    src[jump]? == some 0x56 && g.targets.accepts (jump+1)
+
+private theorem adjacent_site {src} (g : SourceInfo src) {previous jump}
+    (hit : adjacent g previous jump = true) :
+    previous+1 = jump ∧ src[jump]? = some 0x56 ∧
+      Decode.isValidJumpDest src (jump+1) = true := by
+  simp only [adjacent,Bool.and_eq_true,beq_iff_eq] at hit
+  exact ⟨hit.1.1.2,hit.1.2,g.target hit.2⟩
+
+/-- Schedule at most one forward jump. Neither policy crosses a conditional
+    successor, a call, a copy or a partial write. -/
+private def scan {src} (graph : SourceInfo src) (lost : Nat) (returns : Bool) :
+    Std.HashMap Nat TableWindow := Id.run do
   if lost == 0 || !(src[lost-1]? == some 0x51 || src[lost-1]? == some 0x16) then return {}
   let mut pc := 0
   let mut path : Prefix := {}
@@ -303,6 +317,8 @@ def windows {src} (graph : SourceInfo src) (lost : Nat) : Std.HashMap Nat TableW
         if let some (.Push _,some (dest,_)) := Fetch.decode src prior then
           if dest.toNat > pc && graph.targets.accepts dest.toNat then
             entries := entries.insert dest.toNat {path with via := some (pc,dest.toNat)}
+        else if returns && adjacent graph prior pc then
+          entries := entries.insert (pc+1) {path with via := some (pc,pc+1)}
       path := {}
     else if byte == 0x5b then
       path := entries.getD pc {}
@@ -315,5 +331,9 @@ def windows {src} (graph : SourceInfo src) (lost : Nat) : Std.HashMap Nat TableW
     prior := pc
     pc := pc + 1 + pushWidth byte
   return result
+
+def windows {src} (graph : SourceInfo src) (lost : Nat) := scan graph lost false
+
+def returning {src} (graph : SourceInfo src) (lost : Nat) := scan graph lost true
 
 end Decompiler.High.Flow.MemoryTable

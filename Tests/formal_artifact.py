@@ -597,18 +597,20 @@ def check_shared_indices(data, expected, k, handoffs=None):
     text, view = doc["text"], doc["reading"]
     rows = doc["certificate"]["rows"]
     helpers = [fn for fn in doc["certificate"]["functions"]
-               if "loop -> bytes" in view[fn["body"]["readingStart"]:fn["body"]["readingEnd"]]]
+               if view[fn["body"]["readingStart"]:fn["body"]["readingEnd"]].startswith(f"mut (x{k+1}, x{k}) = ")]
     assert sorted(len(fn["calls"]) for fn in helpers) == expected
     for fn in helpers:
         body = fn["body"]
         raw = text[body["start"]:body["end"]]
         code = view[body["readingStart"]:body["readingEnd"]]
         assert code.startswith(f"mut (x{k+1}, x{k}) = (x0, 0);") and "buffer" not in code
-        assert f"break x{k+1}" in code and f"x{k} = x{k+2};\n    x{k+1} = x{k+3};" in code
+        advance = f"(x{k} + 32)" if k == 3 else f"(32 + x{k})"
+        assert code.endswith(f"x{k} = {advance};\n    x{k+1} = x{k+5}\n  }};\n  x{k+1}")
+        assert "continue" not in code and "break" not in code
         if k == 3:
             assert "slice_zero_padded(x4, (128 + x3), 32)" in code
         inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
-        for opcode, role, word in [(0x5b, "statement", "loop ->"), (0x57, "statement", f"(x{k} >= x1)"),
+        for opcode, role, word in [(0x5b, "statement", "while "), (0x57, "statement", f"(x{k} < x1)"),
                                    (0x51, "value", f"slice_zero_padded(x{k+1},"),
                                    (0x52, "statement", f"overlay(x{k+1},")]:
             links = [m for m in inside if m["role"] == role and rows[m["step"]]["opcode"] == opcode]
@@ -616,7 +618,15 @@ def check_shared_indices(data, expected, k, handoffs=None):
             for m in links:
                 assert word in text[m["start"]:m["end"]]
                 assert word in view[m["readingStart"]:m["readingEnd"]]
-        assert raw.index(f"memory(3, x{k+4}, 32, 0)") < raw.index(f"memory(3, x{k+6}, 32, 0)")
+        assert raw.index(f"memory(3, x{k+2}, 32, 0)") < raw.index(f"memory(3, x{k+4}, 32, 0)")
+        # The comparisons pay on every test. The back edge pays only
+        # on the taken body, at the step itself, before image assignment.
+        jumps = [m for m in inside if m["role"] == "resource" and rows[m["step"]]["opcode"] == 0x56]
+        assert len(jumps) == len({m["step"] for m in jumps}) == len(fn["calls"])
+        for charge in jumps:
+            assert text[charge["start"]:charge["end"]] == "8"
+            assert view[charge["readingStart"]:charge["readingEnd"]] == advance
+        assert raw.index("while @gas(") < raw.index(f"x{k} = @gas(") < raw.index(f"x{k+1} = x{k+5}")
         for m in fn["calls"]:
             args = view[m["readingStart"]:m["readingEnd"]]
             assert view[:m["readingStart"]].endswith("buffer = ")
@@ -625,6 +635,43 @@ def check_shared_indices(data, expected, k, handoffs=None):
             call = text[m["start"]:m["end"]]
             assert call.startswith(f"f{fn['id']}(@gas(") and call.endswith(") " + args[args.index("(") + 1:])
     return helpers
+
+
+def check_copy_window(temp):
+    # The middle destination and size are constants. A different final
+    # bill at just one occurrence must leave all three lengths outside.
+    for different in (False, True):
+        code = "335f52"
+        for i in range(3):
+            code += "60336083" if i == 1 else "345f35"
+            code += "81816004358050"
+            start = len(code) // 2
+            tail = f"578051825260209001906020019091602090039161{start:04x}56"
+            code += f"5b6020831061{start+8+len(tail)//2:04x}" + tail
+            code += "5b80518252815160030181528051821883525050509001604051"
+            if different and i == 2:
+                code += "8050"
+            code += "8082038082a090a050"
+        code += "00"
+        data = artifact(code)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        [fn] = doc["certificate"]["functions"]
+        assert len(fn["calls"]) == 3
+        text = doc["text"]
+        node = fn["body"]
+        helper = text[node["start"]:node["end"]]
+        assert "memory(3, 64, 32, 0)" in helper
+        if different:
+            assert helper.endswith("(x21, x20)")
+            assert "@gas(3, 3, 3) (182 - x22)" in text
+            assert "@gas(3, 2, 3, 3, 3) ((x26 + x27) - x36)" in text
+        else:
+            assert helper.endswith("let x22 = @gas(3, 3, 3) ((x3 + x2) - x21);\n  (x21, x22, x20)")
+            assert "f0(buffer, x15, 131, 51)" in doc["reading"]
+            wrong = text.replace("((x3 + x2) - x21)", "((x3 + x1) - x21)", 1)
+            verify_text(temp / "copy-window.evm", code, wrong, 1)
+        verify_text(temp / "copy-window.evm", code, text)
 
 
 def check_word_loops(temp):
@@ -704,17 +751,19 @@ def check_overlapping_loop(temp):
     data = artifact(code)
     doc = data["formal"]
     assert doc["status"] == "certified"
-    [helper] = [f for f in doc["certificate"]["functions"] if "loop ->" in
+    [helper] = [f for f in doc["certificate"]["functions"] if "while " in
                 doc["reading"][f["body"]["readingStart"]:f["body"]["readingEnd"]]]
-    assert len(helper["calls"]) == 9 and doc["reading"].count("loop ->") == 2
-    assert "loop -> bytes" in doc["reading"] and "break x3" in doc["reading"]
+    assert len(helper["calls"]) == 9 and doc["reading"].count("loop ->") == 1
+    assert doc["reading"].count("while (x2 < x1)") == 1
+    assert "x2 = (x2 + 32);\n    x3 = x6\n  };\n  x3\n}" in doc["reading"]
     assert doc["reading"].count("buffer = f0(buffer, ") == 9
     raw = doc["text"]
     assert "slice_zero_padded(x3, x2, 32)" in raw and "(16 + x2)" in raw
     assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
     verify_text(temp / "overlap.evm", code, raw)
     for old, new in [("slice_zero_padded(x3,", "slice_zero_padded(x0,"), ("(16 + x2)", "(15 + x2)"),
-                     ("(x2 + 32)", "(x2 + 31)"), ("memory(3, x7, 32, 0)", "memory(3, x2, 32, 0)")]:
+                     ("(x2 + 32)", "(x2 + 31)"), ("memory(3, x5, 32, 0)", "memory(3, x2, 32, 0)"),
+                     ("(x2 < x1)", "(x2 > x1)"), ("x3 = x6", "x3 = x4")]:
         assert old in raw
         verify_text(temp / "overlap.evm", code, raw.replace(old, new, 1), 1)
 
@@ -726,7 +775,8 @@ def check_overlapping_loop(temp):
         doc = data["formal"]
         assert doc["status"] == "certified"
         view = doc["reading"]
-        assert "loop -> (uint256, bytes)" in view and "break (x2, x3)" in view
+        assert view.startswith("fn f0(x0: bytes, x1: uint256) -> (uint256, bytes) {")
+        assert "while (x2 < x1)" in view and "x3 = x6\n  };\n  (x2, x3)\n}" in view
         assert len(doc["certificate"]["functions"][0]["calls"]) == 9
         assert view.count("let (_, ") == 9 - sum(i < 9 for i in live)
         assert view.count("evm.sstore(") == len(live)
@@ -3238,6 +3288,79 @@ def check_shifted_records(temp):
         verify_text(temp / "short-copy.evm", src, text.replace(fee, "memory(3, 7, 2, 3)"), 1)
 
 
+def check_frame_returns(temp):
+    # Lean proves each selected region. Check the actual CLI projections
+    # and price links for the two alternatives using the same table budget.
+    # The separate SSTORE entry always receives its arguments on its own path.
+    adjacent = "34601957600e5f356017815290565b5163ffffffff16565b005b5f5f5b5500"
+    # STATICCALL, round the reply size, then check the signed length.
+    # Write a code pointer and read it after another allocation.
+    cursor = ("608060405234606257602060805f5f335afa506040513d601f19601f82011682018060405250"
+              "8101905f602082840312156037575f80fd5b50505060405180604001604052606081525f6020"
+              "82015260405160018152505b5163ffffffff16565b005b5f5f5b5500")
+    for source, jumps in ((adjacent, (13, 22)), (cursor, (95,))):
+        for profile in ("evm64", "unrestricted"):
+            data = artifact(source, profile)
+            doc = data["formal"]
+            assert doc["status"] == "certified"
+            text, view = doc["text"], doc["reading"]
+            flags = ["--reading-context", profile, source]
+            assert cli("--formal", *flags) == text.encode()
+            assert cli(*flags) == view.encode() + b"\n"
+            rows = doc["certificate"]["rows"]
+            assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+            fees = {rows[m["step"]]["pc"]: m for m in data["mapping"] if m["role"] == "resource"}
+            raw = text.encode()
+            for pc in jumps:
+                fee, dest = fees[pc], fees[pc + 1]
+                assert raw[fee["start"]:fee["end"]] == b"8"
+                assert raw[dest["start"]:dest["end"]] == b"1"
+                assert fee["step"] + 1 == dest["step"]
+            if source == cursor:
+                assert "evm.returndatasize()" in view and "evm.slt(" in view
+                for pc in (72, 88):
+                    m = fees[pc]
+                    assert re.fullmatch(rb"memory\(3, x\d+, 32, 0\)", raw[m["start"]:m["end"]])
+            path = temp / "frame-return.evm"
+            verify_text(path, source, text)
+            verify_text(path, source, (raw[:fee["start"]] + b"9" + raw[fee["end"]:]).decode(), 1)
+    # Move the adjacent load by one byte, overlap the old word by one
+    # byte, or use an unsigned comparison that no longer excludes wrap.
+    for source in ("34601c5760115f35601a815260010190565b5163ffffffff16565b005b5f5f5b5500",
+                   cursor.replace("80604001604052", "80601f01604052"),
+                   cursor.replace("84031215", "84031015")):
+        doc = artifact(source)["formal"]
+        assert doc["status"] == "hir-only" and doc["reason"] == "unresolved jump destination"
+
+
+def check_carry_targets(temp):
+    # The first input gives the saved-word address, the next its neighbour.
+    # Incrementing the overlapping cursor may carry from that neighbour.
+    # PC 54 is not one of the two labels pushed at the stores.
+    source = ("34603a575f355f60206020356035845290830152906040805180820190915260"
+              "3881525f6020820152505b5f015163ffffffff16565b5b005bfe5b5f5f5b5500")
+    for profile in ("evm64", "unrestricted"):
+        data = artifact(source, profile)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        text, view = doc["text"], doc["reading"]
+        assert all(f" == {pc})" in view for pc in (53, 54, 56))
+        rows = doc["certificate"]["rows"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        jumps = [m for m in data["mapping"] if rows[m["step"]]["pc"] == 52]
+        paid = [m for m in jumps if m["role"] == "resource"]
+        assert len(paid) == len({m["start"] for m in paid}) == 3
+        assert all(text[m["start"]:m["end"]] == "8" for m in paid)
+        [fault] = [m for m in jumps if m["role"] == "statement"]
+        assert view[fault["readingStart"]:fault["readingEnd"]] == "evm.bad_jump()"
+        path = temp / "carry-targets.evm"
+        verify_text(path, source, text)
+        verify_text(path, source, text.replace(" == 54)", " == 53)", 1), 1)
+    # The neighbouring store could now overwrite the saved word.
+    overlap = source.replace("5f6020602035", "5f601f602035", 1)
+    assert artifact(overlap)["formal"]["status"] == "hir-only"
+
+
 def check_shifted_table(temp):
     # More than 32 physical destinations but only four at multiples
     # of 64. The fifth apparent 0x5b at 192 belongs to PUSH2 data.
@@ -4743,7 +4866,7 @@ def router_roundtrip(temp):
             word_copies.append(fn)
             assert "buffer" not in value
             assert "break (x4, x5, x6, x11)" in value and "(x6 - 32)" in value
-            assert "evm.exp(256, (32 - x14))" in value and value.endswith("(x22, x21)")
+            assert "evm.exp(256, (32 - x14))" in value and value.endswith("(x22, x23, x21)")
         forwarded = value == "slice(x1, 0, x0)"
         # Linear scalar calls carry the original prices on their first word.
         # Determine the form from actual operands, independently of the header.
@@ -4862,6 +4985,36 @@ def router_roundtrip(temp):
     assert loop.index("memory(3, x12, 32, 0)") < loop.index("memory(3, x13, 32, 0)")
     assert loop.count("memory(3, x13, 32, 0)") == 2
     rows = formal["certificate"]["rows"]
+    # Each paid length now has the same physical spelling. Keep the
+    # ADD charge before MLOAD and the final two DUPs and SUB after it.
+    text, reading = formal["text"], formal["reading"]
+    term = "((x3 + x2) - x22)"
+    start = text.index(f"let x23 = @gas(3, 3, 3) {term};", node["start"], node["end"])
+    load_at = text.index("memory(3, 64, 32, 0)", text.index("let x22 =", node["start"], start), start)
+    end = text.index(";", start)
+    positions = [m for m in data["mapping"] if start <= m["start"] < end]
+    add_prices = {m["step"]: m for m in data["mapping"] if m["role"] == "resource"
+                  and node["start"] <= m["start"] < load_at}
+    assert len(positions) == 4 * len(copy_fn["calls"])
+    for i in range(0, len(positions), 4):
+        group = positions[i:i+4]
+        assert [rows[m["step"]]["opcode"] for m in group] == [0x01, 0x80, 0x83, 0x03]
+        assert [m["role"] for m in group] == ["value", "resource", "resource", "value"]
+        assert [text[m["start"]:m["end"]] for m in group] == ["(x3 + x2)", "3", "3", term]
+        assert [reading[m["readingStart"]:m["readingEnd"]] for m in group] == ["(x3 + x2)", term, term, term]
+        add, dup1, dup4, sub = group
+        price = add_prices[add["step"]]
+        assert text[price["start"]:price["end"]] == "3"
+        assert rows[dup1["step"] - 1]["opcode"] == 0x51
+        assert dup1["step"] + 1 == dup4["step"] == sub["step"] - 1
+        assert dup1["end"] < dup4["start"] < sub["start"]
+    for use in copy_fn["calls"]:
+        pos = use["readingStart"]
+        lhs = reading[reading.rfind("\n", 0, pos) + 1:pos]
+        offset, length, image = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", lhs).groups()
+        install, call = reading[use["readingEnd"]:].splitlines()[1:3]
+        assert install.strip() == f"buffer = {image};"
+        assert "evm.call_into(" in call and f"buffer.view({offset}, {length})" in call
     # The ADD after the decoder guard cancels a subtraction from the
     # sampled calldata size. Follow its value to the first surviving
     # bounds check and keep all three prices in execution order.
@@ -5157,6 +5310,7 @@ def main():
         check_image_inputs(path.parent)
         check_overlay_handoffs(path.parent)
         check_word_loops(path.parent)
+        check_copy_window(path.parent)
         check_bounded_words(path.parent)
         check_buffer_rewrites(path.parent)
         check_adjacent_words(path)
@@ -5168,6 +5322,8 @@ def main():
         check_reply_functions(path.parent)
         check_shared_returns(path.parent)
         check_memory_labels(path.parent)
+        check_frame_returns(path.parent)
+        check_carry_targets(path.parent)
         check_shifted_table(path.parent)
         check_shifted_records(path.parent)
         check_frame_continuations(path.parent)

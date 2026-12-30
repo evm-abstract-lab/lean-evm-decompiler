@@ -11,6 +11,13 @@ facts declared by that arm.
 namespace Decompiler.High.Flow.FramePlan
 open EvmSemantics EVM
 
+/-- Proposed entry points and continuation shapes, never a bound on
+    actual jump destinations. The dispatch proof checks every arm. -/
+structure ByBytes where
+  start : Std.HashSet Nat
+  jump : Nat
+  labels : List Nat
+
 structure Policy where
   returns : Std.HashSet Nat := {}
   cursors : Std.HashSet Nat := {}
@@ -22,6 +29,10 @@ structure Policy where
   /-- Headers and exits of candidate straight-line frame copies. In this
       policy only the loops themselves need the cursor words. -/
   sweeps : Std.HashMap Nat Nat := {}
+  /-- A separate, checked terminal region must cover these instructions.
+      The ordinary plans keep this set empty. -/
+  guardedCursors : Std.HashSet Nat := {}
+  byBytes : Option ByBytes := none
 
 def Policy.keep (policy : Policy) (targets : IR.Targets) (pc : Nat) (p value : Arg) : Bool :=
   match p,value with
@@ -300,6 +311,7 @@ private structure Request where
   kept : Nat
   /-- Net growth from completed saves and restores on this path. -/
   saved : Nat
+  inside : Bool := false
 
 private def effects (policy : Policy) (targets : IR.Targets) (pc : Nat) (op : Operation)
     (xs : Context.Words) (cells : Cells) : Cells :=
@@ -444,7 +456,7 @@ private def sweep (step : Request → Option Request) (start : Request) (exit fu
     transfer, an oversized frontier or a repeated growth of the stack
     abandons this proposal. No queue property is used in the proof. -/
 def propose (src : ByteArray) (targets : IR.Targets) (policy : Policy) : Option Plan := do
-  let mut pending : List Request := [⟨⟨0,[]⟩,[],none,0,0⟩]
+  let mut pending : List Request := [⟨⟨0,[]⟩,[],none,0,0,false⟩]
   let mut ids : Std.HashMap (Nat × Context.Words × Cells) Nat := {}
   let mut edges : Std.HashMap Nat (List Nat) := {}
   let mut held : Std.HashMap Nat Nat := {}
@@ -461,6 +473,7 @@ def propose (src : ByteArray) (targets : IR.Targets) (policy : Policy) : Option 
     let c := req.c
     guard (i+extra < budget)
     if c.pc ≥ src.size then continue
+    if !policy.guardedCursors.isEmpty && policy.guardedCursors.contains c.pc then continue
     guard (c.stack.length ≤ min 1024 (96+req.saved))
     let label := targets.accepts c.pc
     if label && !policy.sweeps.isEmpty then
@@ -478,7 +491,7 @@ def propose (src : ByteArray) (targets : IR.Targets) (policy : Policy) : Option 
     let mut owner := req.parent
     let mut kept := req.kept
     let mut cells := req.cells
-    if label && !policy.guards.contains c.pc then
+    if !req.inside && label && !policy.guards.contains c.pc then
       if shortExit src c.pc then continue
       cells := policy.entryCells cells
       let key := (c.pc,c.stack,cells)
@@ -499,15 +512,22 @@ def propose (src : ByteArray) (targets : IR.Targets) (policy : Policy) : Option 
       ids := ids.insert key id
       owner := some id
     let some (op,imm) := Fetch.decode src c.pc | continue
-    if op == .JUMP then guard (c.stack.head?.join.isSome)
+    let indirect := op == .JUMP && c.stack.head?.join.isNone
+    let start := policy.byBytes.any (fun b => b.start.contains c.pc)
     kept := retained op c.stack kept
     let after := effects policy targets c.pc op c.stack cells
-    for next in successors src targets c cells after op imm do
+    let outgoing ← if indirect then do
+        let some b := policy.byBytes | none
+        guard (req.inside && c.pc == b.jump)
+        pure (b.labels.map fun dest => (⟨dest,c.stack.drop 1⟩ : Context.Cursor))
+      else pure (successors src targets c cells after op imm)
+    for next in outgoing do
+      let inside := !indirect && (op != .JUMPI || next.pc == c.pc+1) && (req.inside || start)
       if after.isEmpty && op == .JUMP && guarded src next.pc c.pc then
         let wide := {next with stack := widen targets (latest.getD next.pc []) next.stack}
-        pending := ⟨wide,after,owner,0,req.saved⟩::pending
+        pending := ⟨wide,after,owner,0,req.saved,inside⟩::pending
       else
-        pending := ⟨next,after,owner,kept,req.saved⟩::pending
+        pending := ⟨next,after,owner,kept,req.saved,inside⟩::pending
   guard (pending.isEmpty && (policy.sweeps.isEmpty || extra > 0))
   let padded := entries.reverse.map fun r => {r with padding := width-Route.arity r.fixed}
   return ⟨{policy with guards},padded,edges,held,width,anchors⟩
@@ -530,5 +550,63 @@ def discover {α : Type} (src : ByteArray) (targets : IR.Targets) (lost : Nat)
     if !extra.sweeps.isEmpty || extra.cursors.size > basic.cursors.size then
       if let some result := attempt extra then return result
   none
+
+/-- A header store and a rounded reply size nominate a small family of
+    relative allocations. Neither the constants nor any proposed address
+    can justify a load. The checked builder must replay every access. -/
+def relative? (src : ByteArray) (lost : Nat) : Option Policy := do
+  guard (lost > 0 && src[lost]? == some 0x56 &&
+    (src[lost-1]? == some 0x51 || src[lost-1]? == some 0x16))
+  let (base,next) ← pushed src 0
+  let (slot,put) ← pushed src next
+  guard (src[put]? == some 0x52 && slot+32 ≤ base && base ≤ 2^254)
+  let mut pc := put+1
+  let mut guardedCursors : Std.HashSet Nat := {}
+  for _ in [:src.size] do
+    let some b := src[pc]? | break
+    if b == 0x3d then
+      if let some (n,pos) := pushed src (pc+1) then
+        if n == 31 && src[pos]? == some 0x19 then guardedCursors := guardedCursors.insert pc
+    pc := pc+1+pushWidth b
+  guard (!guardedCursors.isEmpty)
+  let returns := ({} : Std.HashSet Nat).insertMany ((List.range 31).map fun i => base+32*i)
+  return {returns,cursors:={slot},guardedCursors}
+
+/-- A label saved through a stack copy may survive several allocating
+    calls. Leave its short continuation inline up to a conditional or
+    masked transfer. Missing contacts are discovered by the checker. -/
+def masked? (src : ByteArray) (targets : IR.Targets) (lost : Nat) : Option Policy := do
+  guard (lost ≥ 7 && src[lost-7]? == some 0x51 && src[lost-1]? == some 0x16 &&
+    src[lost]? == some 0x56)
+  let (mask,pos) ← pushed src (lost-6)
+  guard (mask == 0xffffffff && pos+1 == lost)
+  let mut start : Std.HashSet Nat := {}
+  let mut labels : List Nat := []
+  -- Do not displace an ordinary return when the masked load has no
+  -- preceding cursor increment and pair of payload writes.
+  let mut stores : Option Nat := none
+  let mut added := false
+  let mut packet := false
+  let mut pc := 0
+  for _ in [:src.size] do
+    let some byte := src[pc]? | break
+    let next := pc+1+pushWidth byte
+    if byte == 0x51 then
+      if pc+7 == lost then packet := added && stores == some 3
+      added := false
+      stores := some 0
+    else if byte == 0x52 then stores := stores.map Nat.succ
+    else if byte == 0x01 && stores == some 0 then added := true
+    let copy := src[next]?.getD 0
+    if 0x80 ≤ copy && copy ≤ 0x8f && src[next+1]? == some 0x52 then
+      if let some (x,_) := pushed src pc then
+        if targets.accepts x then
+          unless labels.contains x do labels := x::labels
+          guard (labels.length ≤ 32)
+          let last := src[next+2]?.getD 0
+          if 0x90 ≤ last && last ≤ 0x9f then start := start.insert (next+1)
+    pc := next
+  guard (packet && !start.isEmpty)
+  return {byBytes:=some ⟨start,lost,labels⟩}
 
 end Decompiler.High.Flow.FramePlan

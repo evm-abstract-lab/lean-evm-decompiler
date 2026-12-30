@@ -28,6 +28,29 @@ def has_jumpi(source: bytes) -> bool:
     return False
 
 
+def loop_hints(source: bytes) -> list[tuple[int, int]]:
+    """Suggest a one-word loop ending in PUSH header, JUMP, JUMPDEST.
+
+    Skip PUSH data. Every exit, returning edge, stack vector and consumed
+    instruction is checked independently by Lean.
+    """
+    labels = set()
+    candidates = []
+    pc = 0
+    while pc < len(source):
+        op = source[pc]
+        if op == 0x5B:
+            labels.add(pc)
+        width = op - 0x5F if 0x60 <= op <= 0x7F else 0
+        tail = pc + 1 + width
+        if width and source[tail:tail + 2] == b"\x56\x5b":
+            header = int.from_bytes(source[pc + 1:tail], "big")
+            if header in labels:
+                candidates.append((header, tail + 1))
+        pc = tail
+    return candidates
+
+
 def theorem(source: bytes, document: bytes) -> str:
     # Only literal ASCII and LF can appear in canonical documents. Quoting
     # via JSON escapes quotes, backslashes and LF even for rejected inputs.
@@ -42,6 +65,7 @@ def theorem(source: bytes, document: bytes) -> str:
     # Search order never authorizes a branch. Lean checks the producer
     # and instruction boundaries for these exact bytes.
     explicit = has_jumpi(source)
+    headers = loop_hints(source) if explicit else []
     chars = ""
     if re.search(rb"\bx[0-9]+\.\.x[0-9]+\b", document) or len(document) >= 384:
         # Quote a character list to avoid reducing a large UTF-8 decoder.
@@ -51,6 +75,8 @@ def theorem(source: bytes, document: bytes) -> str:
         makers = ["Decompiler.High.producerWith"]
         if explicit:
             makers.insert(0, "Decompiler.FileReplay.branches")
+        if headers:
+            makers.insert(0, f"Decompiler.High.KernelReplay.guided {headers}")
         attempts = "".join(f"""  | apply Decompiler.FileReplay.sound (make := {make} .{profile}) file_characters
     · rfl'
     · decide +kernel
@@ -63,6 +89,10 @@ def theorem(source: bytes, document: bytes) -> str:
             attempts = f"""  | apply Decompiler.High.KernelReplay.sound (p := .{profile})
     decide +kernel
 """
+        if headers:
+            attempts = f"""  | apply Decompiler.High.KernelReplay.guided_sound (headers := {headers}) (p := .{profile})
+    decide +kernel
+""" + attempts
         attempts += """  | apply Decompiler.High.verifyText_sound
     decide +kernel
 """

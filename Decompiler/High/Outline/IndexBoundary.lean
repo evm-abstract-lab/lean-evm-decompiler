@@ -31,17 +31,21 @@ theorem enterOld (live : s.isDone = false) (i : Nat) (seed : UInt256) (e : Expr)
     ((Silent.one ?_).then ((Silent.one bind).then (.one ?_)))
     <;> rw [step_live live] <;> rfl
 
-theorem enterNew (withIndex : Bool) (live : s.isDone = false) (k : Nat) (seed : UInt256) (e : Expr)
-    (y : Locals) (b : List Kont) (m : ByteArray) (bound : y.lookup 0 = some (contents m)) :
-    Silent d (machine s y b (.eval (second k seed e withIndex)))
-      (machine s (locals k (.uint seed) m y) (.pop 2::b) (.runLoop (.repeatBody (new k e)))) := by
-  let loop := Expr.loop (outputs withIndex) (new k e)
+theorem enterNew (withIndex : Bool) (live : s.isDone = false) (k : Nat) (seed : UInt256)
+    (condition body : Expr) (y : Locals) (b : List Kont) (m : ByteArray) (bound : y.lookup 0 = some (contents m)) :
+    Silent d (machine s y b (.eval (second k seed condition body withIndex)))
+      (machine s (locals k (.uint seed) m y) (afterLoop k withIndex b)
+        (.runLoop (.repeatBody (iteration condition body)))) := by
+  let loop := Expr.seq (.whileDo condition body) (finish k withIndex)
   let ks := Kont.bind [some (k+1),some k] loop::b
   have read : computeList y [.var 0,.literal (.uint seed)] = some [contents m,.uint seed] := by
     simp [computeList,readTerms,readTerm,bound]
   refine (Silent.one ?_).then ((tupleValues (ks := ks) (limit := 1) live rfl read).then ?_)
   · rw [step_live live]; rfl
-  refine (Silent.one (b := machine s (locals k (.uint seed) m y) (.pop 2::b) (.eval loop)) ?_).then
+  let env := locals k (.uint seed) m y
+  refine (Silent.one (b := machine s env (.pop 2::b) (.eval loop)) ?_).then ?_
+  · rw [step_live live]; rfl
+  refine (Silent.one (b := machine s env (afterLoop k withIndex b) (.eval (.whileDo condition body))) ?_).then
     (.one ?_) <;> rw [step_live live] <;> rfl
 
 /-- Read the result while the loop locals are in scope. The transfer skips
@@ -72,20 +76,32 @@ theorem leaveOld (live : s.isDone = false) (i : Nat) (e : Expr) (x : Locals)
              some (machine s (localWord i v x) ks (.values [w]),[])) = _
   simp [localWord]
 
-theorem leaveNew (withIndex : Bool) (live : s.isDone = false) (k : Nat) (e : Expr) (y : Locals)
+/-- A false while test delivers unit. Read the caller-visible results
+    from the two live slots before popping the mutable scope. -/
+theorem leaveNew (withIndex : Bool) (live : s.isDone = false) (k : Nat) (body : Expr) (y : Locals)
     (b : List Kont) (v : Scalar) (m : ByteArray) :
-    Silent d (machine s (locals k v m y) (newFrame k e (.pop 2::b)) (.eval (finish k withIndex)))
+    Silent d (machine s (locals k v m y) (.boundary (.repeatBody body)::afterLoop k withIndex b) (.eval quit))
       (machine s y b (.values (returned withIndex v m))) := by
-  apply leaveFrame live
-  intro ks
-  cases withIndex
-  · apply Silent.one
-    rw [step_live live]
-    change (do let w ← (locals k v m y).lookup (k+1)
-               some (machine s (locals k v m y) ks (.values [w]),[])) = _
-    simp [locals,returned]
-  · apply tupleValues (limit := k+2) live
-    · simp [simpleList,admissibleList,admissible]
-    · simp (disch := omega) [computeList,readTerms,readTerm,locals,returned,List.lookup,beq_eq_false_iff_ne.mpr]
+  let env := locals k v m y
+  let out := returned withIndex v m
+  have read : Silent d (machine s env (.pop 2::b) (.eval (finish k withIndex)))
+      (machine s env (.pop 2::b) (.values out)) := by
+    cases withIndex
+    · apply Silent.one
+      rw [step_live live]
+      change (do let w ← env.lookup (k+1)
+                 some (machine s env (.pop 2::b) (.values [w]),[])) = _
+      simp [env,locals,out,returned]
+    · apply tupleValues (limit := k+2) live
+      · simp [simpleList,admissibleList,admissible]
+      · simp (disch := omega) [computeList,readTerms,readTerm,env,locals,out,returned,
+          List.lookup,beq_eq_false_iff_ne.mpr]
+  have now {a c r} (h : transition d (machine s env a c) = some (r,[])) :
+      Silent d (machine s env a c) r := .one ((step_live live).trans h)
+  apply Silent.then (now rfl)
+  apply Silent.then (now rfl)
+  apply Silent.then (now rfl)
+  apply Silent.then (now rfl)
+  exact (now rfl).then (read.then (now rfl))
 
 end Decompiler.High.Outline.IndexLoop

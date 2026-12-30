@@ -52,7 +52,7 @@ theorem Lowered.share {q : Scope} {p : Site} {ns : List Nat} (t : Lowered p ns)
       Outline.enter (prices := []) (head := .buffer) live pre
     have call := Outline.invoke (d := d') (b := ks) (f := t.declaration id) live actual params
       (by rw [← table]; exact found)
-    have target := call.then (enterNew true live (cursor ns) p.seed t.rhs _ _ s.memory (inputs.buffer rfl))
+    have target := call.then (enterNew true live (cursor ns) p.seed t.condition t.payload _ _ s.memory (inputs.buffer rfl))
     obtain ⟨_ | n,source⟩ := enterOld (d := d) live p.index p.seed p.rhs x a
     · cases source
     obtain ⟨m,entry⟩ := start

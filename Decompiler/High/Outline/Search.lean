@@ -37,6 +37,7 @@ inductive Form where
   | forwarded
   | guarded (errors : Nat)
   | nested (callee count arity result : Nat)
+  | wordWindow
   deriving BEq, Inhabited
 
 structure Proposal where

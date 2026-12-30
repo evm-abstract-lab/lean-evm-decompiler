@@ -376,6 +376,40 @@ theorem texts_spec (d : Document) (full : Bool) : texts d full = d.texts full :=
 theorem pretty_texts (d : Document) (full : Bool) : d.pretty = (texts d full).1 := by
   rw [texts_spec,Document.texts_eq]
 
+private theorem emitted (census : Array Inline.Info) (state : State) (item : Piece) :
+    ∃ tail : String, State.file (emit census true state item) = State.file state ++ tail := by
+  cases item <;> simp only [emit,add,Id.run] <;>
+    repeat' first | exact ⟨_,rfl⟩ | split
+  all_goals exact ⟨"", by simp⟩
+
+private theorem emitted_rest (census : Array Inline.Info) (s : State) (ps : List Piece) :
+    ∃ tail : String, State.file (ps.foldl (emit census true) s) = State.file s ++ tail := by
+  induction ps generalizing s with
+  | nil => exact ⟨"",by simp⟩
+  | cons p ps ih =>
+    obtain ⟨u,hu⟩ := emitted census s p
+    obtain ⟨v,hv⟩ := ih (emit census true s p)
+    exact ⟨u ++ v, by rw [List.foldl_cons,hv,hu,String.append_assoc]⟩
+
+private theorem from_start (census : Array Inline.Info) (s : State) (ps : List Piece)
+    (start : String) (h : State.file s = start) :
+    ∃ tail : String, State.file (ps.foldl (emit census true) s) = start ++ tail := by
+  rw [← h]
+  exact emitted_rest census s ps
+
+/-- The canonical file begins with its own source label. The text
+    emitter can add spelling and local names after this first piece,
+    but no later operation edits previously emitted bytes. -/
+theorem pretty_starts_code (d : Document) (present : d.code.isEmpty = false) :
+    ∃ tail : String, d.pretty =
+      (headerFor d.entryGas ++ "\n@code(hex\"" ++ String.ofList (hexChars d.code) ++ "\")\n") ++ tail := by
+  rw [pretty_texts d true]
+  simp only [texts,tape,assemble,pieces,List.singleton_append,List.foldl_cons]
+  apply from_start
+  simp [emit,add,prologue,present,EvmLang.High.literal,String.append_assoc,Piece.text]
+  rw [← String.append_assoc,← String.append_assoc]
+  rfl
+
 open private EvmLang.High.chargeText EvmLang.High.fee EvmLang.High.operand
   EvmLang.High.printArgs EvmLang.High.intercalate EvmLang.High.primitive
   EvmLang.High.deeperIndent EvmLang.High.brace EvmLang.High.infixTape EvmLang.High.application
@@ -741,13 +775,394 @@ private theorem compactFold_eq (d : Document) (census : Array Inline.Info) (full
   rw [← fold_keep census full (pieces (compactTape d) []),← fold_keep census full (pieces (tape d) [])]
   exact congrArg (fun ps => List.foldl (emit census full) s ps) (compactTape_eq d)
 
+/- Text extraction writes directly into both strings, avoiding
+   allocations for every node of the print tape. Reuse the codec for special
+   layouts, with its original path. In particular the binder census and
+   the pending inline expression remain part of every intermediate state. -/
+open private EvmLang.High.binary EvmLang.High.layout EvmLang.High.immediateExit
+  from EvmLang.Codec
+
+private structure Writer where
+  census : Array Inline.Info
+  full : Bool
+
+private structure CallStyle where
+  head : String
+  sep : String
+  close : Bool
+
+@[inline] private def ordinary (op : String) : CallStyle := ⟨op ++ "(",", ",true⟩
+
+private def style (name : String) (fields : List Field) (xs : List Expr) : CallStyle :=
+  match fields,xs with
+  | [],[_,_] =>
+    if EvmLang.High.binary.contains name then ⟨"("," " ++ name ++ " ",true⟩ else ordinary name
+  | [],[_] =>
+    if name == "return" || name == "revert" then ⟨name ++ " ",", ",false⟩ else ordinary name
+  | [],[] =>
+    if name == "stop" || name == "invalid" then ⟨name,", ",false⟩ else ordinary name
+  | _,_ => ordinary (name ++ EvmLang.High.layout fields)
+
+namespace Writer
+variable (w : Writer)
+
+private def play (s : State) (t : Tape) : State := (pieces t []).foldl (emit w.census w.full) s
+
+@[inline] private def put (s : State) (p : Piece) : State := emit w.census w.full s p
+@[noinline] private def showText (s : State) (text : String) := w.put s (.visible text)
+
+private theorem play_pair (s : State) (a b : Tape) :
+    w.play s (a ++ b) = w.play (w.play s a) b := by
+  change w.play s (EvmLang.High.Tape.pair a b) = _
+  simp only [play,pieces,pieces_append a (pieces b []),List.foldl_append]
+
+private theorem play_text (s : State) (t : String) :
+    w.play s (EvmLang.High.visibleText t) = w.showText s t := rfl
+
+private theorem play_one (s : State) (p : Piece) :
+    w.play s (EvmLang.High.Tape.chunk [p]) = w.put s p := rfl
+
+private theorem play_empty (s : State) : w.play s (EvmLang.High.Tape.chunk []) = s := rfl
+
+private def special (s : State) (t : Tape) := descend w.census w.full t [] s
+private theorem special_eq (s : State) (t : Tape) : w.special s t = w.play s t := by
+  rw [special,descend_eq,resume]; rfl
+
+private theorem separated (xs : List Tape) (sep a b : Tape) (s t : State)
+    (eq : w.play s a = w.play t b) :
+    w.play s (xs.foldl (fun acc item => acc ++ sep ++ item) a) =
+      w.play t (xs.foldl (fun acc item => acc ++ sep ++ item) b) := by
+  induction xs generalizing a b with
+  | nil => exact eq
+  | cons x xs ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    rw [play_pair,play_pair,play_pair w t,play_pair w t,eq]
+
+private theorem interleave (s : State) (sep : String) (x : Tape) (xs : List Tape) :
+    w.play s (EvmLang.High.intercalate (visible sep) (x::xs)) =
+      w.play (if xs.isEmpty then w.play s x else w.showText (w.play s x) sep)
+        (EvmLang.High.intercalate (visible sep) xs) := by
+  cases xs with
+  | nil => rfl
+  | cons y ys =>
+    rw [EvmLang.High.intercalate,EvmLang.High.intercalate,List.foldl_cons]
+    apply separated
+    rw [play_pair,play_pair]
+    rfl
+
+@[inline] private def closeCall (format : CallStyle) (s : State) :=
+  if format.close then w.showText s ")" else s
+
+private def readCall (s : State) (format : CallStyle) (ts : List Tape) :=
+  w.closeCall format (w.play (w.showText s format.head)
+    (EvmLang.High.intercalate (visible format.sep) ts))
+
+private theorem application (s : State) (name : String) (ts : List Tape) :
+    w.play s (EvmLang.High.application name ts) = w.readCall s (ordinary name) ts := by
+  rw [EvmLang.High.application,play_pair,play_pair]
+  rfl
+
+private theorem primitive (s : State) (path : Path) (indent name : String)
+    (fs : List Field) (xs : List Expr) (message : Bool) :
+    w.play s (EvmLang.High.primitive name fs (compactArgs path 0 indent message xs)) =
+      w.readCall s (style name fs xs) (compactArgs path 0 indent message xs) := by
+  cases fs with
+  | cons => exact application ..
+  | nil =>
+    rcases xs with _|⟨a,_|⟨b,_|⟨c,rest⟩⟩⟩
+    · rw [compactArgs,EvmLang.High.primitive,style]
+      split
+      · rfl
+      · exact application ..
+    · rw [compactArgs,compactArgs,EvmLang.High.primitive,style]
+      split
+      · rw [play_pair]; rfl
+      · exact application ..
+    · rw [compactArgs,compactArgs,compactArgs,EvmLang.High.primitive,style]
+      split
+      · simp only [EvmLang.High.infixTape,play_pair,readCall,closeCall,ite_true,
+          EvmLang.High.intercalate,List.foldl_cons,List.foldl_nil]; rfl
+      · exact application ..
+    · exact application ..
+
+/-- Fixed charges dominate the separators in the formal projection.
+    Copy the punctuation together with the common amounts. -/
+@[inline] private def appendFee (s : String) : Fee → String
+  | .fixed 3 => s ++ ", 3"
+  | .fixed 2 => s ++ ", 2"
+  | .fixed 1 => s ++ ", 1"
+  | .fixed 8 => s ++ ", 8"
+  | .fixed 10 => s ++ ", 10"
+  | .fixed 5 => s ++ ", 5"
+  | f => nextFee s f
+
+private theorem appendFee_eq : appendFee = nextFee := by
+  funext s f
+  unfold appendFee
+  split <;> first | rfl | (rw [nextFee,writeFee_eq,String.append_assoc]; rfl)
+
+/-- Adjacent fixed charges are common. This combines only their printed
+    separators. Every fee retains its own token and checkpoint. -/
+private def writeTail (s : String) : List Fee → String
+  | [] => s
+  | .fixed 3::.fixed 3::.fixed 3::.fixed 3::fs => writeTail (s ++ ", 3, 3, 3, 3") fs
+  | .fixed 3::.fixed 3::fs => writeTail (s ++ ", 3, 3") fs
+  | f::fs => writeTail (appendFee s f) fs
+
+private theorem writeTail_eq (s : String) (fs : List Fee) :
+    writeTail s fs = fs.foldl nextFee s := by
+  unfold writeTail
+  split
+  · rfl
+  · rw [writeTail_eq]
+    simp only [List.foldl_cons,nextFee,writeFee_eq,String.append_assoc]; rfl
+  · rw [writeTail_eq]
+    simp only [List.foldl_cons,nextFee,writeFee_eq,String.append_assoc]; rfl
+  · rw [writeTail_eq,appendFee_eq,List.foldl_cons]
+termination_by fs.length
+decreasing_by all_goals simp_all <;> omega
+
+private def bill (s : String) : List Fee → String
+  | [] => s ++ "@gas() "
+  | f::fs => writeTail (writeFee (s ++ "@gas(") f) fs ++ ") "
+
+private theorem bill_eq (s : String) (fs : List Fee) : bill s fs = s ++ charge fs := by
+  cases fs with
+  | nil => rfl
+  | cons f fs =>
+    rw [bill,writeTail_eq,nextFee_eq,charge_eq,EvmLang.High.chargeText]
+    simp only [String.append_assoc]
+
+@[inline] private def price (s : State) (fees : List Fee) :=
+  {s with file := bill s.file fees,display := if w.full then "" else s.display}
+
+private theorem price_eq (s : State) (fees : List Fee) :
+    w.price s fees = w.put s (.hidden (charge fees)) := by
+  simp [price,bill_eq,put,emit,add,Piece.text]
+
+/-- Plain leaves emit no position markers on the text-only tape.
+    Retain the complete path for every codec shorthand. -/
+@[inline] private def child (path : Path) (i : Nat) : Expr → Path
+  | .literal _ | .var _ | .buffer | .nextIter => []
+  | _ => i::path
+
+private theorem child_eq (path : Path) (i : Nat) (indent : String) (single : Bool)
+    (e : Expr) (carried : Nat) :
+    compact (child path i e) indent single e carried = compact (i::path) indent single e carried := by
+  cases e <;> rfl
+
+@[inline] private def openBlock (s : State) (indent : @& String) :=
+  w.showText s ("{\n" ++ EvmLang.High.deeperIndent indent)
+
+@[inline] private def closeBlock (s : State) (indent : @& String) :=
+  w.showText s ("\n" ++ indent ++ "}")
+
+mutual
+private def expr (w : @& Writer) (s : State) (path : @& Path) (indent : @& String) (single : Bool) (e : @& Expr)
+    (carried : Nat := 0) : State :=
+  match e with
+  | .literal v => w.showText s (literal v)
+  | .var n => w.put s (.reference n)
+  | .buffer => w.showText s "buffer"
+  | .setBuffer value => w.expr (w.showText s "buffer = ") (child path 0 value) indent true value
+  | .bind mutable ids value body =>
+    let inside := if single then EvmLang.High.deeperIndent indent else indent
+    let s := if single then w.openBlock s indent else s
+    let step := if let some frame := EvmLang.High.frameTape? path e
+      then w.special s frame
+      else
+        let s := w.put s (.binder ((if mutable then "mut " else "let ") ++ bindNames ids ++ " = "))
+        let s := w.expr s (child path 0 value) inside true value
+        w.expr (w.put s (.delimiter (";\n" ++ inside))) (child path 1 body) inside false body
+    if single then w.closeBlock step indent else step
+  | .assign n value => w.expr (w.showText s (localText n ++ " = ")) (child path 0 value) indent true value
+  | .seq a b =>
+    let inside := if single then EvmLang.High.deeperIndent indent else indent
+    let s := if single then w.openBlock s indent else s
+    let step :=
+      if carried > 0 then w.expr (w.showText s "") (child path 1 b) inside false b (carried-1)
+      else
+        let rest := ";\n" ++ inside
+        if let some (label,size) := EvmLang.High.transfer? a b then
+          w.expr (w.showText (w.showText s label) rest) (child path 1 b) inside false b (size-1)
+        else
+          let s := w.expr s (child path 0 a) inside true a
+          w.expr (w.showText s rest) (child path 1 b) inside false b
+    if single then w.closeBlock step indent else step
+  | .tuple xs =>
+    if let some range := EvmLang.High.tupleRange? path xs then w.special s range
+    else
+      let label := if xs.length < 2 then "tuple(" else "("
+      w.showText (w.args (w.showText s label) path 0 indent false ", " xs) ")"
+  | .branch cond yes no =>
+    let deeper := EvmLang.High.deeperIndent indent
+    let condition := fun lead => w.showText (w.expr (w.showText s lead) (child path 0 cond) indent true cond) " "
+    match yes,no with
+    | .literal .unit,_ =>
+      let s := condition "unless "
+      if EvmLang.High.immediateExit no then
+        w.showText (w.expr (w.showText s "{ ") (child path 2 no) deeper false no) " }"
+      else w.closeBlock (w.expr (w.openBlock s indent) (child path 2 no) deeper false no) indent
+    | _,.literal .unit =>
+      let s := condition "if "
+      if EvmLang.High.immediateExit yes then
+        w.showText (w.expr (w.showText s "{ ") (child path 1 yes) deeper false yes) " }"
+      else w.closeBlock (w.expr (w.openBlock s indent) (child path 1 yes) deeper false yes) indent
+    | _,_ =>
+      let s := w.openBlock (condition "if ") indent
+      let s := w.showText (w.closeBlock (w.expr s (child path 1 yes) deeper false yes) indent) " else "
+      if EvmLang.High.elseIf no then w.expr s (child path 2 no) indent true no
+      else w.closeBlock (w.expr (w.openBlock s indent) (child path 2 no) deeper false no) indent
+  | .andThen a b | .orElse a b =>
+    let symbol := match e with | .andThen .. => " && " | _ => " || "
+    let s := w.expr (w.showText s "(") (child path 0 a) indent true a
+    w.showText (w.expr (w.showText s symbol) (child path 1 b) indent true b) ")"
+  | .loop ks body =>
+    let s := w.showText (w.put (w.showText s "loop") (EvmLang.High.resultType ks)) " "
+    w.closeBlock (w.expr (w.openBlock s indent) (child path 0 body) (EvmLang.High.deeperIndent indent) false body) indent
+  | .whileDo cond body =>
+    let s := w.showText (w.expr (w.showText s "while ") (child path 0 cond) indent true cond) " "
+    w.closeBlock (w.expr (w.openBlock s indent) (child path 1 body) (EvmLang.High.deeperIndent indent) false body) indent
+  | .forIn i count body =>
+    let s := w.showText (w.expr (w.showText s ("for " ++ localText i ++ " in 0..<")) (child path 0 count) indent true count) " "
+    w.closeBlock (w.expr (w.openBlock s indent) (child path 1 body) (EvmLang.High.deeperIndent indent) false body) indent
+  | .exitLoop value => w.expr (w.showText s "break ") (child path 0 value) indent true value
+  | .nextIter => w.showText s "continue"
+  | .builder n initial body =>
+    let s := w.expr (w.showText s ("build_bytes " ++ localText n ++ " = ")) (child path 0 initial) indent true initial
+    let s := w.openBlock (w.showText s " ") indent
+    w.closeBlock (w.expr s (child path 1 body) (EvmLang.High.deeperIndent indent) false body) indent
+  | .apply name fields xs =>
+    let message := name == "abi.error_words_window" || name == "abi.error_copy_window"
+    if let some t := EvmLang.High.cursor? path name fields xs then w.special s t
+    else
+      let f := style name fields xs
+      w.closeCall f (w.args (w.showText s f.head) path 0 indent message f.sep xs)
+  | .invoke n xs =>
+    let s := w.showText s (EvmLang.High.funName n ++ "(")
+    w.showText (w.args s path 0 indent false ", " xs) ")"
+  | .meter fees body => w.expr (w.price s fees) (child path 0 body) indent true body
+termination_by structural e
+
+private def args (w : @& Writer) (s : State) (path : @& Path) (i : Nat) (indent : @& String) (message : Bool)
+    (sep : @& String) (items : @& List Expr) : State :=
+  match items with
+  | [] => s
+  | x::xs =>
+    let quoted := if message && i == 2 then EvmLang.High.asciiPiece? (i::path) x else none
+    let s := match quoted with
+      | some t => w.special s t
+      | none => w.expr s (child path i x) indent true x
+    w.args (if xs.isEmpty then s else w.showText s sep) path (i+1) indent message sep xs
+termination_by structural items
+end
+
+private def functions (w : @& Writer) (s : State) (index : Nat) (items : @& List Func) : State :=
+  match items with
+  | [] => s
+  | f::fs =>
+    let params := f.params.map fun (n, k) => localText n ++ ": " ++ EvmLang.High.kindName k
+    let head := "fn " ++ EvmLang.High.funName f.name ++ "(" ++ String.intercalate ", " params ++ ")"
+    let s := w.showText (w.put (w.showText s head) (EvmLang.High.resultType f.result)) " "
+    let s := w.expr (w.openBlock s "") [index] "  " false f.body
+    w.functions (w.showText (w.closeBlock s "") "\n\n") (index+1) fs
+
+private theorem play_three (s : State) (x y z : Piece) :
+    w.play s (EvmLang.High.Tape.chunk [x,y,z]) = w.put (w.put (w.put s x) y) z := rfl
+
+private theorem play_if (s : State) (p : Prop) [Decidable p] (a b : Tape) :
+    w.play s (if p then a else b) = if p then w.play s a else w.play s b := by
+  split <;> rfl
+
+mutual
+private theorem expr_eq (s : State) (path : Path) (indent : String) (single : Bool)
+    (e : Expr) (carried : Nat) :
+    w.expr s path indent single e carried = w.play s (compact path indent single e carried) := by
+  unfold expr compact
+  cases e
+  all_goals try simp only [openBlock,closeBlock,EvmLang.High.brace,EvmLang.High.infixTape,
+    play_pair,play_one,play_three,visible_eq,play_text,price_eq,expr_eq,child_eq]
+  all_goals try rfl
+  case invoke =>
+    rw [application,args_eq]
+    rfl
+  case tuple xs =>
+    cases EvmLang.High.tupleRange? path xs with
+    | some t => exact special_eq ..
+    | none =>
+      simp only [application,args_eq]
+      split <;> rfl
+  case apply name fields xs =>
+    cases EvmLang.High.cursor? path name fields xs with
+    | some t => exact special_eq ..
+    | none =>
+      simp only [primitive,args_eq]
+      rfl
+  case bind m ns x y =>
+    cases single <;> cases EvmLang.High.frameTape? path (.bind m ns x y) <;>
+      simp only [Bool.false_eq_true,ite_false,ite_true,play_pair,play_one,special_eq,play_text]
+  case seq a b =>
+    cases single <;> simp only [Bool.false_eq_true,ite_false,ite_true,play_pair] <;> split
+    all_goals try cases EvmLang.High.transfer? a b
+    all_goals simp [play_pair,play_text]
+  case branch =>
+    split <;> simp_all [play_pair,EvmLang.High.brace,EvmLang.High.arm,
+      play_if,play_text]
+termination_by structural e
+
+private theorem args_eq (s : State) (path : Path) (i : Nat) (indent : String) (message : Bool)
+    (sep : String) (xs : List Expr) :
+    w.args s path i indent message sep xs =
+      w.play s (EvmLang.High.intercalate (visible sep) (compactArgs path i indent message xs)) := by
+  cases xs with
+  | nil => rfl
+  | cons x xs =>
+    rw [args,compactArgs,interleave]
+    have empty : (compactArgs path (i+1) indent message xs).isEmpty = xs.isEmpty := by
+      cases xs <;> rfl
+    rw [empty,args_eq]
+    cases (if message && i == 2 then EvmLang.High.asciiPiece? (i::path) x else none) <;>
+      simp only [special_eq,expr_eq,child_eq]
+termination_by structural xs
+end
+
+private theorem functions_eq (s : State) (index : Nat) (fs : List Func) :
+    w.functions s index fs = w.play s (compactFunctions index fs) := by
+  induction fs generalizing index s with
+  | nil => rfl
+  | cons f fs ih =>
+    rw [functions,compactFunctions,ih]
+    simp only [play_pair,play_three,EvmLang.High.brace,visible_eq,play_text,expr_eq]
+    rfl
+
+end Writer
+
+private def streaming (d : Document) (full : Bool) : State :=
+  let w : Writer := ⟨LocalCensus.candidates d,full⟩
+  let start := w.functions (w.put {} (.hidden (prologue d))) 1 d.functions
+  let ready := if EvmLang.High.usesBuffer d.body || d.functions.any (fun f => EvmLang.High.usesBuffer f.body)
+    then w.showText start "mut buffer = hex\"\";\n" else start
+  w.expr ready [0] "" false d.body
+
+private theorem streaming_eq (d : Document) (full : Bool) :
+    streaming d full =
+      (pieces (compactTape d) []).foldl (emit (LocalCensus.candidates d) full) {} := by
+  let w : Writer := ⟨LocalCensus.candidates d,full⟩
+  change _ = w.play {} (compactTape d)
+  have pair (s : State) (a b : Tape) :
+      w.play s (EvmLang.High.Tape.pair a b) = w.play (w.play s a) b := w.play_pair ..
+  simp only [compactTape,assemble,pair,w.play_if,w.play_empty,w.play_text,w.play_one]
+  unfold streaming
+  rw [Writer.expr_eq,Writer.functions_eq]
+
 private def direct (d : Document) (full : Bool) : String × String :=
-  let s := descend (LocalCensus.candidates d) full (compactTape d) [] {}
+  let s := streaming d full
   (s.file,if full then s.file else s.display)
 
 @[csimp] theorem texts_eq : texts = direct := by
   funext d full
-  rw [direct,descend_eq,resume,compactFold_eq]
+  rw [direct,streaming_eq,compactFold_eq]
   rfl
 
 def projections (d : Document) := Coordinates.paired (plan d)

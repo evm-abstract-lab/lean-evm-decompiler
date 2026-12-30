@@ -31,7 +31,7 @@ private def freeWords (args : Inputs) (pos : SpanIndex) : EvmLang.High.Expr → 
   | .bind _ ns e u =>
     let kept := args.filter fun p => !ns.contains (some p.1)
     group pos [freeWords args (pos.child 0) e,freeWords kept (pos.child 1) u]
-  | .seq a b | .orElse a b | .andThen a b =>
+  | .seq a b | .orElse a b | .andThen a b | .whileDo a b =>
     group pos [freeWords args (pos.child 0) a,freeWords args (pos.child 1) b]
   | .branch c a b =>
     group pos [freeWords args (pos.child 0) c,freeWords args (pos.child 1) a,
