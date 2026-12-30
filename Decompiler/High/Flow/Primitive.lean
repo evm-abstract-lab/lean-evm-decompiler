@@ -1,0 +1,140 @@
+import Decompiler.High.Flow.Wiring
+
+namespace Decompiler.High.Flow
+open EvmSemantics EVM EvmLang EvmLang.High DecompilerBase.Structured
+open Dispatcher (Valid)
+
+theorem arguments_cons (env : Locals) (x : Arg) (xs : List Arg) :
+    arguments env (x::xs) = (do let v ← x.word env; let vs ← arguments env xs; return v::vs) := by
+  simp [arguments,List.mapM_cons]
+
+theorem arguments_append (env : Locals) (xs ys : List Arg) :
+    arguments env (xs++ys) = (do let a ← arguments env xs; let b ← arguments env ys; return a++b) := by
+  induction xs with
+  | nil => simp [arguments]
+  | cons x xs ih =>
+    rw [List.cons_append,arguments_cons,ih,arguments_cons]
+    cases x.word env <;> cases arguments env xs <;> cases arguments env ys <;> rfl
+
+def Fresh (n : Nat) (xs : List Arg) : Prop := Arg.local n ∉ xs
+
+theorem arguments_extend {env n value xs} (fresh : Fresh n xs) :
+    arguments ((n,value)::env) xs = arguments env xs := by
+  induction xs with
+  | nil => rfl
+  | cons a rest ih =>
+    have free : Fresh n rest := fun h => fresh (List.mem_cons_of_mem _ h)
+    have av : a.word ((n,value)::env) = a.word env := by
+      cases a with
+      | literal => rfl
+      | «local» k =>
+        have ne : k ≠ n := by rintro rfl; exact fresh (List.mem_cons_self ..)
+        simp [Arg.word,List.lookup,show (k == n) = false from beq_eq_false_iff_ne.mpr ne]
+    rw [arguments_cons,arguments_cons,av,ih free]
+
+theorem pushLocal {env n v xs ws} (fresh : Fresh n xs) (h : arguments env xs = some ws) :
+    arguments ((n,.uint v)::env) (.local n::xs) = some (v::ws) := by
+  rw [arguments_cons,arguments_extend fresh,h]
+  simp [Arg.word,List.lookup]
+
+/-- The language selects a named primitive and evaluates the explicit operands.
+    Its result is related to the source handler, including all observed events. -/
+def EntersPrimitive (name : String) : Prop :=
+  ∀ d s env ks rev, transition d (machine s env ks (.args (.prim name []) rev [])) =
+    afterNative (machine s env ks (.args (.prim name []) rev [])) name (native name rev.reverse s)
+
+inductive Result where | word | unit
+
+def Result.Value : Result → Type | .word => UInt256 | .unit => Unit
+
+def Result.values : (r : Result) → r.Value → List Scalar
+  | .word,v => [.uint v] | .unit,_ => [.unit]
+
+def Result.stack : (r : Result) → r.Value → List UInt256 → List UInt256
+  | .word,v,rest => v::rest | .unit,_,rest => rest
+
+def Result.slots (r : Result) (id : Nat) (rest : List Arg) :=
+  match r with | .word => Arg.local id::rest | .unit => rest
+
+private def Result.bind (r : Result) (id : Nat) (e body : Expr) :=
+  match r with | .word => Expr.bind false [some id] e body | .unit => Expr.seq e body
+
+private def Result.kont (r : Result) (id : Nat) (body : Expr) :=
+  match r with | .word => Kont.bind [some id] body | .unit => Kont.next body
+
+private def Result.saved (r : Result) (ks : List Kont) :=
+  match r with | .word => Kont.pop 1::ks | .unit => ks
+
+private def Result.locals : (r : Result) → Nat → r.Value → Locals → Locals
+  | .word,id,v,env => (id,.uint v)::env | .unit,_,_,env => env
+
+structure Rule (shape : Result) where
+  op : Operation
+  name : String
+  enters : EntersPrimitive name
+  mirror : ∀ {src} (s : State) (pc : UInt256) (inputs rest : List UInt256),
+    Ready src s → inputs.length = op.popArity →
+    let lo := raw s pc (inputs++rest)
+    let result := runOp op lo none
+    ∃ hi values es, native name (inputs.map Scalar.uint) s = some (hi,values,es) ∧ hi.callStack = [] ∧
+      operationEvents op lo result ++ observeExit result = es ∧
+      ((result.isDone = true ∧ hi.isDone = true) ∨ ∃ v, values = shape.values v ∧
+        result = raw hi (pc+1) (shape.stack v rest) ∧ Ready src hi)
+
+abbrev WordRule := Rule .word
+
+theorem nativeStep {d : Document} {src s env ks name args hi vals es} (ready : Ready src s)
+    (enters : EntersPrimitive name) (evaluation : native name args s = some (hi,vals,es))
+    (top : hi.callStack = []) :
+    d.step (machine s env ks (.args (.prim name []) args.reverse [])) =
+      some (machine hi env ks (.values vals),es) := by
+  apply liveStep ready
+  rw [enters,List.reverse_reverse,evaluation]
+  simp [afterNative,top,machine]
+
+def applyRule {src pc shape port} (op : Rule shape) (site : Valid src pc op.op none) (args rest : List Arg)
+    (arity : args.length = op.op.popArity)
+    (cap : (args++rest).length+op.op.pushArity ≤ 1024+op.op.popArity)
+    (n : Nat) (free : Fresh n rest) (tail : Region src (pc+1) (shape.slots n rest) port) :
+    Region src pc (args++rest) port where
+  body := shape.bind n (.apply op.name [] (args.map Arg.expr)) tail.body
+  closes := by
+    intro d s env ks vs r vals sc inside
+    have original := vals
+    rw [arguments_append] at vals
+    cases av : arguments env args with
+    | none => simp [av] at vals
+    | some inputs =>
+      cases rv : arguments env rest with
+      | none => simp [av,rv] at vals
+      | some remainder =>
+        have eq : inputs++remainder = vs := by simpa [av,rv] using vals
+        subst vs
+        obtain ⟨hi,values,es,call,top,events,endState⟩ := op.mirror s pc inputs remainder r ((argLength av).trans arity)
+        let cut := shape.kont n tail.body
+        have enter : d.step (machine s env ks (.eval (shape.bind n (.apply op.name [] (args.map Arg.expr)) tail.body))) =
+            some (machine s env (cut::ks) (.eval (.apply op.name [] (args.map Arg.expr))),[]) := by
+          apply liveStep r; cases shape <;> rfl
+        have invoke := nativeStep (d := d) (env := env) (ks := cut::ks) r op.enters call top
+        have start := (primArgs (d := d) (ks := cut::ks) r op.name av).finish (show Segment (language d) _ es _ from ⟨0,Steps.one invoke⟩)
+        have low := lowStep r (instruction r site (argLength original ▸ cap))
+        rw [instructionEvents r site,events] at low
+        rcases endState with done | ⟨v,rfl,arrived,r'⟩
+        · exact Open.join ⟨0,Steps.one low⟩ (scopes enter start) (Open.done done.1 done.2)
+        · have bind : d.step (machine hi env (cut::ks) (.values (shape.values v))) =
+              some (machine hi (shape.locals n v env) (shape.saved ks) (.eval tail.body),[]) := by
+            apply liveStep r'; cases shape <;> rfl
+          have keep : arguments (shape.locals n v env) (shape.slots n rest) = some (shape.stack v remainder) := by
+            cases shape with
+            | word => exact pushLocal free rv
+            | unit => exact rv
+          have extended : sc.valid (shape.locals n v env) (shape.saved ks) := by
+            cases shape with
+            | word => exact sc.extend [(n,.uint v)] env ks inside
+            | unit => exact inside
+          rw [arrived] at low
+          exact Open.join ⟨0,Steps.one low⟩ (scopes enter start)
+            (Open.before (r'.raw (pc+1) _).live bind (tail.closes d hi _ (shape.saved ks) _ r' keep sc extended))
+
+
+end Decompiler.High.Flow

@@ -144,17 +144,19 @@ theorem localPays {s : ByteArray} {a b : Local} {i : Invocation}
     rfl
 
 inductive Extra where
-  | size | jump | load
+  | size | jump | go | load
 
 def Extra.op : Extra → Operation
   | .load => .CALLDATALOAD
   | .size => .CALLDATASIZE
   | .jump => .JUMPI
+  | .go => .JUMP
 
 def Extra.run (s t : State) : Extra → Except ExecutionException State
   | .load => stepF.env s t .CALLDATALOAD
   | .size => stepF.env s t .CALLDATASIZE
   | .jump => stepF.stackMemFlow s t .JUMPI
+  | .go => stepF.stackMemFlow s t .JUMP
 
 theorem extraPays {s : ByteArray} {a b : Local} {i : Invocation}
     (reg : ordinary i) (op : Extra)
@@ -597,14 +599,12 @@ structure Continuations (s : ByteArray) (q : Guard) (yes no : Expr) where
 
 /-- The fixed language and source semantics agree at a precompile entry
     regardless of the source bytes. Such an entry never runs the guard. -/
-private theorem precompiled (s : ByteArray) (q : Guard) (yes no : Expr)
+theorem precompileEntry (s : ByteArray) (d : Document)
     (i : Invocation) (active : precompileActive (i.start s) = true) :
-    let d := document q yes no
     ∃ es x y, Segment reference (i.start s) es x ∧
       Segment (language d) (d.start (input i)) es y ∧ x.isDone = true ∧ y.done = true := by
-  let d := document q yes no
   let x := i.start s
-  let y := (input i).start []
+  let y := (input i).start d.code
   have yesActive : precompileActive y = true := active
   let result := Precompile.runWithConfig i.environment.precompileConfig .Osaka
     i.environment.codeAddr i.environment.calldata i.gas active
@@ -652,7 +652,7 @@ def certificate {s q yes no} (accepted : recognize s = some q)
     · exact .inl done
     · cases active : precompileActive (i.start s) with
       | true =>
-        obtain ⟨es,u,v,l,r,halt⟩ := precompiled s q yes no i active
+        obtain ⟨es,u,v,l,r,halt⟩ := precompileEntry s (document q yes no) i active
         exact .inr ⟨es,u,v,l,r,.inr (.inl halt)⟩
       | false =>
         have path := sound accepted yes no i active
@@ -693,10 +693,10 @@ private def exitEvents (i : Invocation) (g : Nat) (out : Outcome) : List Event :
 
 /-- The already-metered exit incurs no second charge. The certificate
     checks the actual high-language argument evaluation and native exit. -/
-private theorem highExit (q : Guard) (d : Document) (i : Invocation) (g : Nat) (o : Outcome) :
-    ∃ y, Segment (language d) (mk i (readHigh q) (.eval (.meter [] (exitExpr o))) [] g)
+private theorem highExit (entry : Local) (d : Document) (i : Invocation) (g : Nat) (o : Outcome) :
+    ∃ y, Segment (language d) (mk i entry (.eval (.meter [] (exitExpr o))) [] g)
       (exitEvents i g o) y ∧ y.done = true := by
-  let k := readHigh q
+  let k := entry
   let evm := k.frame .empty i g
   let endAt := fun (o : Outcome) =>
     Machine.mk {evm with halt := (o.mark g).halt, hReturn := (o.mark g).data} (.values []) [] []
@@ -723,24 +723,117 @@ private theorem highExit (q : Guard) (d : Document) (i : Invocation) (g : Nat) (
       (Steps.cons (a := []) (y := setup (.values [v]) [.collect t [] []]) rfl
       (Steps.cons (a := []) (y := setup (.args t [v] []) []) rfl (Steps.one rfl))))⟩
 
-private structure Arm (s : ByteArray) (q : Guard) (k : Local) where
+private structure Arm (s : ByteArray) (entry k : Local) where
   rows : List Row
   out : Outcome
   physical : ∀ row ∈ rows, row.Physical s
   closes : ∀ (i : Invocation), ordinary i → ∀ (g : Nat) (d : Document),
     ∃ es x y, Segment reference (k.frame s i g) es x ∧ Segment (language d)
-      (mk i (readHigh q) (.eval (.meter (rows.map fun r => .fixed r.cost) (exitExpr out))) [] g)
+      (mk i entry (.eval (.meter (rows.map fun r => .fixed r.cost) (exitExpr out))) [] g)
       es y ∧ x.isDone = true ∧ y.done = true
 
-private def Arm.body {s q k} (a : Arm s q k) : Expr :=
+private def Arm.body {s entry k} (a : Arm s entry k) : Expr :=
   .meter (a.rows.map fun r => .fixed r.cost) (exitExpr a.out)
+
+private def Arm.prepend {src entry k next} (tail : Arm src entry next) (row : Row)
+    (physical : row.Physical src)
+    (source : ∀ i : Invocation, ordinary i →
+      Pays reference i (k.frame src i) (next.frame src i) row.cost) : Arm src entry k :=
+  ⟨row::tail.rows,tail.out,by
+    intro r mem
+    rcases List.mem_cons.mp mem with rfl | later
+    · exact physical
+    · exact tail.physical r later,
+   fun i normal g d => by
+    have low := source i normal g
+    have high := meter d i entry row.cost (tail.rows.map fun r => .fixed r.cost)
+      (exitExpr tail.out) [] g
+    by_cases enough : row.cost ≤ g
+    · obtain ⟨es,x,y,left,right,done⟩ := tail.closes i normal (g-row.cost) d
+      exact ⟨es,x,y,concat (low.1 enough) left,concat (high.1 enough) right,done⟩
+    · obtain ⟨x,left,hx⟩ := low.2 enough
+      obtain ⟨y,right,hy⟩ := high.2 enough
+      exact ⟨_,x,y,left,right,hx,hy⟩⟩
+
+private structure Transfer (src : ByteArray) (k : Local) where
+  next : Local
+  row : Row
+  physical : row.Physical src
+  pays : ∀ i : Invocation, ordinary i → Pays reference i (k.frame src i) (next.frame src i) row.cost
+
+private def jumpOp (conditional : Bool) : Extra := if conditional then .jump else .go
+
+private def nextJump (src : ByteArray) (k : Local) (conditional : Bool) : Option Local := do
+  let dest::xs := k.stack | none
+  let (taken,rest) ← if conditional then
+    match xs with
+    | cond::rest => some (decide (cond.toNat ≠ 0),rest)
+    | [] => none
+    else some (true,xs)
+  if taken then
+    if Decode.isValidJumpDest src dest.toNat then return {k with pc := dest,stack := rest}
+    else none
+  return k.advance 1 rest
+
+private theorem nextJump_run {src k conditional next} (accepted : nextJump src k conditional = some next)
+    (i : Invocation) (g : Nat) (paid : Gas.baseCost .Osaka (jumpOp conditional).op ≤ g) :
+    let t := k.frame src i g
+    (jumpOp conditional).run t (t.consumeGas _ paid) =
+      .ok (next.frame src i (g-Gas.baseCost .Osaka (jumpOp conditional).op)) := by
+  cases st : k.stack with
+  | nil => simp [nextJump,st] at accepted
+  | cons dest xs =>
+    cases conditional with
+    | false =>
+      by_cases valid : Decode.isValidJumpDest src dest.toNat = true <;>
+        simp [nextJump,st,valid] at accepted
+      subst next
+      simp only [jumpOp,Bool.false_eq_true,if_false,Extra.run,stepF.stackMemFlow,
+        show (k.frame src i g).stack = k.stack from rfl,st,
+        show (k.frame src i g).executionEnv.code = src from rfl,valid,if_true]
+      rfl
+    | true =>
+      cases xs with
+      | nil => simp [nextJump,st] at accepted
+      | cons cond rest =>
+        by_cases zero : cond.toNat = 0 <;> by_cases valid : Decode.isValidJumpDest src dest.toNat = true <;>
+          simp [nextJump,st,zero,valid] at accepted <;> subst next <;>
+          simp only [jumpOp,if_true,Extra.run,stepF.stackMemFlow,
+            show (k.frame src i g).stack = k.stack from rfl,st,
+            show (k.frame src i g).executionEnv.code = src from rfl,zero,valid,if_false] <;> rfl
+
+private def transfer? (src : ByteArray) (k : Local) : Option (Transfer src k) := do
+  let some byte := src[k.pc.toNat]? | none
+  guard (byte == 0x56 || byte == 0x57)
+  let conditional := byte == 0x57
+  let op := jumpOp conditional
+  let cost := Gas.baseCost .Osaka op.op
+  if valid : Valid src k.pc op.op none then
+    if cap : k.stack.length+op.op.pushArity ≤ 1024+op.op.popArity then
+      match found : nextJump src k conditional with
+      | none => none
+      | some next =>
+        let b := src[k.pc.toNat]?.getD 0
+        let row : Row := ⟨k.pc.toNat,1+pushWidth b,b.toNat,cost⟩
+        return ⟨next,row,by
+          refine ⟨b,valid.1,rfl,rfl,?_⟩
+          obtain ⟨inside,_⟩ := getElem?_eq_some_iff.mp valid.1
+          have fits := valid.2.1
+          change k.pc.toNat + (1+pushWidth b) ≤ src.size
+          change pushWidth b ≤ src.size - (k.pc.toNat+1) at fits
+          omega,fun i reg => extraPays reg op valid cap (nextJump_run found i)⟩
+    else none
+  else none
 
 /-- A fee for every decoded instruction, in order. All intermediate
     arithmetic and memory effects are evaluated by the checked site rules.
     The exit can return any statically known byte string in their domain. -/
-private def arm? (s : ByteArray) (q : Guard) (k : Local) : Nat → Option (Arm s q k)
+private def arm? (s : ByteArray) (entry k : Local) : Nat → Option (Arm s entry k)
   | 0 => none
   | fuel+1 => do
+    if let some j := transfer? s k then
+      let tail ← arm? s entry j.next fuel
+      return tail.prepend j.row j.physical j.pays
     let site ← site? s k
     match found : effect? k site.imm site.op with
     | none => none
@@ -748,27 +841,13 @@ private def arm? (s : ByteArray) (q : Guard) (k : Local) : Nat → Option (Arm s
       let row := site.row cost
       match form : change with
       | .more next =>
-        let tail ← arm? s q next fuel
-        return ⟨row::tail.rows,tail.out,by
-          intro r mem
-          rcases List.mem_cons.mp mem with rfl | later
-          · exact site.row_physical _
-          · exact tail.physical r later,
-          fun i reg g d => by
-            have valid : Valid s k.pc site.op.operation site.imm := by
-              unfold Valid
-              simp only [site.physical, Option.getD_some]
-              exact ⟨True.intro,site.complete,site.instruction⟩
-            rw [form] at found
-            have src := localPays (a := k) (b := next) reg site.op _ cost valid site.capacity found g
-            have dst := meter d i (readHigh q) cost (tail.rows.map fun r => .fixed r.cost)
-              (exitExpr tail.out) [] g
-            by_cases ok : cost ≤ g
-            · obtain ⟨es,x,y,left,right,done⟩ := tail.closes i reg (g-cost) d
-              exact ⟨es,x,y,concat (src.1 ok) left,concat (dst.1 ok) right,done⟩
-            · obtain ⟨x,left,hx⟩ := src.2 ok
-              obtain ⟨y,right,hy⟩ := dst.2 ok
-              exact ⟨_,x,y,left,right,hx,hy⟩⟩
+        let tail ← arm? s entry next fuel
+        have valid : Valid s k.pc site.op.operation site.imm := by
+          unfold Valid
+          simp only [site.physical,Option.getD_some]
+          exact ⟨True.intro,site.complete,site.instruction⟩
+        return tail.prepend row (site.row_physical _) (fun _ reg =>
+          localPays reg site.op _ cost valid site.capacity (form ▸ found))
       | .exit next out =>
         return ⟨[row],out,by
           intro r mem
@@ -776,10 +855,10 @@ private def arm? (s : ByteArray) (q : Guard) (k : Local) : Nat → Option (Arm s
           exact site.row_physical _,
           fun i reg g d => by
             have step := (site.step i g reg).trans (effect_correct k s i g _ _ _ found)
-            have dst := meter d i (readHigh q) cost [] (exitExpr out) [] g
+            have dst := meter d i entry cost [] (exitExpr out) [] g
             by_cases ok : cost ≤ g
             · simp only [Effect.apply, if_pos ok,form] at step
-              obtain ⟨y,right,done⟩ := highExit q d i (g-cost) out
+              obtain ⟨y,right,done⟩ := highExit entry d i (g-cost) out
               let mark := out.mark (g-cost)
               refine ⟨_,{next.frame s i (g-cost) with halt := mark.halt, hReturn := mark.data},
                 y,⟨0,Steps.one ?_⟩,concat (dst.1 ok) right,by cases out <;> rfl,done⟩
@@ -794,12 +873,36 @@ private def arm? (s : ByteArray) (q : Guard) (k : Local) : Nat → Option (Arm s
               rw [step,silentSite site i reg]
               rfl⟩
 
+/-- A closed path may terminate before compiler metadata or an immutable-data
+    suffix. Its physical rows cover the path that actually executes. -/
+private def entryPath? (src : ByteArray) := arm? src {} {} (min (src.size+1) 4096)
+
+def entryRows? (src : ByteArray) : Option (List Row) :=
+  (entryPath? src).map (·.rows)
+
+def entryEvidence? (src : ByteArray) : Option Evidence := do
+  let a ← entryPath? src
+  let d : Document := ⟨[],a.body,[]⟩
+  return ⟨src,d,ofFinite (by
+    intro i
+    cases active : precompileActive (i.start src) with
+    | true => exact precompileEntry src d i active
+    | false =>
+      have inactive : precompileActive ((input i).start []) = false := active
+      have start : d.step (d.start (input i)) = some (mk i {} (.eval a.body) [] i.gas,[]) := by
+        rw [Document.step,if_neg (Bool.eq_false_iff.mp (show (d.start (input i)).done = false from rfl))]
+        change transition d ⟨(input i).start [],.start d.body,[],[]⟩ = _
+        simp only [transition,inactive,Bool.false_eq_true,if_false]
+        rfl
+      obtain ⟨es,x,y,left,right,halt⟩ := a.closes i active i.gas d
+      exact ⟨es,x,y,left,concat ⟨0,Steps.one start⟩ right,halt⟩)⟩
+
 /-- Closing both arms makes the dispatcher a complete program. The short
     arm starts at the JUMPDEST itself. This is significant with exactly
     39 units of gas, when reaching the guard is possible but paying for a
     taken destination is not. -/
 private def closeArms {s q}
-    (yes : Arm s q (atArm q q.dest.value)) (no : Arm s q (atArm q q.fallthrough)) :
+    (yes : Arm s (readHigh q) (atArm q q.dest.value)) (no : Arm s (readHigh q) (atArm q q.fallthrough)) :
     Continuations s q yes.body no.body where
   rel x y := (x.isDone = true ∧ y.done = true) ∨ ∃ i : Invocation, ordinary i ∧
     ∃ g, x = (boundary q i).frame s i g ∧ y = resumeAt q i yes.body no.body g
@@ -821,8 +924,8 @@ private def closeArms {s q}
 private structure Plan (s : ByteArray) where
   guard : Guard
   matched : recognize s = some guard
-  yes : Arm s guard (atArm guard guard.dest.value)
-  no : Arm s guard (atArm guard guard.fallthrough)
+  yes : Arm s (readHigh guard) (atArm guard guard.dest.value)
+  no : Arm s (readHigh guard) (atArm guard guard.fallthrough)
 
 /-- Fuel limits the compiler, never the gas budget or invocation domain.
     An unsupported or unterminated arm makes the entire plan unavailable. -/
@@ -830,8 +933,8 @@ private def plan? (s : ByteArray) : Option (Plan s) := do
   match matched : recognize s with
   | none => none
   | some q =>
-    let yes ← arm? s q (atArm q q.dest.value) 128
-    let no ← arm? s q (atArm q q.fallthrough) 128
+    let yes ← arm? s (readHigh q) (atArm q q.dest.value) 128
+    let no ← arm? s (readHigh q) (atArm q q.fallthrough) 128
     return ⟨q,matched,yes,no⟩
 
 /-- Source sites for the two branches, in short-input / long-input order.
