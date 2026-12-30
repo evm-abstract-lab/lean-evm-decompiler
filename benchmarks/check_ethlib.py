@@ -57,6 +57,7 @@ def check(args, folder):
             for filename in (
                 "EthLibFrames.lean",
                 "EthLibPush.lean",
+                "EthLibLog.lean",
                 "EthLibResume.lean",
                 "EthLibExit.lean",
             )
