@@ -281,7 +281,7 @@ private theorem untouched_ok {m cells} (model : represents m cells) (bytes : Byt
   | some n =>
     have size := lenAt n rfl
     by_cases zero : n.toNat = 0
-    · rw [MachineState.writeBytes,if_pos (size.trans zero)]
+    · rw [MachineState.writeBytes,ite_eq_left (size.trans zero)]
       simpa [untouched,zero] using model
     cases dst with
     | none => simp [untouched,zero,represents]

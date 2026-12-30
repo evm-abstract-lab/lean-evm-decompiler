@@ -152,6 +152,8 @@ private def splitAt {src pc slots} (test : Decision src pc slots) (fresh : Nat)
 
 /-- Per-path fuel bounds descent. The shared work counter also limits
     revisits to a common suffix reached from several forward branches.
+    Use structural recursion on the predecessor so closed inputs can
+    reduce in the kernel without unfolding a well-founded fixpoint.
     Unsupported shapes and exhausted budgets yield no certificate. -/
 def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Arg) (fresh : Nat) :
     Nat → Attempt (Block src pc slots port)
@@ -235,7 +237,7 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
         | _,_,_,_ => Decompiler.High.Flow.reject pc "unsupported"
       run op imm checked cap.1
     else Decompiler.High.Flow.reject pc "capacity"
-termination_by fuel => fuel
+termination_by structural fuel => fuel
 
 end Decompiler.High.Flow.Explicit
 

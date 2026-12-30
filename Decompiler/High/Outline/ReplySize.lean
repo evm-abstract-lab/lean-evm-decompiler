@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.Forwarded
 
 /-!
@@ -64,7 +65,7 @@ private theorem readStep (live : s.isDone = false) (top : s.callStack = []) :
     have quiet : observeExit t = [] := by simp [observeExit,show t.isDone = false from live]
     have got : collect op t [] = some ({t with stack := []},[.uint n],[]) := by
       unfold collect
-      simp only [stack,List.isEmpty_nil,active,Bool.true_and,if_true]
+      simp only [stack,List.isEmpty_nil,active,Bool.true_and,ite_true]
       rfl
     rw [quiet,got]
     exact returned _ _ _ stack
@@ -101,12 +102,12 @@ theorem paidSize (live : s.isDone = false) (top : s.callStack = [])
     (show (held s buf pc).isDone = false from live) (heldCharge (y := y))
   by_cases enough : 2 ≤ s.gasAvailable
   · have active : (held (readState s) buf pc).isDone = false := live
-    rw [if_pos enough] at lo hi
+    rw [ite_eq_left enough] at lo hi
     rw [show observeExit (held (readState s) buf pc) = [] by simp [observeExit,active]] at hi
     have resume : d'.step (machine (held (readState s) buf pc) y b (.eval (.meter [] e))) =
         some (machine (held (readState s) buf pc) y b (.eval e),[]) := by rw [step_live active]; rfl
     exact before (.one lo) ((Silent.one hi).then (.one resume)) (next (t := readState s) live top rfl rfl)
-  · rw [if_neg enough] at lo hi
+  · rw [ite_eq_right enough] at lo hi
     exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,live,live,.exit lo hi (faultDone top) (faultDone top)⟩
 
 /-- Both machines capture the actual reply length on the first read.
@@ -128,9 +129,9 @@ theorem firstSize (live : s.isDone = false)
     have lo := readStep (d := d) (x := x) (a := a) live top
     have hi := readStep (d := d') (x := y) (a := b) live top
     by_cases enough : 2 ≤ s.gasAvailable
-    · rw [if_pos enough] at lo hi
+    · rw [ite_eq_left enough] at lo hi
       exact before (.one lo) (.one hi) (next (t := readState s) live top rfl)
-    · rw [if_neg enough] at lo hi
+    · rw [ite_eq_right enough] at lo hi
       exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,live,live,.exit lo hi (faultDone top) (faultDone top)⟩
 
 end Decompiler.High.Outline.ReplyBuffer

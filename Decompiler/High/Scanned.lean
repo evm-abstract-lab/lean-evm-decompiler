@@ -77,7 +77,7 @@ private theorem step_eq (q : Cursor) (c : Char) :
     advance c q = .yield (step q c) := by
   rcases q with ⟨xs,s,b⟩
   simp only [advance,step,punctuation_eq,mark_eq,pure]
-  cases b <;> simp only [Bool.false_eq_true,if_false,if_true]
+  cases b <;> simp only [Bool.false_eq_true,ite_false,ite_true]
   all_goals repeat' first | rfl | (split <;> try rfl)
   all_goals simp_all
 

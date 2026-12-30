@@ -113,13 +113,13 @@ private theorem memoryStep {src s d env ks pc vs port op fee cost words out stac
   have step := lowStep r low
   rw [instructionEvents r site,quiet,List.nil_append] at step
   by_cases enough : cost ≤ s.gasAvailable
-  · rw [if_pos enough,observeLive (next.raw _ _)] at step
-    have paid : pay s cost words = t := if_pos enough
+  · rw [ite_eq_left enough,observeLive (next.raw _ _)] at step
+    have paid : pay s cost words = t := ite_eq_left enough
     rw [paid,observeLive live] at high
     exact Open.join ⟨0,Steps.one step⟩ (enter.finish ⟨0,Steps.one high⟩)
       (resumeFee live sc (next.raw _ _).live body tail)
-  · rw [if_neg enough] at step
-    rw [show pay s cost words = fault s from if_neg enough] at high
+  · rw [ite_eq_right enough] at step
+    rw [show pay s cost words = fault s from ite_eq_right enough] at high
     exact Open.join ⟨0,Steps.one step⟩ (enter.finish ⟨0,Steps.one high⟩)
       (Open.done (r.raw pc _).faultDone r.faultDone)
 

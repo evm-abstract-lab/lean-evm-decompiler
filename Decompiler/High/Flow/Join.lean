@@ -69,7 +69,7 @@ def join {src h pc slots outerPort} (p : Layout h)
       let k := Kont.next tail.body::ks
       have enter : d.step (machine s env ks (.eval (.seq branch.body tail.body))) =
           some (machine s env k (.eval branch.body),[]) := liveStep ready rfl
-      simp only [if_true]
+      simp only [ite_true]
       apply Open.before (ready.raw pc vs).live enter
       apply splice (branch.closes d s env k vs ready read (joinScope h d env _ ks sc scopeOK (fun _ live _ => liveStep live rfl)) ⟨.root,.refl⟩)
       rintro x y ⟨atJoin,words,kept,ok,fixed,saved,rfl,rfl⟩
@@ -86,7 +86,7 @@ def join {src h pc slots outerPort} (p : Layout h)
       let k := Kont.bind (p.names.map some) tail.body::ks
       let entry := Expr.bind false (p.names.map some) branch.body tail.body
       have enter : d.step (machine s env ks (.eval entry)) = some (machine s env k (.eval branch.body),[]) := liveStep ready rfl
-      simp only [Bool.false_eq_true,if_false]
+      simp only [Bool.false_eq_true,ite_false]
       apply Open.before (ready.raw pc vs).live enter
       apply splice (branch.closes d s env k vs ready read (joinScope h d env _ ks sc scopeOK (fun _ live _ => liveStep live rfl)) ⟨.root,.refl⟩)
       rintro x y ⟨atJoin,words,kept,ok,fixed,saved,rfl,rfl⟩

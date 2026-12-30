@@ -70,11 +70,11 @@ theorem resume_eq (r : IR.Optimized.Runtime) (p : IR.Optimized.ReturnPoint) (out
   all_goals
     by_cases deposit : State.codeDepositPerByte*r.world.hReturn.size ≤ r.world.gasAvailable ∧
       ¬r.world.hReturn.size > State.maxCodeSize ∧ ¬State.isReservedCodePrefix r.world.executionEnv.fork r.world.hReturn
-    · simp only [if_pos deposit, restore_eq]
+    · simp only [ite_eq_left deposit, restore_eq]
     · by_cases frontier : r.world.executionEnv.fork < .Homestead ∧ ¬r.world.hReturn.size > State.maxCodeSize ∧
           ¬State.isReservedCodePrefix r.world.executionEnv.fork r.world.hReturn
-      · simp only [if_neg deposit, if_pos frontier, restore_eq]
-      · simp only [if_neg deposit, if_neg frontier, restore_eq]
+      · simp only [ite_eq_right deposit, ite_eq_left frontier, restore_eq]
+      · simp only [ite_eq_right deposit, ite_eq_right frontier, restore_eq]
         rfl
 
 end Decompiler.Proof.Optimized

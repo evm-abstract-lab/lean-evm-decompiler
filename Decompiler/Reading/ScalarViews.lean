@@ -62,7 +62,7 @@ theorem packedLength_arithmetic (head : UInt256) :
   rw [land_comm 1 head]
   unfold UInt256.isZero packedLength
   by_cases short : (UInt256.land head 1).toNat = 0
-  · simp only [short,if_pos,beq_self_eq_true]
+  · simp only [short,ite_eq_left,beq_self_eq_true]
     change UInt256.div (UInt256.land 255 head) 2 = UInt256.div (UInt256.land head 255) 2
     rw [land_comm]
   · simp only [short,beq_iff_eq,ite_false]

@@ -78,7 +78,7 @@ private theorem readPair {a b env vs rest flip}
     (h : arguments env (pair flip a b ++ rest) = some vs) :
     ∃ x y ws, a.word env = some x ∧ b.word env = some y ∧
       arguments env rest = some ws ∧ vs = pair flip x y ++ ws := by
-  cases flip <;> simp only [pair, if_false, Bool.false_eq_true, if_true, List.cons_append,
+  cases flip <;> simp only [pair, ite_false, Bool.false_eq_true, ite_true, List.cons_append,
     List.nil_append, arguments_cons] at h <;>
     cases av : a.word env <;> cases bv : b.word env <;> cases rv : arguments env rest <;>
     simp [av,bv,rv] at h <;> subst vs <;> exact ⟨_,_,_,rfl,rfl,rfl,rfl⟩

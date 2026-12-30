@@ -75,11 +75,11 @@ private theorem op_append (s : State) (op : Operation) (imm : DecompilerBase.For
   have fork : (appendFrames s fs).fork = s.fork := rfl
   simp only [length,gas,fork]
   by_cases cap : s.stack.length + op.pushArity > 1024+op.popArity
-  · simp only [if_pos cap]; rfl
-  · simp only [if_neg cap]
+  · simp only [ite_eq_left cap]; rfl
+  · simp only [ite_eq_right cap]
     by_cases p : Gas.baseCost s.fork op ≤ s.gasAvailable
-    · simp only [dif_pos p]; exact paid_append s (s.consumeGas _ p) op imm fs
-    · simp only [dif_neg p]; rfl
+    · simp only [dite_eq_left p]; exact paid_append s (s.consumeGas _ p) op imm fs
+    · simp only [dite_eq_right p]; rfl
 
 private theorem finish_append (s : State) (q : Except ExecutionException State) (fs : List Frame) :
     Proof.finish (appendFrames s fs) (q.map (appendFrames · fs)) = appendFrames (Proof.finish s q) fs := by
@@ -102,8 +102,8 @@ private theorem resume_append (s : State) (f : Frame) (rest extra : List Frame) 
   cases halt : s.halt <;> cases kind : f.createAddr <;>
     simp only [State.resumeByHalt,appendFrames,halt,kind,State.resumeSuccess,State.resumeRevert,State.resumeException,
       State.resumeCreateSuccess,State.resumeCreateRevert,State.resumeCreateException] <;>
-    first | rfl | (split <;> rename_i result <;> (try simp only [result,if_true,if_false]) <;>
-      first | rfl | (split <;> rename_i more <;> (try simp only [more,if_true,if_false]) <;> rfl))
+    first | rfl | (split <;> rename_i result <;> (try simp only [result,ite_true,ite_false]) <;>
+      first | rfl | (split <;> rename_i more <;> (try simp only [more,ite_true,ite_false]) <;> rfl))
 
 private theorem model_append (c : IR.Code) (s : State) (fs : List Frame) (live : s.isDone = false) :
     modelStep c (appendFrames s fs) = appendFrames (modelStep c s) fs := by
@@ -115,10 +115,10 @@ private theorem model_append (c : IR.Code) (s : State) (fs : List Frame) (live :
     have fork : (appendFrames s fs).fork = s.fork := rfl
     simp only [cfg,fork,show (appendFrames s fs).gasAvailable = s.gasAvailable from rfl]
     by_cases active : Precompile.isPrecompileWithConfig s.executionEnv.precompileConfig s.fork s.executionEnv.codeAddr = true
-    · simp only [dif_pos active]
+    · simp only [dite_eq_left active]
       cases Precompile.runWithConfig s.executionEnv.precompileConfig s.fork s.executionEnv.codeAddr
         s.executionEnv.calldata s.gasAvailable active <;> rfl
-    · simp only [dif_neg active]; exact execute_append c s fs
+    · simp only [dite_eq_right active]; exact execute_append c s fs
   | Success | Returned | Reverted | Exception =>
     cases stack : s.callStack with
     | nil => simp [State.isDone,State.isHalted,State.isRunning,halt,stack] at live
@@ -190,7 +190,7 @@ theorem observe_append (s t : State) (a b : Frame) (live : s.isDone = false) :
      | some op => operationEvents op (appendFrames s [a]) (appendFrames t [a]) | none => []) else _) ++ [] = _
   cases yes : s.isRunning with
   | true =>
-    simp only [show (appendFrames s [b]).isRunning = s.isRunning from rfl,yes,if_true,List.append_nil,
+    simp only [show (appendFrames s [b]).isRunning = s.isRunning from rfl,yes,ite_true,List.append_nil,
       show precompileActive (appendFrames s [b]) = precompileActive s from rfl,
       show (appendFrames s [b]).decodedOp = s.decodedOp from rfl]
     split <;> try rfl
@@ -199,7 +199,7 @@ theorem observe_append (s t : State) (a b : Frame) (live : s.isDone = false) :
     cases fs : s.callStack with
     | nil => simp [State.isDone,State.isHalted,yes,fs] at live
     | cons f rest =>
-      simp only [show (appendFrames s [b]).isRunning = s.isRunning from rfl,yes,Bool.false_eq_true,if_false,
+      simp only [show (appendFrames s [b]).isRunning = s.isRunning from rfl,yes,Bool.false_eq_true,ite_false,
         show (appendFrames s [a]).callStack = s.callStack++[a] from rfl,
         show (appendFrames s [b]).callStack = s.callStack++[b] from rfl,fs,List.cons_append]
       rfl
@@ -266,7 +266,7 @@ theorem resume_parent (s : State) (f : Frame) (loPC hiPC : UInt256) (rest : List
   cases halt : s.halt with
   | Running => simp [State.isRunning,halt] at ended
   | Success | Returned | Reverted | Exception =>
-    simp only [State.resumeByHalt,finish,call,halt,observe,no,Bool.false_eq_true,if_false,parentStack]
+    simp only [State.resumeByHalt,finish,call,halt,observe,no,Bool.false_eq_true,ite_false,parentStack]
     first | exact ⟨1,.inr rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
           | exact ⟨0,.inl rfl,rfl,rfl,rfl,rfl,rfl,rfl,rfl⟩
 
@@ -290,7 +290,7 @@ theorem resume_creation (s : State) (f : Frame) (loPC hiPC : UInt256) (rest : Li
   cases halt : s.halt with
   | Running => simp [State.isRunning,halt] at ended
   | Success | Returned | Reverted | Exception =>
-    simp only [State.resumeByHalt,finish,create,halt,observe,no,Bool.false_eq_true,if_false,parentStack]
+    simp only [State.resumeByHalt,finish,create,halt,observe,no,Bool.false_eq_true,ite_false,parentStack]
     try simp only [State.resumeCreateSuccess]
     repeat' split
     all_goals first

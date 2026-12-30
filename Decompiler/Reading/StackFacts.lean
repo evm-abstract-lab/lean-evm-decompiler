@@ -109,9 +109,9 @@ theorem meet_sound {a b : Facts} {s : List UInt256} (h : Models a s ∨ Models b
   intro d w v
   by_cases bound : d < min a.size b.size
   · have value : (if lookup a d == lookup b d then lookup a d else none) = some w := by
-      simpa only [lookup,meet,Array.getElem?_map,Array.getElem?_range,if_pos bound,Option.map_some,Option.join_some] using v
+      simpa only [lookup,meet,Array.getElem?_map,Array.getElem?_range,ite_eq_left bound,Option.map_some,Option.join_some] using v
     by_cases eq : lookup a d = lookup b d
-    · have left : lookup a d = some w := by simpa only [beq_iff_eq.mpr eq,if_true] using value
+    · have left : lookup a d = some w := by simpa only [beq_iff_eq.mpr eq,ite_true] using value
       exact h.elim (fun ok => ok d w left) (fun ok => ok d w (eq ▸ left))
     · simp [eq] at value
   · simp [lookup,meet,bound] at v

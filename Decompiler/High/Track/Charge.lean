@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Track.Run
 
 namespace Decompiler.High.Track
@@ -38,7 +39,7 @@ theorem priceFrameWithEnv {src : ByteArray} {s t : State} {x : Locals} {fee : Fe
       split at hit <;> rename_i bounds <;> simp at hit <;> subst t
       · constructor
         · intro m
-          rw [if_pos bounds]
+          rw [ite_eq_left bounds]
         · simp [State.isDone,State.isHalted,State.isRunning,r.top]
       · simp [bounds]
         exact payFrame r _ _

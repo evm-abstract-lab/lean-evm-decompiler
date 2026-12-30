@@ -522,7 +522,7 @@ private def visitIndexed (neighbors : Key → List Key) (pending : List (Witness
 termination_by (remaining.size,pending.length)
 decreasing_by
   · apply Prod.Lex.left
-    rw [Std.HashSet.size_erase,if_pos _fresh]
+    rw [Std.HashSet.size_erase,ite_eq_left _fresh]
     have present := Std.HashSet.mem_toList.mpr _fresh
     have positive := List.length_pos_iff.mpr (List.ne_nil_of_mem present)
     rw [Std.HashSet.length_toList] at positive
@@ -553,7 +553,7 @@ private theorem visitIndexed_eq (graph : Graph Key) (index : GraphIndex graph)
   | cons first rest =>
     by_cases fresh : first.key ∈ remaining
     · have present := (members _).mpr fresh
-      rw [visitIndexed,visit,dif_pos present,dif_pos fresh,index.neighbors_eq]
+      rw [visitIndexed,visit,dite_eq_left present,dite_eq_left fresh,index.neighbors_eq]
       apply visitIndexed_eq graph index _ _ _ _ (unique.erase _)
       intro key
       rw [Std.HashSet.mem_erase,unique.mem_erase_iff,members]
@@ -563,7 +563,7 @@ private theorem visitIndexed_eq (graph : Graph Key) (index : GraphIndex graph)
       · rintro ⟨different,member⟩
         exact ⟨beq_eq_false_iff_ne.mpr different.symm,member⟩
     · have absent := fun h => fresh ((members _).mp h)
-      rw [visitIndexed,visit,dif_neg absent,dif_neg fresh]
+      rw [visitIndexed,visit,dite_eq_right absent,dite_eq_right fresh]
       exact visitIndexed_eq graph index _ _ _ _ unique members
 termination_by (remaining.length,pending.length)
 decreasing_by

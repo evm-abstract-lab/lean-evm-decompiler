@@ -20,10 +20,10 @@ theorem refineBounds_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     simp only [refineBounds,List.foldl_cons]
     apply ih tail
     by_cases same : fact.1 = e
-    · simp only [beq_iff_eq,if_pos same]
+    · simp only [beq_iff_eq,ite_eq_left same]
       have factKnown := valid fact.1 fact.2 (by simp) value (same ▸ actual)
       exact Range.meet_sound known factKnown
-    · simpa only [beq_iff_eq,if_neg same] using known
+    · simpa only [beq_iff_eq,ite_eq_right same] using known
 
 /-- Conditional interval soundness: only the additional branch facts are
     premises; all recursive arithmetic and meet operations are proved here. -/
@@ -74,11 +74,11 @@ theorem boundsWith_sound (env : SSA.Ref → UInt256) (facts : List Fact) (e : Ex
     have same : x = shift := by simpa [Expr.eval] using hx.symm
     subst x
     by_cases large : shift.toNat ≥ 256
-    · rw [if_pos large,UInt256.shiftRight,if_pos large]
+    · rw [ite_eq_left large,UInt256.shiftRight,ite_eq_left large]
       exact Range.exact_contains 0
     · have inside := ih hy
       change (boundsWith facts a).lo ≤ y.toNat ∧ y.toNat ≤ (boundsWith facts a).hi at inside
-      simp only [UInt256.shiftRight,large,if_false,Range.holds,Range.contains]
+      simp only [UInt256.shiftRight,large,ite_false,Range.holds,Range.contains]
       change 0 ≤ (y.toNat >>> shift.toNat)%UInt256.size ∧
         (y.toNat >>> shift.toNat)%UInt256.size ≤ (boundsWith facts a).hi / 2^shift.toNat
       refine ⟨Nat.zero_le _,?_⟩

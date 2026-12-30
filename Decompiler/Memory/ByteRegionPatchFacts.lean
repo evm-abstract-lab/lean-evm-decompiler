@@ -19,8 +19,8 @@ theorem local_update {previous data : Sequence} {memory bytes : ByteArray}
   rw [MachineState.writeBytes_getElem?_getD]
   have dataSize : bytes.size = data.size := by rw [← written,Sequence.toBytes_size]
   by_cases hit : point ≤ base+i ∧ base+i-point < data.size
-  · rw [if_pos hit,if_pos (by omega),← written,Sequence.toBytes_at]
-  · rw [if_neg hit,if_neg (by omega),Sequence.imageWrite_contiguous,if_pos (by omega)]
+  · rw [ite_eq_left hit,ite_eq_left (by omega),← written,Sequence.toBytes_at]
+  · rw [ite_eq_right hit,ite_eq_right (by omega),Sequence.imageWrite_contiguous,ite_eq_left (by omega)]
     have relative : base+i-base = i := by omega
     rw [relative]
     exact known i inside
@@ -87,7 +87,7 @@ theorem local_returned {previous : Sequence} {memory out : ByteArray}
     have miss : ¬(point ≤ base+i ∧ base+i-point <
         ((Sequence.ofBytes out).slice 0 (min out.size capacity)).size) := by
       simp only [Sequence.slice,size,Nat.not_lt_zero,and_false,not_false_eq_true]
-    rw [if_neg miss,Sequence.imageWrite_contiguous,if_pos (by omega)]
+    rw [ite_eq_right miss,Sequence.imageWrite_contiguous,ite_eq_left (by omega)]
     have relative : base+i-base = i := by omega
     rw [relative]
     exact known i inside

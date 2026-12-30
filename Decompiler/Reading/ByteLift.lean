@@ -382,9 +382,9 @@ theorem append_covered (memory prefixBytes next : Sequence) (base : Nat) (words 
     · rw [Sequence.slice_at inside,linear_checked memory next (base+prefixBytes.size) (base+i) words aligned fits]
       by_cases beforeNext : i < prefixBytes.size
       · have misses : ¬(base+prefixBytes.size ≤ base+i ∧ base+i-(base+prefixBytes.size) < next.size) := by omega
-        rw [if_neg misses,covered i beforeNext,Sequence.concat_left beforeNext]
+        rw [ite_eq_right misses,covered i beforeNext,Sequence.concat_left beforeNext]
       · have hits : base+prefixBytes.size ≤ base+i ∧ base+i-(base+prefixBytes.size) < next.size := by omega
-        rw [if_pos hits,Sequence.concat_right (by omega) inside]
+        rw [ite_eq_left hits,Sequence.concat_right (by omega) inside]
         congr 1
         omega
     · simp [Sequence.slice,Sequence.concat,Sequence.at,inside]
@@ -405,7 +405,7 @@ theorem preserve_checked (memory data : Sequence) (start query size : Nat) (word
     · rw [Sequence.slice_at inside,Sequence.slice_at inside,
         linear_checked memory data start (query+i) words aligned fits]
       have misses : ¬(start ≤ query+i ∧ query+i-start < data.size) := by omega
-      rw [if_neg misses]
+      rw [ite_eq_right misses]
     · simp [Sequence.slice,Sequence.at,inside]
 
 /-- A covered query is an exact prefix/slice of the original data producer.
@@ -423,7 +423,7 @@ theorem covering_checked (memory data : Sequence) (start query size : Nat) (word
     · rw [Sequence.slice_at inside,Sequence.slice_at inside,
         linear_checked memory data start (query+i) words aligned fits]
       have hits : start ≤ query+i ∧ query+i-start < data.size := by omega
-      rw [if_pos hits]
+      rw [ite_eq_left hits]
       congr 1
       omega
     · simp [Sequence.slice,Sequence.at,inside]
@@ -445,12 +445,12 @@ theorem tail_prefix (previous data tail : Sequence) (base offset : Nat)
       by_cases beforeTail : i < offset
       · have inData : base ≤ base+i ∧ base+i-base < data.size := by omega
         have outsideTail : ¬(base+offset ≤ base+i ∧ base+i-(base+offset) < tail.size) := by omega
-        rw [if_neg outsideTail,if_pos inData,Sequence.concat_left (by simpa [Sequence.slice] using beforeTail),
+        rw [ite_eq_right outsideTail,ite_eq_left inData,Sequence.concat_left (by simpa [Sequence.slice] using beforeTail),
           Sequence.slice_at beforeTail]
         congr 1
         omega
       · have inTail : base+offset ≤ base+i ∧ base+i-(base+offset) < tail.size := by omega
-        rw [if_pos inTail,Sequence.concat_right (by simpa [Sequence.slice] using (show offset ≤ i by omega))
+        rw [ite_eq_left inTail,Sequence.concat_right (by simpa [Sequence.slice] using (show offset ≤ i by omega))
           (by simpa [Sequence.slice] using (show i < offset+tail.size by omega))]
         congr 1
         simp only [Sequence.slice]

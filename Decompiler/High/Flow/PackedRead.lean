@@ -18,9 +18,9 @@ theorem readMemory (a : Read) (s : State) (mem : ByteArray) :
   unfold runOp
   dsimp only
   by_cases h : Gas.baseCost .Osaka a.op ≤ s.gasAvailable
-  · rw [dif_pos h,dif_pos h]
+  · rw [dite_eq_left h,dite_eq_left h]
     cases a <;> exact ⟨rfl,rfl⟩
-  · rw [dif_neg h,dif_neg h]
+  · rw [dite_eq_right h,dite_eq_right h]
     exact ⟨rfl,rfl⟩
 
 private theorem quiet (a : Read) (s t : State) : operationEvents a.op s t = [] := by

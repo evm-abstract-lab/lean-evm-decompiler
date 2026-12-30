@@ -116,21 +116,21 @@ private theorem logFrame (op : Operation.LogOp) (s : State) (p n : UInt256)
   split
   · rename_i base
     by_cases denied : ¬ s.executionEnv.permitStateMutation = true
-    · simp only [if_pos denied]
+    · simp only [ite_eq_left denied]
       exact ⟨rfl,rfl,rfl,rfl⟩
-    simp only [if_neg denied]
+    simp only [ite_eq_right denied]
     -- Both buffers have the same gas and active words at each charge.
     let paid := s.consumeGas (Gas.baseCost s.fork (.Log op)) base
     by_cases expand : paid.canExpandMemory p.toNat n.toNat
-    · erw [dif_pos expand,dif_pos expand]
+    · erw [dite_eq_left expand,dite_eq_left expand]
       dsimp only
       let expanded := paid.consumeMemExp p.toNat n.toNat expand
       by_cases data : Gas.logDataCost n ≤ expanded.gasAvailable
-      · erw [dif_pos data,dif_pos data]
+      · erw [dite_eq_left data,dite_eq_left data]
         rcases stepF.popN topics op.topics.val with _|⟨ts,rest⟩ <;> exact ⟨rfl,rfl,rfl,rfl⟩
-      · erw [dif_neg data,dif_neg data]
+      · erw [dite_eq_right data,dite_eq_right data]
         exact ⟨rfl,rfl,rfl,rfl⟩
-    · erw [dif_neg expand,dif_neg expand]
+    · erw [dite_eq_right expand,dite_eq_right expand]
       exact ⟨rfl,rfl,rfl,rfl⟩
   · exact ⟨rfl,rfl,rfl,rfl⟩
 
@@ -176,7 +176,7 @@ theorem logging_step {src s name args t vals es} (allowed : logging name = true)
   rw [collectLog _ _ _ empty] at hit
   cases running : y.isRunning with
   | false =>
-    simp only [running,Bool.false_eq_true,if_false,Option.some.injEq,Prod.mk.injEq] at hit
+    simp only [running,Bool.false_eq_true,ite_false,Option.some.injEq,Prod.mk.injEq] at hit
     obtain ⟨state,values,events⟩ := hit
     subst t vals es
     refine ⟨rfl,empty,?_⟩

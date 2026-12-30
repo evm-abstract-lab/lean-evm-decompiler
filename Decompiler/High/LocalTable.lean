@@ -52,7 +52,7 @@ private theorem get?_erase :
     simp only [erase,get?]
     by_cases eq : n = k
     · subst k; simp [List.lookup_eq_none_iff]
-    rw [if_neg eq]
+    rw [ite_eq_right eq]
     induction xs with
     | nil => rfl
     | cons p xs ih =>

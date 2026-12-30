@@ -52,12 +52,12 @@ private theorem readNative (r : Flow.Read) {s : State} (live : s.isDone = false)
     have quiet : observeExit paid = [] := by simp [observeExit,show paid.isDone = false from live]
     have stack : paid.callStack = [] := top
     have got : collect r.op paid [] = some ({paid with stack := []},[.uint (r.value s)],[]) := by
-      simp only [collect,stack,List.isEmpty_nil,active,Bool.true_and,if_true]
+      simp only [collect,stack,List.isEmpty_nil,active,Bool.true_and,ite_true]
       cases r <;> rfl
     rw [quiet,got]
     rfl
   · have stopped : (fault input).isRunning = false := rfl
-    simp only [collect,stopped,Bool.and_false,Bool.false_eq_true,if_false]
+    simp only [collect,stopped,Bool.and_false,Bool.false_eq_true,ite_false]
     rfl
 
 private def Field (e : EvmLang.High.Expr) : Prop :=

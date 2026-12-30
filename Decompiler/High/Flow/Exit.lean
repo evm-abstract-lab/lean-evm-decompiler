@@ -27,16 +27,16 @@ theorem Exit.windowStep (a : Exit) (s : State) (pc p n : UInt256) (rest : List U
     runOp a.op (raw s pc (p::n::rest)) none = Exit.complete a (raw s pc (p::n::rest)) p n rest := by
   cases a <;> unfold runOp <;>
     simp only [Exit.op,show Gas.baseCost .Osaka .RETURN = 0 from rfl,
-      show Gas.baseCost .Osaka .REVERT = 0 from rfl,Nat.zero_le,dif_pos,callOperation,stepF.system,
+      show Gas.baseCost .Osaka .REVERT = 0 from rfl,Nat.zero_le,dite_eq_left,callOperation,stepF.system,
       show (raw s pc (p::n::rest)).stack = p::n::rest from rfl]
   all_goals unfold chargeMem Exit.complete
   all_goals
     by_cases fit : s.canExpandMemory p.toNat n.toNat
-    · rw [dif_pos (show ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
-        dif_pos (show (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
+    · rw [dite_eq_left (show ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
+        dite_eq_left (show (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
       rfl
-    · rw [dif_neg (show ¬ ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
-        dif_neg (show ¬ (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
+    · rw [dite_eq_right (show ¬ ((raw s pc (p::n::rest)).consumeGas 0 (Nat.zero_le _)).canExpandMemory _ _ from fit),
+        dite_eq_right (show ¬ (raw s pc (p::n::rest)).canExpandMemory _ _ from fit)]
       rfl
 
 def Exit.bytesName : Exit → String
@@ -94,15 +94,15 @@ def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid 
     by_cases enough : cost ≤ s.gasAvailable
     · let next := pay s cost words
       have live : Ready src next := by
-        simp only [next,pay,if_pos enough]
+        simp only [next,pay,ite_eq_left enough]
         exact ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
       let data := MachineState.readPadded next.memory addr.toNat count.toNat
       have advance : Osaka.next lo = a.finish (raw next pc rem) data := by
         apply low.trans
         unfold Exit.complete
-        rw [dif_pos (show lo.canExpandMemory addr.toNat count.toNat from enough)]
+        rw [dite_eq_left (show lo.canExpandMemory addr.toNat count.toNat from enough)]
         dsimp only [next,data,pay]
-        rw [if_pos enough]; rfl
+        rw [ite_eq_left enough]; rfl
       have step := lowStep r advance
       rw [instructionEvents r site,quiet,List.nil_append] at step
       have same : observeExit (a.finish (raw next pc rem) data) = observeExit (a.finish next data) := rfl
@@ -115,12 +115,12 @@ def window {src pc port} (a : Exit) (p n : Arg) (rest : List Arg) (site : Valid 
     · have advance : Osaka.next lo = fault lo := by
         apply low.trans
         unfold Exit.complete
-        rw [dif_neg (show ¬lo.canExpandMemory addr.toNat count.toNat from enough)]
+        rw [dite_eq_right (show ¬lo.canExpandMemory addr.toNat count.toNat from enough)]
       have step := lowStep r advance
       rw [instructionEvents r site,quiet,List.nil_append] at step
       have same : observeExit (fault lo) = observeExit (fault s) := rfl
       rw [same] at step
-      rw [show pay s cost words = fault s from if_neg enough] at high
+      rw [show pay s cost words = fault s from ite_eq_right enough] at high
       exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
 private theorem complete_empty (action : Exit) (s : State) (p : UInt256) (rest : List UInt256) :

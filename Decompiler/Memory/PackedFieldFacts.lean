@@ -9,7 +9,7 @@ private theorem shifted_nat (v : UInt256) (w : Nat) (lo : 0 < w) (hi : w ≤ 32)
   have k : shiftCount w < 256 := by unfold shiftCount; omega
   have fit : shiftCount w < UInt256.size := Nat.lt_trans k (by decide)
   have asNat : (UInt256.ofNat (shiftCount w)).toNat = shiftCount w := Nat.mod_eq_of_lt fit
-  simp only [UInt256.shiftLeft,asNat,if_neg (Nat.not_le.mpr k)]
+  simp only [UInt256.shiftLeft,asNat,ite_eq_right (Nat.not_le.mpr k)]
   change _ % _ % _ = _
   rw [Nat.mod_mod]; rfl
 

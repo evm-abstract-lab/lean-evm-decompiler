@@ -37,12 +37,12 @@ theorem step_eq (c : Code) (s : State) (source : c.source = s.executionEnv.code)
   cases hr : s.halt with
   | Running =>
     by_cases hp : Precompile.isPrecompileWithConfig s.executionEnv.precompileConfig s.fork s.executionEnv.codeAddr = true
-    · simp only [modelStep, hr, dif_pos hp]
+    · simp only [modelStep, hr, dite_eq_left hp]
       cases h : Precompile.runWithConfig s.executionEnv.precompileConfig s.fork s.executionEnv.codeAddr
           s.executionEnv.calldata s.gasAvailable hp with
       | success out used => exact (step_complete (.precompileSuccess s out used hr hp h)).symm
       | outOfGas => exact (step_complete (.precompileOog s hr hp h)).symm
-    · simp only [modelStep, hr, dif_neg hp]
+    · simp only [modelStep, hr, dite_eq_right hp]
       rw [execute_eq c s source]
       have raw : stepFE s = (match s.decoded with
           | none => .error .InvalidInstruction

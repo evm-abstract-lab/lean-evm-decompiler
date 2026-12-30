@@ -122,7 +122,7 @@ theorem Aliases.outside_write_sound [DecidableEq α] (a : Aliases α) (env : Add
     (kept : (k,v) ∈ a.outside (some dst) (some data.size)) (inside : i < 32) :
     (EvmSemantics.MachineState.writeBytes mem data (dst.eval env))[k.eval env+i]?.getD 0 =
       mem[k.eval env+i]?.getD 0 := by
-  rw [EvmSemantics.MachineState.writeBytes_getElem?_getD, if_neg]
+  rw [EvmSemantics.MachineState.writeBytes_getElem?_getD, ite_eq_right]
   cases sz : data.size with
   | zero => omega
   | succ n =>

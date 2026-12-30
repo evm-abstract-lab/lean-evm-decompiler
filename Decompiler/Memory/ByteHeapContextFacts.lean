@@ -118,7 +118,7 @@ theorem Segment.eraseUnder_sound {env : Environment} {facts : List Fact}
   · have same : result = segment := by simpa [Segment.eraseUnder,apart] using member
     rw [same]
     exact Segment.disjointUnder_write valid known hp hn dataSize apart
-  · simp only [Segment.eraseUnder,if_neg apart,List.mem_filterMap] at member
+  · simp only [Segment.eraseUnder,ite_eq_right apart,List.mem_filterMap] at member
     obtain ⟨⟨off,count⟩,_,hit⟩ := member
     obtain ⟨fragment,separate⟩ := Segment.survivorUnder_valid valid known hit
     exact Segment.disjointUnder_write valid fragment hp hn dataSize separate
@@ -136,11 +136,11 @@ theorem Heap.eraseUnder_sound {env : Environment} {facts : List Fact}
       have same : size = UInt256.ofNat 0 := by simpa [zero,numeral,Expr.eval] using hn.symm
       rw [same]
       rfl
-    simp only [Heap.eraseUnder,beq_iff_eq,if_pos zero] at member
+    simp only [Heap.eraseUnder,beq_iff_eq,ite_eq_left zero] at member
     obtain ⟨start,width,hs,hw,contents⟩ := valid result member
     refine ⟨start,width,hs,hw,?_⟩
     exact Value.disjoint_write contents (Or.inr (Or.inl (dataSize.trans sizeZero)))
-  · simp only [Heap.eraseUnder,beq_iff_eq,if_neg zero] at member
+  · simp only [Heap.eraseUnder,beq_iff_eq,ite_eq_right zero] at member
     obtain ⟨old,oldMember,piece⟩ := List.mem_flatMap.mp (List.mem_of_mem_take member)
     exact Segment.eraseUnder_sound factsValid (valid old oldMember) hp hn dataSize piece
 
@@ -154,10 +154,10 @@ theorem Heap.writeUnder_sound {env : Environment} {facts : List Fact}
     (heap.writeUnder facts p n value).Holds env
       (MachineState.writeBytes memory data destination.toNat) := by
   by_cases zero : n = numeral 0
-  · simpa only [Heap.writeUnder,Heap.eraseUnder,beq_iff_eq,if_pos zero] using
+  · simpa only [Heap.writeUnder,Heap.eraseUnder,beq_iff_eq,ite_eq_left zero] using
       (Heap.eraseUnder_sound factsValid valid hp hn dataSize)
   · intro result member
-    simp only [Heap.writeUnder,beq_iff_eq,if_neg zero] at member
+    simp only [Heap.writeUnder,beq_iff_eq,ite_eq_right zero] at member
     have member := List.mem_of_mem_take member
     rcases List.mem_cons.mp member with same | old
     · subst result
@@ -165,7 +165,7 @@ theorem Heap.writeUnder_sound {env : Environment} {facts : List Fact}
       · rw [← Sequence.toBytes_size sequence,written,dataSize]
       · intro i inside
         have len : i < data.size := by simpa only [← written,Sequence.toBytes_size] using inside
-        rw [MachineState.writeBytes_getElem?_getD,if_pos (by omega)]
+        rw [MachineState.writeBytes_getElem?_getD,ite_eq_left (by omega)]
         have offset : destination.toNat+i-destination.toNat = i := by omega
         rw [offset,← written,Sequence.toBytes_at]
     · exact Heap.eraseUnder_sound factsValid valid hp hn dataSize result old
@@ -185,10 +185,10 @@ theorem coverUnder_valid {facts : List Fact} {start size : Expr}
       exact ⟨List.mem_cons_of_mem _ member,dist,inside⟩
     | some k =>
       by_cases inside : ByteNormalize.withinUnder facts k size first.size = true
-      · simp only [coverUnder,hd,inside,if_true,Option.some.injEq,Prod.mk.injEq] at hit
+      · simp only [coverUnder,hd,inside,ite_true,Option.some.injEq,Prod.mk.injEq] at hit
         obtain ⟨rfl,rfl⟩ := hit
         exact ⟨List.mem_cons_self,hd,inside⟩
-      · simp only [coverUnder,hd,if_neg inside] at hit
+      · simp only [coverUnder,hd,ite_eq_right inside] at hit
         obtain ⟨member,dist,within⟩ := ih hit
         exact ⟨List.mem_cons_of_mem _ member,dist,within⟩
 

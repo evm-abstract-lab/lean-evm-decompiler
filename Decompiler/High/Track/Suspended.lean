@@ -32,7 +32,7 @@ private theorem resumedEvent (c t : State) (f : Frame) (m n : ByteArray)
       observe (appendFrames c [saved f m]) (changeMemory t n) := by
   have parentStack (g : Frame) : (appendFrames c [g]).callStack = [g] := by simp [appendFrames,empty]
   have no (g : Frame) : (appendFrames c [g]).isRunning = false := ended
-  simp only [observe,no,Bool.false_eq_true,if_false,parentStack]
+  simp only [observe,no,Bool.false_eq_true,ite_false,parentStack]
   rfl
 
 private theorem returned (c : State) (f : Frame) (m : ByteArray)

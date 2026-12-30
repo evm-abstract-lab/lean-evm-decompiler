@@ -57,11 +57,15 @@ WETH9 的入口 `0xa9059cbb` 在 239 行正文中占 15 行。沿着 `x8` 查看
 `slot.mapping(3, x7)` 的两个读取点，检查用到 `x9`，写回用到 `x13`。
 映射槽号可以复用。两次读都有可观察的存储访问事件，仍保留在原位置。
 
-在[本轮对照](ExecutableSimplification.md#如何读基准结果)中，两版使用同一批
+在[升级前的优化对照](ExecutableSimplification.md#如何读基准结果)中，两版使用同一批
 44,800 份运行时代码。生成带证书高级程序的数量从 44,458 增至 44,483，
 原有成功结果全部保留。共同成功样本的正文总行数减少 8.72%，
 全部请求的批量累计耗时减少 12.02%。中位数从 55.51 升至 56.85 毫秒，
 混合负载下不足 1 KiB 的输入累计耗时增加 29.85%。
+
+当前项目固定 Lean 4.37.1。[工具链升级的独立对照](ExecutableSimplification.md#lean-4371-的示例用时)
+使用同一对 WETH9 和 Router02 文件。两种入口策略下，升级前后的正式文本和阅读正文
+各自逐字节一致。[EthLib 对照证明](benchmarks/EthLib.md)可选，普通构建无需下载 EthLib。
 
 ## 独立的 soundness 基础层
 
@@ -275,7 +279,7 @@ lake env lean Pair.lean
 核对关闭函数共享的生产路径恰好在第一轮复用后返回。
 
 `let (x2..x4)` 的范围写法也需要原解析器的字符串切分。
-[按文件复核](scripts/FileReplay.lean)为这一步提供可展开的递归证明。
+[按文件复核](scripts/FileReplay.lean)通过自然数递归展开这一步，并证明它与原函数相等。
 `decode_eq` 对任意字符列表证明与固定解析器相等，`checkText_iff` 对任意生产器
 证明接受条件等价于完整发布请求得到同一个字符串。保存的文件包含这些定义，
 内核还要核对字符列表与用户文件中的每个字节。改变条件费用、范围或末尾换行会被拒绝。
@@ -537,6 +541,9 @@ Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任
 
 ## 参考语义与验证
 
-当前证明针对固定版本的 Osaka 执行帧模型。模型来自 powdr-labs，使用组织内保留同一提交的 fork，并有一处小的本地适配。例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/evm-abstract-lab/evm-semantics/tree/2f8714d6ba960a3de67720019b54513f5bc1a2e3) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
+当前证明针对固定版本的 Osaka 执行帧模型。组织内的 fork 将 powdr-labs 的实现移植到
+[Lean 4.37.1](SoundnessBase.md#lean-4371-的依赖和复核)。[与 EthLib 的比较](benchmarks/EthLib.md)
+单独证明了内存、截断指令和调用异常的若干性质。它只在复核时引入第二套模型。
+例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/evm-abstract-lab/evm-semantics/tree/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
 
 `lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [阅读版与真实执行路径的对照](Regression/Reading.lean) · [算法回归与公理检查](Regression/Analysis.lean)

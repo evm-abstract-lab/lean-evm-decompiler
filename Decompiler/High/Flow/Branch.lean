@@ -15,7 +15,7 @@ theorem jumpStep {src pc addr rest} (target : Decode.isValidJumpDest src addr.to
     cases h : arguments env rest <;> simp [h,Arg.word] at vals
     subst vs
     refine ⟨_,rfl,?_⟩
-    simp only [callOperation,stepF.stackMemFlow,raw,r.code,target,if_true]; rfl
+    simp only [callOperation,stepF.stackMemFlow,raw,r.code,target,ite_true]; rfl
 
 def jump {src pc addr rest port} (site : Valid src pc .JUMP none)
     (cap : (.literal addr::rest : List Arg).length ≤ 1024+1)
@@ -37,8 +37,8 @@ theorem knownIfStep {src pc addr cond rest}
   refine ⟨_,rfl,?_⟩
   simp only [callOperation,stepF.stackMemFlow,raw,r.code]
   by_cases zero : cond.toNat = 0
-  · simp only [if_pos zero]; rfl
-  · rw [if_neg zero,if_pos (target.resolve_left zero),if_neg zero]; rfl
+  · simp only [ite_eq_left zero]; rfl
+  · rw [ite_eq_right zero,ite_eq_left (target.resolve_left zero),ite_eq_right zero]; rfl
 
 /-- A zero condition never validates its destination on the EVM. This
     matters when disassembly contains an otherwise invalid taken edge. -/
@@ -67,7 +67,7 @@ private theorem chooses {d : Document} {src s env ks c v} (r : Ready src s) (h :
     change some (machine s env ks (.eval (if (v != 0) then yes else no)),[]) = _
     by_cases zero : v.toNat = 0
     · have eq : v = 0 := by cases v; exact congrArg UInt256.mk (Fin.ext zero)
-      rw [if_pos zero,show (v != 0) = false from by simp [eq]]; rfl
+      rw [ite_eq_left zero,show (v != 0) = false from by simp [eq]]; rfl
     · have ne : v ≠ 0 := fun eq => zero (eq ▸ rfl)
       simp [zero,ne]
   exact (Silent.one enter).then ((primArgs (d := d) (ks := k::ks) r "!=" args).then
@@ -103,34 +103,34 @@ private theorem jumpIfOpen {src pc addr c rest} (site : Valid src pc .JUMPI none
       apply srcStep.trans
       change runOp .JUMPI lo none = _
       unfold runOp; dsimp only
-      rw [dif_pos (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+      rw [dite_eq_left (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
       change DecompilerBase.Formal.finish lo (stepF.stackMemFlow lo (lo.consumeGas 10 paid) .JUMPI) = _
-      simp only [stepF.stackMemFlow,show lo.stack = addr::cond::tail from rfl,show lo.executionEnv.code = src from r.code,target,if_true]
+      simp only [stepF.stackMemFlow,show lo.stack = addr::cond::tail from rfl,show lo.executionEnv.code = src from r.code,target,ite_true]
       split <;> rfl
     have first := lowStep r low
     rw [instructionEvents r site] at first
     have endLive := observeLive (live.raw (if cond.toNat = 0 then pc+1 else addr) tail)
     change reference.step lo = some (raw s' _ tail,[] ++ observeExit (raw s' _ tail)) at first
     rw [endLive] at first
-    rw [if_pos paid,observeLive (r.deduct 10)] at high
+    rw [ite_eq_left paid,observeLive (r.deduct 10)] at high
     have hi := (Silent.one (afterFee live)).then (chooses (d := d) (ks := ks) live val yes no)
     obtain ⟨k,steps⟩ := hi
     have segment := (show Segment (language d) _ [] _ from ⟨k,Steps.cons (a := []) high steps⟩)
     by_cases z : cond.toNat = 0
-    · rw [if_pos z] at first segment
+    · rw [ite_eq_left z] at first segment
       exact Open.join ⟨0,Steps.one first⟩ segment
         (notTaken _ _ live rfl rv (by rw [val,show cond = 0 by cases cond; exact congrArg UInt256.mk (Fin.ext z)]))
-    · rw [if_neg z] at first segment
+    · rw [ite_eq_right z] at first segment
       exact Open.join ⟨0,Steps.one first⟩ segment (taken _ _ live rfl rv cond val z)
   · have low : Osaka.next lo = fault lo := by
       apply srcStep.trans
       change runOp .JUMPI lo none = _
       unfold runOp; dsimp only
-      rw [dif_neg (show ¬ Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+      rw [dite_eq_right (show ¬ Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
       rfl
     have first := lowStep r low
     rw [instructionEvents r site] at first
-    rw [if_neg paid] at high
+    rw [ite_eq_right paid] at high
     exact Open.join ⟨0,Steps.one first⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc _).faultDone r.faultDone)
 
 /-- JUMPI modifies neither the buffer nor its established words. Both

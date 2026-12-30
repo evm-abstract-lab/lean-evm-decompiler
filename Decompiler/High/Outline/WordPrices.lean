@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.WordLoop
 
 namespace Decompiler.High.Outline.WordLoop

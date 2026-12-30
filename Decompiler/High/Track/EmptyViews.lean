@@ -118,7 +118,7 @@ theorem rewrite?_output (empty : ∀ {m x}, P m x → m = .empty) {name : String
     (start : admissible true limit pos = true) (size : admissible true limit len = true) :
     (rewrite? (P := P) empty (.apply name [] [.apply "slice_zero_padded" [] [.buffer,pos,len]])).map
       Edit.output = some (.apply name [] [payload len]) := by
-  rw [rewrite?,dif_pos ⟨endOp,start,size⟩]
+  rw [rewrite?,dite_eq_left ⟨endOp,start,size⟩]
   rfl
 
 end EmptyViews

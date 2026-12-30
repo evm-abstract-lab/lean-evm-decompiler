@@ -7,48 +7,57 @@ source in the saved proof. No part of it is imported by the CLI.
 
 The kernel must compare the exact literal and parse even a compact binder
 such as (x2..x4). The fixed parser calls String.splitOn, whose termination
-proof does not reduce on this toolchain. Change only the accessibility
-proof used during reduction, then prove equality to the pinned functions.
+argument uses a well-founded fixpoint. Unfold a bounded number of steps
+and prove equality to the pinned functions for all remaining inputs.
 -/
 namespace Decompiler.FileReplay
 open Lean
 universe u v
 open private EvmLang.High.decode from EvmLang.Codec
 
-set_option linter.defProp false in
-/-- The range reader limits tokens to 164 bytes. Allow two comparisons
-    per byte and the final end check for its two-dot separator.
-    Expose a finite number of constructors of the existing proof. At zero
-    use the original proof. The recursion threshold can only affect whether
-    the kernel finishes, never which inputs the function accepts. -/
-private def exposed {α : Sort u} {r : α → α → Prop} : Nat → (x : α) → Acc r x → Acc r x
-  | 0, _, h => h
-  | n+1, x, h => .intro x fun y e => exposed n y (h.inv e)
-
-set_option linter.defProp false in
-private def expand {α : Sort u} {r : α → α → Prop} (h : WellFounded r) : WellFounded r :=
-  .intro fun a => exposed (2 * 164 + 1) a (h.apply a)
-
-private def shallowFix {α : Sort u} {C : α → Sort v} {r : α → α → Prop} (w : WellFounded r)
+/-- The range reader accepts at most 164 bytes. Allow two comparisons per
+    byte for `..` and a final end check. Lean's `WellFounded.fix` uses
+    classical choice, so expose these steps by structural recursion.
+    At zero the original fixpoint handles the rest of the input. -/
+private noncomputable def shallowFix {α : Sort u} {C : α → Sort v} {r : α → α → Prop}
+    (w : WellFounded r)
     (step : (x : α) → ((y : α) → r y x → C y) → C x) : (x : α) → C x :=
-  (expand w).fix step
+  Nat.rec (motive := fun _ => (x : α) → C x) (w.fix step)
+    (fun _ recur x => step x (fun y _ => recur y)) (2 * 164 + 1)
+
+private theorem shallowFix_eq {α : Sort u} {C : α → Sort v} {r : α → α → Prop}
+    (w : WellFounded r)
+    (step : (x : α) → ((y : α) → r y x → C y) → C x) :
+    shallowFix w step = w.fix step := by
+  unfold shallowFix
+  generalize 2 * 164 + 1 = fuel
+  induction fuel with
+  | zero => rfl
+  | succ n ih =>
+    funext x
+    simp only [ih]
+    exact (WellFounded.fix_eq w step x).symm
 
 private def replaceFix (e : Lean.Expr) : Lean.Expr :=
   e.replace fun
     | .const ``WellFounded.fix us => some (.const ``shallowFix us)
     | _ => none
 
--- The equality below checks the replacement independently of elaboration.
 elab "rangeSplit%" : term => do
   let .defnInfo d ← getConstInfo ``String.splitOnAux._unary | throwError "Expected the Lean string splitter"
   return replaceFix d.value
 
-private def splitAux : String → String →
+private noncomputable def splitAux : String → String →
     ((_ : String.Pos.Raw) ×' (_ : String.Pos.Raw) ×' (_ : String.Pos.Raw) ×' List String) → List String := rangeSplit%
 
-private def splitTokens (s t : String) : List String := if t == "" then [s] else splitAux s t ⟨0,0,0,[]⟩
+private noncomputable def splitTokens (s t : String) : List String := if t == "" then [s] else splitAux s t ⟨0,0,0,[]⟩
 
-private theorem split_eq : splitTokens = @String.splitOn := by rfl'
+private theorem split_eq : splitTokens = @String.splitOn := by
+  funext s t
+  unfold splitTokens splitAux
+  rw [shallowFix_eq]
+  rfl'
+
 open Lean.Meta
 
 /-- Rebuild just the paths from the expression and declaration readers
@@ -76,10 +85,10 @@ private def liftPath (env : Environment) (mod : ModuleIdx) : Nat → Name → Me
       term := swapped alt
     if !changed then return none
     let name ← mkAuxDeclName `specialized
-    let alias ← mkAuxDefinition name info.type term (compile := false)
-    let target ← mkEq alias (mkConst c)
+    let specialization ← mkAuxDefinition name info.type term (compile := false)
+    let target ← mkEq specialization (mkConst c)
     let related := mkConst (← mkAuxLemma (cache := false) [] target proof)
-    return some (alias,related)
+    return some (specialization,related)
 
 elab "rangeParser% " target:ident : term => do
   let n := mkPrivateNameCore `EvmLang.Codec target.getId

@@ -133,7 +133,7 @@ theorem skip (h : a.holds m n) (data : ByteArray) (p : Nat)
   | view g =>
     simp [misses] at away
     intro i lo hi
-    rw [MachineState.writeBytes_getElem?_getD,if_neg (by omega)]
+    rw [MachineState.writeBytes_getElem?_getD,ite_eq_right (by omega)]
     exact h i lo hi
 
 /-- Clip the overwritten prefix or suffix of a view. An interior
@@ -165,7 +165,7 @@ theorem supply (data : ByteArray) (p : Nat) (nonempty : 0 < data.size)
       dsimp only at size outside
       constructor
       · rw [MachineState.writeBytes_size,MachineState.writeBytes_size,
-          if_neg (Nat.ne_of_gt nonempty),if_neg (Nat.ne_of_gt nonempty)]
+          ite_eq_right (Nat.ne_of_gt nonempty),ite_eq_right (Nat.ne_of_gt nonempty)]
         omega
       intro i out
       rw [MachineState.writeBytes_getElem?_getD,MachineState.writeBytes_getElem?_getD]

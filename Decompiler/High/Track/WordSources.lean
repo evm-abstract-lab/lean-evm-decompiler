@@ -397,7 +397,7 @@ private theorem read_source {k} (n : Nat) (p : UInt256) (fees : List Fee)
   split <;> rename_i hit <;> cases source.symm.trans hit
   refine ⟨_,rfl,rfl,rfl,?_,?_,?_⟩
   · change (q.push n (forwarded (q.get k))).get n = _
-    rw [Context.get_push,if_pos rfl]
+    rw [Context.get_push,ite_eq_left rfl]
     cases q.get k <;> rfl
   · simp [result,remember]
   · exact Nat.succ_le_succ (List.length_take_le ..)

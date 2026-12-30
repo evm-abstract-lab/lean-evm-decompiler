@@ -72,7 +72,7 @@ theorem ok {q : Context} {dst len : Info} {m : ByteArray} {x : Locals} {data : B
   · obtain ⟨w,hit,zero⟩ := empty
     have small := (bounds width hit).2
     have noBytes : data.size = 0 := by omega
-    rw [after_zero q dst hit zero,MachineState.writeBytes,if_pos noBytes]
+    rw [after_zero q dst hit zero,MachineState.writeBytes,ite_eq_left noBytes]
     exact pre
   have same {lo hi a : Nat} (lower : lo ≤ a) (upper : a ≤ hi) (apart : Apart dst len lo hi) :
       MachineState.readWord (MachineState.writeBytes m data p.toNat) a =

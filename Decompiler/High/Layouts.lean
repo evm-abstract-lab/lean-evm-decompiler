@@ -257,7 +257,7 @@ theorem paddingWidth_iff {k : EvmSemantics.UInt256} (ok : paddingWidth k.toNat =
     refine ⟨fun h => h ▸ rfl, fun h => ?_⟩
     exact congrArg EvmSemantics.UInt256.mk (Fin.ext h)
   simp only [paddingWidth,Bool.and_eq_true,decide_eq_true_eq] at ok
-  rw [zero,EvmSemantics.UInt256.shiftRight,if_neg (Nat.not_le.mpr ok.1.2)]
+  rw [zero,EvmSemantics.UInt256.shiftRight,ite_eq_right (Nat.not_le.mpr ok.1.2)]
   change (v.val >>> k.val).val = 0 ↔ v.val.val < 2^k.val.val
   rw [Fin.shiftRight_val,Nat.shiftRight_eq_div_pow,Nat.div_eq_zero_iff]
   simp

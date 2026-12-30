@@ -195,7 +195,7 @@ private def liftFramed {src pc port cells} (x : Origin Arg) (dst pos len : Arg) 
     · have running : t.isRunning = true := by simp [t,State.isRunning,live.running]
       let out := Origin.write y t d p n
       have next : Ready src out := ready_write live y d p n
-      rw [if_pos running,observeLive (next.raw (pc+1) remaining)] at low
+      rw [ite_eq_left running,observeLive (next.raw (pc+1) remaining)] at low
       rw [observeLive live] at high
       have write := write_steps (doc := doc) (ks := k::ks) live h toWord fromWord count within
       have resume : doc.step (machine out env (k::ks) (.values [.unit])) =
@@ -216,7 +216,7 @@ private def liftFramed {src pc port cells} (x : Origin Arg) (dst pos len : Arg) 
         intro running
         change t.isDone = true at ended
         simp [State.isDone,State.isHalted,running] at ended
-      rw [if_neg halted] at low
+      rw [ite_eq_right halted] at low
       exact Open.join ⟨0,Steps.one low⟩ (scopes enter ⟨0,Steps.one high⟩) (Open.done ended ended)
 
 def compileFramed? {src : ByteArray} {pc : UInt256} {slots : List Arg} {port : Option Port}

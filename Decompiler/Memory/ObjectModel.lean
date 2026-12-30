@@ -20,7 +20,7 @@ theorem put_matches {image : Sequence} {m : ByteArray} (ok : Matches image m)
     refine ⟨?_,?_⟩
     · simp [put,Sequence.imageWrite,MachineState.writeBytes_size,nz,ok.1,bytes.1]
     · intro i
-      simp only [put,beq_iff_eq,if_neg empty]
+      simp only [put,beq_iff_eq,ite_eq_right empty]
       exact Sequence.imageWrite_writeBytes _ _ _ _ ok.2 bytes.1 bytes.2 at_ i
 
 def putWord (image : Sequence) (at_ : UInt256) (w : UInt256) : Sequence :=

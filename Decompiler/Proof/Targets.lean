@@ -17,18 +17,18 @@ private theorem scan_mem (code : ByteArray) (dest fuel pc : Nat) (acc : List Nat
   | zero => simp [scan, Decode.validJumpDestFrom]
   | succ fuel ih =>
     by_cases bound : pc < code.size
-    · rw [scan, dif_pos bound, ih, Decode.validJumpDestFrom]
+    · rw [scan, dite_eq_left bound, ih, Decode.validJumpDestFrom]
       by_cases here : pc = dest
       · subst dest
-        rw [if_pos rfl, dif_pos bound, before code pc _ _ (by omega)]
+        rw [ite_eq_left rfl, dite_eq_left bound, before code pc _ _ (by omega)]
         by_cases label : code[pc] = 0x5b <;> simp [label, or_comm]
-      · rw [if_neg here]
+      · rw [ite_eq_right here]
         by_cases past : pc > dest
-        · rw [if_pos (Or.inl past), before code dest _ _ (by omega)]
+        · rw [ite_eq_left (Or.inl past), before code dest _ _ (by omega)]
           split <;> simp_all [Ne.symm here]
-        · rw [if_neg (show ¬(pc > dest ∨ pc ≥ code.size) by omega)]
+        · rw [ite_eq_right (show ¬(pc > dest ∨ pc ≥ code.size) by omega)]
           split <;> simp_all [Ne.symm here]
-    · rw [scan, dif_neg bound, Decode.validJumpDestFrom]
+    · rw [scan, dite_eq_right bound, Decode.validJumpDestFrom]
       by_cases here : pc = dest
       · subst dest
         simp [bound]

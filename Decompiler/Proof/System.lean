@@ -45,6 +45,6 @@ theorem system_eq (s : State) (o : Operation.SystemOps) (fee : Nat) (paid : fee 
   all_goals obtain ⟨permission,nonzero⟩ := ‹_ ∧ _›
   all_goals simp_all only [permission, nonzero, Bool.false_eq_true, not_false_eq_true,
     true_and, and_true, ↓reduceIte, Except.bind]
-  all_goals simp only [if_pos nonzero, dif_pos nonzero, Except.bind]
+  all_goals simp only [ite_eq_left nonzero, dite_eq_left nonzero, Except.bind]
 
 end Decompiler.Proof

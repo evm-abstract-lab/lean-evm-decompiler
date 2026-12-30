@@ -57,7 +57,7 @@ private theorem pair (env : Locals) (op : String) (left : Bool) (x y : Expr) (n 
     compute env (.apply op [] (ordered left x y)) =
       (compute env x).bind (paired op left n) := by
   unfold compute at constant
-  cases left <;> simp only [compute,ordered,if_true,Bool.false_eq_true,if_false,readTerm,readTerms]
+  cases left <;> simp only [compute,ordered,ite_true,Bool.false_eq_true,ite_false,readTerm,readTerms]
   all_goals rw [constant]; cases readTerm none env x <;> rfl
 
 private theorem correct (env : Locals) (a b dynamic : Bool) (x : Expr) :

@@ -19,8 +19,8 @@ private theorem effect {c : Control} {name reply} (live : s.isDone = false) (sta
       rw [step_live live,invoked]; rfl
     cases step
     cases same : state.callStack.isEmpty with
-    | true => rw [same] at run; exact .one run (by simp only [if_true]; exact .values stack)
-    | false => rw [same] at run; exact .one run (by simp only [Bool.false_eq_true,if_false]; exact .child stack)
+    | true => rw [same] at run; exact .one run (by simp only [ite_true]; exact .values stack)
+    | false => rw [same] at run; exact .one run (by simp only [Bool.false_eq_true,ite_false]; exact .child stack)
 
 private theorem prim (name : String) (fs : List Field) (vs : List Scalar) (live : s.isDone = false)
     (stack : Stacks d'.functions q x y a b) :
@@ -80,19 +80,19 @@ private theorem initial (stack : Stacks d'.functions q x y a b) (body : Code q u
     | false =>
       have enter (doc env ks e) : transition doc (machine s env ks (.start e)) =
           some (machine s env ks (.eval e),[]) := by
-        simp only [transition,active,Bool.false_eq_true,if_false]; rfl
+        simp only [transition,active,Bool.false_eq_true,ite_false]; rfl
       exact Advances.pair live (enter ..) (enter ..) (.eval stack body)
     | true =>
       intro step
       rw [step_live live] at step
-      simp only [transition,active,if_true] at step
+      simp only [transition,active,ite_true] at step
       rcases result : dispatchPrecompile s with _|⟨state,events⟩
       · simp [result] at step
       · rw [result] at step
         cases step
         have run : d'.step (machine s y b (.start v)) = some (machine state y b (.values []),events) := by
           rw [step_live live]
-          simp only [transition,active,if_true,result]; rfl
+          simp only [transition,active,ite_true,result]; rfl
         exact .one run (.values stack)
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live
 

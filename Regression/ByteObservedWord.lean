@@ -103,9 +103,9 @@ private def repeated (entry : Invocation) : IO Unit := do
     check (plan.complete && plan.closed && !plan.loads.contains first &&
       !plan.captures.contains first && !plan.writes.contains first)
       s!"raw producer {first}: complete={plan.complete}, closed={plan.closed}, load={repr plan.loads[first]?}, capture={plan.captures.contains first}, write={plan.writes.contains first}"
-    let alias := mutation == .unknownAlias || mutation == .unknownByteAlias
+    let «alias» := mutation == .unknownAlias || mutation == .unknownByteAlias
     let old : Value := .word (.ref (.word first))
-    if alias then
+    if «alias» then
       let store := f.sites.getD "store" 0
       let width := if mutation == .unknownByteAlias then 1 else 32
       -- The old scalar alone is stale when the address overlaps. The exact
@@ -116,14 +116,14 @@ private def repeated (entry : Invocation) : IO Unit := do
     else
       check (plan.loads[second]? == some old)
         "a later recovered load hid the earlier exact scalar identity"
-    let observed := if alias then second else first
+    let observed := if «alias» then second else first
     check (plan.loads[third]? == some (.word (.ref (.word observed))) &&
       plan.consumers[result]? == some (.word (.ref (.word observed))))
       "the later read or return failed to reuse the current sampled word"
     for returned in [0,1,31,32,48] do
       -- A word write at 127 straddles the left edge, while a write at 159
       -- can change only the last sampled byte. Also cover exact and disjoint writes.
-      for point in (if alias then [0,127,128,129,159,512] else [512]) do
+      for point in (if «alias» then [0,127,128,129,159,512] else [512]) do
         let memory := EVM.State.writeReturn .empty (output returned) 128 32
         let written := if mutation == .unknownByteAlias then ByteArray.mk #[7] else IR.be32 7
         let memory := if mutation == .none then memory else

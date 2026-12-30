@@ -126,7 +126,7 @@ theorem generatedWordsAlong_outside (memory : MemoryByteLoops.ByteMemory)
     have miss : ¬(destination n ≤ address ∧ address < destination n+32) := by
       have last := outside n (by omega)
       omega
-    simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,if_neg miss]
+    simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,ite_eq_right miss]
     exact ih (fun k earlier => outside k (by omega))
 
 /-- A byte of an admitted run is written exactly once, even if the run crosses
@@ -144,7 +144,7 @@ theorem generatedWordsAlong_scatter_at (memory : MemoryByteLoops.ByteMemory)
     · subst k
       have hit : (start+32*n)%modulus ≤ (start+32*n)%modulus+byte ∧
           (start+32*n)%modulus+byte < (start+32*n)%modulus+32 := by omega
-      simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,if_pos hit]
+      simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,ite_eq_left hit]
       congr 1
       omega
     · have prior : k < n := by omega
@@ -158,7 +158,7 @@ theorem generatedWordsAlong_scatter_at (memory : MemoryByteLoops.ByteMemory)
         have collision := wordScatterIndex_word_unique modulus start (n+1) k n byte other
           positive aligned singlePeriod inside (by omega) inWord otherBound same
         exact last collision.1
-      simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,if_neg miss]
+      simp only [MemoryByteLoops.generatedWordsAlong,MemoryByteLoops.putWord,ite_eq_right miss]
       exact ih (by omega) prior
 
 /-- The pure image selector is the sequential last-write semantics of the
@@ -243,6 +243,6 @@ theorem Sequence.imageWrite_copyWords (previous : Sequence)
   apply generatedWordsAlong_congr
   intro k byte inside inWord
   have byteInside : 32*k+byte < 32*count := by omega
-  simp only [Sequence.slice,Sequence.at,byteInside,if_true,Nat.add_assoc]
+  simp only [Sequence.slice,Sequence.at,byteInside,ite_true,Nat.add_assoc]
 
 end Decompiler.MemoryBytes

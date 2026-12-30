@@ -126,8 +126,8 @@ private theorem Load.number (op : Load) (v : UInt256) (r : Ready src s) :
     split
     · simp only [callOperation,stepF.env,show (raw s 0 [v]).stack = [v] from rfl]
       by_cases paid : Gas.balanceTotal (raw s 0 [v]) v ≤ (raw s 0 [v]).gasAvailable
-      · rw [dif_pos paid]; rfl
-      · rw [dif_neg paid]; rfl
+      · rw [dite_eq_left paid]; rfl
+      · rw [dite_eq_right paid]; rfl
     · rfl
   | extcodesize =>
     apply fromRule (Effect.rule .extcodesize) [v] rfl r
@@ -137,8 +137,8 @@ private theorem Load.number (op : Load) (v : UInt256) (r : Ready src s) :
     split
     · simp only [callOperation,stepF.env,show (raw s 0 [v]).stack = [v] from rfl]
       by_cases paid : Gas.extcodesizeTotal (raw s 0 [v]) v ≤ (raw s 0 [v]).gasAvailable
-      · rw [dif_pos paid]; rfl
-      · rw [dif_neg paid]; rfl
+      · rw [dite_eq_left paid]; rfl
+      · rw [dite_eq_right paid]; rfl
     · rfl
   | extcodehash =>
     apply fromRule (Effect.rule .extcodehash) [v] rfl r
@@ -148,8 +148,8 @@ private theorem Load.number (op : Load) (v : UInt256) (r : Ready src s) :
     split
     · simp only [callOperation,stepF.env,show (raw s 0 [v]).stack = [v] from rfl]
       by_cases paid : Gas.extcodehashTotal (raw s 0 [v]) v ≤ (raw s 0 [v]).gasAvailable
-      · rw [dif_pos paid]; rfl
-      · rw [dif_neg paid]; rfl
+      · rw [dite_eq_left paid]; rfl
+      · rw [dite_eq_right paid]; rfl
     · rfl
   | blockhash =>
     apply fromRule (Effect.rule .blockhash) [v] rfl r

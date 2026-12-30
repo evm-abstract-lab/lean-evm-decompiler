@@ -56,9 +56,9 @@ private theorem choose {src pc rest port doc s env e value ks} (r : Ready src s)
       exact ⟨a,by simpa [eq_comm] using mem,0,.nil _⟩
     · have picked := select (ks := ks) r read a.index a.region.body (casesOf e as)
       by_cases eq : value = a.index
-      · rw [if_pos eq] at picked
+      · rw [ite_eq_left eq] at picked
         exact ⟨a,eq.symm,picked⟩
-      · rw [if_neg eq] at picked
+      · rw [ite_eq_right eq] at picked
         obtain ⟨arm,ok,tail⟩ := ih (by simpa [eq] using mem)
         exact ⟨arm,ok,picked.then tail⟩
 

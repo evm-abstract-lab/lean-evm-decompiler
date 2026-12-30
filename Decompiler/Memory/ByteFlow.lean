@@ -230,9 +230,11 @@ structure FlowState where
 /-- A shared immutable field needs no structural traversal. The fallback is
     the complete original comparison, and the runtime shortcut is admitted
     only with its reflexivity proof. Distinct allocations are never identified
-    by an address, a source PC, or a hash. -/
-private def sameSharedField {α : Type} [DecidableEq α] (left right : α) : Bool :=
-  withPtrEq left right (fun _ => decide (left = right))
+    by an address, a source PC, or a hash. Supply the primitive at the
+    call site so the compiler checks each concrete field type. -/
+@[inline] private def sameSharedField {α : Type} [DecidableEq α] (left right : α)
+    (fast : (a b : α) → (k : Unit → Bool) → (a = b → k () = true) → Bool := withPtrEq) : Bool :=
+  fast left right (fun _ => decide (left = right))
     (by intro same; simp only [same,decide_true])
 
 private theorem sameSharedField_iff {α : Type} [DecidableEq α] (left right : α) :
@@ -276,7 +278,7 @@ private theorem sameStateFields_iff (left right : FlowState) :
     remains Lean's decidable equality proposition for the entire state, so
     existing memo certificates and closure conditions retain their inputs. -/
 private def sharedStateDecEq (left right : FlowState) : Decidable (left = right) :=
-  withPtrEqDecEq left right fun _ =>
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) left right fun _ =>
     if checked : sameStateFields left right = true then
       isTrue ((sameStateFields_iff left right).mp checked)
     else isFalse (fun same => checked ((sameStateFields_iff left right).mpr same))
@@ -1087,7 +1089,7 @@ private theorem stepWith_eq (query : ContextQuery) (source : ByteArray)
     stepWith query source ranges profile line args state plan =
       stepWithBody query source ranges profile line args state plan := by
   by_cases checked : passiveStep line plan = true
-  · rw [stepWith,stepWithNames,if_pos checked,stepWithBody_passive query source ranges profile line args state plan checked]
+  · rw [stepWith,stepWithNames,ite_eq_left checked,stepWithBody_passive query source ranges profile line args state plan checked]
   · simp [stepWith,stepWithNames,checked,HeapUpdates.indexed_eq_reference]
 
 /-- Fields inspected by the step or updated alongside the state transition. Keeping
@@ -3000,7 +3002,7 @@ private def physicalPublication (discard : Bool) (parts : List (List PathGuard �
 
 private theorem physicalPublication_discard (parts : List (List PathGuard × FlowPlan)) :
     (physicalPublication true (parts.map guardedTransferCore)).isSome = (mergePlans parts).isSome := by
-  rw [physicalPublication,if_pos rfl,mandatoryMergeCheck_transferCore,mandatoryMergeCheck_eq]
+  rw [physicalPublication,ite_eq_left rfl,mandatoryMergeCheck_transferCore,mandatoryMergeCheck_eq]
   cases mergePlans parts <;> rfl
 
 
@@ -3068,7 +3070,7 @@ private def blockDecEq (left right : Graph.Block) : Decidable (left = right) :=
     memo. Avoid rebuilding and walking its complete key when that object is
     shared; a distinct block retains the original six-field comparison. -/
 private instance : DecidableEq Graph.Block := fun left right =>
-  withPtrEqDecEq left right fun _ => blockDecEq left right
+  withPtrEqDecEq withPtrEq (fun _ _ _ _ => rfl) left right fun _ => blockDecEq left right
 
 private theorem sharedBlockDecEq_eq (left right : Graph.Block) :
     (inferInstance : DecidableEq Graph.Block) left right = blockDecEq left right :=

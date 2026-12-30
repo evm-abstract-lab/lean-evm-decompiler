@@ -155,12 +155,12 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
       apply step.trans
       change runOp .JUMPDEST lo none = _
       unfold runOp; dsimp only
-      rw [dif_pos (show Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from affordable)]; rfl
+      rw [dite_eq_left (show Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from affordable)]; rfl
     have low := lowStep ready actual
     rw [instructionEvents ready site] at low
     change reference.step lo = some (raw next (r.pc+1) vs,[] ++ observeExit (raw next (r.pc+1) vs)) at low
     rw [observeLive (live.raw (r.pc+1) vs)] at low
-    rw [if_pos affordable,observeLive live] at paid
+    rw [ite_eq_left affordable,observeLive live] at paid
     have suffix := runCode m body d env ks size live cells inputs
     have rest := (resumeFirst (d := d) (env := current) (ks := latch) live expr).then pick
     obtain ⟨n,path⟩ := rest
@@ -169,10 +169,10 @@ private theorem iteration {s : State} {r : Route} {vs} (m : Menu src g)
       apply step.trans
       change runOp .JUMPDEST lo none = _
       unfold runOp; dsimp only
-      rw [dif_neg (show ¬Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from affordable)]; rfl
+      rw [dite_eq_right (show ¬Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from affordable)]; rfl
     have low := lowStep ready failed
     rw [instructionEvents ready site] at low
-    rw [if_neg affordable] at paid
+    rw [ite_eq_right affordable] at paid
     exact ⟨_,_,_,⟨0,Steps.one low⟩,scopes enter (scopes begin ⟨0,Steps.one paid⟩),
       Open.done (ready.raw r.pc vs).faultDone ready.faultDone⟩
 

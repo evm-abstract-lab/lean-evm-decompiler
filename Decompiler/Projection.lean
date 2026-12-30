@@ -722,10 +722,10 @@ private def buildInitial (tree : Region) (lines : Array Line) (placed : Graph.Hi
     -- published only after the byte frontend closed. Their source samples
     -- are pinned by Plan.flow; reusing the value therefore never repeats an
     -- SLOAD across effects or reconstructs a value from a different epoch.
-    if let some alias := v.memoryDisplay.content.scalarAliases[l.pc]? then
-      match alias with
+    if let some «alias» := v.memoryDisplay.content.scalarAliases[l.pc]? then
+      match «alias» with
       | .lit _ =>
-        v := {v with values := v.values.insert l.pc (alias,1)}
+        v := {v with values := v.values.insert l.pc («alias»,1)}
         continue
       | .ref ref@(.word _) =>
         v := {v with values := v.values.insert l.pc (expr v (flow.original ref),1)}
@@ -3382,8 +3382,8 @@ private def finalizeCore (initial : View) (budget : Nat) : View := Id.run do
       let some expression := existing | continue
       let value := Id.run do
         if pureWord row.instruction.opcode && !info.inside then
-          if let some alias := v.memoryDisplay.content.scalarAliases[pc]? then
-            return boundExpr v (alias.substitute fun ref => some (expr v ref))
+          if let some «alias» := v.memoryDisplay.content.scalarAliases[pc]? then
+            return boundExpr v («alias».substitute fun ref => some (expr v ref))
           if let some source := v.flow.copies[pc]? then return boundExpr v (expr v source)
           return boundExpr v (pureExpression row (expr v))
         return boundExpr v (expression.substitute fun

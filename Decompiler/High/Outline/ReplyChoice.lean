@@ -76,7 +76,7 @@ theorem choice (i : Nat) (c : Costs)
   intro t active clear mem reply
   apply before (selectReply active left) (selectReply (s := held t saved pc) active right)
   by_cases zero : (n == 0) = true
-  · simp only [if_pos zero] at after ⊢
+  · simp only [ite_eq_left zero] at after ⊢
     apply Bills.enter (Bills.fixed c.empty) active clear
     intro z running empty kept _
     refine doneTuple (l := i+1) (r := 2) (n := n) (ptr := c.absent) ?_ rfl ?_ ?_ running empty after
@@ -85,7 +85,7 @@ theorem choice (i : Nat) (c : Costs)
       rfl
     · simp only [computeList,readTerms,readTerm,right,buf,kept,mem]
       rfl
-  · simp only [if_neg zero] at after ⊢
+  · simp only [ite_eq_right zero] at after ⊢
     rw [show cursor s = cursor t by simp only [cursor,mem]] at after
     exact produce (t := t) (by rw [reply,len]) left right
       (by rw [mem]; exact buf) (by rw [reply]; exact data) active clear after

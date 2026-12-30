@@ -111,7 +111,7 @@ private theorem beyond {d cut src s env ks pc vs} (r : Ready src s)
     Open d cut (raw s pc vs) (machine s env ks (.eval Ending.stop.body)) := by
   have a := r.raw pc vs
   have rd : (raw s pc vs).decoded = some (.STOP,none) := by
-    rw [decoded r,DecompilerBase.Formal.decode,Decode.decodeAt,dif_neg (Nat.not_lt.mpr atEnd)]
+    rw [decoded r,DecompilerBase.Formal.decode,Decode.decodeAt,dite_eq_right (Nat.not_lt.mpr atEnd)]
     rfl
   have base : EVM.stepF (raw s pc vs) = Ending.stop.out (raw s pc vs) := by
     apply stepF_eq_ok
@@ -247,7 +247,7 @@ private theorem choose {d : Document} {src s env ks c v} (r : Ready src s) (read
     change some (machine s env ks (.eval (if (v != 0) then yes else no)),[]) = _
     by_cases zero : v.toNat = 0
     · have eq : v = 0 := by cases v; exact congrArg UInt256.mk (Fin.ext zero)
-      rw [if_pos zero,show (v != 0) = false by simp [eq]]; rfl
+      rw [ite_eq_left zero,show (v != 0) = false by simp [eq]]; rfl
     · have ne : v ≠ 0 := fun h => zero (h ▸ rfl)
       simp [zero,ne]
   exact (Silent.one enter).then ((primArgs (ks := k::ks) r "!=" args).then
@@ -271,7 +271,7 @@ def badIfFramed {src pc addr c rest port cells} (site : Valid src pc .JUMPI none
     subst vs
     have pick := choose (d := d) (ks := ks) r val Ending.badBranch.body (.meter [.fixed 10] no.body)
     by_cases zero : cond.toNat = 0
-    · rw [if_pos zero] at pick
+    · rw [ite_eq_left zero] at pick
       let lo := raw s pc (addr::cond::ws)
       have base := instruction (vs := addr::cond::ws) r site fits
       have high := feeStep (d := d) (env := env) (ks := ks) r 10 no.body
@@ -281,25 +281,25 @@ def badIfFramed {src pc addr c rest port cells} (site : Valid src pc .JUMPI none
       · have low : Osaka.next lo = raw (deduct s 10) (pc+1) ws := by
           apply base.trans
           unfold runOp; dsimp only
-          rw [dif_pos (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
-          simp only [callOperation,stepF.stackMemFlow,raw,if_pos zero]; rfl
+          rw [dite_eq_left (show Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+          simp only [callOperation,stepF.stackMemFlow,raw,ite_eq_left zero]; rfl
         have step := lowStep r low
         have live := r.deduct 10
         rw [instructionEvents r site,quiet,observeLive (live.raw (pc+1) ws)] at step
-        rw [if_pos paid,observeLive live] at high
+        rw [ite_eq_left paid,observeLive live] at high
         exact Open.join ⟨0,Steps.one step⟩ (pick.finish (scopes high ⟨0,Steps.one (afterFee live)⟩))
           (no.closes d _ _ _ ws live rv known sc inside)
       · have low : Osaka.next lo = fault lo := by
           apply base.trans
           unfold runOp; dsimp only
-          rw [dif_neg (show ¬Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
+          rw [dite_eq_right (show ¬Gas.baseCost .Osaka .JUMPI ≤ lo.gasAvailable from paid)]
           rfl
         have step := lowStep r low
         rw [instructionEvents r site,quiet] at step
-        rw [if_neg paid] at high
+        rw [ite_eq_right paid] at high
         exact Open.join ⟨0,Steps.one step⟩ (pick.finish ⟨0,Steps.one high⟩)
           (Open.done (r.raw pc _).faultDone r.faultDone)
-    · rw [if_neg zero] at pick
+    · rw [ite_eq_right zero] at pick
       exact Ending.badBranch.close r (takenStep r ws site fits target zero)
         (fun t => (instructionEvents r site t).trans rfl) pick
 
@@ -354,7 +354,7 @@ private def shortPush {src : ByteArray} {pc : UInt256} {slots : List Arg} {port}
       have enough : Gas.baseCost lo.fork (.Push op) ≤ lo.gasAvailable := gas.symm ▸ paid
       have base : EVM.stepF lo = raw (deduct s 3) dest (v::vs) := by
         have step := StepComplete.complete_pushN lo op.width v n wide rd enough room a.running a.inactive
-        simp only [Gas.baseCost,if_neg (Nat.ne_of_gt wide)] at step
+        simp only [Gas.baseCost,ite_eq_right (Nat.ne_of_gt wide)] at step
         exact step
       have low : Osaka.next lo = raw (deduct s 3) dest (word::vs) := by
         rw [Osaka.next,base]
@@ -362,7 +362,7 @@ private def shortPush {src : ByteArray} {pc : UInt256} {slots : List Arg} {port}
       have advance := lowStep r low
       have live := r.deduct 3
       rw [quiet,observeLive (live.raw dest (word::vs))] at advance
-      rw [if_pos paid,observeLive live] at high
+      rw [ite_eq_left paid,observeLive live] at high
       exact Open.join ⟨0,Steps.one advance⟩ (scopes high ⟨0,Steps.one (afterFee live)⟩) (beyond live next room)
     · have notEnough : lo.gasAvailable < Gas.baseCost lo.fork (.Push op) := by
         rw [gas]; exact Nat.lt_of_not_ge paid
@@ -370,7 +370,7 @@ private def shortPush {src : ByteArray} {pc : UInt256} {slots : List Arg} {port}
         finishedStep (stepF_eq_error (stepFE_baseOog a.running a.inactive rd room notEnough)) rfl
       have step := lowStep r low
       rw [quiet] at step
-      rw [if_neg paid] at high
+      rw [ite_eq_right paid] at high
       exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩
         (Open.done a.faultDone r.faultDone)
 

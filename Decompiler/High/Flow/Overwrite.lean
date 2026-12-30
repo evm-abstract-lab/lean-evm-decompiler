@@ -21,7 +21,7 @@ theorem writePair_overwrite (base : ByteArray) (p q x y r v : UInt256)
     writePair (put base r v) p q x y = writePair base p q x y := by
   apply Proof.Memory.bytes_ext
   · simp only [writePair,put,MachineState.writeBytes_size,Proof.Memory.be32_size,
-      if_neg (by decide : ¬ 32 = (0:Nat))]
+      ite_eq_right (by decide : ¬ 32 = (0:Nat))]
     rcases covered with rfl | rfl <;> omega
   · intro i _
     simp only [writePair,put,MachineState.writeBytes_getElem?_getD,Proof.Memory.be32_size]

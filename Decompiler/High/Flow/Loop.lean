@@ -104,7 +104,7 @@ private theorem exitValues {d src s h} (p : Layout h) (body : Expr) (ready : Rea
   have discard : d.step (machine s saved (latchStack p body ks) (.transfer (some result))) =
       some (machine s saved boundary (.transfer (some result)),[]) := by
     apply liveStep ready
-    cases empty : p.names.isEmpty <;> simp only [latchStack,empty,Bool.false_eq_true,if_false,if_true] <;> rfl
+    cases empty : p.names.isEmpty <;> simp only [latchStack,empty,Bool.false_eq_true,ite_false,ite_true] <;> rfl
   have finish : d.step (machine s saved boundary (.transfer (some result))) =
       some (machine s saved (outerStack p ks) (.values result),[]) := liveStep ready rfl
   apply ((Silent.one discard).then (Silent.one finish)).then
@@ -114,7 +114,7 @@ private theorem exitValues {d src s h} (p : Layout h) (body : Expr) (ready : Rea
     simp only [outerStack,saved,locals,names,List.zip_nil_left,List.nil_append]
     exact ⟨0,.nil _⟩
   | false =>
-    simp only [outerStack,empty,Bool.false_eq_true,if_false]
+    simp only [outerStack,empty,Bool.false_eq_true,ite_false]
     apply Silent.one
     apply liveStep ready
     change some (machine s ((locals p.names old++env).drop p.names.length) ks (.values result),[]) = _
@@ -233,7 +233,7 @@ private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc
   have bind : d.step (machine s env (.boundary (.repeatBody prog)::outside) (.eval prog)) =
       some (machine s env latch (.eval (prependFee (.fixed 1) body.body)),[]) := by
     apply liveStep ready
-    cases empty : p.names.isEmpty <;> simp only [prog,outerBody,latch,latchStack,empty,Bool.false_eq_true,if_false,if_true] <;> rfl
+    cases empty : p.names.isEmpty <;> simp only [prog,outerBody,latch,latchStack,empty,Bool.false_eq_true,ite_false,ite_true] <;> rfl
   have high := firstStep ready (feeStep (d := d) (env := env) (ks := latch) ready 1 body.body)
   by_cases enough : 1 ≤ s.gasAvailable
   · let next := deduct s 1
@@ -242,12 +242,12 @@ private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc
       apply step.trans
       change runOp .JUMPDEST lo none = _
       unfold runOp; dsimp only
-      rw [dif_pos (show Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from enough)]; rfl
+      rw [dite_eq_left (show Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from enough)]; rfl
     have low := lowStep ready advance
     rw [instructionEvents ready site] at low
     change reference.step lo = some (raw next (h.pc+1) (vs++kept),[] ++ observeExit (raw next (h.pc+1) (vs++kept))) at low
     rw [observeLive (live.raw (h.pc+1) (vs++kept))] at low
-    rw [if_pos enough,observeLive (ready.deduct 1)] at high
+    rw [ite_eq_left enough,observeLive (ready.deduct 1)] at high
     let inner := bodyScope (src := src) p body.body d outer ks (Route.project h.fixed vs) size sc active
     have good : Stable (floor (some (h.inLoop parent))) outer env := by
       apply Stable.refl.extend
@@ -267,10 +267,10 @@ private theorem iteration {src h parent} (p : Layout h) (body : Region src (h.pc
       apply step.trans
       change runOp .JUMPDEST lo none = _
       unfold runOp; dsimp only
-      rw [dif_neg (show ¬ Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from enough)]; rfl
+      rw [dite_eq_right (show ¬ Gas.baseCost .Osaka .JUMPDEST ≤ lo.gasAvailable from enough)]; rfl
     have low := lowStep ready failed
     rw [instructionEvents ready site] at low
-    rw [if_neg enough] at high
+    rw [ite_eq_right enough] at high
     exact ⟨_,_,_,⟨0,Steps.one low⟩,scopes enter (scopes bind ⟨0,Steps.one high⟩),
       Open.done (ready.raw h.pc (vs++kept)).faultDone ready.faultDone⟩
 
@@ -315,10 +315,10 @@ def wrap {src h parentPort} (p : Layout h) (site : Valid src h.pc .JUMPDEST none
       cases empty : p.names.isEmpty with
       | true =>
         have names := List.isEmpty_iff.mp empty
-        simp only [if_true,localEnv,locals,names,List.zip_nil_left,List.nil_append,outerStack]
+        simp only [ite_true,localEnv,locals,names,List.zip_nil_left,List.nil_append,outerStack]
         exact Silent.one (liveStep ready rfl)
       | false =>
-        simp only [Bool.false_eq_true,if_false]
+        simp only [Bool.false_eq_true,ite_false]
         have setup : d.step (machine s env ks (.eval (.bind true (p.names.map some) (yieldExpr (Route.project h.fixed init)) loop))) =
             some (machine s env (.bind (p.names.map some) loop::ks) (.eval (yieldExpr (Route.project h.fixed init))),[]) := liveStep ready rfl
         have bind := bindWordsStep (d := d) (env := env) (ks := ks) ready p.names (Route.project h.fixed vs) loop size

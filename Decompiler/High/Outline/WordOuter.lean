@@ -46,7 +46,7 @@ private theorem outerExtension (active : q.table ≠ []) (clean : q.subst.isEmpt
   intro n
   have same := extra.push _ safe n
   have used := Scope.tracks_table active
-  simp only [Simplify.Scope.extend,used,if_true,missing] at same
+  simp only [Simplify.Scope.extend,used,ite_true,missing] at same
   simp only [outerNext,ScopeAfter,LocalTable.get?_empty]
   intro ok
   apply same

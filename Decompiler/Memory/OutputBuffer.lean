@@ -43,8 +43,8 @@ theorem Span.record_covers (s : Span) (ws : List Write) (h : s.Covers ws) (w : W
     (s.record w).Covers (w::ws) := by
   intro i low high
   by_cases hit : w.contains i
-  · rw [newest,if_pos hit]; rfl
-  · simp only [newest,if_neg hit]
+  · rw [newest,ite_eq_left hit]; rfl
+  · simp only [newest,ite_eq_right hit]
     unfold Write.contains at hit
     by_cases join : w.at_ ≤ s.hi ∧ s.lo ≤ w.at_+32
     · simp [Span.record,join.1,join.2] at low high
@@ -53,7 +53,7 @@ theorem Span.record_covers (s : Span) (ws : List Write) (h : s.Covers ws) (w : W
         apply Bool.eq_false_iff.mpr
         intro t
         exact join (by simpa only [Bool.and_eq_true,decide_eq_true_eq] using t)
-      simp only [Span.record,gap,Bool.false_eq_true,if_false] at low high
+      simp only [Span.record,gap,Bool.false_eq_true,ite_false] at low high
       exact False.elim (hit ⟨low,high⟩)
 
 structure Value where
@@ -76,7 +76,7 @@ private theorem window_source (b : Value) (m : ByteArray) (p n : Nat) (old : Nat
   have inside : i < n := by simpa [Value.window] using hi
   rw [Sequence.toBytes_at,Proof.Memory.read_byte _ _ _ _ inside,newest_source]
   change (if i < n then _ else 0) = _
-  rw [if_pos inside]
+  rw [ite_eq_left inside]
   change (newest (p+i) b.writes).getD (old i) = _
   cases h : newest (p+i) b.writes with
   | some _ => rfl

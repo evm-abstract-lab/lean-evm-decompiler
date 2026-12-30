@@ -86,7 +86,7 @@ private theorem sameReject (live : s.isDone = false) :
       unfold nested
       rw [top]
       rfl
-    rw [if_neg (Bool.eq_false_iff.mp top),quiet] at go
+    rw [ite_eq_right (Bool.eq_false_iff.mp top),quiet] at go
     apply Outline.before (.one (go d x a)) (.one (go d' y b))
     refine Outline.stuck active active ?_
     rw [step_live active]

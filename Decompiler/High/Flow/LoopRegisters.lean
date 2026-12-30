@@ -30,7 +30,7 @@ private theorem putAt (pre : Locals) (n : Nat) (old newValue : Scalar) (tail : L
     obtain ⟨id,value⟩ := head
     have ne : n ≠ id := by rintro rfl; simp at unshadowed
     have absent : n ∉ pre.map Prod.fst := fun h => unshadowed (List.mem_cons_of_mem _ h)
-    simp only [List.cons_append,put,updater.cons,show (n == id) = false from beq_eq_false_iff_ne.mpr ne,Bool.false_eq_true,if_false,ih absent]
+    simp only [List.cons_append,put,updater.cons,show (n == id) = false from beq_eq_false_iff_ne.mpr ne,Bool.false_eq_true,ite_false,ih absent]
     rfl
 
 private theorem putStep {d : Document} {src s env ks n v next} (r : Ready src s) (ok : put n v env = some next) :

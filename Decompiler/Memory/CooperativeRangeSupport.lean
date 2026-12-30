@@ -120,14 +120,14 @@ private theorem refine_uniform (items : List Fact) (expression : Expr) (range in
       simp only [refineBounds,List.foldl_cons]
       change refineBounds rest expression
         (if first.1 == expression then initial.meet first.2 else initial) = _
-      simp only [beq_iff_eq,if_pos same]
+      simp only [beq_iff_eq,ite_eq_left same]
       rw [value,ih _ tail]
       simp only [List.map_cons,List.mem_cons,same,true_or,↓reduceIte,meet_repeat]
       split <;> rfl
     · simp only [refineBounds,List.foldl_cons]
       change refineBounds rest expression
         (if first.1 == expression then initial.meet first.2 else initial) = _
-      simp only [beq_iff_eq,if_neg same]
+      simp only [beq_iff_eq,ite_eq_right same]
       rw [ih _ tail]
       simp only [List.map_cons,List.mem_cons,Ne.symm same,false_or]
 
@@ -136,7 +136,7 @@ private theorem refine_absent (items : List Fact) (expression : Expr) (initial :
   have uniform : ∀ item ∈ items, item.1 = expression → item.2 = Range.top := by
     intro item member same
     exact False.elim (absent (List.mem_map.mpr ⟨item,member,same⟩))
-  rw [refine_uniform items expression Range.top initial uniform,if_neg absent]
+  rw [refine_uniform items expression Range.top initial uniform,ite_eq_right absent]
 
 /-- On a node present in the requested expression trees, the selected facts
     refine an arbitrary initial interval by exactly its optional source bound.
@@ -171,7 +171,7 @@ theorem forExprs_refine (table : Table) (expressions : List Expr) (expression : 
       have present : expression ∈ (forExprs table expressions).map Prod.fst :=
         List.mem_map.mpr ⟨(expression,range),
           (forExprs_member table expressions expression range).mpr ⟨inside,source,found⟩,rfl⟩
-      rw [refine_uniform _ _ range _ uniform,if_pos present]
+      rw [refine_uniform _ _ range _ uniform,ite_eq_left present]
   · simp only [source]
     apply refine_absent
     intro member
@@ -209,8 +209,8 @@ theorem forExprs_refine_append (table : Table) (operands guards : List Expr)
           else start
         else start := by
     by_cases member : expression ∈ items.flatMap nodes
-    · simpa only [if_pos member] using forExprs_refine table items expression start member
-    · rw [if_neg member]
+    · simpa only [ite_eq_left member] using forExprs_refine table items expression start member
+    · rw [ite_eq_right member]
       apply refine_absent
       rintro present
       obtain ⟨⟨_,bound⟩,inside,rfl⟩ := List.mem_map.mp present

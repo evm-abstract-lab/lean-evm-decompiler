@@ -6,7 +6,7 @@ open Dispatcher (Valid)
 
 private theorem divided (x n : UInt256) (pos : 0 < n.toNat) :
     (x.div n).toNat = x.toNat / n.toNat := by
-  rw [UInt256.div,if_neg (show n.val.val ≠ 0 from Nat.ne_of_gt pos)]
+  rw [UInt256.div,ite_eq_right (show n.val.val ≠ 0 from Nat.ne_of_gt pos)]
   rfl
 
 /-- Compilers predating SHR divide the first calldata word by 2^224.
@@ -108,7 +108,7 @@ def arithmetic? {src pc op port} (slots : List Arg) (site : Valid src pc op none
             have eq : n = y := Option.some.inj val
             subst y
             change (x.mod n).toNat < _
-            rw [UInt256.mod,if_neg (show n.val.val ≠ 0 from Nat.ne_of_gt (show 0 < n.toNat by omega))]
+            rw [UInt256.mod,ite_eq_right (show n.val.val ≠ 0 from Nat.ne_of_gt (show 0 < n.toNat by omega))]
             exact Nat.mod_lt _ (show 0 < n.toNat by omega))
       else none
     | _ => none
@@ -152,14 +152,14 @@ private def equality? (a b : Arg) : Option (Known UInt256.eq a b) := do
       have ax := within first
       have by' := within second
       have ne : x.toNat ≠ y.toNat := by unfold left right at separate; omega
-      rw [UInt256.eq,if_neg ne]; rfl⟩
+      rw [UInt256.eq,ite_eq_right ne]; rfl⟩
   if fixed : left.1 = right.1 ∧ left.2 ≤ left.1+1 ∧ right.2 ≤ right.1+1 then
     return ⟨1,by
       intro env x y first second
       have ax := within first
       have by' := within second
       have same : x.toNat = y.toNat := by unfold left right at fixed; omega
-      rw [UInt256.eq,if_pos same]; rfl⟩
+      rw [UInt256.eq,ite_eq_left same]; rfl⟩
   none
 
 /-- Signed comparisons move the high half below zero. A range
@@ -182,7 +182,7 @@ private theorem ordered {env a x} (signed : Bool) (read : Arg.word env a = some 
   cases signed
   · simpa [orderRange,rank] using h
   · simp only [orderRange,rank,UInt256.toSignedNat,show UInt256.size / 2 = half from rfl,
-      Bool.not_true,Bool.false_or,decide_eq_true_eq,if_true]
+      Bool.not_true,Bool.false_or,decide_eq_true_eq,ite_true]
     split <;> split <;> try split
     all_goals dsimp only <;> omega
 
@@ -206,9 +206,9 @@ private def less? (signed : Bool) (a b : Arg) :
       have h := Int.lt_of_lt_of_le (ordered signed first).2 (Int.le_trans lt (ordered signed second).1)
       cases signed
       · have ok : x.toNat < y.toNat := by simpa [rank] using h
-        exact if_pos ok
+        exact ite_eq_left ok
       · have ok : x.toSignedNat < y.toSignedNat := h
-        exact if_pos ok⟩
+        exact ite_eq_left ok⟩
   if ge : right.2 ≤ left.1 + 1 then
     return ⟨0,by
       intro env x y first second
@@ -217,9 +217,9 @@ private def less? (signed : Bool) (a b : Arg) :
       have h : ¬ rank signed x < rank signed y := by unfold left right at ge; omega
       cases signed
       · have ok : ¬ x.toNat < y.toNat := by simpa [rank] using h
-        exact if_neg ok
+        exact ite_eq_right ok
       · have ok : ¬ x.toSignedNat < y.toSignedNat := h
-        exact if_neg ok⟩
+        exact ite_eq_right ok⟩
   none
 
 private def constantBit {src pc port} (o : Operator) (a b : Arg) (rest : List Arg)
@@ -252,8 +252,8 @@ private def knownZero? {src pc port} (slots : List Arg) (site : Valid src pc .IS
         have facts := within av
         have fixed : v.isZero = value := by
           by_cases pos : (interval a).1 > 0
-          · simp only [value,UInt256.isZero,if_pos pos,if_neg (show v.toNat ≠ 0 by omega)]; rfl
-          · simp only [value,UInt256.isZero,if_neg pos,if_pos (show v.toNat = 0 by omega)]; rfl
+          · simp only [value,UInt256.isZero,ite_eq_left pos,ite_eq_right (show v.toNat ≠ 0 by omega)]; rfl
+          · simp only [value,UInt256.isZero,ite_eq_right pos,ite_eq_left (show v.toNat = 0 by omega)]; rfl
         refine ⟨v.isZero::ws,?_,rfl⟩
         rw [arguments_cons,fixed,more]; rfl⟩
     else none

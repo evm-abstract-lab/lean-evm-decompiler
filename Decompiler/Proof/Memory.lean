@@ -12,7 +12,7 @@ private theorem find_byte (base : ByteArray) (ws : List MemoryWrite) (p : Nat) (
     simp only [IR.Memory.replay,MachineState.writeBytes_getElem?_getD,fragment_size]
     unfold IR.Memory.findWord at found
     split at found
-    · rw [if_neg (by omega)]; exact ih found
+    · rw [ite_eq_right (by omega)]; exact ih found
     · split at found
       · rename_i eq; subst p
         cases h : w.fragment <;> simp [h] at found

@@ -35,9 +35,9 @@ private theorem retained_nonnegative {env id v} (read : Arg.word env (.local id)
   · exact small
   · have bound : v.toNat < UInt256.size := v.val.isLt
     have negative : v.toSignedNat < 0 := by
-      simp only [UInt256.toSignedNat,if_neg small]
+      simp only [UInt256.toSignedNat,ite_eq_right small]
       omega
-    rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl,if_pos negative] at test
+    rw [UInt256.slt,show UInt256.toSignedNat 0 = 0 from rfl,ite_eq_left negative] at test
     exact False.elim ((by decide : UInt256.ofNat 1 ≠ 0) test)
 
 private theorem ordinary {v : UInt256} (lt : v.slt 0 ≠ 0) (diff : v ≠ minimum) :
@@ -46,7 +46,7 @@ private theorem ordinary {v : UInt256} (lt : v.slt 0 ≠ 0) (diff : v ≠ minimu
     intro eq
     exact diff (congrArg UInt256.mk (Fin.ext (show v.toNat = minimum.toNat from eq)))
   have large : ¬v.toNat < UInt256.size/2 := fun h => lt (nonnegative (by simp [Arg.inRange,h]))
-  simp only [Arg.inRange,if_true,decide_eq_true_eq]
+  simp only [Arg.inRange,ite_true,decide_eq_true_eq]
   omega
 
 private theorem positive_negation {v : UInt256} (inside : Arg.inRange true v = true) :
@@ -54,7 +54,7 @@ private theorem positive_negation {v : UInt256} (inside : Arg.inRange true v = t
   have large : UInt256.size/2 < v.toNat := by simpa [Arg.inRange] using inside
   have even : UInt256.size = 2*(UInt256.size/2) := by decide
   have bound : v.toNat < UInt256.size := v.val.isLt
-  simp only [Arg.inRange,Bool.false_eq_true,if_false,decide_eq_true_eq]
+  simp only [Arg.inRange,Bool.false_eq_true,ite_false,decide_eq_true_eq]
   change ((UInt256.size-v.toNat)+0) % UInt256.size < UInt256.size/2
   rw [Nat.mod_eq_of_lt (by omega)]
   omega
@@ -156,8 +156,8 @@ private theorem choose {src s doc env ks id v} (r : Ready src s)
   let rest := Expr.branch (IndexCases.test (.var id) minimum) low neg
   have pick := IndexCases.select (ks := ks) r first 0 yes rest
   by_cases zero : v.slt 0 = 0
-  · rw [if_pos zero] at pick ⊢; exact pick
-  · rw [if_neg zero] at pick ⊢
+  · rw [ite_eq_left zero] at pick ⊢; exact pick
+  · rw [ite_eq_right zero] at pick ⊢
     exact pick.then (IndexCases.select r (Bytes.word r val) minimum low neg)
 
 def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List Arg)
@@ -195,17 +195,17 @@ def lift {src pc port} (b : Site src pc) (id : Nat) (saved : Arg) (rest : List A
       ?_ (choose r₄ val yes.body low.body neg.body) ?_
     · intro paid
       have dest : Decode.isValidJumpDest s.executionEnv.code b.test.addr.toNat = true := r.code ▸ b.test.target
-      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,flag,UInt256.isZero,dest,if_true]
+      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,flag,UInt256.isZero,dest,ite_true]
       by_cases zero : cmp = 0
-      · rw [if_pos zero,zero]; rfl
+      · rw [ite_eq_left zero,zero]; rfl
       · have ne : cmp.toNat ≠ 0 := fun h => zero (congrArg UInt256.mk (Fin.ext h))
-        rw [if_neg ne,if_neg zero]; rfl
+        rw [ite_eq_right ne,ite_eq_right zero]; rfl
     · by_cases zero : v.slt 0 = 0
-      · rw [if_pos zero,if_pos zero]
+      · rw [ite_eq_left zero,ite_eq_left zero]
         have keep : arguments env (saved::.bounded id 0 (UInt256.size/2)::rest) = some (u::v::ws) := by
           rw [arguments_cons,arguments_cons,sv,retained_nonnegative val zero,rv]; rfl
         exact yes.closes doc _ env ks _ r₄ keep sc inside
-      · rw [if_neg zero,if_neg zero]
+      · rw [ite_eq_right zero,ite_eq_right zero]
         split
         · rename_i atMin
           subst v
@@ -253,15 +253,15 @@ def direct {src pc port} (b : ZeroBranch.Site src pc) (id : Nat) (rest : List Ar
       ?_ (choose r₃ val yes.body low.body neg.body) ?_
     · intro paid
       have dest : Decode.isValidJumpDest s.executionEnv.code b.addr.toNat = true := r.code ▸ b.target
-      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,dest,if_true]
+      simp only [callOperation,stepF.stackMemFlow,State.consumeGas,raw,deduct,dest,ite_true]
       by_cases zero : cmp = 0
       · rw [zero]; rfl
       · have ne : cmp.toNat ≠ 0 := fun h => zero (congrArg UInt256.mk (Fin.ext h))
-        rw [if_neg ne,if_neg zero]
+        rw [ite_eq_right ne,ite_eq_right zero]
     · by_cases zero : v.slt 0 = 0
-      · rw [if_pos zero,if_pos zero]
+      · rw [ite_eq_left zero,ite_eq_left zero]
         exact yes.closes doc _ env ks _ r₃ (by rw [arguments_cons,retained_nonnegative val zero,rv]; rfl) sc inside
-      · rw [if_neg zero,if_neg zero]
+      · rw [ite_eq_right zero,ite_eq_right zero]
         split
         · rename_i atMin
           subst v

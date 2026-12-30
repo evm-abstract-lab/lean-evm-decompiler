@@ -29,7 +29,7 @@ theorem opened (base data : ByteArray) (atByte : Nat)
   · rw [MachineState.writeBytes_size]
     split <;> omega
   intro i outside
-  rw [MachineState.writeBytes_getElem?_getD, if_neg (by omega)]
+  rw [MachineState.writeBytes_getElem?_getD, ite_eq_right (by omega)]
 
 theorem Agrees.write (h : g.Agrees m n) (data : ByteArray) (p : Nat) :
     g.Agrees (MachineState.writeBytes m data p) (MachineState.writeBytes n data p) := by
@@ -46,7 +46,7 @@ theorem Agrees.covered (h : g.Agrees m n) (data : ByteArray) (p : Nat)
   have size := h.extent
   apply Proof.Memory.bytes_ext
   · rw [MachineState.writeBytes_size,MachineState.writeBytes_size,
-      if_neg (Nat.ne_of_gt nonempty),if_neg (Nat.ne_of_gt nonempty)]
+      ite_eq_right (Nat.ne_of_gt nonempty),ite_eq_right (Nat.ne_of_gt nonempty)]
     omega
   intro i _
   rw [MachineState.writeBytes_getElem?_getD,MachineState.writeBytes_getElem?_getD]

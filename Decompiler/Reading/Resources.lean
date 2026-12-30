@@ -331,7 +331,7 @@ theorem affordableAccess_extent (entry : Invocation) (source : ByteArray) (state
   have extent : offset + size ≤
       32 * MachineState.activeWordsAfter state.activeWords.toNat offset size := by
     unfold MachineState.activeWordsAfter
-    rw [if_neg (by omega)]
+    rw [ite_eq_right (by omega)]
     change offset + size ≤ 32 * max state.activeWords.toNat ((offset + size - 1) / 32 + 1)
     have rounded := Nat.le_max_right state.activeWords.toNat ((offset + size - 1) / 32 + 1)
     omega

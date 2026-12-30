@@ -20,7 +20,7 @@ private theorem moves (i : Instruction) (xs tail : List Atom) (h : readDepth i �
   rename_i op
   cases op with
   | carry => exact List.drop_append_of_le_length req
-  | alias j =>
+  | «alias» j =>
     have small : j < xs.length := by simp [readDepth] at h; omega
     simp [Instruction.specialize,List.getElem?_append_left small,List.getElem?_eq_getElem small]
   | exchange a b =>
@@ -64,11 +64,11 @@ private theorem mapped (b : Body) (src : Nat) (s : Shape) (tail : List Atom) (ds
   | nil => rfl
   | cons d rest ih =>
     by_cases inside : d < b.statements.size
-    · simp only [List.filterMap_cons,if_pos inside,List.map_cons]
+    · simp only [List.filterMap_cons,ite_eq_left inside,List.map_cons]
       rw [ih]
       congr 1
       exact congrArg (d,·) (edge_tail b src d s tail)
-    · simpa only [List.filterMap_cons,if_neg inside] using ih
+    · simpa only [List.filterMap_cons,ite_eq_right inside] using ih
 
 theorem outgoing_tail (b : Body) (q : MemoryValue.Point) (tail : List Atom)
     (h : readDepth (b.atPC (UInt256.ofNat q.1)) ≤ q.2.stack.length) :

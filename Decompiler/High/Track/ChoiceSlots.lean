@@ -84,7 +84,7 @@ theorem extend : Extension {} r.next (r.orig w z) (r.current w z flag) where
       simp [compute,readTerm,admissible,orig,current,Nat.lt_trans xy later,
         Ne.symm (Nat.ne_of_lt upper)]
       omega
-    simp only [if_neg last, if_neg bit]
+    simp only [ite_eq_right last, ite_eq_right bit]
     intro _
     refine ⟨?_, by intro h; contradiction⟩
     rw [← kept i (Ne.symm bit)]

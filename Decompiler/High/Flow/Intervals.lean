@@ -72,7 +72,7 @@ private def shifted (k : UInt256) (b : Arg) (small : k.toNat < 256) :
     refine ⟨y.toNat * 2^k.toNat, Nat.mul_le_mul_right _ (endpoints vb).1,
       Nat.mul_le_mul_right _ (endpoints vb).2,?_⟩
     change (y.shiftLeft k).toNat = _
-    simp only [UInt256.shiftLeft,if_neg (Nat.not_le.mpr small),Nat.shiftLeft_eq]
+    simp only [UInt256.shiftLeft,ite_eq_right (Nat.not_le.mpr small),Nat.shiftLeft_eq]
     exact Nat.mod_mod ..)
 
 private def compact : Arg → Bool

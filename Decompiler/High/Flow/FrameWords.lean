@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Flow.PackedRead
 import Decompiler.High.Flow.PackedEffects
 import Decompiler.High.Flow.Branch
@@ -182,7 +183,7 @@ private theorem lookup_mem {q v : UInt256} {cells : Cells} (ok : cells.lookup q 
 /-- An exact word needs no unpack or local. The memory checkpoint
     still charges expansion at the real address and can fault before
     the continuation, even if the result is immediately discarded. -/
-def recall {src pc port cells v} (p : Arg) (rest : List Arg) (site : Valid src pc .MLOAD none)
+def «recall» {src pc port cells v} (p : Arg) (rest : List Arg) (site : Valid src pc .MLOAD none)
     (cap : (p::rest).length+Operation.MLOAD.pushArity ≤ 1024+Operation.MLOAD.popArity)
     (found : stored? cells p = some v)
     (tail : Code src (pc+1) (.literal v::rest) port cells) :

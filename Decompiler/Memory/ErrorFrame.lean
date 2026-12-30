@@ -98,7 +98,7 @@ theorem window_bytes (p : UInt256) (ws : List Patch) (start n : Nat) (m : ByteAr
   have bound : i < n := by simpa [window] using hi
   rw [Proof.Memory.read_byte _ _ _ _ bound,newest_byte,MemoryBytes.Sequence.toBytes_at]
   change (if i < n then (match newest p (start+i) ws with | some b => b | none => old i) else 0) = _
-  rw [if_pos bound]
+  rw [ite_eq_left bound]
   cases newest p (start+i) ws <;> simp [background i bound]
 
 /-- Produce only requested bytes. The post-write cursor is rebuilt from the

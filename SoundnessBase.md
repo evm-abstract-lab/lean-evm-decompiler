@@ -82,8 +82,8 @@ base 中的 `DecompilerBase.Correct compile` 要求：
 本次从上游 `80c9adde9302d768e3d2cb47caa1c344a5362c1b` 的既有实现出发，
 保留 PR #15 的调用窗口功能。将最初完整搬入 base 的分析器和优化运行时移回实现，
 固定的语言模块则通过 `EvmIR.*` 导入；`Word` 中的抽象域和 `Failure.ranks` 的发现算法
-也回到本仓库。EVM fork 使用同一个模型提交
-`2f8714d6ba960a3de67720019b54513f5bc1a2e3`，没有同时升级模型。
+也回到本仓库。最初拆分时 EVM fork 保留上游提交
+`2f8714d6ba960a3de67720019b54513f5bc1a2e3`。后续工具链适配另有审查记录。
 
 [`Proof/LanguageBoundary.lean`](Decompiler/Proof/LanguageBoundary.lean) 证明：
 
@@ -123,10 +123,46 @@ SoundFor observe source p ↔ HIR.SoundFor observe source p.toHIR
 
 高层位置和 HIR、指令、字节之间的导航可由原生程序重新生成。辅助映射、最小依赖集、网页渲染、文件系统读写和原生序列化不在上述六个目标内。
 
+## Lean 4.37.1 的依赖和复核
+
+这次工具链升级单独固定了[模型](https://github.com/evm-abstract-lab/evm-semantics/pull/1)、
+[IR](https://github.com/evm-abstract-lab/lean-evm-ir/pull/2)、[高级语言](https://github.com/evm-abstract-lab/lean-evm-lang/pull/7)和
+[验收基础](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/pull/11)。具体 Git 提交见
+[`lake-manifest.json`](lake-manifest.json)。旧版 base 严格要求原来的 Lean 版本，
+新版本要由维护者单独审查和选定。候选仓库不能把自己的提交指定为已批准的基础。
+
+Lean 4.37 改变了 [`WellFounded.fix` 的逻辑定义](https://lean-lang.org/doc/reference/latest/releases/v4.37.0/)。
+编译执行和递归方程得以保留，但内核无法再依靠展开可达性证明来执行它。
+`Classical.choice` 因此出现在一些定理的传递依赖中。
+有限序的实例也影响了这次的依赖清单。EVM 模型的
+[`Checks.lean`](https://github.com/evm-abstract-lab/evm-semantics/blob/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c/Checks.lean)
+保留五项主要定理的精确公理检查。四条辅助引理在新标准库下报告额外依赖，
+新增检查要求每个增量都能从定理的类型追溯到，再核对整条定理的精确清单。
+所有检查仍限于 `propext`、`Classical.choice`、`Quot.sound`。
+
+[实现侧的检查](Tests.lean)也会追溯五条定理的类型，分别涉及值流覆盖、
+规则和出口、掩码传播及返回数据边界。另一个变化只来自证明所用的自动化。
+[复制循环](Decompiler/Memory/ByteLoops.lean)改用自然数不等式直接证明不相交的复制，
+保留 `copyWords_disjoint` 原本只依赖 `propext` 和 `Quot.sound` 的要求。
+
+[文件复核器](scripts/FileReplay.lean)用自然数递归展开有限步，再回到原始不动点，
+逐步用递归方程证明展开前后相等。该等式对任意输入成立。即使输入需要的步数
+超过展开预算，影响的也只是内核能否完成这一次归约。验收仍要求原始字节码和
+同一份文件满足完整的 `FinalTextCorrect`。
+
+## EthLib 与参考模型
+
+[跨模型证明和复核命令](benchmarks/EthLib.md)涵盖了任意内存区间的扩张费用、
+越界补零、已分配区间内的写入、按费用扩张后各处的字节，以及截断的 `PUSH`。
+另有一对实际调用帧证明了直接替换的限制。只剩 1 Gas 的 `PUSH0` 在两边都失败，
+异常子帧的 Gas 字段确实不同，而普通调用者都收到失败标志、空数据和零返还。
+要替换正式参考模型，仍需对齐两套模型的完整观察时机并复核所有转移。
+EthLib 的源码只在单独的对照命令中编译。
+
 ## 与 Ethereum 执行规范交叉核对
 
-参考模型已经通过 `lean-evm-ir` 引入，固定到 [powdr 上游同一提交](https://github.com/powdr-labs/evm-semantics/commit/2f8714d6ba960a3de67720019b54513f5bc1a2e3)。
-[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd/DecompilerBase/Osaka.lean)
+实际参考模型通过 `lean-evm-ir` 引入，使用[组织内对原模型的移植](https://github.com/evm-abstract-lab/evm-semantics/tree/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c)。
+[Osaka 适配](https://github.com/evm-abstract-lab/lean-evm-decompiler-base/blob/76e6e5af66ba1135ac304c12f71e1ce7498d57fc/DecompilerBase/Osaka.lean)
 在普通执行帧内对末尾被截断的 `PUSH` 补齐右侧零字节。例如 `6101` 将 `0x0100` 压栈，
 仍保留原来的两个代码字节。正式文档可以省去这个未使用的栈结果，保留相应的费用检查。
 

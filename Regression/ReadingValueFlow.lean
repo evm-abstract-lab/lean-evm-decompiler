@@ -73,13 +73,13 @@ private def pureCapture (entry : Invocation) : IO Unit := do
   -- The second mask is already a canonical copy of the first. Byte uses
   -- still carry the original source PC, so normalize both sides before
   -- merging the ordinary store dependency with its recovered capture.
-  let alias := program "5f3560ff1660ff165f526001601ff3"
-  let v := view alias
+  let «alias» := program "5f3560ff1660ff165f526001601ff3"
+  let v := view «alias»
   check (v.flow.copies[7]? == some (.word 4) && v.flow.localUses.getD 4 0 == 0 &&
     v.flow.localUses.getD 7 0 == 0 && v.flow.localUses.getD 1 0 == 1 &&
     v.flow.localConsumer[1]? == some 14 && v.readingDeadCaptures.contains 9)
     "a captured copy alias was counted as a separate producer"
-  for text in both alias do
+  for text in both «alias» do
     check (!text.contains "v7 = " && !text.contains "v4 = " && !text.contains "bytes9" &&
       text.contains "return_bytes(pad_slice(be32((evm.calldataload(0) & 0xff)), 0x1f, 1))" &&
       (text.splitOn "evm.calldataload(0)").length == 2)
@@ -373,9 +373,9 @@ private def checkStorageAliases (p : Program) (v : Projection.View) (input : Inv
     if p.source[pc]? != some 0x54 then return
     let slot := state.stack.headD 0
     let value := (state.accountMap state.executionEnv.address).storage slot
-    if let some alias := v.memoryDisplay.content.scalarAliases[pc]? then
+    if let some «alias» := v.memoryDisplay.content.scalarAliases[pc]? then
       let previous ← samples.get
-      let expected := match alias with
+      let expected := match «alias» with
         | .lit word => some word
         | .ref (.word producer) => previous[producer]?
         | _ => none

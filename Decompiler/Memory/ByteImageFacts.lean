@@ -44,8 +44,8 @@ theorem Sequence.imageWrite_writeBytes (previous data : Sequence) (memory bytes 
   rw [Sequence.imageWrite_contiguous]
   rw [MachineState.writeBytes_getElem?_getD]
   by_cases hits : start ≤ address ∧ address-start < data.size
-  · rw [if_pos hits,contents,if_pos (by omega)]
-  · rw [if_neg hits,old,if_neg (by omega)]
+  · rw [ite_eq_left hits,contents,ite_eq_left (by omega)]
+  · rw [ite_eq_right hits,old,ite_eq_right (by omega)]
 
 theorem ByteImage.imageWrite_holds {image : Image} {env : Environment} {memory bytes : ByteArray}
     (holds : image.Holds env memory) {start : Expr} {p : UInt256}

@@ -1,3 +1,5 @@
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
 import Decompiler
 import Regression.HighDispatcher
 import Regression.HighFrames
@@ -109,15 +111,33 @@ example : DecompilerBase.Structured.FinalTextCorrect
 #guard_msgs in
 #print axioms Decompiler.Proof.ValueOperands.bytes_available
 
-/-- info: 'Decompiler.Proof.ValueCoverage.visits_exact' depends on axioms: [propext, Quot.sound] -/
+-- Lean 4.37's finite order and well-founded recursion instances add
+-- classical choice to the types of these five results. Keep their exact
+-- axiom pins below and verify the change before inspecting the proofs.
+run_cmd do
+  for name in [``Decompiler.Proof.ValueCoverage.visits_exact,
+               ``Decompiler.Proof.ValueSummary.rules_exact,
+               ``Decompiler.Proof.ValueSummary.exits_exact,
+               ``Decompiler.Expr.propagateMasks_sound,
+               ``Decompiler.MemoryBytes.Value.returndata_out_of_bounds] do
+    let info ← Lean.getConstInfo name
+    let mut fromType := false
+    for dep in info.type.getUsedConstants do
+      if (← Lean.collectAxioms dep).contains ``Classical.choice then
+        fromType := true
+        break
+    unless fromType do
+      Lean.throwError m!"The statement of {name} no longer requires Classical.choice"
+
+/-- info: 'Decompiler.Proof.ValueCoverage.visits_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.ValueCoverage.visits_exact
 
-/-- info: 'Decompiler.Proof.ValueSummary.rules_exact' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Decompiler.Proof.ValueSummary.rules_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.ValueSummary.rules_exact
 
-/-- info: 'Decompiler.Proof.ValueSummary.exits_exact' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Decompiler.Proof.ValueSummary.exits_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Proof.ValueSummary.exits_exact
 
@@ -129,7 +149,7 @@ example : DecompilerBase.Structured.FinalTextCorrect
 #guard_msgs in
 #print axioms Decompiler.Proof.valueFlow_preserves
 
-/-- info: 'Decompiler.Expr.propagateMasks_sound' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Decompiler.Expr.propagateMasks_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.Expr.propagateMasks_sound
 
@@ -137,7 +157,7 @@ example : DecompilerBase.Structured.FinalTextCorrect
 #guard_msgs in
 #print axioms Decompiler.MemoryBytes.Heap.resolve_sound
 
-/-- info: 'Decompiler.MemoryBytes.Value.returndata_out_of_bounds' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Decompiler.MemoryBytes.Value.returndata_out_of_bounds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Decompiler.MemoryBytes.Value.returndata_out_of_bounds
 

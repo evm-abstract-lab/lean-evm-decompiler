@@ -9,7 +9,7 @@ abbrev machine (s : State) (env : Locals) (ks : List Kont) (c : Control) : Machi
 theorem liveStep {d src s e ks c r} (h : Ready src s)
     (next : transition d (machine s e ks c) = r) : d.step (machine s e ks c) = r := by
   unfold Document.step
-  rw [if_neg (Bool.eq_false_iff.mp (show (machine s e ks c).done = false from h.live))]
+  rw [ite_eq_right (Bool.eq_false_iff.mp (show (machine s e ks c).done = false from h.live))]
   exact next
 
 abbrev Silent (d : Document) (a b : Machine) := ∃ n, Steps (language d) n a [] b

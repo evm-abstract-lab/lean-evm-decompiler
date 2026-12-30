@@ -98,7 +98,7 @@ private theorem zero_shr (k : UInt256) : UInt256.shiftRight 0 k = 0 := by
 
 private theorem zero_sar (k : UInt256) : UInt256.sar 0 k = 0 := by
   simp only [UInt256.sar,show UInt256.toSignedNat 0 = 0 from rfl,
-    if_neg (Int.lt_irrefl 0),Int.zero_ediv]
+    ite_eq_right (Int.lt_irrefl 0),Int.zero_ediv]
   split <;> rfl
 
 private theorem sar_zero (x : UInt256) : x.sar 0 = x := by
@@ -121,7 +121,7 @@ private theorem and_shift (x shift : UInt256) (ok : shift.toNat < 256) :
     UInt256.land (UInt256.shiftLeft x shift) (highMask shift.toNat) = UInt256.shiftLeft x shift := by
   let k := shift.toNat
   have shifted : (UInt256.shiftLeft x shift).toNat = (x.toNat <<< k) % 2^256 := by
-    simp only [UInt256.shiftLeft,if_neg (Nat.not_le.mpr ok)]
+    simp only [UInt256.shiftLeft,ite_eq_right (Nat.not_le.mpr ok)]
     change _ % _ % _ = _
     rw [Nat.mod_mod]; rfl
   apply ext
@@ -184,7 +184,7 @@ private def same? (fact : Locals → Prop) (op : IR.Binary) (a : Arg) :
       intro env x y _ ax ay
       have eq := Option.some.inj (ax.symm.trans ay)
       subst y
-      simp only [IR.Binary.apply,UInt256.eq,if_true]
+      simp only [IR.Binary.apply,UInt256.eq,ite_true]
       rfl⟩
   | .and => some ⟨a, by
       intro env x y _ ax ay
@@ -317,7 +317,7 @@ private def literalLeft? (fact : Locals → Prop) (op : IR.Binary) (n : UInt256)
         rw [hy]
         apply congrArg some
         apply ext
-        simp only [IR.Binary.apply, UInt256.shiftLeft,zero,if_neg (by decide : ¬ 0 ≥ 256),Nat.shiftLeft_zero]
+        simp only [IR.Binary.apply, UInt256.shiftLeft,zero,ite_eq_right (by decide : ¬ 0 ≥ 256),Nat.shiftLeft_zero]
         change y.toNat = y.toNat % UInt256.size % UInt256.size
         rw [Nat.mod_mod,Nat.mod_eq_of_lt (show y.toNat < UInt256.size from y.val.isLt)]⟩
     | .shr => some ⟨b,by
@@ -326,14 +326,14 @@ private def literalLeft? (fact : Locals → Prop) (op : IR.Binary) (n : UInt256)
         rw [hy]
         apply congrArg some
         apply ext
-        simp only [IR.Binary.apply,UInt256.shiftRight,zero,if_neg (by decide : ¬ 0 ≥ 256)]
+        simp only [IR.Binary.apply,UInt256.shiftRight,zero,ite_eq_right (by decide : ¬ 0 ≥ 256)]
         change y.toNat = (y.toNat >>> n.toNat) % UInt256.size
         rw [zero,Nat.shiftRight_zero,Nat.mod_eq_of_lt (show y.toNat < UInt256.size from y.val.isLt)]⟩
     | _ => none
   else if large : n.toNat ≥ 256 then
     match (generalizing := true) op with
-    | .shl => some ⟨.literal 0,by intro env x y _ hx _; cases hx; simp only [IR.Binary.apply,UInt256.shiftLeft,if_pos large]; rfl⟩
-    | .shr => some ⟨.literal 0,by intro env x y _ hx _; cases hx; simp only [IR.Binary.apply,UInt256.shiftRight,if_pos large]; rfl⟩
+    | .shl => some ⟨.literal 0,by intro env x y _ hx _; cases hx; simp only [IR.Binary.apply,UInt256.shiftLeft,ite_eq_left large]; rfl⟩
+    | .shr => some ⟨.literal 0,by intro env x y _ hx _; cases hx; simp only [IR.Binary.apply,UInt256.shiftRight,ite_eq_left large]; rfl⟩
     | _ => none
   else none
 

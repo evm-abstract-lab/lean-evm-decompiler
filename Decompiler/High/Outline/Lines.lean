@@ -81,7 +81,7 @@ private theorem enter (live : s.isDone = false) (env : Locals) (ks : List Kont) 
   cases pre with
   | true => exact ⟨0,.nil _⟩
   | false =>
-    simp only [Prepared,Bool.false_eq_true,if_false]
+    simp only [Prepared,Bool.false_eq_true,ite_false]
     cases e <;> first | exact ⟨0,.nil _⟩ | (apply Silent.one; rw [step_live live]; rfl)
 
 private theorem save {n fs} (t : Translation ρ ⟨some n,fs,e⟩)

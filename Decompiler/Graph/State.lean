@@ -131,7 +131,7 @@ theorem writeReturn_outside (mem out : ByteArray) {k width dst size i : Nat}
   dsimp only [EvmSemantics.EVM.State.writeReturn]
   split
   · rfl
-  · rw [EvmSemantics.MachineState.writeBytes_getElem?_getD, if_neg]
+  · rw [EvmSemantics.MachineState.writeBytes_getElem?_getD, ite_eq_right]
     simp [outsideWindow] at kept
     rw [ByteArray.size_extract]
     omega

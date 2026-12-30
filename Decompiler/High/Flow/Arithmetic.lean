@@ -207,7 +207,7 @@ private theorem unaryHigh (f : IR.Unary) {src d s env} (ks : List Kont) (r : Rea
       change (if v == 0 then _ else _) = (if v.toNat = 0 then _ else _)
       by_cases z : v.toNat = 0
       · have zero : v = 0 := by cases v; exact congrArg UInt256.mk (Fin.ext z)
-        rw [if_pos z,show (v == 0) = true from by simp [zero]]; rfl
+        rw [ite_eq_left z,show (v == 0) = true from by simp [zero]]; rfl
       · have ne : v ≠ 0 := fun e => z (e ▸ rfl)
         simp [ne,z]; rfl
     rw [← eq]

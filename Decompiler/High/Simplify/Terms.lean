@@ -117,7 +117,7 @@ def image (s : State) (allow : Bool) : Option Scalar :=
 theorem step_live {d : Document} {s : State} {env ks c}
     (live : s.isDone = false) :
     d.step (machine s env ks c) = transition d (machine s env ks c) :=
-  if_neg (Bool.eq_false_iff.mp live)
+  ite_eq_right (Bool.eq_false_iff.mp live)
 
 def Arrives (d : Document) (x : Machine) (outcome : Option Machine) : Prop :=
   match outcome with

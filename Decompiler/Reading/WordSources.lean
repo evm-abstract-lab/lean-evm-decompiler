@@ -102,7 +102,7 @@ theorem transferWords_sound {s : WordSources} {env : Nat → UInt256} {before af
   simp only [lookup,transferWords,Array.getElem?_map,Array.getElem?_range] at k
   split at k <;> simp_all only [Option.map_some,Option.join_some,Option.map_none,Option.join_none,reduceCtorEq]
   by_cases fresh : (((folded e s).isSome || produces e visible) && d == 0) = true
-  · simp only [fresh,if_true,Option.some.injEq] at k
+  · simp only [fresh,ite_true,Option.some.injEq] at k
     subst r
     have ⟨yes,atTop⟩ := Bool.and_eq_true_iff.mp fresh
     have hd : d = 0 := beq_iff_eq.mp atTop
@@ -112,7 +112,7 @@ theorem transferWords_sound {s : WordSources} {env : Nat → UInt256} {before af
     | none =>
       have nonempty := produces_top (by simpa [val] using yes) step
       cases after <;> simp_all [WordSource.value,recordWord]
-  · simp only [fresh,Bool.false_eq_true,if_false] at k
+  · simp only [fresh,Bool.false_eq_true,ite_false] at k
     have value := congrArg (Option.map (WordSource.value (recordWord env pc after))) k
     rw [eval_relay] at value
     exact read_sound step (survive_sound pc h) d _ value
@@ -122,9 +122,9 @@ theorem source_meet_sound {a b : WordSources} {s : List UInt256} {env : Nat → 
   intro d r v
   by_cases bound : d < min a.size b.size
   · have value : (if lookup a d == lookup b d then lookup a d else none) = some r := by
-      simpa only [lookup,meet,Array.getElem?_map,Array.getElem?_range,if_pos bound,Option.map_some,Option.join_some] using v
+      simpa only [lookup,meet,Array.getElem?_map,Array.getElem?_range,ite_eq_left bound,Option.map_some,Option.join_some] using v
     by_cases eq : lookup a d = lookup b d
-    · have left : lookup a d = some r := by simpa only [beq_iff_eq.mpr eq,if_true] using value
+    · have left : lookup a d = some r := by simpa only [beq_iff_eq.mpr eq,ite_true] using value
       exact h.elim (fun ok => ok d r left) (fun ok => ok d r (eq ▸ left))
     · simp [eq] at value
   · simp [lookup,meet,bound] at v

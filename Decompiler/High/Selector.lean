@@ -143,7 +143,7 @@ private theorem header_path {s q h} (ok : Header.valid h s q)
       ((here q (first q h) [extract i.environment.calldata]).frame s i) extractionCosts := by
   obtain ⟨a,b,c,d,e,f,k⟩ := ok
   have openArm : boundary q i = here q q.fallthrough [] := by
-    simp only [boundary,Guard.successor,long,Bool.false_eq_true,if_false]
+    simp only [boundary,Guard.successor,long,Bool.false_eq_true,ite_false]
     rfl
   rw [openArm]
   let v := calldata0 i.environment.calldata
@@ -178,13 +178,13 @@ private theorem jump {s : ByteArray} {c : Case}
   dsimp only [Extra.run,stepF.stackMemFlow]
   change (if (UInt256.eq c.key x).toNat = 0 then _ else
     if Decode.isValidJumpDest s c.target then _ else _) = _
-  rw [if_pos valid]
+  rw [ite_eq_left valid]
   by_cases eq : c.key.toNat = x.toNat
-  · have chosen : testPC c x = c.dest.value := if_pos (show c.selector = x.toNat from eq)
-    simp only [chosen,UInt256.eq,if_pos eq]
+  · have chosen : testPC c x = c.dest.value := ite_eq_left (show c.selector = x.toNat from eq)
+    simp only [chosen,UInt256.eq,ite_eq_left eq]
     rfl
-  · have chosen : testPC c x = c.next := if_neg (show c.selector ≠ x.toNat from eq)
-    simp only [chosen,UInt256.eq,if_neg eq]
+  · have chosen : testPC c x = c.next := ite_eq_right (show c.selector ≠ x.toNat from eq)
+    simp only [chosen,UInt256.eq,ite_eq_right eq]
     rfl
 
 set_option maxHeartbeats 600000 in
@@ -236,9 +236,9 @@ private theorem chain_path {s pc cs} (ok : Linked s pc cs)
     obtain ⟨rfl,valid,next⟩ := ok
     have one := case_path valid q i reg x
     by_cases hit : c.selector = x.toNat
-    · simp only [testPC,scan,charges,if_pos hit] at one ⊢
+    · simp only [testPC,scan,charges,ite_eq_left hit] at one ⊢
       exact one
-    · simp only [testPC,scan,charges,if_neg hit] at one ⊢
+    · simp only [testPC,scan,charges,ite_eq_right hit] at one ⊢
       exact join one (ih next)
 
 /-- The guard is paid on both paths. The short path bypasses extraction.
@@ -264,10 +264,10 @@ theorem table_path {s q cs} (guardOK : recognize s = some q) (tableOK : table? s
   have guardPath := source_path (recognize_valid guardOK) i reg
   cases short : q.short i with
   | true =>
-    simp only [successor,costs,short,if_true]
+    simp only [successor,costs,short,ite_true]
     exact guardPath
   | false =>
-    simp only [successor,costs,short,Bool.false_eq_true,if_false]
+    simp only [successor,costs,short,Bool.false_eq_true,ite_false]
     obtain ⟨p,found,rfl⟩ := Option.map_eq_some_iff.mp tableOK
     cases Option.some.inj (guardOK.symm.trans p.matched)
     have path := join (join guardPath (header_path p.valid i reg short))

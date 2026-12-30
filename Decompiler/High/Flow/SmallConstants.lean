@@ -115,10 +115,10 @@ private theorem bitLiteral {d src s env} (r : Ready src s) (v : UInt256) :
   change Bytes.Eval d s env
     (if short v then .apply "evm.not" [] [.literal (.uint v.lnot)] else alignedWord v (aligned? v)) (.uint v)
   by_cases ok : short v
-  · rw [if_pos ok]
+  · rw [ite_eq_left ok]
     exact Bytes.unary (arg := .literal (.uint v.lnot)) (name := "evm.not") (fields := [])
       r (Bytes.word (a := .literal v.lnot) (v := v.lnot) r rfl) (inverted v)
-  · rw [if_neg ok]
+  · rw [ite_eq_right ok]
     exact aligned_eval r v _
 
 theorem compactArg_eval {d src s env a x} (r : Ready src s) (read : Arg.word env a = some x) :

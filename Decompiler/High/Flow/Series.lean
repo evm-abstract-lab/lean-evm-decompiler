@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Flow.Regions
 import Decompiler.High.Flow.BranchSeries
 

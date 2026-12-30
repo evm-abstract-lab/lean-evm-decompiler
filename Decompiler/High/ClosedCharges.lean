@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Pure
 import Decompiler.High.Track.Run
 import Decompiler.High.Flow.Primitive
@@ -116,18 +117,18 @@ private theorem preserve {w : UInt256} {old new : List Fee} {body}
         have right := payment (d := d) (ready r w) hit rest body
         by_cases ok : cost ≤ s.gasAvailable
         · have paid : cost ≤ (change s w).gasAvailable := ok
-          simp only [pay,if_pos ok] at left
-          simp only [pay,if_pos paid] at right
+          simp only [pay,ite_eq_left ok] at left
+          simp only [pay,ite_eq_left paid] at right
           let t := pay s cost s.activeWords.toNat
           have live : Ready src t := by
-            simp only [t,pay,if_pos ok]
+            simp only [t,pay,ite_eq_left ok]
             exact ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
           have later := ih tail (d := d) live
-          simp only [t,change,pay,if_pos ok] at later
+          simp only [t,change,pay,ite_eq_left ok] at later
           exact Run.step left right later
         · have failed : ¬cost ≤ (change s w).gasAvailable := ok
-          simp only [pay,if_neg ok] at left
-          simp only [pay,if_neg failed] at right
+          simp only [pay,ite_eq_right ok] at left
+          simp only [pay,ite_eq_right failed] at right
           have stopped : State.isDone {s with halt := .Exception .OutOfGas} = true := by
             simp [State.isDone,State.isHalted,State.isRunning,r.top]
           exact Run.step left right (Run.endAt stopped stopped)

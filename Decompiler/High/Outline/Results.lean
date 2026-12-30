@@ -63,7 +63,7 @@ theorem privateResult {q : Scope} {j tmp : Nat} (hidden : q.visible tmp = false)
     simpa [Scope.clear] using clear
   intro n
   have same := extended.push _ safe n
-  simp only [Simplify.Scope.extend,Scope.tracks_table active,if_true,missing] at same
+  simp only [Simplify.Scope.extend,Scope.tracks_table active,ite_true,missing] at same
   simp only [ScopeAfter,LocalTable.get?_empty]
   intro ok
   apply same

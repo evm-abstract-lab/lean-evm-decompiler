@@ -26,8 +26,8 @@ def source? (s : String) : Except String ByteArray := do
 
 private def version (p : Reading.Profile) := Json.mkObj [
   ("schema","evm-decompiler-artifact"),("producer","lean-evm-decompiler"),
-  ("language","a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c"),("base","ce2d4d9e219373569a8ac1e7ca5e4c9ef2b7cfbd"),
-  ("ir","4a7d17c10486915f75962387745d190f0db76bca"),("model","2f8714d6ba960a3de67720019b54513f5bc1a2e3"),
+  ("language","d18e476a926c457847005134fb92c61876448164"),("base","76e6e5af66ba1135ac304c12f71e1ce7498d57fc"),
+  ("ir","b01661c96ce6e6e40f2b9e16305f0d4a98c8ac69"),("model","65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c"),
   ("fork","Osaka"),("profile",toJson p.name),
   ("entryGasLimitExclusive",toJson (p.gasLimit.map Nat.repr)),
   ("memoryEndLimitExclusive",toJson ((Entry.memoryEndLimit p).map Nat.repr)),

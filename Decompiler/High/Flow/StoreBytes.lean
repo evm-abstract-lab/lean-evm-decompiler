@@ -81,21 +81,21 @@ theorem sourceStore (narrow : Bool) (s : State) (pc offset v : UInt256) (rest : 
   rw [gas]
   dsimp only
   by_cases base : 3 ≤ s.gasAvailable
-  · rw [dif_pos (show 3 ≤ lo.gasAvailable from base),handler]
+  · rw [dite_eq_left (show 3 ≤ lo.gasAvailable from base),handler]
     unfold chargeMem
     by_cases paid : storeCost narrow s offset ≤ s.gasAvailable
     · have enough : (lo.consumeGas 3 base).canExpandMemory offset.toNat (width narrow) := by
         change MachineState.memExpansionDelta s.activeWords.toNat offset.toNat (width narrow) ≤ s.gasAvailable-3
         unfold storeCost at paid; omega
-      rw [dif_pos enough,if_pos paid]
+      rw [dite_eq_left enough,ite_eq_left paid]
       simp only [DecompilerBase.Formal.finish,State.consumeMemExp,State.consumeGas,raw,expanded,
         written,storeCost,active,MachineState.memExpansionDelta,Nat.sub_sub]
     · have short : ¬ (lo.consumeGas 3 base).canExpandMemory offset.toNat (width narrow) := by
         change ¬ MachineState.memExpansionDelta s.activeWords.toNat offset.toNat (width narrow) ≤ s.gasAvailable-3
         unfold storeCost at paid; omega
-      rw [dif_neg short,if_neg paid]; rfl
+      rw [dite_eq_right short,ite_eq_right paid]; rfl
   · have short : ¬ storeCost narrow s offset ≤ s.gasAvailable := by unfold storeCost; omega
-    rw [dif_neg (show ¬ 3 ≤ lo.gasAvailable from base),if_neg short]; rfl
+    rw [dite_eq_right (show ¬ 3 ≤ lo.gasAvailable from base),ite_eq_right short]; rfl
 
 /-- The offset and value can both be live names. On failure the original
     gas and buffer survive, and the continuation never runs. -/
@@ -129,7 +129,7 @@ def storeFramed {src pc port before after} (narrow : Bool) (p value : Arg) (rest
         some (machine s env cont (.eval work),[]) := liveStep ready rfl
     have high := charged (d := d) (ks := cont) (e := expr) ready (quoteStore pos narrow s)
     by_cases enough : storeCost narrow s offset ≤ s.gasAvailable
-    · rw [if_pos enough] at low
+    · rw [ite_eq_left enough] at low
       let paid := expanded narrow s offset
       let next := written narrow paid offset v
       have live : Ready src paid := ⟨ready.running,ready.top,ready.code,ready.osaka,ready.inactive⟩
@@ -137,7 +137,7 @@ def storeFramed {src pc port before after} (narrow : Bool) (p value : Arg) (rest
       have step := lowStep ready low
       rw [instructionEvents ready site,quiet,observeLive (after.raw (pc+1) ws)] at step
       have settled : pay s (storeCost narrow s offset) (active narrow s offset) = paid := by
-        rw [pay,if_pos enough]; rfl
+        rw [pay,ite_eq_left enough]; rfl
       rw [settled,observeLive live] at high
       have packed : Eval d paid env (encode narrow value) (snapshot (encoded narrow v)) :=
         unary live (SmallConstants.compactArg_eval live val) (packValue narrow v)
@@ -147,11 +147,11 @@ def storeFramed {src pc port before after} (narrow : Bool) (p value : Arg) (rest
       exact Open.join ⟨0,Steps.one step⟩
         (scopes enter (scopes high (scopes (afterFee live) (update.finish ⟨0,Steps.one resume⟩))))
         (tail.closes d next env ks ws after more (recorded pos val facts) sc inside)
-    · rw [if_neg enough] at low
+    · rw [ite_eq_right enough] at low
       have step := lowStep ready low
       rw [instructionEvents ready site,quiet,List.nil_append] at step
       have failed : pay s (storeCost narrow s offset) (active narrow s offset) = fault s := by
-        rw [pay,if_neg enough]; rfl
+        rw [pay,ite_eq_right enough]; rfl
       rw [failed] at high
       exact Open.join ⟨0,Steps.one step⟩ (scopes enter ⟨0,Steps.one high⟩)
         (Open.done (ready.raw pc _).faultDone ready.faultDone)

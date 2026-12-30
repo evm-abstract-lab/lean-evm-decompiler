@@ -106,9 +106,9 @@ private theorem Read.highApply (a : Read) {src s} (r : Ready src s) :
   rw [fork]
   dsimp only
   by_cases h : Gas.baseCost .Osaka a.op ≤ s.gasAvailable
-  · rw [dif_pos (show Gas.baseCost .Osaka a.op ≤ t.gasAvailable from h),if_pos h]
+  · rw [dite_eq_left (show Gas.baseCost .Osaka a.op ≤ t.gasAvailable from h),ite_eq_left h]
     cases a <;> rfl
-  · rw [dif_neg (show ¬ Gas.baseCost .Osaka a.op ≤ t.gasAvailable from h),if_neg h]
+  · rw [dite_eq_right (show ¬ Gas.baseCost .Osaka a.op ≤ t.gasAvailable from h),ite_eq_right h]
     rfl
 
 private theorem Read.nativeRead (a : Read) {src s} (r : Ready src s) :
@@ -130,7 +130,7 @@ private theorem Read.collected (a : Read) (s : State) (vs : List UInt256) (pc : 
   have top : t.callStack = [] := r.top
   change collect a.op t [] = some ({t with stack := []},[.uint v],[])
   unfold collect
-  simp only [top,List.isEmpty_nil,running,Bool.true_and,if_true]
+  simp only [top,List.isEmpty_nil,running,Bool.true_and,ite_true]
   cases a <;> rfl
 
 def Read.rule (a : Read) : WordRule where
@@ -153,11 +153,11 @@ def Read.rule (a : Read) : WordRule where
     rw [act] at backend
     by_cases enough : fee ≤ s.gasAvailable
     · have low : runOp a.op lo none = readResult lo (a.value s) fee := by
-        simp only [runOp,dif_pos (show Gas.baseCost .Osaka a.op ≤ lo.gasAvailable from enough)]
+        simp only [runOp,dite_eq_left (show Gas.baseCost .Osaka a.op ≤ lo.gasAvailable from enough)]
         rw [a.lowPaid s pc rest enough]; rfl
       have readyPaid : Ready src paid := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
       have high : native a.name [] s = some ({paid with stack := []},[.uint (a.value s)],[]) := by
-        rw [backend,if_pos enough]
+        rw [backend,ite_eq_left enough]
         change collect a.op paid (operationEvents a.op input paid ++ observeExit paid) = _
         rw [a.quiet,observeLive readyPaid]
         exact a.collected s [] s.pc _ _ r
@@ -166,13 +166,13 @@ def Read.rule (a : Read) : WordRule where
           ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩)]; rfl
       · exact low
     · have low : runOp a.op lo none = fault lo := by
-        simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka a.op ≤ lo.gasAvailable from enough)]
+        simp only [runOp,dite_eq_right (show ¬ Gas.baseCost .Osaka a.op ≤ lo.gasAvailable from enough)]
         rfl
       let hi := fault input
       have no : hi.isRunning = false := rfl
       have top : hi.callStack = [] := r.top
       have high : native a.name [] s = some (hi,[],observeExit hi) := by
-        rw [backend,if_neg enough]
+        rw [backend,ite_eq_right enough]
         change collect a.op hi (operationEvents a.op input hi ++ observeExit hi) = _
         simp [collect,a.quiet,top,no]
       refine ⟨_,_,_,high,top,?_,.inl ⟨?_,(r.raw s.pc []).faultDone⟩⟩

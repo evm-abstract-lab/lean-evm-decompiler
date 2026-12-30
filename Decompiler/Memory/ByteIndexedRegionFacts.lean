@@ -36,7 +36,7 @@ theorem inside_sound {env : SSA.Ref → UInt256} {facts : List Fact}
     change _ ≤ (UInt256.lt i n).toNat ∧ _ at known
     by_cases within : i.toNat < n.toNat
     · exact within
-    · simp only [UInt256.lt,if_neg within] at known
+    · simp only [UInt256.lt,ite_eq_right within] at known
       change _ ≤ 0 ∧ _ at known
       omega
 
@@ -203,10 +203,10 @@ theorem Sequence.inMemory_update {old data : Sequence} {memory bytes : ByteArray
   have dataSize : bytes.size = data.size := by rw [← written,Sequence.toBytes_size]
   rw [Sequence.imageWrite_contiguous,MachineState.writeBytes_getElem?_getD]
   by_cases hit : offset ≤ i ∧ i-offset < data.size
-  · rw [if_pos hit,if_pos (by omega)]
+  · rw [ite_eq_left hit,ite_eq_left (by omega)]
     have relative : base+i-(base+offset) = i-offset := by omega
     rw [relative,← written,Sequence.toBytes_at]
-  · rw [if_neg hit,if_neg (by omega)]
+  · rw [ite_eq_right hit,ite_eq_right (by omega)]
     exact known i inside
 
 theorem update_sound {env : Environment} {facts : List Fact}
@@ -251,14 +251,14 @@ theorem write_sound {env : Environment} {facts : List Fact}
       (MachineState.writeBytes memory bytes address.toNat) := by
   by_cases width : size = numeral 32
   · intro segment member
-    simp only [write,beq_iff_eq,if_pos width] at member
+    simp only [write,beq_iff_eq,ite_eq_left width] at member
     rcases List.mem_append.mp (List.mem_of_mem_take member) with front | retained
     · rcases List.mem_append.mp front with newest | updated
       · exact after segment (List.mem_of_mem_take newest)
       · obtain ⟨previous,member,accepted⟩ := List.mem_filterMap.mp updated
         exact update_sound valid (old previous member) hp computed written accepted
     · exact after segment (List.mem_of_mem_drop retained)
-  · simpa only [write,beq_iff_eq,if_neg width] using after
+  · simpa only [write,beq_iff_eq,ite_eq_right width] using after
 
 /-- An indexed read immediately following the same indexed write returns the
     exact new element. This is the byte-level array.get(array.set(...)) law;
@@ -268,7 +268,7 @@ theorem Sequence.update_same (old data : Sequence) (index : Nat) (width : data.s
   refine ⟨by simpa only [Sequence.slice] using width.symm,?_⟩
   intro i
   by_cases inside : i < 32
-  · rw [Sequence.slice_at inside,Sequence.imageWrite_contiguous,if_pos (by omega)]
+  · rw [Sequence.slice_at inside,Sequence.imageWrite_contiguous,ite_eq_left (by omega)]
     congr 1
     omega
   · simp [Sequence.at,Sequence.slice,width,inside]
@@ -284,7 +284,7 @@ theorem Sequence.update_other (old data : Sequence) (index other : Nat)
   intro i
   by_cases inside : i < 32
   · rw [Sequence.slice_at inside,Sequence.slice_at inside,Sequence.imageWrite_contiguous]
-    rw [if_neg (by omega)]
+    rw [ite_eq_right (by omega)]
   · simp [Sequence.at,Sequence.slice,inside]
 
 end Decompiler.MemoryBytes.ByteIndexedRegion

@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import EvmLang.Codec
 
 /-!
@@ -121,7 +122,7 @@ private theorem simple_literal (s : String) (h : simple s = true) :
     simp only [simple, String.front_eq, String.front?_eq, ← e] at h
     contradiction
   simp only [EvmLang.High.readLiteral,t,f,EvmLang.High.readHex,EvmLang.High.readAscii,
-    hx,ha,Bool.false_and,Bool.false_eq_true,if_false,guard]
+    hx,ha,Bool.false_and,Bool.false_eq_true,ite_false,guard]
   rfl
 
 @[inline] private def varOrAssign (read : Reader) (n : Nat) (tokens : List String) :
@@ -140,7 +141,7 @@ private theorem local_shape {s : String} {n : Nat} (h : EvmLang.High.readLocal s
     rw [hs] at h
     by_cases he : c = 'x'
     · exact ⟨cs,by rw [he]⟩
-    · simp only [guard,beq_iff_eq,he,if_false] at h
+    · simp only [guard,beq_iff_eq,he,ite_false] at h
       contradiction
 
 private theorem local_atom (read body : Reader) (s : String) (rest : List String) (n : Nat)
@@ -160,7 +161,9 @@ private theorem local_atom (read body : Reader) (s : String) (rest : List String
       have := (List.cons.inj bad).1
       contradiction
     · split <;> rfl
-  rw [simple_atom read body s rest simpleX, EvmLang.High.named, simple_literal s simpleX, noUint]
+  rw [simple_atom read body s rest simpleX]
+  delta EvmLang.High.named
+  rw [simple_literal s simpleX, noUint]
   simp only [h,bind,Option.bind]
   rfl
 
@@ -188,9 +191,11 @@ private theorem digit_atom (read body : Reader) (s : String) (rest : List String
     · rename_i cs bad
       rw [EvmLang.High.decimal, bad] at h
       contradiction
-    · simp only [String.length_toList, len, h, guard, if_true]
+    · simp only [String.length_toList, len, h, guard, ite_true]
       simp [small, fits]
-  rw [simple_atom read body s rest alnum, EvmLang.High.named, simple_literal s alnum, num]
+  rw [simple_atom read body s rest alnum]
+  delta EvmLang.High.named
+  rw [simple_literal s alnum, num]
   rfl
 
 private def decimal (s : String) := decimalAt s s.startPos
@@ -452,7 +457,9 @@ theorem expression_eq : expression = EvmLang.High.expression := by
   | zero => rfl
   | succ fuel ih =>
     funext allowSeq tokens
-    rw [expression, EvmLang.High.expression, ih, statements_eq,single_eq]
+    rw [expression, EvmLang.High.expression, ih]
+    dsimp only
+    rw [statements_eq, single_eq]
 
 /-- Apply the same reader to function bodies and the main expression. -/
 def declarations : Nat → List String → Option (List Func × List String)

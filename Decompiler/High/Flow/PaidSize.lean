@@ -50,11 +50,11 @@ def paidSizeFramed {src pc port cells} (rest : List Arg) (site : Dispatcher.Vali
       have live : Ready src next := r.deduct 2
       have low : Osaka.next lo = raw next (pc+1) (v::vs) := by
         apply source.trans
-        simp only [runOp,dif_pos (show Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]
+        simp only [runOp,dite_eq_left (show Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]
         rfl
       have step := lowStep r low
       rw [instructionEvents r site,quiet,observeLive (live.raw (pc+1) (v::vs))] at step
-      rw [if_pos paid,observeLive (r.deduct 2)] at high
+      rw [ite_eq_left paid,observeLive (r.deduct 2)] at high
       have computed := size_eval (d := d) (env := env) live (k::ks)
       have bind : d.step (machine next env (k::ks) (.values [.uint v])) =
           some (machine next ((id,.uint v)::env) (.pop 1::ks) (.eval tail.body),[]) := liveStep live rfl
@@ -64,11 +64,11 @@ def paidSizeFramed {src pc port cells} (rest : List Arg) (site : Dispatcher.Vali
           (sc.push (.uint v) inside safe))
     · have low : Osaka.next lo = fault lo := by
         apply source.trans
-        simp only [runOp,dif_neg (show ¬ Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]
+        simp only [runOp,dite_eq_right (show ¬ Gas.baseCost .Osaka .MSIZE ≤ (raw s pc vs).gasAvailable from paid)]
         rfl
       have step := lowStep r low
       rw [instructionEvents r site,quiet] at step
-      rw [if_neg paid] at high
+      rw [ite_eq_right paid] at high
       exact Open.join ⟨0,Steps.one step⟩ (scopes enter ⟨0,Steps.one high⟩)
         (Open.done (r.raw pc vs).faultDone r.faultDone)
 

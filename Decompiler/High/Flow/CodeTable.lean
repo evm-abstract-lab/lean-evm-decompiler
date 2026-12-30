@@ -161,8 +161,8 @@ private theorem readThenJump {src pc} {rest : List Arg} {port offset}
   rw [instructionEvents r readSite,quiet,List.nil_append] at step
   by_cases enough : cost ≤ s.gasAvailable
   · have live : Ready src t := Bytes.paidReady r cost words
-    have paid : pay s cost words = t := if_pos enough
-    rw [if_pos enough,observeLive (live.raw _ _)] at step
+    have paid : pay s cost words = t := ite_eq_left enough
+    rw [ite_eq_left enough,observeLive (live.raw _ _)] at step
     rw [paid,observeLive live] at high
     have read := Bytes.load_eval (d := doc) live (show Arg.word env (.literal 0) = some 0 from rfl)
     rw [show t.memory = s.memory from rfl,show (0 : UInt256).toNat = 0 from rfl] at read
@@ -182,8 +182,8 @@ private theorem readThenJump {src pc} {rest : List Arg} {port offset}
           invalid).closes doc t env ks _ live input sc inside
     obtain ⟨k,steps⟩ := pick
     exact Open.join ⟨0,Steps.one step⟩ (scopes high ⟨k,Steps.cons (a := []) (afterFee live) steps⟩) next
-  · have failed : pay s cost words = fault s := if_neg enough
-    rw [if_neg enough] at step
+  · have failed : pay s cost words = fault s := ite_eq_right enough
+    rw [ite_eq_right enough] at step
     rw [failed] at high
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw _ _).faultDone r.faultDone)
 

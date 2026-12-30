@@ -106,10 +106,10 @@ def decideAt {src pc} (o : Operator) (site : Valid src pc o.op none) (a b : Arg)
       (IndexCases.select live value 0 yes no) ?_
     rcases test.cases va vb with ⟨eq,h⟩ | ⟨eq,h⟩
     · change v = 0 at eq
-      rw [eq,if_pos rfl]
+      rw [eq,ite_eq_left rfl]
       exact taken _ _ live (by rw [arguments_cons,read_refined h vr]; rfl)
     · change v = 1 at eq
-      rw [eq,if_neg (show (1 : UInt256) ≠ 0 by decide)]
+      rw [eq,ite_eq_right (show (1 : UInt256) ≠ 0 by decide)]
       exact fall _ _ live (by rw [arguments_cons,read_refined h vr]; rfl)
 
 
@@ -131,13 +131,14 @@ def positive (a : Arg) (id : Nat) (name : a.binding = some id) :
     have prior := within first
     have bound := show x.toNat < UInt256.size from x.val.isLt
     rw [UInt256.sgt,show UInt256.toSignedNat 0 = 0 from rfl,UInt256.toSignedNat]
-    split
-    · rename_i small
+    dsimp only
+    by_cases small : x.toNat < UInt256.size / 2
+    · rw [ite_eq_left small]
       split
       · have below : x.toNat < half := small
-        exact .inr ⟨rfl,x,found,by simp; omega,by simp; omega⟩
+        exact .inr ⟨rfl, x, found, by omega, by omega⟩
       · exact .inl ⟨rfl,trivial⟩
-    · rw [if_neg (by omega)]
+    · rw [ite_eq_right small, ite_eq_right (by omega)]
       exact .inl ⟨rfl,trivial⟩
 
 def unsignedBelow (a : Arg) (id : Nat) (name : a.binding = some id) (n : UInt256) :
@@ -160,7 +161,7 @@ private theorem word_eq {x y : UInt256} (h : x.toNat = y.toNat) : x = y :=
 
 theorem shift {n : UInt256} (y : UInt256) (small : n.toNat < 256) :
     (y.shiftRight n).toNat = y.toNat / 2^n.toNat := by
-  rw [UInt256.shiftRight,if_neg (Nat.not_le.mpr small)]
+  rw [UInt256.shiftRight,ite_eq_right (Nat.not_le.mpr small)]
   change (y.val >>> n.val).val = _
   rw [Fin.shiftRight_val,Nat.shiftRight_eq_div_pow]
   rfl
@@ -195,7 +196,7 @@ def below (id lo hi : Nat) (n : UInt256) (small : hi ≤ half) (pos : n.toNat < 
     obtain ⟨known,lower,upper⟩ := Arg.bounded_word.mp first
     change (x.slt n = 0 ∧ ∃ v, _) ∨ (x.slt n = 1 ∧ ∃ v, _)
     unfold half at small pos
-    simp only [UInt256.slt,UInt256.toSignedNat,if_pos (Nat.lt_of_lt_of_le upper small),if_pos pos]
+    simp only [UInt256.slt,UInt256.toSignedNat,ite_eq_left (Nat.lt_of_lt_of_le upper small),ite_eq_left pos]
     split
     · exact .inr ⟨rfl,x,known,lower,show x.toNat < n.toNat by omega⟩
     · exact .inl ⟨rfl,x,known,show n.toNat ≤ x.toNat by omega,upper⟩
@@ -205,7 +206,7 @@ private theorem sdiv_nat {a b : UInt256} (pos : 0 < b.toNat) (x : a.toNat < half
   have fits : a.toNat / b.toNat < UInt256.size :=
     Nat.lt_of_le_of_lt (Nat.div_le_self _ _) a.val.isLt
   unfold half at x y
-  simp only [UInt256.sdiv,if_neg (Nat.ne_of_gt pos),UInt256.toSignedNat,if_pos x,if_pos y,
+  simp only [UInt256.sdiv,ite_eq_right (Nat.ne_of_gt pos),UInt256.toSignedNat,ite_eq_left x,ite_eq_left y,
     ← Int.ofNat_tdiv,UInt256.ofSignedInt,Int.emod_eq_of_lt (Int.natCast_nonneg _)
       (show (↑(a.toNat/b.toNat) : Int) < UInt256.size by omega),Int.toNat_natCast]
   exact Nat.mod_eq_of_lt fits

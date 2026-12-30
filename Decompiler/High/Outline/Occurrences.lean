@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Decompiler.High.Outline.Payload
 import Decompiler.High.Outline.Packing
 import Decompiler.High.Outline.Forwarded
@@ -80,7 +81,7 @@ private theorem probe_eq (target : Option Nat) (e : Expr) :
     cases target.any (EvmLang.High.Inline.operands · es) with
     | true => rfl
     | false =>
-      simp only [outcome,Bool.false_eq_true,if_false,Option.map_some,Option.some.injEq,
+      simp only [outcome,Bool.false_eq_true,ite_false,Option.map_some,Option.some.injEq,
         headWeight_eq,EvmLang.High.Inline.weight,EvmLang.High.Inline.weights]
       split <;> omega
   | literal v =>

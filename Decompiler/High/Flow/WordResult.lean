@@ -90,8 +90,8 @@ private theorem terminalState (a : Exit) (s : State) (pc p offset count v : UInt
       lo.activeWords.toNat := by
     change MachineState.activeWordsAfter s.activeWords.toNat offset.toNat count.toNat = s.activeWords.toNat
     obtain ⟨len,_,stop⟩ := cover
-    simp only [fits, MachineState.activeWordsAfter,if_neg (Nat.ne_of_gt len),
-      if_neg (by decide : (32 : Nat) ≠ 0)] at enough ⊢
+    simp only [fits, MachineState.activeWordsAfter,ite_eq_right (Nat.ne_of_gt len),
+      ite_eq_right (by decide : (32 : Nat) ≠ 0)] at enough ⊢
     have old : (p.toNat + 32 - 1) / 32 + 1 ≤ s.activeWords.toNat :=
       Nat.le_trans (Nat.le_max_right _ _) (Nat.le_of_eq enough)
     exact Nat.max_eq_left (by omega)
@@ -100,7 +100,7 @@ private theorem terminalState (a : Exit) (s : State) (pc p offset count v : UInt
     rw [same,Nat.sub_self]
     exact Nat.zero_le _
   unfold Exit.complete
-  rw [dif_pos supported,paidRange lo _ _ same supported]
+  rw [dite_eq_left supported,paidRange lo _ _ same supported]
   change a.finish (raw (written s p v) pc rest)
     (MachineState.readPadded (written s p v).memory offset.toNat count.toNat) = _
   rw [wordAt _ _ _ _ _ cover]
@@ -144,9 +144,9 @@ private theorem pushSource (op : Operation.PushOp) (imm : DecompilerBase.Formal.
       else fault (raw s pc ws) := by
   unfold runOp; dsimp only
   by_cases paid : Gas.baseCost .Osaka (.Push op) ≤ s.gasAvailable
-  · rw [dif_pos (show Gas.baseCost .Osaka (.Push op) ≤ (raw s pc ws).gasAvailable from paid),if_pos paid]
+  · rw [dite_eq_left (show Gas.baseCost .Osaka (.Push op) ≤ (raw s pc ws).gasAvailable from paid),ite_eq_left paid]
     rw [paidPush op imm v width encoding s pc ws paid]; rfl
-  · rw [dif_neg (show ¬ Gas.baseCost .Osaka (.Push op) ≤ (raw s pc ws).gasAvailable from paid),if_neg paid]
+  · rw [dite_eq_right (show ¬ Gas.baseCost .Osaka (.Push op) ≤ (raw s pc ws).gasAvailable from paid),ite_eq_right paid]
     rfl
 
 private theorem throughPush {d : Document} {cut src pc value s env ks body} (ins : PushStep src pc value)
@@ -160,19 +160,19 @@ private theorem throughPush {d : Document} {cut src pc value s env ks body} (ins
   have high := firstStep ready (feeStep (d := d) (env := env) (ks := ks) ready ins.cost body)
   have quiet : ∀ x y, operationEvents (.Push ins.op) x y = [] := fun _ _ => rfl
   by_cases enough : ins.cost ≤ s.gasAvailable
-  · rw [if_pos (show Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
+  · rw [ite_eq_left (show Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
     have next : Ready src (raw (deduct source (Gas.baseCost .Osaka (.Push ins.op)))
         (pc+UInt256.ofNat ins.width) (value::ws)) :=
       (r.deduct (Gas.baseCost .Osaka (.Push ins.op))).raw _ _
     have step := lowStep r low
     rw [instructionEvents r ins.site,quiet,observeLive next] at step
-    rw [if_pos enough,observeLive (ready.deduct ins.cost)] at high
+    rw [ite_eq_left enough,observeLive (ready.deduct ins.cost)] at high
     obtain ⟨n,resume⟩ := resumeFirst (d := d) (env := env) (ks := ks) (ready.deduct ins.cost) body
     exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high resume⟩ tail
-  · rw [if_neg (show ¬ Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
+  · rw [ite_eq_right (show ¬ Gas.baseCost .Osaka (.Push ins.op) ≤ source.gasAvailable from enough)] at low
     have step := lowStep r low
     rw [instructionEvents r ins.site,quiet,List.nil_append] at step
-    rw [if_neg enough] at high
+    rw [ite_eq_right enough] at high
     have same : observeExit (fault (raw source pc ws)) = observeExit (fault s) := rfl
     rw [same] at step
     exact Open.join ⟨0,Steps.one step⟩ ⟨0,Steps.one high⟩ (Open.done (r.raw pc ws).faultDone ready.faultDone)
@@ -219,14 +219,14 @@ def lift {src pc p port} (w : Window src pc p) (arg : Arg) (rest : List Arg)
     let after := prependFee (.fixed w.length.cost) middle
     have high := firstStep ready (highStore (d := d) (env := env) (ks := ks) (e := after) ready p)
     by_cases enough : storeCost s p ≤ s.gasAvailable
-    · rw [if_pos enough] at low
+    · rw [ite_eq_left enough] at low
       let next := expanded s p
       have live := readyExpanded ready p
       have step := lowStep ready low
       rw [instructionEvents ready site] at step
       change reference.step lo = some (_,[] ++ observeExit (raw (written next p v) (pc+1) ws)) at step
       rw [observeLive ((readyWritten live p v).raw (pc+1) ws)] at step
-      rw [if_pos enough,observeLive live] at high
+      rw [ite_eq_left enough,observeLive live] at high
       have live1 := live.deduct w.length.cost
       have live2 := live1.deduct w.address.cost
       have exitCap : (w.offset::w.count::ws).length+w.action.op.pushArity ≤ 1024+w.action.op.popArity := by
@@ -237,7 +237,7 @@ def lift {src pc p port} (w : Window src pc p) (arg : Arg) (rest : List Arg)
       have one := throughPush w.length p v ws live (by omega) two
       obtain ⟨n,resume⟩ := resumeFirst (d := d) (env := env) (ks := ks) live after
       exact Open.join ⟨0,Steps.one step⟩ ⟨n,Steps.cons (a := []) high resume⟩ one
-    · rw [if_neg enough] at low high
+    · rw [ite_eq_right enough] at low high
       have step := lowStep ready low
       rw [instructionEvents ready site] at step
       change reference.step lo = some (fault lo,[] ++ observeExit (fault s)) at step

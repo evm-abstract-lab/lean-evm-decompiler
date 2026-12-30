@@ -28,7 +28,7 @@ theorem copyWordsAlong_outside (memory : ByteMemory) (source destination : Nat �
     have miss : ¬(destination n ≤ p ∧ p < destination n+32) := by
       have last := outside n (by omega)
       omega
-    simp only [copyWordsAlong,putWord,if_neg miss]
+    simp only [copyWordsAlong,putWord,ite_eq_right miss]
     apply ih
     intro j earlier
     exact outside j (by omega)

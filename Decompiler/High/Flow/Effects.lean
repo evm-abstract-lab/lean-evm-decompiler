@@ -121,11 +121,11 @@ private theorem Effect.model (a : Effect) (s : State) (pc : UInt256) (xs rest : 
   let fee := Gas.baseCost .Osaka a.op
   by_cases p : fee ≤ s.gasAvailable
   · unfold runOp kernel
-    simp only [dif_pos (show Gas.baseCost .Osaka a.op ≤ (raw s pc (xs++rest)).gasAvailable from p),
-      dif_pos (show Gas.baseCost .Osaka a.op ≤ s.gasAvailable from p)]
+    simp only [dite_eq_left (show Gas.baseCost .Osaka a.op ≤ (raw s pc (xs++rest)).gasAvailable from p),
+      dite_eq_left (show Gas.baseCost .Osaka a.op ≤ s.gasAvailable from p)]
     exact congrArg (DecompilerBase.Formal.finish t) (coreFrame a s pc xs rest arity fee p)
-  · simp only [runOp,kernel,dif_neg (show ¬ Gas.baseCost .Osaka a.op ≤ (raw s pc (xs++rest)).gasAvailable from p),
-      dif_neg (show ¬ Gas.baseCost .Osaka a.op ≤ s.gasAvailable from p)]
+  · simp only [runOp,kernel,dite_eq_right (show ¬ Gas.baseCost .Osaka a.op ≤ (raw s pc (xs++rest)).gasAvailable from p),
+      dite_eq_right (show ¬ Gas.baseCost .Osaka a.op ≤ s.gasAvailable from p)]
     rfl
 
 set_option maxRecDepth 4096 in
@@ -177,8 +177,8 @@ private theorem Effect.staged (a : Effect) {src s} (r : Ready src s) (xs : List 
     rw [show t.fork = .Osaka from r.osaka]
     dsimp only
     by_cases paid : Gas.baseCost .Osaka a.op ≤ t.gasAvailable
-    · simp only [dif_pos paid]; cases a <;> rfl
-    · simp only [dif_neg paid]; rfl
+    · simp only [dite_eq_left paid]; cases a <;> rfl
+    · simp only [dite_eq_right paid]; rfl
   have frame := a.model s s.pc xs [] arity
   rw [List.append_nil] at frame
   change collect a.op (applyOperation a.op t)

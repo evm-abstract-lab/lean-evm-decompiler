@@ -124,7 +124,7 @@ theorem storage_sound (snapshot : UInt256 → UInt256) (firstKey : UInt256)
       Sequence.storageWords_at_word snapshot firstKey index byte]
   · have outside : ¬i < (storage snapshot firstKey count).size := by
       simpa using inside
-    simp only [Sequence.at,outside,if_false,Sequence.storageWords,inside]
+    simp only [Sequence.at,outside,ite_false,Sequence.storageWords,inside]
 
 /-- A bridge from the actual sequence of SLOAD results to the immutable model.
     The caller supplies the per-iteration snapshot agreement; unchanged storage
@@ -158,7 +158,7 @@ theorem copy_sound (source : Sequence) (count : Nat) :
     rw [copy,appendChunks_at_chunk _ 32 count (fun _ => rfl) index byte,
       Sequence.slice_at byte]
   · have outside : ¬i < (copy source count).size := by simpa using inside
-    simp only [Sequence.at,outside,if_false,Sequence.slice,inside]
+    simp only [Sequence.at,outside,ite_false,Sequence.slice,inside]
 
 /-- A complete whole-word source is reproduced without truncation or padding.
     This is the length condition used when the renderer chooses length/32. -/

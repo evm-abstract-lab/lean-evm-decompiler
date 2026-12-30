@@ -73,14 +73,14 @@ theorem kernel_memory (k : Message) (a : Params) (s : State) (m : ByteArray)
   unfold kernel Decompiler.High.Flow.kernel
   dsimp only
   by_cases ok : Gas.baseCost .Osaka k.op ≤ s.gasAvailable
-  · simp only [dif_pos (show Gas.baseCost .Osaka k.op ≤ (changeMemory s m).gasAvailable from ok)]
+  · simp only [dite_eq_left (show Gas.baseCost .Osaka k.op ≤ (changeMemory s m).gasAvailable from ok)]
     let paid := (s.consumeGas _ ok).toSharedState
     cases k with
     | call => exact invoke .Call s.toSharedState paid a.gas a.target a.amount a.i a.n a.o a.size m equal
     | callcode => exact invoke .CallCode s.toSharedState paid a.gas a.target a.amount a.i a.n a.o a.size m equal
     | staticCall => exact invoke .StaticCall s.toSharedState paid a.gas a.target 0 a.i a.n a.o a.size m equal
     | delegate => exact invoke .DelegateCall s.toSharedState paid a.gas a.target 0 a.i a.n a.o a.size m equal
-  · simp only [dif_neg (show ¬ Gas.baseCost .Osaka k.op ≤ (changeMemory s m).gasAvailable from ok)]
+  · simp only [dite_eq_right (show ¬ Gas.baseCost .Osaka k.op ≤ (changeMemory s m).gasAvailable from ok)]
     rfl
 
 private theorem payload (s : State) (m : ByteArray) (p n : UInt256) (off : Nat)
