@@ -1,6 +1,7 @@
 import Decompiler.High.Simplify.Code
 import Decompiler.High.Simplify.Alignment
 import Decompiler.High.Simplify.Offsets
+import Decompiler.High.Simplify.Narrow
 
 /-!
 Reduce pure scalar operations only after substitution. Distinguish an
@@ -151,6 +152,7 @@ private theorem opposite (env : Locals) (a b : Expr) {op alt} (proof : inverted 
 inductive Projection where
   | predicate
   | negation
+  | narrow
   | aligned (sumFirst inputFirst : Bool)
   | offset (outerFirst innerFirst resultFirst : Bool)
 
@@ -162,6 +164,17 @@ private structure Form (e : Expr) where
   args : List Expr
   shape : Projection
   law : ∀ env, compute env e = compute env (.apply name fields args)
+
+private def repeatedCast? :
+    (name : String) → (fs : List Field) → (xs : List Expr) → Option (Form (.apply name fs xs))
+  | "cast", [f], [.apply "cast" [g] [x]] =>
+    if ok : f = g ∧ Narrow.supported f = true then
+      some ⟨"cast",[f],[x],.narrow,by
+        intro env
+        rw [← ok.1]
+        exact Narrow.repeated ok.2 env x⟩
+    else none
+  | _,_,_ => none
 
 private def rejected (e : Expr) : Form (test "==" e) :=
   ⟨"!",[],[e],.negation,fun env => negative env e⟩
@@ -178,17 +191,106 @@ private def atZero : (op : String) → (e : Expr) → Option (Form (test op e))
     else none
   | _,_ => none
 
+/-- A comparison of a materialized flag with zero yields the same
+    result in either operand order, including failed reads. -/
+private theorem zero_left {name : String} (op : name = "==" ∨ name = "!=")
+    (env : Locals) (x : Expr) :
+    compute env (.apply name [] [.literal (.uint 0),.apply "bool.word" [] [x]]) =
+      compute env (test name x) := by
+  rw [test_eq]
+  simp only [compute,readTerm,readTerms]
+  rcases op with rfl|rfl <;> cases readTerm none env x with
+  | none => rfl
+  | some v => cases v <;> first | rfl | (rename_i b; cases b <;> rfl)
+
+private def reflected (name : String) (x : Expr) :
+    Option (Form (.apply name [] [.literal (.uint 0),.apply "bool.word" [] [x]])) := do
+  if op : name = "==" ∨ name = "!=" then
+    let t ← atZero name x
+    return ⟨t.name,t.fields,t.args,t.shape,fun env => (zero_left op env x).trans (t.law env)⟩
+  else none
+
 private def form? (name : String) :
     (fs : List Field) → (es : List Expr) → Option (Form (.apply name fs es))
   | [], [.apply "bool.word" [] [x],.literal (.uint n)] =>
     if zero : n = 0 then zero.symm ▸ atZero name x else none
+  | [], [.literal (.uint n),.apply "bool.word" [] [x]] =>
+    if zero : n = 0 then zero.symm ▸ reflected name x else none
   | _,_ => none
+
+/-- The usage census can budget the exact predicate that would replace
+    a comparison with zero. Ask the rewriter itself, so the supported
+    operators, arities and treatment of failed scalar reads cannot drift. -/
+def zeroPredicate? (op : String) (value : Expr) :
+    Option {p : Expr // ∀ env,
+      compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p ∧
+      compute env (.apply op [] [.literal (.uint 0),value]) = compute env p} := do
+  if ok : op = "==" ∨ op = "!=" then
+    match (dependent := true) value with
+    | .apply "bool.word" [] [x] =>
+      let r ← atZero op x
+      let .predicate := r.shape | none
+      return ⟨.apply r.name r.fields r.args,fun env =>
+        ⟨r.law env,(zero_left ok env x).trans (r.law env)⟩⟩
+    | _ => none
+  else none
 
 structure Result (q : Scope) (e : Expr) where
   value : Expr
   source : Nat
   shape : Projection
   valid : Code q e value
+
+/-- A successful substitution installed an actual word in the old
+    environment. A missing or non-Boolean input would instead have
+    failed, so the current target still contains the original flag. -/
+private theorem savedFlag {q : Scope} {x y : Locals} {n flag : Nat} (ok : q.agree x y)
+    (hit : q.subst.get? n = some (flagWord flag)) :
+    ∃ b, y.lookup flag = some (.boolean b) ∧
+      x.lookup n = some (.uint (if b then 1 else 0)) := by
+  have known := ok n
+  rw [hit] at known
+  obtain ⟨_,_,read,present⟩ := known
+  simp only [compute,flagWord,readTerm,readTerms] at read
+  cases found : y.lookup flag with
+  | none => rw [found] at read; exact False.elim (present read)
+  | some v =>
+    rw [found] at read
+    cases v <;> try exact False.elim (present read)
+    rename_i bit
+    exact ⟨bit,rfl,by cases bit <;> exact read⟩
+
+private def flagAt (q : Scope) (n : Nat) :
+    Option {flag // q.subst.get? n = some (flagWord flag)} :=
+  match q.subst.get? n with
+  | some (.apply "bool.word" [] [.var k]) => some ⟨k,rfl⟩
+  | _ => none
+
+private def flagTest? (q : Scope) :
+    (op : String) → (fs : List Field) → (es : List Expr) → Option (Result q (.apply op fs es))
+  | "!=", [], [.var n,.literal (.uint z)] => do
+    let ⟨flag,hit⟩ ← flagAt q n
+    if zero : z = 0 then
+      return ⟨.var flag,n,.predicate,.flagTest (limit := n+1)
+        (by simp [simple,admissible,admissibleList,show unaryOutput "!=" [] = true from rfl]) (by
+          intro x y agree
+          obtain ⟨b,actual,word⟩ := savedFlag agree hit
+          refine ⟨b,?_,actual⟩
+          simp only [compute,readTerm,readTerms,word,zero]
+          cases b <;> rfl)⟩
+    else none
+  | "!=", [], [.literal (.uint z),.var n] => do
+    let ⟨flag,hit⟩ ← flagAt q n
+    if zero : z = 0 then
+      return ⟨.var flag,n,.predicate,.flagTest (limit := n+1)
+        (by simp [simple,admissible,admissibleList,show unaryOutput "!=" [] = true from rfl]) (by
+          intro x y agree
+          obtain ⟨b,actual,word⟩ := savedFlag agree hit
+          refine ⟨b,?_,actual⟩
+          simp only [compute,readTerm,readTerms,word,zero]
+          cases b <;> rfl)⟩
+    else none
+  | _,_,_ => none
 
 /-- A complemented mask can be a very large word even when the
     enclosing expression has a short literal result. Do not first
@@ -278,8 +380,11 @@ def apply? {q : Scope} {name : String} {fs : List Field} {es xs : List Expr}
           rw [op.1,op.2]
           exact t.equal y)⟩
     return ← none
-  let [.var i,.literal _] := es | none
-  let t ← form? name fs xs
+  let some i := (match es with
+    | [.var i] | [.var i,.literal _] | [.literal _,.var i] => some i
+    | _ => none) | none
+  if let some flag := flagTest? q name fs es then return flag
+  let t ← if name == "cast" then repeatedCast? name fs xs else form? name fs xs
   let limit := 1048576
   if safe : simple limit (.apply name fs es) = true ∧
       simple limit (.apply t.name t.fields t.args) = true then

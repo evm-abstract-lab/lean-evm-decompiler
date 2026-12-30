@@ -655,6 +655,69 @@ def check_storage_loop_sites(path, source, original):
         assert verify(path, packet, source=edited)["mapping"] == "replayed"
 
 
+def check_short_circuit_sites(data, first_pc, second_pc, join_pc):
+    # The rule for a word join is proved in Lean. The native projections
+    # must still distinguish the two tests and each conditional charge.
+    f = data["formal"]
+    rows = f["certificate"]["rows"]
+    locs = {(m["step"], m["role"]): m for m in data["mapping"]}
+
+    def term(m):
+        visible = f["reading"][m["readingStart"]:m["readingEnd"]]
+        assert visible == f["text"][m["start"]:m["end"]]
+        return visible
+
+    seen = bypassed = 0
+    for i, r in enumerate(rows):
+        if r["pc"] != first_pc:
+            continue
+        assert r["opcode"] == 0x57
+        # WETH also reaches this code with a known caller. Both jumps
+        # still have independent charges on the already resolved path.
+        if (i, "statement") not in locs:
+            assert [rows[k]["pc"] for k in range(i, i+5)] == [1810, 1972, 1973, 1974, 1977]
+            for j in (i, i+4):
+                fee = locs[j, "resource"]
+                assert f["text"][fee["start"]:fee["end"]] == "10"
+            bypassed += 1
+            continue
+        second = i + (40 if first_pc == 1810 else 4)
+        exit_step = second + (4 if first_pc == 1810 else 3)
+        assert (rows[second]["pc"], rows[exit_step]["pc"]) == (second_pc, join_pc)
+        assert rows[exit_step]["opcode"] == 0x57
+        first, other, test = locs[i, "statement"], locs[second, "value"], locs[exit_step, "statement"]
+        a, b, flag = term(first), term(other), term(test)
+        assert re.fullmatch(r"x\d+", flag)
+        assert first["end"] <= other["start"] < other["end"] < test["start"]
+        if rows[second]["opcode"] == 0x15:
+            assert re.fullmatch(r"\(x\d+ == x\d+\)", a)
+            assert re.fullmatch(r"\(x\d+ == evm\.not\(0\)\)", b)
+            load = locs[second - 2, "value"]
+            assert rows[second - 2]["opcode"] == 0x54
+            assert term(load).startswith("evm.sload(slot.mapping(slot.mapping(")
+            assert first["end"] < load["start"] < load["end"] < other["start"]
+            snippet = f["reading"][first["readingStart"]:test["readingEnd"]]
+            assert snippet.startswith(a + " || {") and snippet.endswith("unless " + flag)
+            assert snippet.count("evm.sload(") == 1
+            assert [o["pc"] for o in other["origins"]] == [1971, 1970]
+            assert [o["pc"] for o in test["origins"]] == [1977, 1973]
+            start = second - 1
+        else:
+            assert rows[second]["opcode"] == 0x11
+            assert re.fullmatch(r"\(x\d+ > 0\)", a) and re.fullmatch(r"\(x\d+ > 0\)", b)
+            assert f["reading"][first["readingEnd"]:other["readingStart"]] == " && "
+            start = i + 1
+        charges = [locs[j, "resource"] for j in range(start, exit_step)]
+        assert all(left["end"] < right["start"] for left, right in zip(charges, charges[1:]))
+        for j, charge in enumerate(charges, start):
+            assert f["text"][charge["start"]:charge["end"]] == str(rows[j]["gas"])
+            assert charge["origins"][0]["pc"] == rows[j]["pc"]
+            if j <= second:
+                assert f["reading"][charge["readingStart"]:charge["readingEnd"]] == b
+        seen += 1
+    assert (seen, bypassed) == ((1, 1) if first_pc == 1810 else (8, 0))
+
+
 def check_storage_lengths(path, weth):
     # Every recovered expression has an independent native source span.
     # No alias is inferred between the two reads of a given slot.
@@ -735,6 +798,11 @@ def check_dispatcher(path):
     changed_weth = weth[:1089*2] + "f0" + weth[1090*2:]
     real = artifact(weth)
     check_storage_lengths(path.with_suffix(".evm"), real)
+    check_short_circuit_sites(real, 1810, 1971, 1977)
+    original = real["formal"]["text"]
+    changed = original.replace(" || {", " && {", 1)
+    assert original != changed
+    verify_text(path.with_suffix(".evm"), weth, changed, 1)
     check_storage_loop_sites(path, weth, real)
     check_shared_indices(real, [2], 3)
     assert real["formal"]["status"] == "certified"
@@ -744,6 +812,24 @@ def check_dispatcher(path):
     assert "overlay(buffer, 64, pack_bytes<uint256>(96))" not in real["formal"]["text"]
     assert "return pack_bytes<uint256>(1)" in real["formal"]["reading"]
     rows = real["formal"]["certificate"]["rows"]
+    # Each direct LOG has one writer and a separate exact payment.
+    # Contexts can have the same PC, so match by the actual step.
+    log_sites = [m for m in real["mapping"] if m["role"] == "statement"
+                 and 0xA0 <= rows[m["step"]]["opcode"] <= 0xA4]
+    assert len(log_sites) == 7
+    for event in log_sites:
+        arity = rows[event["step"]]["opcode"] - 0xA0
+        name = f"evm.log{arity}("
+        [writer] = [m for m in real["mapping"] if m["origins"][0]["kind"] == "word-writer"
+                    and m["start"] == event["start"] + len(name)]
+        [fee] = [m for m in real["mapping"] if m["step"] == writer["step"] and m["role"] == "resource"]
+        assert writer["step"] < event["step"] and rows[writer["step"]]["opcode"] == 0x52
+        assert fee["precision"] == "direct" and fee["origins"][0]["pc"] == writer["origins"][0]["pc"]
+        assert real["formal"]["text"][fee["start"]:fee["end"]] == "memory(3, 96, 32, 0)"
+        for view, left, right in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+            field = real["formal"][view][writer[left]:writer[right]]
+            assert field.startswith("pack_bytes<uint256>(")
+            assert real["formal"][view][event[left]:event[right]].startswith(name + field + ", ")
     [entry] = [m for m in real["mapping"] if rows[m["step"]]["pc"] == 4]
     assert entry["role"] == "resource"
     assert real["formal"]["text"][entry["start"]:entry["end"]] == "memory(3, 64, 32, 0)"
@@ -1620,6 +1706,7 @@ def check_error_windows(temp, data):
     formal = data["formal"]
     rows = formal["certificate"]["rows"]
     for pc, mode, message in [(20006, "copy", "UniswapV2Library: IDENTICAL_ADDRESSES"),
+                              (20202, "words", "UniswapV2Library: ZERO_ADDRESS"),
                               (3670, "words", "UniswapV2Router: EXPIRED")]:
         hits = [m for m in data["mapping"] if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
         assert hits
@@ -1627,8 +1714,13 @@ def check_error_windows(temp, data):
         for loc in hits:
             text = formal["text"][loc["start"]:loc["end"]]
             visible = formal["reading"][loc["readingStart"]:loc["readingEnd"]]
-            match = re.fullmatch(r"revert f(\d+)\(buffer\)", visible)
-            assert match and text.startswith("revert f" + match[1] + "(@gas(") and text.endswith(" buffer)")
+            match = re.fullmatch(r"revert f(\d+)\(buffer(?:, (\([^\n]+ != [^\n]+\)))?\)", visible)
+            assert match
+            paired = match[2] is not None
+            if paired:
+                assert pc in (20006, 20202) and text == visible
+            else:
+                assert text.startswith("revert f" + match[1] + "(@gas(") and text.endswith(" buffer)")
             helper = formal["certificate"]["functions"][int(match[1])]
             names.add(helper["id"])
             assert any(call["start"] == loc["start"] + 7 and call["end"] == loc["end"] and
@@ -1638,8 +1730,19 @@ def check_error_windows(temp, data):
             for view, lo, hi in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
                 body = formal[view][block[lo]:block[hi]]
                 # Both the cursor reload and the final window need the exact message.
-                assert body.count(f'abi.error_{mode}_window(x0, x1, ascii"{message}", ') == 2
                 assert "overlay(" not in body
+                if paired:
+                    assert body.startswith("if x1 {")
+                    yes, no = body.split("} else {")
+                    # The replayed first condition selects the second error on true.
+                    arm = no if pc == 20006 else yes
+                    charge = "3" if pc == 20006 else "3, 3"
+                    if view == "text":
+                        assert f"let x2 = @gas({charge}, memory(3, 64, 32, 0)) unpack_bytes" in arm
+                    assert arm.count(f'abi.error_{mode}_window(x0, x2, ascii"{message}", ') == 2
+                    assert body.count(f'ascii"{message}"') == 2
+                else:
+                    assert body.count(f'abi.error_{mode}_window(x0, x1, ascii"{message}", ') == 2
         assert len(names) == 1
         changed = formal["text"].replace('ascii"' + message + '"', 'ascii"wrong"', 1)
         verify_text(temp / f"shared-{mode}.evm", data["source"][2:], changed, code=1)
@@ -1709,6 +1812,31 @@ def check_storage_and_constants(temp):
         assert formal["reading"][loc["readingStart"]:loc["readingEnd"]] == expected
     assert verify(temp / "inverted.json", data, source=source)["mapping"] == "replayed"
     verify_text(temp / "inverted.evm", source, formal["text"].replace(" >= ", " < "), 1)
+
+    # A four-byte constant used to keep a comparison in its own word.
+    # After eliminating that binding, the original comparison and the
+    # consuming jump still point at one complete predicate. Check both
+    # byte projections and every price. PUSH0 with EQ puts zero on
+    # the left. PUSH0 with POP leaves the original flag in place.
+    for opcode, positive, inverse in (("14", "==", "!="), ("10", "<", ">="), ("11", ">", "<=")):
+        cases = (("5f5015610013", inverse, 15, "2"), ("5f50610012", positive, 14, "2"),
+                 ("5f14610012", inverse, 14, "3"), ("5f1415610013", positive, 15, "3"))
+        for suffix, op, pc, price in cases:
+            source = "6004356312345678" + opcode + suffix + "575f5ffd5b602a5f5260205ff3"
+            data = artifact(source)
+            formal = data["formal"]
+            rows = formal["certificate"]["rows"]
+            assert "bool.word" not in formal["text"]
+            for site, role in [(8, "value"), (pc, "statement")]:
+                [link] = [m for m in data["mapping"]
+                          if rows[m["step"]]["pc"] == site and m["role"] == role]
+                for view, start, end, arg in (("text", "start", "end", "@use(x0)"),
+                                              ("reading", "readingStart", "readingEnd", "abi.head(0)")):
+                    assert formal[view].encode()[link[start]:link[end]].decode() == f"(0x12345678 {op} {arg})"
+            prices = ["3", "3", "3", "2", price] + (["3"] if pc == 15 else []) + ["3", "10"]
+            assert list(payment_spans(formal["text"]).values())[:len(prices)] == prices
+            assert verify(temp / "word-test.json", data, source=source)["mapping"] == "replayed"
+            verify_text(temp / "word-test.evm", source, formal["text"].replace("3, 2, " + price, "3, 2", 1), 1)
 
     # Overwritten scratch words keep their charges and point to the
     # first key. Only the surviving writes point at the final assignment.
@@ -1844,6 +1972,76 @@ def check_forwarded_replies(temp):
     assert empty["reading"] == "return bytes.zeros(evm.returndatasize())"
     assert "reply_range(3, 0, 0, 0, 3)" in empty["text"]
     verify_text(temp / "zero-copy.evm", source, empty["text"])
+
+
+def check_paired_addresses():
+    # The pair proof covers evaluation. Check native address spelling,
+    # caller prices, and both sets of MLOAD locations in the artifact.
+    start = (Path(__file__).parent / "Fixtures/shared-scalars.hex").read_text().strip()
+    assert start.endswith("00")
+
+    def load(i):
+        return f"61{96 + 32 * i:04x}51"
+
+    pairs = "".join(load(i) + load(i + 1) + "80558055" for i in range(0, 48, 2))
+    singles = "".join(load(i) + "8055" for i in range(48, 64))
+    source = start[:-2] + "365f5f37" + pairs + singles + "00"
+    packet = artifact(source)
+    doc = packet["formal"]
+    rows = doc["certificate"]["rows"]
+    [reader] = [f for f in doc["certificate"]["functions"] if len(f["calls"]) == 24]
+    body = reader["body"]
+    text = doc["text"][body["start"]:body["end"]]
+    assert text.count("memory(") == 1 and "@gas(3, memory(3, x2, 32, 0))" in text
+    links = [m for m in packet["mapping"] if body["start"] <= m["start"] < body["end"]
+             and rows[m["step"]]["opcode"] == 0x51]
+    assert len(links) == len({m["step"] for m in links}) == 48
+    raw = bytes.fromhex(source)
+    for i, call in enumerate(reader["calls"]):
+        a, b = 96 + 64 * i, 128 + 64 * i
+        assert doc["reading"][call["readingStart"]:call["readingEnd"]] == (
+            f"f{reader['id']}(buffer, {a}, {b})")
+        assert doc["text"][call["start"]:call["end"]] == (
+            f"f{reader['id']}(@gas(3, memory(3, {a}, 32, 0)) buffer, {a}, {b})")
+        for j, addr in enumerate((a, b)):
+            link = links[2 * i + j]
+            pc = rows[link["step"]]["pc"]
+            assert raw[pc - 3:pc] == b"\x61" + addr.to_bytes(2, "big")
+            assert link["role"] == "value" and link["precision"] == "direct"
+            target = f"unpack_bytes<uint256>(slice_zero_padded(x0, x{j+1}, 32))"
+            assert doc["text"][link["start"]:link["end"]] == target
+            assert doc["reading"][link["readingStart"]:link["readingEnd"]] == target
+
+
+def check_private_image():
+    # The first call has no spare name below x1. Check that its private
+    # image is installed inside the RHS and later calls remain direct.
+    code = bytearray()
+    for _ in range(16):
+        base = len(code)
+        code.extend(bytes.fromhex(f"341561{base+19:04x}5760116020526021602261{base+24:04x}56"))
+        code.extend(bytes.fromhex("5b604160425b5560605fa0"))
+    packet = artifact(code.hex() + "00")
+    doc = packet["formal"]
+    [helper] = doc["certificate"]["functions"]
+    body = helper["body"]
+    calls = helper["calls"]
+    assert len(calls) == 16
+    first = calls[0]
+    reading = doc["reading"]
+    assert reading[:first["readingStart"]].endswith("let (x1, x2) = {\n  let (x1..x3) = ")
+    assert reading[first["readingEnd"]:].startswith(";\n  buffer = x3;\n  (x1, x2)\n};")
+    assert all(reading[c["readingStart"]:c["readingEnd"]] == "f0(buffer, x0)" for c in calls)
+    assert all(reading[c["readingEnd"]:].startswith(";\nbuffer = ") for c in calls[1:])
+    rows = doc["certificate"]["rows"]
+    assert {m["step"] for m in packet["mapping"]} == set(range(len(rows)))
+    for opcode, term in [(0x57, "(x1 == 0)"), (0x52, "overlay(x0, 32,")]:
+        links = [m for m in packet["mapping"] if body["start"] <= m["start"] < body["end"]
+                 and m["role"] == "statement" and rows[m["step"]]["opcode"] == opcode]
+        assert len(links) == len({m["step"] for m in links}) == 16
+        for m in links:
+            assert term in doc["text"][m["start"]:m["end"]]
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
 
 
 def check_shared_decisions(temp):
@@ -2139,12 +2337,72 @@ def check_repeated_checks(temp):
             verify_text(temp / "after-call.evm", source, raw)
             verify_text(temp / "after-call.evm", source, raw[:fee["start"]] + "3" + raw[fee["end"]:], 1)
 
+    # Both entry samples read zero. After folding the sum, the two
+    # bytecode sites still own distinct prices before the actual store.
+    source = "3d3d015f5500"
+    data = artifact(source)
+    doc = data["formal"]
+    raw, rows = doc["text"], doc["certificate"]["rows"]
+    assert doc["reading"] == "evm.sstore(0, 0);\nstop"
+    assert "evm.returndatasize()" not in raw
+    prices = payment_spans(raw)
+    assert list(prices.values()) == ["2", "2", "3", "2"]
+    assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+    for pc, span in enumerate(list(prices)[:2]):
+        assert (rows[pc]["pc"], rows[pc]["opcode"], rows[pc]["gas"]) == (pc, 0x3d, 2)
+        [fee] = [m for m in data["mapping"] if m["step"] == pc]
+        assert fee["role"] == "resource" and (fee["start"], fee["end"]) == span
+        assert fee["origins"] == [{"kind": "gas-checkpoint", "pc": pc, "hirIndex": pc, "start": pc, "end": pc+1}]
+        assert doc["reading"][fee["readingStart"]:fee["readingEnd"]] == "evm.sstore(0, 0)"
+        verify_text(temp / "entry-reply.evm", source, raw[:span[0]] + "3" + raw[span[1]:], 1)
+    verify_text(temp / "entry-reply.evm", source, raw)
+    shifted = copy.deepcopy(data)
+    next(m for m in shifted["mapping"] if m["step"] == 1)["origins"][0]["pc"] = 0
+    verify(temp / "entry-reply.json", shifted, 1, source)
+
+    # Keep both mutable reads. A DELEGATECALL can replace the entire
+    # reply even with a zero-width output view, so it separates samples.
     for opcode, name in [("5a", "gas"), ("47", "selfbalance"), ("3d", "returndatasize")]:
-        raw = artifact(opcode * 2 + "015f5500")["formal"]["text"]
-        assert raw.count("evm." + name + "()") == 2
+        read = "evm." + name + "()"
+        if opcode != "3d":
+            assert artifact(opcode * 2 + "015f5500")["formal"]["text"].count(read) == 2
         call = opcode + "5f5f5f5f600461afc8f450" + opcode + "015f5500"
-        raw = artifact(call)["formal"]["text"]
-        assert raw.count("evm." + name + "()") == 2
+        data = artifact(call)
+        doc = data["formal"]
+        raw, rows = doc["text"], doc["certificate"]["rows"]
+        assert raw.count(read) == doc["reading"].count(read) == 2
+        first, last = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == int(opcode, 16)]
+        assert first["end"] < raw.index("evm.delegatecall_into(") < last["start"]
+        for pc, m in [(0, first), (12, last)]:
+            assert rows[m["step"]]["pc"] == pc and m["role"] == "value"
+            assert m["origins"][0]["pc"] == m["origins"][0]["hirIndex"] == pc
+            assert raw[m["start"]:m["end"]] == doc["reading"][m["readingStart"]:m["readingEnd"]] == read
+        verify_text(temp / "mutable-read.evm", call, raw[:last["start"]] + "x0" + raw[last["end"]:], 1)
+
+    # Four initial zeros supply the two views. The next length is
+    # sampled after DELEGATECALL. Even a zero-length copy at offset 1
+    # can fail before the final length sample pays its own 2 gas.
+    source = "3d3d3d3d335af4503d5f60015f3e3d015f5260205ff3"
+    data = artifact(source)
+    doc = data["formal"]
+    raw, rows = doc["text"], doc["certificate"]["rows"]
+    assert doc["reading"].count("evm.returndatasize()") == 1
+    assert doc["reading"].endswith("let x5 = evm.returndatasize();\nreturn pack_bytes<uint256>((x5 + x5))")
+    by_pc = {(rows[m["step"]]["pc"], m["role"]): m for m in data["mapping"]}
+    prices = payment_spans(raw)
+    for pc in [0, 1, 2, 3, 14]:
+        fee = by_pc[pc, "resource"]
+        assert fee["origins"][0]["pc"] == pc and prices[fee["start"], fee["end"]] == "2"
+    call, actual, bounds = by_pc[6, "statement"], by_pc[8, "value"], by_pc[13, "resource"]
+    paid, use = by_pc[14, "resource"], by_pc[14, "value"]
+    assert call["end"] < actual["start"] < bounds["start"] < paid["start"] < use["start"]
+    assert prices[bounds["start"], bounds["end"]] == "reply_range(3, 0, 1, 0, 3)"
+    for view, start, end in [("text", "start", "end"), ("reading", "readingStart", "readingEnd")]:
+        assert doc[view][actual[start]:actual[end]] == "evm.returndatasize()"
+        assert doc[view][use[start]:use[end]] == "x5" and doc[view][use[end]:].startswith(" + x5")
+    verify_text(temp / "copy-price.evm", source, raw)
+    for m, replacement in [(bounds, "reply_range(3, 0, 0, 0, 3)"), (paid, "3"), (use, "0")]:
+        verify_text(temp / "copy-price.evm", source, raw[:m["start"]] + replacement + raw[m["end"]:], 1)
 
     # The same caller cannot be strictly less or greater than itself.
     # A retired continuation has no executable SSTORE or source links.
@@ -2338,9 +2596,51 @@ def check_buffer_rewrites(temp):
     assert price(packet, 4, word) < price(packet, 8, word)
     verify_text(temp / "dynamic-alignment.evm", dependent, packet["formal"]["text"])
 
-    # Reading zero from pristine memory supplies the *address*, not
-    # the surviving data word. The folded literal has no address child.
+    # Exact LOG windows consume a word or byte. Verify the real field,
+    # the entire same-step memory charge and the original topic order.
+    for count in range(5):
+        topics = "".join(f"60{i:02x}" for i in range(count, 0, -1))
+        args = "".join(f", {i}" for i in range(1, count + 1))
+        for store, width in (("52", 32), ("53", 1)):
+            code = f"346061{store}{topics}60{width:02x}6061a{count}00"
+            packet = artifact(code)
+            view = packet["formal"]["reading"]
+            value = f"pack_bytes<uint{8 * width}>(evm.callvalue())"
+            log = f"evm.log{count}({value}{args})"
+            assert view == log + ";\nstop"
+            price(packet, 3, f"memory(3, 97, {width}, 0)")
+            [field] = [m for m in sites(packet, 3) if m["role"] == "value"]
+            [event] = sites(packet, 8 + 2 * count)
+            assert field["origins"][0]["kind"] == "word-writer" and field["precision"] == "conservative"
+            assert event["role"] == "statement" and event["precision"] == "direct"
+            assert view[field["readingStart"]:field["readingEnd"]] == value
+            assert view[event["readingStart"]:event["readingEnd"]] == log
+    # A shifted window, an extra byte, or a later input-dependent
+    # memory read must retain the real image and the borrowed view.
+    for tail in ("60206062a000", "60216061a000", "60206061a05f35515f5500"):
+        view = artifact("34606152" + tail)["formal"]["reading"]
+        assert "overlay(" in view and "evm.emit0(buffer.view(" in view
+
+    # This cursor was folded to zero. Both identical memory prices
+    # remain ordered and the writer owns the visible packed field.
     code = "60805f515260205fa000"
+    packet = artifact(code)
+    view = packet["formal"]["reading"]
+    assert view == "evm.log0(pack_bytes<uint256>(128));\nstop"
+    cost = "memory(3, 0, 32, 0)"
+    assert price(packet, 3, cost) < price(packet, 4, cost)
+    for pc in (3, 4):
+        [value] = [m for m in sites(packet, pc) if m["role"] == "value"]
+        assert value["precision"] == "conservative"
+        assert view[value["readingStart"]:value["readingEnd"]] == "pack_bytes<uint256>(128)"
+    assert verify(temp / "log-window.json", packet, source=code)["mapping"] == "replayed"
+    bad = packet["formal"]["text"].replace(cost, "memory(3, 1, 32, 0)", 1)
+    verify_text(temp / "log-window.evm", code, bad, 1)
+
+    # Reading zero from pristine memory supplies the *address*, not
+    # the surviving data word. The 33-byte view prevents forwarding.
+    # The folded literal still has no address child.
+    code = "60805f515260215fa000"
     packet = artifact(code)
     assert 'buffer = (bytes.zeros(31) ++ hex"80");' in packet["formal"]["reading"]
     assert len(sites(packet, 3)) == 1
@@ -2555,7 +2855,96 @@ def check_account_tests(temp):
     assert "evm.sstore(0, x0)" in live["reading"]
 
 
+def check_shifted_records(temp):
+    # A base can occupy the entire word between SHL and ADD. Check
+    # instruction starts, both transfer outcomes and the delivered text.
+    for conditional in (False, True):
+        code = bytearray(248)
+        base = "7f" + "ff" * 31 + "e5" if conditional else "6005"
+        lead = ("602035" if conditional else "") + "5f3560051b" + base + "01"
+        prefix = bytes.fromhex(lead + ("575f5ffd" if conditional else "56"))
+        code[:len(prefix)] = prefix
+        for i in range(49, 94):
+            if i % 32 != 5:
+                code[i] = 0x5b
+        # The residue matches at 165, but the byte is inside a PUSH2.
+        code[164:167] = bytes.fromhex("615bab")
+        for pc, word in [(101, 7), (133, 42)]:
+            code[pc:pc+9] = bytes.fromhex(f"5b60{word:02x}5f5260205ff3")
+        code[197:201] = bytes.fromhex("5b5f5ffd")
+        code[229:231] = bytes.fromhex("5b00")
+        src = code.hex()
+        data = artifact(src)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        rows = doc["certificate"]["rows"]
+        assert {r["pc"] for r in rows if r["opcode"] == 0x5b} == {101, 133, 197, 229}
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert ("evm.bad_branch()" if conditional else "evm.bad_jump()") in doc["reading"]
+        assert (" - 27" if conditional else "5 + ") in doc["reading"]
+        verify_text(temp / "based.evm", src, doc["text"].replace(" << 5", " << 4", 1), 1)
+
+    # Copy all bytes, including suffix data used by RETURN. The first
+    # two bytes select the arm. The MLOAD is still charged for the full 32-byte range.
+    for width, shift, missing in [(8, 3, 7), (33, 5, 0)]:
+        prior = "7f" + "ab" * 32 + "600752"
+        start = bytes.fromhex(prior + f"5f3560f81c60{shift:02x}1b61")
+        copy = bytes.fromhex(f"0160{width:02x}9060073960075160f01c56")
+        arm = bytes.fromhex(f"5b60{max(width, 32):02x}6007f3")
+        first = len(start) + 2 + len(copy)
+        base = first + 35 * len(arm)
+        stride = 1 << shift
+        records = b"".join(
+            (first + (i % 35)*len(arm)).to_bytes(2, "big") + bytes([i]) * (stride - 2)
+            for i in range(256))
+        src = (start + base.to_bytes(2, "big") + copy + arm * 35 + records[:len(records)-missing]).hex()
+        data = artifact(src)
+        doc = data["formal"]
+        assert doc["status"] == "certified"
+        assert doc["reading"].count("return ") == 35
+        assert ("evm.bad_jump()" in doc["reading"]) == bool(missing)
+        rows, text = doc["certificate"]["rows"], doc["text"]
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        [load] = [m for m in data["mapping"] if rows[m["step"]]["opcode"] == 0x51]
+        assert text[load["start"]:load["end"]] == "memory(3, 7, 32, 0)"
+        fee = f"memory(3, 7, {width}, 3)"
+        assert list(payment_spans(text).values()).count(fee) == 1
+        assert f"slice_zero_padded(evm.code(), ({base} + (x1 << {shift})), {width})" in text
+        assert "unpack_bytes<uint16>(slice_zero_padded(buffer, 7, 2))" in text
+        verify_text(temp / "record.evm", src, text)
+        verify_text(temp / "short-copy.evm", src, text.replace(fee, "memory(3, 7, 2, 3)"), 1)
+
+
 def check_shifted_table(temp):
+    # More than 32 physical destinations but only four at multiples
+    # of 64. The fifth apparent 0x5b at 192 belongs to PUSH2 data.
+    # Inspect the emitted targets, the failing arm and the price of
+    # each outgoing edge, including the untaken conditional edge.
+    for conditional in (False, True):
+        code = bytearray(330)
+        prefix = bytes.fromhex(("602035" if conditional else "") + "5f355f1a60061b" +
+                               ("575f5ffd" if conditional else "56"))
+        code[:len(prefix)] = prefix
+        code[16:59] = b"\x5b" * 43
+        for pc, block in [(64, "5b60075f5260205ff3"), (128, "5b5f5ffd"),
+                          (191, "615bab"), (256, "5b00"), (320, "5b602a5f5260205ff3")]:
+            value = bytes.fromhex(block)
+            code[pc:pc + len(value)] = value
+        src = code.hex()
+        data = artifact(src)
+        doc = data["formal"]
+        rows = doc["certificate"]["rows"]
+        branch = 10 if conditional else 7
+        prices = [doc["text"][m["start"]:m["end"]] for m in data["mapping"]
+                  if rows[m["step"]]["pc"] == branch and m["role"] == "resource"]
+        assert prices == (["10"] * 5 if conditional else ["8"] * 4)
+        assert {m["step"] for m in data["mapping"]} == set(range(len(rows)))
+        assert {r["pc"] for r in rows if r["opcode"] == 0x5b} == {64, 128, 256, 320}
+        assert "loop" not in doc["reading"] and " << 6" in doc["reading"]
+        assert ("evm.bad_branch()" if conditional else "evm.bad_jump()") in doc["reading"]
+        assert verify(temp / "stride.json", data, source=src)["ok"]
+        verify_text(temp / "stride.evm", src, doc["text"].replace(" << 6", " << 5", 1), 1)
+
     # The packed index is a full input byte, with more distinct targets
     # than the generic indirect search. Check the serialized dispatch,
     # a partial table, an invalid entry and the 32-byte load price.
@@ -2847,6 +3236,52 @@ class LabeledRuntime:
         for start, name in self.refs:
             self.code[start:start + 2] = self.labels[name].to_bytes(2, "big")
         return self.code.hex()
+
+
+def check_retained_length(temp):
+    # The theorem about overlap covers the cell lookup. Here the CLI must
+    # discover the length through a stack alias, remove the synthetic loop
+    # and still map every instruction, including the final physical label.
+    def program(reply, copied):
+        r = LabeledRuntime()
+        r.target("exit")
+        r.emit("600052")  # Save the destination at offset zero.
+        r.emit("6004608052")  # Four-byte payload at offset 160, length at 128.
+        r.push(0x12345678 << 224, 32)
+        r.emit("60a0526080600480")  # Retain the base below the CALL arguments.
+        r.push(reply, 1)
+        r.emit("600460a05f60045af1505051")
+        if copied:
+            r.emit("60c05260c05160e0525b60e051")  # Copy the count into a new entry.
+        r.emit("6020015f90525b60005156")  # A write at length + 32, then a saved jump.
+        r.emit("5b00" * 33)  # Too many valid destinations for the sparse fallback.
+        r.label("exit")  # Implicit STOP after the last JUMPDEST.
+        return r.finish()
+
+    views = []
+    for copied in (False, True):
+        source = program(160, copied)
+        packet = artifact(source)
+        doc = packet["formal"]
+        assert doc["status"] == "certified"
+        views.append(doc["reading"])
+        assert "loop" not in doc["reading"] and doc["reading"].endswith("stop")
+        assert doc["reading"].count("evm.call_into(") == 1
+        assert doc["text"].count("memory(3, 128, 32, 0)") == 2
+        assert "memory(3, 36, 32, 0)" in doc["text"]
+        assert ("memory(3, 224, 32, 0)" in doc["text"]) == copied
+        rows = doc["certificate"]["rows"]
+        assert {s["step"] for s in packet["mapping"]} == set(range(len(rows)))
+        assert (rows[-1]["pc"], rows[-1]["opcode"]) == (len(source) // 2 - 1, 0x5B)
+        assert sum(r["opcode"] == 0xF1 for r in rows) == 1
+        verify_text(temp / "length.evm", source, doc["text"])
+
+        # Moving the reply left by one byte can overwrite the length.
+        alias = program(159, copied)
+        verify_text(temp / "length.evm", alias, doc["text"], code=1)
+        other = artifact(alias)["formal"]
+        assert other["status"] == "hir-only" and other["reason"] == "unresolved jump destination"
+    assert views[0] == views[1]
 
 
 def check_closed_transfer(temp):
@@ -3296,6 +3731,41 @@ def check_interval_positions(temp):
     verify_text(temp / "interval.evm", source, doc["text"])
 
 
+def check_repeated_casts(temp):
+    # The word law holds in Lean. Check the two paid AND locations in
+    # both delivered projections after a store separates the two masks.
+    for prefix, width, field, arg in [
+        ("5f35", 160, "address", "evm.calldataload(0)"),
+        ("33", 128, "uint128", "evm.caller()"),
+    ]:
+        first = prefix + f"6001600160{width:02x}1b03"
+        second = first + "165f5f52" + f"{95 + width // 8:02x}" + "ff" * (width // 8)
+        source = second + "1660005260206000f3"
+        for profile in ("evm64", "unrestricted"):
+            data = artifact(source, profile)
+            doc = data["formal"]
+            read, text = doc["reading"], doc["text"]
+            cast = f"cast<{field}>"
+            assert read == f"return pack_bytes<uint256>({cast}({arg}))"
+            rows = doc["certificate"]["rows"]
+            steps = [i for i, r in enumerate(rows) if r["opcode"] == 0x16]
+            assert [rows[i]["pc"] for i in steps] == [len(first) // 2, len(second) // 2]
+            fees = []
+            for step in steps:
+                sites = [m for m in data["mapping"] if m["step"] == step]
+                [value] = [m for m in sites if m["role"] == "value"]
+                [price] = [m for m in sites if m["role"] == "resource"]
+                assert read[value["readingStart"]:value["readingEnd"]] == f"{cast}({arg})"
+                assert text[value["start"]:value["end"]] == f"{cast}(@use(x0))"
+                fees.append((price["start"], price["end"]))
+            assert fees[0][1] < fees[1][0]
+            assert [payment_spans(text)[k] for k in fees] == ["3", "3"]
+            path = temp / "narrow.evm"
+            verify_text(path, source, text)
+            start, end = fees[1]
+            verify_text(path, source, text[:start] + "2" + text[end:], code=1)
+
+
 def check_short_constants(temp):
     # Confirm native spelling, exact arithmetic locations and paid steps.
     # Zero and wraparound are covered by the word identities in Lean.
@@ -3669,6 +4139,216 @@ def checked_regions(temp):
             verify_text(temp / "region.evm", source, text.replace("2, 2", "2) @gas(2", 1), 1)
 
 
+def check_padded_range(data, fn):
+    # The old pair of setup expressions, both image alternatives and
+    # the single shared cursor read now have distinct declaration spans.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    rows = doc["certificate"]["rows"]
+    body, calls = fn["body"], fn["calls"]
+    assert len(calls) == 9
+    raw = text[body["start"]:body["end"]]
+    hold, rest = raw.split("} else {")
+    write, joined = rest.split("};")
+    assert hold.strip() == ("let x3 = (x1 + x2);\n"
+                            "  let x4 = @gas(3, 3, 3) (31 & x1);\n"
+                            "  let (_, x11, x12) = @gas(3, 3, 3, 10) if (x4 == 0) {\n"
+                            "    (x4, x3, x0)")
+    price = "memory(3, x5, 32, 0)"
+    assert write.count(price) == 2 and write.index(price) < write.index("exponent(10, x7)") < write.rindex(price)
+    assert "@gas(3, 3, 3, 2) (x4, (32 + x5), x9)" in write
+    assert joined.strip() == (
+        "let x13 = @gas(1, 2, 3, 2, 2, 2, 2, 2, 2, 3, 3, memory(3, 64, 32, 0)) "
+        "unpack_bytes<uint256>(slice_zero_padded(x12, 64, 32));\n"
+        "  let x14 = @gas(3, 3, 3) (x11 - x13);\n"
+        "  (x13, x14, x12)")
+    inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
+    jumps = set()
+    for opcode, role, term in [(0x01, "value", "(x1 + x2)"),
+                               (0x16, "value", "(31 & x1)"),
+                               (0x57, "statement", "(x4 == 0)"),
+                               (0x51, "value", "slice_zero_padded(x0, x5, 32)"),
+                               (0x0a, "value", "evm.exp(256, "),
+                               (0x52, "statement", "overlay(x0, x5,"),
+                               (0x51, "value", "slice_zero_padded(x12, 64, 32)"),
+                               (0x03, "value", "(x11 - x13)")]:
+        hits = [m for m in inside if rows[m["step"]]["opcode"] == opcode and m["role"] == role
+                and term in text[m["start"]:m["end"]]]
+        assert len(hits) == len({m["step"] for m in hits}) == len(calls), term
+        for m in hits:
+            assert m["precision"] == "direct"
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
+            if opcode == 0x57:
+                jumps.add(m["step"])
+            if opcode == 0x0a:
+                [cost] = [c for c in inside if c["step"] == m["step"] and c["role"] == "resource"]
+                assert text[cost["start"]:cost["end"]] == "exponent(10, x7)"
+                assert cost["end"] < m["start"]
+    for step in jumps:
+        setup = [m for m in inside if step - 3 <= m["step"] < step]
+        assert [rows[m["step"]]["opcode"] for m in setup] == [0x80, 0x15, 0x61]
+        assert all(m["role"] == "resource" and text[m["start"]:m["end"]] == "3" for m in setup)
+    for call in calls:
+        line = reading[:call["readingStart"]].splitlines()[-1]
+        slots = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", line)
+        assert slots and len(set(slots.groups())) == 3
+        assert reading[call["readingEnd"]:].splitlines()[1].strip() == f"buffer = {slots[3]};"
+        locs = [m for m in data["mapping"] if call["start"] <= m["start"] < call["end"]]
+        assert all(m["role"] == "resource" for m in locs)
+        assert [text[m["start"]:m["end"]] for m in locs] == list("122223233")
+        jumps.remove(locs[-1]["step"] + 8)
+    assert not jumps
+
+
+def check_padding_choice(data, fn):
+    # The final partial word needs an update only on the nonempty arm.
+    # Check physical positions in both projections for each occurrence.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    rows = doc["certificate"]["rows"]
+    body, calls = fn["body"], fn["calls"]
+    assert len(calls) == 9
+    raw = text[body["start"]:body["end"]]
+    hold, write = raw.split("} else {")
+    assert hold.strip() == "if (x1 == 0) {\n    (x1, x2, x0)"
+    price = "memory(3, x3, 32, 0)"
+    assert write.count(price) == 2
+    assert write.index(price) < write.index("exponent(10, x5)") < write.rindex(price)
+    assert "@gas(3, 3, 3, 2) (x1, (32 + x3), x7)" in write
+    inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
+    jumps = set()
+    for opcode, role, term in [(0x57, "statement", "(x1 == 0)"),
+                               (0x51, "value", "slice_zero_padded(x0, x3, 32)"),
+                               (0x0a, "value", "evm.exp(256, "),
+                               (0x52, "statement", "overlay(x0, x3,")]:
+        hits = [m for m in inside if rows[m["step"]]["opcode"] == opcode and m["role"] == role]
+        assert len(hits) == len({m["step"] for m in hits}) == len(calls)
+        for m in hits:
+            assert m["precision"] == "direct"
+            assert term in text[m["start"]:m["end"]]
+            assert term in reading[m["readingStart"]:m["readingEnd"]]
+            if opcode == 0x57:
+                jumps.add(m["step"])
+            if opcode == 0x0a:
+                [cost] = [c for c in inside if c["step"] == m["step"] and c["role"] == "resource"]
+                assert text[cost["start"]:cost["end"]] == "exponent(10, x5)"
+                assert cost["end"] < m["start"]
+    for call in calls:
+        # The three setup costs belong to this invocation. The fourth
+        # fee stays at the call. The test moves into the declaration.
+        local = [m for m in data["mapping"] if call["start"] <= m["start"] < call["end"]]
+        assert [rows[m["step"]]["opcode"] for m in local] == [0x80, 0x15, 0x61]
+        assert all(m["role"] == "resource" and text[m["start"]:m["end"]] == "3" for m in local)
+        jumps.remove(local[-1]["step"] + 1)
+        line = reading[:call["readingStart"]].splitlines()[-1]
+        slots = re.fullmatch(r" *let \((x\d+), (x\d+), (x\d+)\) = ", line)
+        assert slots and len(set(slots.groups())) == 3
+        assert reading[call["readingEnd"]:].splitlines()[1].strip() == f"buffer = {slots[3]};"
+    assert not jumps
+
+
+def check_guarded_choices(data, gates, errors):
+    # The two REVERT PCs share only the caller statement. Check their
+    # distinct payloads separately in check_error_windows.
+    if not gates and not errors:
+        return
+    [failure] = errors
+    formal = data["formal"]
+    reading = formal["reading"]
+    rows = formal["certificate"]["rows"]
+
+    def locations(pc):
+        hits = [m for m in data["mapping"]
+                if rows[m["step"]]["pc"] == pc and m["role"] == "statement"]
+        assert len(hits) == 60
+        return {(m["readingStart"], m["readingEnd"]) for m in hits}
+
+    assert sorted(len(g["calls"]) for g in gates) == [12, 16, 32]
+    assert len(failure["calls"]) == 60
+    first = locations(19926)
+    checks = locations(20100)
+    exits = {(u["readingStart"] - 7, u["readingEnd"]) for u in failure["calls"]}
+    assert len(exits) == 60 and exits == locations(20006) == locations(20202)
+    assert len(first) == 3 and len(checks) == 60
+    for gate in gates:
+        body = gate["body"]
+        code = formal["text"][body["start"]:body["end"]]
+        # One payment at the join, after the two independent alternatives.
+        price = "@gas(1, 3, 3, 2, 3, 2, 3, 3, 3, 3, 10)"
+        assert code.count(price) == 1
+        assert (code.index("@gas(1, 3, 3) (") < code.index("@gas(3, 3, 3, 8) (")
+                < code.index(price) < code.index("(0, 0, false)"))
+        start = body["readingStart"] + len("if ")
+        end = reading.index(" {", start)
+        assert (start, end) in first
+        for call in gate["calls"]:
+            lo, hi = call["readingStart"], call["readingEnd"]
+            actual = reading[lo:hi]
+            inputs = actual[actual.index("(") + 1:-1].split(", ")
+            test = re.sub(r"\bx(\d+)\b", lambda m: inputs[int(m[1])], reading[start:end])
+            names = reading[reading.rindex("let (", 0, lo) + 5:lo - 4]
+            if ".." in names:
+                second = "x" + str(int(names.split("..")[0][1:]) + 1)
+            else:
+                second = names.split(", ")[1]
+            word = f"cast<address>({second})" if "cast<address>(" in test else second
+            check = f"({word} != 0)"
+            fail = f"revert f{failure['id']}(buffer, {test})"
+            mark = reading.index("(", hi)
+            assert reading[hi:mark].strip() == ";"
+            assert reading.startswith(f"({check} || {fail});", mark)
+            assert (mark + 1, mark + 1 + len(check)) in checks
+            pos = mark + 1 + len(check) + len(" || ")
+            assert (pos, pos + len(fail)) in exits
+
+
+def nested_calls(data):
+    # An inner invocation has one physical span in a declaration. Its
+    # operations still account for every use of the enclosing function.
+    doc = data["formal"]
+    text, reading = doc["text"], doc["reading"]
+    defs = doc["certificate"]["functions"]
+    rows = doc["certificate"]["rows"]
+    nested = {}
+    for fn in defs:
+        for call in fn["calls"]:
+            owners = [g for g in defs if g["body"]["start"] <= call["start"] < g["body"]["end"]]
+            if not owners:
+                continue
+            [outer] = owners
+            body = outer["body"]
+            assert fn["id"] < outer["id"] and call["end"] <= body["end"]
+            assert body["readingStart"] <= call["readingStart"] < call["readingEnd"] <= body["readingEnd"]
+            assert call["start"] not in nested
+            nested[call["start"]] = outer
+            word = f"f{fn['id']}(x0, x1, x2)"
+            assert text[call["start"]:call["end"]] == reading[call["readingStart"]:call["readingEnd"]] == word
+            assert text[body["start"]:body["end"]].startswith(
+                f"let (x6, x7) = {word};\n"
+                "  let x8 = @gas(3, 3, 2, 2, 2, 2, 2, 8, 1, 3, 3) cast<address>(x6);\n"
+                "  let x9 = @gas(3, 3, 3, 3, 3, 3, memory(3, 64, 32, 0)) "
+                "unpack_bytes<uint256>(slice_zero_padded(x7, 64, 32));")
+            assert len(outer["calls"]) == 6 and len(fn["calls"]) == 25
+            for declaration, opcode, term, count in [
+                    (fn, 0x20, "evm.keccak256(", 2 * (len(fn["calls"]) - 1 + len(outer["calls"]))),
+                    (outer, 0x16, "cast<address>(x6)", len(outer["calls"])),
+                    (outer, 0x51, "slice_zero_padded(x7, 64, 32)", len(outer["calls"]))]:
+                span = declaration["body"]
+                links = [m for m in data["mapping"] if span["start"] <= m["start"] < span["end"]
+                         and m["role"] == "value" and rows[m["step"]]["opcode"] == opcode
+                         and term in text[m["start"]:m["end"]]]
+                assert len(links) == len({m["step"] for m in links}) == count
+                for m in links:
+                    assert term in reading[m["readingStart"]:m["readingEnd"]]
+            for site in outer["calls"]:
+                word = f"f{outer['id']}("
+                rhs = reading[site["readingStart"]:site["readingEnd"]]
+                assert re.fullmatch(r"f\d+\(buffer(?:, x\d+){5}\)", rhs)
+                prices = "@gas(1, 3, 2, 3, 3, 2, 8, 1, 3, 3, memory(3, 64, 32, 0)) "
+                assert text[site["start"]:site["end"]] == word + prices + rhs[len(word):]
+    return nested
+
+
 def router_roundtrip(temp):
     # Integration boundary for a large native document with nested loops.
     # The corpus runner measures the time budget separately on the host.
@@ -3691,17 +4371,32 @@ def router_roundtrip(temp):
     word_copies = []
     reply_buffers = []
     checked_choices = []
+    image_choices = []
+    nested = nested_calls(data)
+    guarded_choices = []
+    paired_errors = []
     for i, fn in enumerate(helpers):
         assert fn["id"] == i and len(fn["calls"]) >= 2
         node = fn["body"]
         value = formal["reading"][node["readingStart"]:node["readingEnd"]]
-        reply_buffer = value.startswith("if ") and "slice(x2, 0, x8)" in value
+        reply_buffer = value.startswith("if (x0 == 0) {") and (
+            "slice(x2, 0, x8)" in value or "slice(x2, 0, x0)" in value)
         if reply_buffer:
             reply_buffers.append(fn)
         checked = value.startswith("if ") and "(0, false)" in value
         if checked:
             checked_choices.append(fn)
-        pure_choice = value.startswith("if ") and not reply_buffer and not checked
+        image_choice = value.startswith("if (x1 == 0) {") and "(x1, x2, x0)" in value and "overlay(" in value
+        padded_range = value.startswith("let x3 = (x1 + x2);") and "(31 & x1)" in value and "overlay(" in value
+        if image_choice or padded_range:
+            image_choices.append(fn)
+        guarded = value.startswith("if ") and "(0, 0, false)" in value and " = if " in value
+        if guarded:
+            guarded_choices.append(fn)
+        paired = value.startswith("if x1 {") and "abi.error_" in value
+        if paired:
+            paired_errors.append(fn)
+        pure_choice = value.startswith("if ") and not (reply_buffer or checked or image_choice or paired)
         copy_loop = value.startswith("let (x12..x15) = {") and "loop -> (uint256, uint256, uint256, bytes)" in value
         if copy_loop:
             word_copies.append(fn)
@@ -3711,9 +4406,11 @@ def router_roundtrip(temp):
         forwarded = value == "slice(x1, 0, x0)"
         # Linear scalar calls carry the original prices on their first word.
         # Determine the form from actual operands, independently of the header.
-        use = fn["calls"][0]
+        # A local byte formal passed by an earlier declaration is not
+        # evidence that this function has an all-word argument list.
+        use = next((u for u in fn["calls"] if u["start"] not in nested), fn["calls"][0])
         first_call = formal["reading"][use["readingStart"]:use["readingEnd"]]
-        linear = value.startswith("let ") and first_call.startswith(f"f{i}(x")
+        linear = use["start"] not in nested and value.startswith("let ") and first_call.startswith(f"f{i}(x")
         if linear:
             scalar_blocks += 1
             assert not re.search(r"\bbuffer\b", value)
@@ -3730,7 +4427,11 @@ def router_roundtrip(temp):
                 assert last < use[first] < use[past] <= len(payload)
                 invocation = payload[use[first]:use[past]]
                 assert invocation.startswith(f"f{i}(".encode()) and invocation.endswith(b")")
-                if linear:
+                if use["start"] in nested:
+                    assert prefix == (f"fn f{i}(x0: bytes, x1: uint256, x2: uint256) -> "
+                                      "(uint256, bytes) {").encode()
+                    assert invocation == f"f{i}(x0, x1, x2)".encode()
+                elif linear:
                     actual = formal["reading"][use["readingStart"]:use["readingEnd"]]
                     assert re.fullmatch(r"f\d+\(x\d+(?:, x\d+)*\)", actual)
                     assert actual.count(", ") + 1 == prefix.count(b": uint256")
@@ -3759,6 +4460,28 @@ def router_roundtrip(temp):
                         assert invocation.endswith(b") " + actual[actual.index(b"buffer, "):])
                     else:
                         assert invocation == actual
+                elif image_choice or padded_range:
+                    assert prefix == (f"fn f{i}(x0: bytes, x1: uint256, x2: uint256) -> "
+                                      "(uint256, uint256, bytes) {").encode()
+                    actual = formal["reading"][use["readingStart"]:use["readingEnd"]].encode()
+                    assert re.fullmatch(rb"f\d+\(buffer, x\d+, x\d+\)", actual)
+                    charge = b"@gas(1, 2, 2, 2, 2, 3, 2, 3, 3, 3)" if padded_range else b"@gas(3, 3, 3, 10)"
+                    expected = actual.replace(b"buffer", charge + b" buffer") if view == "text" else actual
+                    assert invocation == expected
+                elif paired:
+                    assert prefix == f"fn f{i}(x0: bytes, x1: bool) -> bytes {{".encode()
+                    assert re.fullmatch(rb"f\d+\(buffer, \([^\n]+ != [^\n]+\)\)", invocation)
+                elif guarded:
+                    actual = formal["reading"][use["readingStart"]:use["readingEnd"]]
+                    assert prefix.endswith(b") -> (uint256, uint256, bool) {")
+                    assert re.fullmatch(r"f\d+\(x\d+(?:, x\d+)*\)", actual)
+                    assert actual.count(", ") + 1 == prefix.count(b": uint256")
+                    if view == "text":
+                        mark = f"f{i}("
+                        assert invocation.startswith((mark + "@gas(").encode())
+                        assert invocation.endswith((") " + actual[len(mark):]).encode())
+                    else:
+                        assert invocation.decode() == actual
                 elif pure_choice:
                     assert re.fullmatch(rb"f\d+\(x\d+(?:, x\d+)*\)", invocation)
                     assert invocation.count(b", ") + 1 == prefix.count(b": uint256")
@@ -3775,6 +4498,13 @@ def router_roundtrip(temp):
                     assert re.fullmatch(rb"f\d+\(buffer(?:, x\d+)*\)", invocation)
                 last = use[past]
     assert scalar_blocks > 0
+    [padding] = image_choices
+    if formal["reading"].startswith("if ", padding["body"]["readingStart"]):
+        check_padding_choice(data, padding)
+    else:
+        check_padded_range(data, padding)
+    check_guarded_choices(data, guarded_choices, paired_errors)
+    check_short_circuit_sites(data, 16032, 16037, 16042)
     # A shared loop retains its own paid load and store in the formal
     # declaration. Every physical repetition must still have a mapping.
     check_shared_indices(data, [3, 14], 4)
@@ -3895,8 +4625,21 @@ def router_roundtrip(temp):
     source_code = formal["text"]
     capture = source_code[region["start"]:region["end"]]
     assert "(x0, 96, x1)" in capture and "(x0, x3, x10)" in capture
-    charges = ["memory(3, 64, 32, 0)", "2) x0;", "memory(3, 64, 32, 0)", "@gas(2) x0;",
-               "memory(3, x3, 32, 0)", "@gas(2) x0;", "reply_range(3, x9, 0, x8, 3)"]
+    reading = formal["reading"][region["readingStart"]:region["readingEnd"]]
+    stored = "let x8 = x0;" in reading
+    width = "x8" if stored else "x0"
+    if stored:
+        charges = ["2) x0;", "memory(3, 64, 32, 0)", "@gas(2) x0;",
+                   "memory(3, x3, 32, 0)", "@gas(2) x0;"]
+        sample_meter = "@gas(2) x0"
+    else:
+        assert "let x7 = overlay(overlay(x1, 64," in reading
+        assert "let x5 =" not in reading and "let x8 =" not in reading
+        charges = ["@inline x5 = @gas(", ", 2) @gas(", "memory(3, 64, 32, 0)", "abi.dynamic_size(x0)",
+                   "let x7 = @gas(2) @gas(", "memory(3, x3, 32, 0)", "pack_bytes<uint256>(x0)",
+                   "@inline x9 = @gas(2) @gas(", "(x3 + 32)"]
+        sample_meter = "@gas(2) @gas("
+    charges = ["memory(3, 64, 32, 0)", *charges, f"reply_range(3, x9, 0, {width}, 3)"]
     after = 0
     for charge in charges:
         after = capture.index(charge, after) + len(charge)
@@ -3915,14 +4658,22 @@ def router_roundtrip(temp):
         assert cost["end"] < m["start"] and source_code[m["start"]:m["end"]] == "x0"
         assert formal["reading"][m["readingStart"]:m["readingEnd"]] == "x0"
         assert (cost["readingStart"], cost["readingEnd"]) == (m["readingStart"], m["readingEnd"])
+    # Check which x0 each original sample owns. A move to another x0
+    # must fail even if the resource and value are moved together.
+    anchors = ["abi.dynamic_size(", "pack_bytes<uint256>(", "let x8 = " if stored else "slice(x2, 0, "]
+    expected = [region["readingStart"] + reading.index(part + "x0") + len(part) for part in anchors]
+    samples = sorted(reply_steps(0x3d, "value"), key=lambda m: m["step"])
+    assert [m["readingStart"] for m in samples] == expected * len(reply["calls"])
     for m in reply_steps(0x3e, "statement"):
-        assert "slice(x2, 0, x8)" in source_code[m["start"]:m["end"]]
+        assert f"slice(x2, 0, {width})" in source_code[m["start"]:m["end"]]
+        assert f"slice(x2, 0, {width})" in formal["reading"][m["readingStart"]:m["readingEnd"]]
     by_site = reply_steps(0x3d, "value", data["mapping"])
     for site in reply["calls"]:
         [sample] = [m for m in by_site if site["start"] <= m["start"] < site["end"]]
         assert source_code[sample["start"]:sample["end"]] == "evm.returndatasize()"
-    for before, after in [("@gas(2) x0", "@gas(3) x0"), ("x9, 0, x8", "x9, 1, x8"),
-                          ("slice(x2, 0, x8)", "slice(x1, 0, x8)"), ("(x0, 96, x1)", "(x0, 97, x1)")]:
+    for before, after in [(sample_meter, sample_meter.replace("(2)", "(3)")), (f"x9, 0, {width}", f"x9, 1, {width}"),
+                          (f"slice(x2, 0, {width})", f"slice(x1, 0, {width})"),
+                          ("(x0, 96, x1)", "(x0, 97, x1)")]:
         bad = capture.replace(before, after, 1)
         assert bad != capture
         verify_text(temp / "reply-buffer.evm", source, source_code.replace(capture, bad, 1), code=1)
@@ -3970,10 +4721,15 @@ def router_roundtrip(temp):
     # The same address ordering decision is used under different prices.
     # Check both taken paths, their independent gas lists and actual callers.
     token = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
-    [sorter] = [fn for fn in helpers if formal["reading"].startswith(
-        f"if (x0 < {token})", fn["body"]["readingStart"])]
+    if guarded_choices:
+        [sorter] = [fn for fn in guarded_choices if formal["reading"].startswith(
+            f"if (x0 != {token})", fn["body"]["readingStart"])]
+    else:
+        [sorter] = [fn for fn in helpers if formal["reading"].startswith(
+            f"if (x0 < {token})", fn["body"]["readingStart"])]
     body = sorter["body"]
     order = formal["text"][body["start"]:body["end"]]
+    assert f"if (x0 < {token})" in order
     assert f"@gas(1, 3, 3) ({token}, x0, true)" in order
     assert f"@gas(3, 3, 3, 8) (x0, {token}, false)" in order
     assert len(sorter["calls"]) == 12
@@ -4046,6 +4802,8 @@ def main():
         check_layout_evidence(path.parent)
         check_budget_and_call_frames(path)
         check_forwarded_replies(path.parent)
+        check_paired_addresses()
+        check_private_image()
         check_shared_decisions(path.parent)
         check_repeated_checks(path.parent)
         check_overlapping_loop(path.parent)
@@ -4062,7 +4820,9 @@ def main():
         check_shared_returns(path.parent)
         check_memory_labels(path.parent)
         check_shifted_table(path.parent)
+        check_shifted_records(path.parent)
         check_frame_continuations(path.parent)
+        check_retained_length(path.parent)
         check_closed_transfer(path.parent)
         check_repeated_pair(path.parent)
         check_reused_words(path.parent)
@@ -4070,6 +4830,7 @@ def main():
         check_interval_positions(path.parent)
         check_branch_ranges(path.parent)
         check_paid_empty_and_status(path.parent)
+        check_repeated_casts(path.parent)
         check_short_constants(path.parent)
         checked_regions(path.parent)
         check_shared_errors(path.parent)

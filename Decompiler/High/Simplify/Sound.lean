@@ -129,6 +129,7 @@ theorem advance {i x y} (rel : Related d d' i x y) : Advances d d' i x y := by
   | closed _ bad => exact Advances.stuck bad
   | args stack direct code => exact args stack direct code
   | repeats stack body _ _ loop => exact Advances.repeats stack body loop
+  | together stack body _ _ pair => exact Advances.together stack body pair
   | @run _ s _ _ _ _ _ _ stack body =>
     by_cases live : s.isDone = false
     · exact Advances.pair live rfl rfl (.eval (.push stack (.loop body)) body)

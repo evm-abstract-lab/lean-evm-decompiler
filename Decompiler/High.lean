@@ -1,6 +1,6 @@
 import Decompiler.High.Flow.Compile
 import Decompiler.High.Track.Compile
-import Decompiler.High.Track.Decisions
+import Decompiler.High.Track.EntryReply
 import Decompiler.High.Track.Repeat
 import Decompiler.High.Track.Choice
 import Decompiler.High.Track.CommonPass
@@ -115,6 +115,18 @@ private def repeated {src} (block : Flow.Block src 0 []) (p : Plan) : Option Pla
   let edit ← Track.Repeat.optimize? p.evidence.document.body
   combine block p (Track.Repeat.publish p.evidence edit) edit.history
 
+/-- A complete message starts with empty return data. Keep pre-edit
+    operand provenance for the layout pass and compose the exact price
+    locations before any scalar can be substituted. -/
+private def initialReply (p : Plan) : Plan := Id.run do
+  let some change := Track.EntryReply.optimize? p.evidence.document.body | return p
+  let some history := p.decisions.compose? change.history | return p
+  return {p with
+    evidence := Track.EntryReply.publish p.evidence change
+    decisions := history
+    typed := none
+    layoutInput := p.layoutInput <|> some p.evidence.document.body}
+
 /-- Check the combined history once against the original layout. If that
     fails, retry the shorter histories before the version without branch
     pruning. No location requirement is learned from a later rewrite. -/
@@ -129,6 +141,7 @@ private def propagated {src} (block : Flow.Block src 0 []) (track branches : Boo
       | some (e,history) => {original with
           evidence := e,typed := none,decisions := history,layoutInput := some block.region.body}
       else original
+    let first := if src.data.contains 0x3d then initialReply first else first
     let sampled := if block.sites.count ≤ 65536 then selectArms block first else none
     if branches then
       if let some done := (repeated block (sampled.getD first)).bind validate then return some done
@@ -256,20 +269,82 @@ private def lineBreaks (body : String) : Nat :=
 /-- Compare the completed reading projections after all scalar, memory
     and helper rewrites. Return to the ordinary tree only when both
     measures improve and the full formal document can be published. -/
-private def smallerReading (tree menu : Plan) : Bool :=
-  let a := (Emission.texts tree.evidence.document false).2
-  let b := (Emission.texts menu.evidence.document false).2
+private def shorter (a b : String) : Bool :=
   a.utf8ByteSize < b.utf8ByteSize && lineBreaks a < lineBreaks b
 
+private def smallerReading (tree menu : Plan) : Bool :=
+  shorter (Emission.texts tree.evidence.document false).2
+    (Emission.texts menu.evidence.document false).2
+
+/-- Comparing the readings already emitted the formal file. Use that
+    very file for admission without a second pass over the tree. -/
 private def preferMenu (src : ByteArray) (tree menu : Plan) : Bool :=
-  !(smallerReading tree menu && admissiblePlan src tree)
+  let pair := Emission.texts tree.evidence.document false
+  let other := (Emission.texts menu.evidence.document false).2
+  !(shorter pair.2 other && Publication.admissibleText src tree.evidence tree.typed
+    pair.1 (Emission.pretty_texts tree.evidence.document false))
+
+private theorem preferMenu_eq (src : ByteArray) (tree menu : Plan) :
+    preferMenu src tree menu = !(smallerReading tree menu && admissiblePlan src tree) := by
+  rw [admissible_iff]
+  simp only [preferMenu,smallerReading]
+  rw [Publication.admissibleText_eq Plan.evidence Plan.typed src tree]
 
 private theorem preferMenu_iff (src : ByteArray) (tree menu : Plan) :
     preferMenu src tree menu = false ↔ smallerReading tree menu = true ∧
       (Publication.outputUsing Plan.evidence Plan.typed (.ok tree) src).toOption.isSome = true := by
-  simp [preferMenu,admissible_iff]
+  simp [preferMenu_eq,admissible_iff]
 
-def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
+/-- A covered candidate can defer the original tree. The fallback
+    retains the full producer with its own source locations. -/
+private structure Offer where
+  plan : Plan
+  backup : Option (Unit → Plan) := none
+
+private def offer (candidate : Offer) (prior : Unit → Offer) : Offer :=
+  {candidate with backup := some fun _ => (prior ()).plan}
+
+private def choose (src : ByteArray) : Except Diagnostic Offer → Except Diagnostic Plan
+  | .error err => .error err
+  | .ok ⟨plan,none⟩ => .ok plan
+  | .ok ⟨plan,some prior⟩ =>
+    if admissiblePlan src plan then .ok plan else .ok (prior ())
+
+/-- If publication fails, only then finish and publish the original
+    tree. Keep the very plan that produced the returned projections. -/
+@[inline] private def deliver {α : Type} (publish : Except Diagnostic Plan → Except Diagnostic α) :
+    Except Diagnostic Offer → Except Diagnostic Plan × Except Diagnostic α
+  | .error err => (.error err,publish (.error err))
+  | .ok ⟨plan,none⟩ => (.ok plan,publish (.ok plan))
+  | .ok ⟨plan,some prior⟩ =>
+    match publish (.ok plan) with
+    | .ok out => (.ok plan,.ok out)
+    | .error _ =>
+      let previous := .ok (prior ())
+      (previous,publish previous)
+
+/-- An arbitrary projection using the same admission criterion can
+    reuse its result. The rejected candidate exposes neither its text
+    nor its diagnostic when the previous plan is available. -/
+private theorem deliver_eq {α : Type} (src : ByteArray)
+    (publish : Except Diagnostic Plan → Except Diagnostic α)
+    (same : ∀ p, (publish (.ok p)).toOption.isSome = admissiblePlan src p)
+    (o : Except Diagnostic Offer) :
+    deliver publish o = (choose src o,publish (choose src o)) := by
+  rcases o with _ | ⟨p,_ | prior⟩ <;> try rfl
+  simp only [deliver,choose,← same p]
+  cases h : publish (.ok p) with
+  | error => rfl
+  | ok out => exact congrArg (fun result => ((.ok p : Except Diagnostic Plan),result)) h.symm
+
+private theorem offer_preserves (src : ByteArray) (candidate : Offer) (prior : Unit → Offer)
+    (ok : (Publication.outputUsing Plan.evidence Plan.typed (.ok (prior ()).plan) src).toOption.isSome = true) :
+    (Publication.outputUsing Plan.evidence Plan.typed
+      (choose src (.ok (offer candidate prior))) src).toOption.isSome = true := by
+  simp only [offer,choose,admissible_iff]
+  split <;> assumption
+
+private def propose (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Offer :=
   let attach := Entry.attach profile
   let region (block : Flow.Block src 0 []) : Plan :=
     let plan := structured block
@@ -283,19 +358,50 @@ def prepare (profile : Reading.Profile) (src : ByteArray) : Except Diagnostic Pl
   match DecompilerBase.Formal.analyze src with
   | .error _ =>
     match Dispatcher.evidence? src with
-    | some evidence => .ok (closed evidence [])
+    | some evidence => .ok ⟨closed evidence [],none⟩
     | none =>
       if let some (evidence,rows) := Dispatcher.entryWithRows? src then
         match closedTransfer? src rows with
-        | some block => .ok (replaceClosed src (closed evidence rows) (region block))
-        | none => .ok (closed evidence rows)
+        | some block => .ok ⟨replaceClosed src (closed evidence rows) (region block),none⟩
+        | none => .ok ⟨closed evidence rows,none⟩
       else
-        match Flow.analyzeUsing src region (preferMenu src) with
+        match Flow.analyzeUsing src (fun block => Offer.mk (region block) none)
+            (fun a b => preferMenu src a.plan b.plan) offer with
         | .ok plan => .ok plan
         | .error err => .error ⟨some err.pc,none,err.reason⟩
   | .ok a =>
     let e := (recover a).getD ⟨src,Witness.lift a.schedule,ofFinite (Witness.lift_finite a.correct)⟩
-    .ok (closed e a.rows)
+    .ok ⟨closed e a.rows,none⟩
+
+def prepare (p : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan :=
+  choose src (propose p src)
+
+/-- Artifact navigation and public delivery use one publication result. -/
+def published (p : Reading.Profile) (src : ByteArray) : Except Diagnostic Plan × Except Diagnostic Output :=
+  deliver (fun plan => Publication.outputUsing Plan.evidence Plan.typed plan src) (propose p src)
+
+theorem published_eq (p : Reading.Profile) (src : ByteArray) :
+    published p src = (prepare p src,Publication.outputUsing Plan.evidence Plan.typed (prepare p src) src) :=
+  deliver_eq src (fun plan => Publication.outputUsing Plan.evidence Plan.typed plan src)
+    (fun q => (admissible_iff src q).symm) (propose p src)
+
+@[inline] private def requested {α : Type} (p : Reading.Profile) (src : ByteArray) (full : Bool)
+    (select : String × String → α) : Except Diagnostic α :=
+  (deliver (fun plan => Publication.requestUsing Plan.evidence Plan.typed plan src full select)
+    (propose p src)).2
+
+private theorem requested_eq {α : Type} (p : Reading.Profile) (src : ByteArray) (full : Bool)
+    (select : String × String → α) :
+    requested p src full select =
+      Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src full select := by
+  have same : ∀ q, (Publication.requestUsing Plan.evidence Plan.typed
+      (.ok q) src full select).toOption.isSome = admissiblePlan src q := by
+    intro q
+    rw [admissible_iff,Publication.requestUsing_eq,Publication.outputUsing_eq,Publication.request_eq]
+    generalize Publication.output _ _ = out
+    cases out <;> rfl
+  exact congrArg Prod.snd (deliver_eq src
+    (fun plan => Publication.requestUsing Plan.evidence Plan.typed plan src full select) same (propose p src))
 
 def producerWith (p : Reading.Profile) : Producer := fun src => (prepare p src).map Plan.evidence
 
@@ -307,7 +413,11 @@ def fromPlan (src : ByteArray) (plan : Except Diagnostic Plan) : Delivery :=
   ⟨(recoverProgram src).toHIR, Publication.output (fun _ => plan.map Plan.evidence) src⟩
 
 def generateWith (p : Reading.Profile) (src : ByteArray) : Delivery :=
-  fromPlan src (prepare p src)
+  ⟨(recoverProgram src).toHIR,(published p src).2⟩
+
+theorem generateWith_plan (p : Reading.Profile) (src : ByteArray) :
+    generateWith p src = fromPlan src (prepare p src) := by
+  simp only [generateWith,published_eq,Publication.outputUsing_eq,fromPlan]
 
 def generate := generateWith .evm64
 
@@ -321,6 +431,7 @@ private theorem simplify_hir (src : ByteArray) (p : Program) :
 theorem generateWith_eq (p : Reading.Profile) (src : ByteArray) :
     generateWith p src = ⟨(Decompiler.decompile fullTrace src).toHIR,
       DecompilerBase.Structured.decompile (producerWith p) src⟩ := by
+  rw [generateWith_plan]
   change Delivery.mk (recoverProgram src).toHIR (Publication.output (producerWith p) src) = _
   simp only [Decompiler.decompile,Pass.pipeline,List.foldl_cons,List.foldl_nil,
     simplify_hir,Publication.output_eq]
@@ -341,26 +452,30 @@ theorem generateWith_correct (p : Reading.Profile) : GeneratorCorrect (generateW
 theorem generate_correct : GeneratorCorrect generate
     (fun src => (Decompiler.decompile fullTrace src).toHIR) := generateWith_correct .evm64
 
-theorem generatedWith {p src out} (ok : (generateWith p src).high = .ok out) : Correct src out :=
-  actual_output_sound (producerWith p) (Publication.output (producerWith p))
+theorem generatedWith {p src out} (ok : (generateWith p src).high = .ok out) : Correct src out := by
+  rw [generateWith_plan] at ok
+  exact actual_output_sound (producerWith p) (Publication.output (producerWith p))
     (Publication.output_eq (producerWith p)) ok
 
 theorem generated {src out} (ok : (generate src).high = .ok out) : Correct src out :=
-  actual_output_sound producer (Publication.output producer) (Publication.output_eq producer) ok
+  generatedWith (p := .evm64) ok
 
 /-- Avoid running the layout analysis just to print the checked document.
     The equality below binds both choices to the actual public delivery. -/
 def commandWith (p : Reading.Profile) (full : Bool) (src : ByteArray) : Except Diagnostic String :=
-  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src full Prod.snd
+  requested p src full Prod.snd
 
 private theorem commandWith_eq (p : Reading.Profile) (full : Bool) (src : ByteArray) :
     commandWith p full src = Publication.text full (producerWith p) src :=
-  Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src full Prod.snd
+  (requested_eq p src full Prod.snd).trans
+    (Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src full Prod.snd)
 
 def command := commandWith .evm64
 
 theorem commandWith_correct (p : Reading.Profile) : CommandCorrect (generateWith p) (commandWith p) :=
-  fun full src => (commandWith_eq p full src).trans (Publication.text_eq full (producerWith p) src)
+  fun full src => by
+    rw [generateWith_plan]
+    exact (commandWith_eq p full src).trans (Publication.text_eq full (producerWith p) src)
 
 theorem high_command_correct : CommandCorrect generate command :=
   commandWith_correct .evm64
@@ -381,11 +496,12 @@ theorem command_sound {src text} (ok : command true src = .ok text) :
 /-- The native language stream uses this path to recover both outputs
     in one invocation, without constructing the navigation tables. -/
 def commandPair (p : Reading.Profile) (src : ByteArray) : Except Diagnostic (String × String) :=
-  Publication.requestUsing Plan.evidence Plan.typed (prepare p src) src false id
+  requested p src false id
 
 theorem commandPair_correct (p : Reading.Profile) (src : ByteArray) :
-    commandPair p src = (generateWith p src).high.map (fun out => (out.text,out.reading)) :=
-  (Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src false id).trans
+    commandPair p src = (generateWith p src).high.map (fun out => (out.text,out.reading)) := by
+  rw [generateWith_plan,commandPair,requested_eq]
+  exact (Publication.requestUsing_eq Plan.evidence Plan.typed (prepare p src) src false id).trans
     (Publication.request_eq false id (producerWith p) src)
 
 theorem commandPair_sound {p src text reading} (ok : commandPair p src = .ok (text,reading)) :

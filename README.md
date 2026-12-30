@@ -57,6 +57,11 @@ WETH9 的入口 `0xa9059cbb` 在 239 行正文中占 15 行。沿着 `x8` 查看
 `slot.mapping(3, x7)` 的两个读取点，检查用到 `x9`，写回用到 `x13`。
 映射槽号可以复用。两次读都有可观察的存储访问事件，仍保留在原位置。
 
+同一段代码可以服务于多个调用者。看[同一条 JUMP 怎样分别返回两个地址](ExecutableSimplification.md#同一条-jump-怎样回到两个不同的调用点)，
+以及[为什么调用回写偏移差一字节就会影响跳转](ExecutableSimplification.md#调用的写回位置为什么差一个字节就会影响跳转)。
+[内存中的函数选择器](ExecutableSimplification.md#从内存里的四个字节找到入口)
+还展示了如何从比较位置跳到对应的参数和程序段。
+
 在[升级前的优化对照](ExecutableSimplification.md#如何读基准结果)中，两版使用同一批
 44,800 份运行时代码。生成带证书高级程序的数量从 44,458 增至 44,483，
 原有成功结果全部保留。共同成功样本的正文总行数减少 8.72%，
@@ -65,7 +70,10 @@ WETH9 的入口 `0xa9059cbb` 在 239 行正文中占 15 行。沿着 `x8` 查看
 
 当前项目固定 Lean 4.37.1。[工具链升级的独立对照](ExecutableSimplification.md#lean-4371-的示例用时)
 使用同一对 WETH9 和 Router02 文件。两种入口策略下，升级前后的正式文本和阅读正文
-各自逐字节一致。[EthLib 对照证明](benchmarks/EthLib.md)可选，普通构建无需下载 EthLib。
+各自逐字节一致。在同一逻辑 CPU 上重新配对测试[全部 44,800 份输入](ExecutableSimplification.md#lean-4371-的全样本对照)，
+工具链升级保持所有状态和两份文本的摘要，累计请求时间下降 13.57%，中位数从
+19.80 毫秒降到 16.32 毫秒。这一对照早于后续的返回地址恢复和入口分析。
+[EthLib 对照证明](benchmarks/EthLib.md)可选，普通构建无需下载 EthLib。
 
 ## 独立的 soundness 基础层
 
@@ -250,6 +258,20 @@ stop
 [内核重放器](Decompiler/High/KernelReplay.lean)直接核对跳转目标是否为合法指令，
 分别构造两条路径的证明，再用现有优化器和导出检查核对整份正式文件。
 把 `@gas(3, 10)` 改成 `@gas(3, 9)`，正文看起来仍然相同，但原文件的证明已不适用。
+
+前向分支中的 calldata 读取也调用[同一套偏移检查](Decompiler/High/Flow/Calldata.lean)。
+下面这段的两个操作数来自第 0 和第 1 个参数。比例因子为 32，
+因此读取可以写成 `abi.element(x1, abi.head(1))`。把乘数改成 31，
+读取仍按原有的字节偏移表达，不能把它当成一个标准字间距。
+
+```sh
+src=346007575f5ffd5b60043560243560200201355f5260205ff3
+"$cli" --formal "$src" > element.evm
+python3 scripts/replay_formal.py element.evm --source "$src" --save-proof Element.lean
+```
+
+正式文件里的 `@gas(3, 5, 3)` 保留了压入比例因子、乘法和加法的扣费顺序。
+读取本身仍由原有的 calldata 规则执行。
 
 这条路径只为有限步数内可重建的前向条件分支提供额外的证明搜索。它避开了
 本机哈希表索引中的平台字长。脚本发现 `JUMPI` 只影响尝试顺序，不能授权一次跳转。

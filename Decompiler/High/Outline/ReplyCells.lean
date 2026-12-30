@@ -79,8 +79,8 @@ private theorem writeImage (src : admissible true i e = true) (dst : admissible 
 
 theorem allocateImage (base : y.lookup 1 = some (contents s.memory))
     (a : x.lookup i = some (.uint p)) (b : y.lookup 3 = some (.uint p))
-    (c : x.lookup j = some (.uint n)) (d : y.lookup 4 = some (.uint n)) :
-    Together s x y (.setBuffer (allocate .buffer i j)) (allocate (.var 1) 3 4)
+    (c : x.lookup j = some (.uint n)) (d : y.lookup 0 = some (.uint n)) :
+    Together s x y (.setBuffer (allocate .buffer i j)) (allocate (.var 1) 3 0)
       (Image fun t => t.returnData = s.returnData) := by
   apply writeImage (i := i+j+1) (j := 5)
   · have hi : i < i+j+1 := by omega
@@ -91,8 +91,8 @@ theorem allocateImage (base : y.lookup 1 = some (contents s.memory))
 
 theorem headerImage (base : y.lookup 5 = some (contents s.memory))
     (a : x.lookup i = some (.uint p)) (b : y.lookup 3 = some (.uint p))
-    (c : x.lookup j = some (.uint n)) (d : y.lookup 6 = some (.uint n)) :
-    Together s x y (.setBuffer (header .buffer i j)) (header (.var 5) 3 6)
+    (c : x.lookup j = some (.uint n)) (d : y.lookup 0 = some (.uint n)) :
+    Together s x y (.setBuffer (header .buffer i j)) (header (.var 5) 3 0)
       (Image fun t => t.returnData = s.returnData) := by
   apply writeImage (i := i+j+1) (j := 7)
   · have hi : i < i+j+1 := by omega

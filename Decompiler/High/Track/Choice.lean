@@ -1,9 +1,10 @@
 import Decompiler.High.Track.ChoiceUnused
+import Decompiler.High.Track.ConditionJoin
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Track.Repeat
 
 /-!
-Look only for metered, immutable pairs with matching tests and operands.
+Look for matching metered pairs and words consumed by a zero test.
 Rebuild a fragment of the actual tree and require exact syntax equality
 before installing it. A failed substitution leaves the original available.
 -/
@@ -15,6 +16,8 @@ open private Decompiler.High.Track.Repeat.bind Decompiler.High.Track.Repeat.mete
 
 inductive Trace where
   | same
+  | condition (site : Condition.Site)
+  | series (first last : Trace)
   | pair (first rest : Trace)
   | arms (yes no : Trace)
   | inside (child : Trace)
@@ -127,27 +130,47 @@ private def candidate? : (e : EvmLang.High.Expr) → Option (Edit e)
     checked? ⟨a,b,first,some test,r,t,second⟩ tail
   | _ => none
 
-/-- Terminate the preflight on the first possible repeated pair. -/
-private def possible : EvmLang.High.Expr → Bool
-  | .meter _ body | .loop _ body => possible body
-  | .branch _ a b | .seq a b => possible a || possible b
+private inductive Pass where
+  | pairs
+  | flags
+  | both
+  deriving BEq
+
+/-- Check conditional words and repeated pairs before traversing a whole body. -/
+private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
+  | .meter _ body | .loop _ body => possibleFor mode body
+  | .branch _ a b | .seq a b => possibleFor mode a || possibleFor mode b
   | .bind w ns value body =>
-    let paired := match w, ns, value with
+    let found := match w, ns, value with
+      | false, [some n], .meter _ (.branch _ (.literal (.uint z)) other) =>
+        if mode == .pairs then false else
+        let tail := match other with | .bind false [some _] _ t => t | e => e
+        match tail with
+        | .meter _ (.apply "bool.word" [] [_]) =>
+          let first := match body with | .seq a _ | .bind _ _ a _ => a | e => e
+          match first with
+          | .meter _ (.branch (.apply op [] [.var i,.literal (.uint r)]) _ _) =>
+            i == n && z == 0 && r == 0 && (op == "==" || op == "!=")
+          | _ => false
+        | _ => false
       | false, [some _,some _], .meter _ (.branch c (.meter _ (.tuple [_,_])) (.meter _ (.tuple [_,_]))) =>
+        if mode == .flags then false else
         let next := match body with | .seq _ tail => tail | e => e
         match next with
         | .bind false [some _,some _] (.meter _ (.branch test ..)) _ => c == test
         | _ => false
       | _,_,_ => false
-    paired || possible value || possible body
+    found || possibleFor mode value || possibleFor mode body
   | _ => false
+
+private def possible := possibleFor .both
 
 /-- Only a successful elimination can propose a new helper signature.
     Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
-  | .same => keys
+  | .same | .condition _ => keys
   | .inside t | .price _ t => families keys t
-  | .pair a b | .arms a b => families (families keys a) b
+  | .pair a b | .arms a b | .series a b => families (families keys a) b
   | .reused value .. => family value :: keys
 
 private def promote? (keys : List UInt64)
@@ -169,40 +192,48 @@ private def promote? (keys : List UInt64)
     else none
   | _ => none
 
-private def visit (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
+private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
   | 0,e => do return ⟨e,.same,0,(← Decompiler.High.Track.Repeat.unchanged e).down⟩
   | fuel+1,e => do
     if keys.isEmpty then
-      if let some out := candidate? e then return out
-    else if let some promoted := promote? keys (visit keys fuel) e then return promoted
+      if mode != .flags then
+        if let some out := candidate? e then return out
+      if mode != .pairs then
+        if let some out := Condition.candidate? e then
+          return ⟨out.term,.condition out.trace,0,out.valid⟩
+    else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
     match (dependent := true) e with
     | .bind w ns a b =>
-      let first ← visit keys fuel a
-      let rest ← visit keys fuel b
+      let first ← visitFor mode keys fuel a
+      let rest ← visitFor mode keys fuel b
       let seen := first.trace.changed || rest.trace.changed
       return ⟨.bind w ns first.term rest.term,if seen then .pair first.trace rest.trace else .same,
         first.ignored+rest.ignored,Decompiler.High.Track.Repeat.bind first.valid rest.valid⟩
     | .seq a b =>
-      let first ← visit keys fuel a
-      let rest ← visit keys fuel b
+      let first ← visitFor mode keys fuel a
+      let rest ← visitFor mode keys fuel b
       let seen := first.trace.changed || rest.trace.changed
       return ⟨.seq first.term rest.term,if seen then .pair first.trace rest.trace else .same,
         first.ignored+rest.ignored,.seq first.valid rest.valid⟩
     | .branch c a b =>
       let test ← Decompiler.High.Track.Repeat.unchanged c
-      let x ← visit keys fuel a
-      let y ← visit keys fuel b
+      let x ← visitFor mode keys fuel a
+      let y ← visitFor mode keys fuel b
       let seen := x.trace.changed || y.trace.changed
       return ⟨.branch c x.term y.term,if seen then .arms x.trace y.trace else .same,
         x.ignored+y.ignored,.branch test.down x.valid y.valid⟩
     | .meter fs body =>
-      let t ← visit keys fuel body
+      let t ← visitFor mode keys fuel body
       return ⟨.meter fs t.term,if t.trace.changed then .price fs t.trace else .same,
         t.ignored,Decompiler.High.Track.Repeat.meter t.valid⟩
     | .loop ks body =>
-      let t ← visit keys fuel body
+      let t ← visitFor mode keys fuel body
       return ⟨.loop ks t.term,if t.trace.changed then .inside t.trace else .same,t.ignored,.loop t.valid⟩
     | other => return ⟨other,.same,0,(← Decompiler.High.Track.Repeat.unchanged other).down⟩
+
+/-- With no helper search, perform both kinds of edit in a single
+    traversal. A supplied list of keys enables only promotion. -/
+private def visit := visitFor .both
 
 def publish (e : DecompilerBase.Structured.Evidence) (change : Edit e.document.body) :
     DecompilerBase.Structured.Evidence :=
@@ -211,15 +242,13 @@ def publish (e : DecompilerBase.Structured.Evidence) (change : Edit e.document.b
 
 /-- Finish substitutions before unifying output shapes. A successfully
     replaced prefix can otherwise conceal another caller in its tail. -/
-def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
+private def pairs? (e : DecompilerBase.Structured.Evidence) :
     Option (DecompilerBase.Structured.Evidence × Trace) := do
-  guard (possible e.document.body)
-  let first ← visit [] 1024 e.document.body
+  guard (possibleFor .pairs e.document.body)
+  let first ← visitFor .pairs [] 1024 e.document.body
   guard first.trace.changed
   let result := publish e first
-  -- A wildcard can only help when calls will be shared. Without an
-  -- outlining search, avoid the second traversal and the opaque keys.
-  unless share do return (result,first.trace)
+  -- Only the sharing path needs the operand-normalized family keys.
   let keys := families [] first.trace
   if keys.all (· == 0) then return (result,first.trace)
   let out ← visit keys 1024 result.document.body
@@ -228,5 +257,27 @@ def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
   let saving := "let (x1, x2) = f0(x0);".utf8ByteSize - ", x3".utf8ByteSize
   guard (", _".utf8ByteSize * out.ignored ≤ saving * keys.length)
   return (publish result out,first.trace)
+
+/-- Move flags after the paired selections. Each step is scoped to its
+    continuation, so an early flag cannot suppress a later promotion. -/
+private def shared? (e : DecompilerBase.Structured.Evidence) :
+    Option (DecompilerBase.Structured.Evidence × Trace) := do
+  let prior := pairs? e
+  let base := prior.map Prod.fst |>.getD e
+  unless possibleFor .flags base.document.body do return ← prior
+  let some fresh := visitFor .flags [] 1024 base.document.body | return ← prior
+  unless fresh.trace.changed do return ← prior
+  let trace := match prior with
+    | some (_,before) => Trace.series before fresh.trace
+    | none => fresh.trace
+  return (publish base fresh,trace)
+
+def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
+    Option (DecompilerBase.Structured.Evidence × Trace) :=
+  if share then shared? e else do
+    guard (possible e.document.body)
+    let first ← visit [] 1024 e.document.body
+    guard first.trace.changed
+    return (publish e first,first.trace)
 
 end Decompiler.High.Track.Choice

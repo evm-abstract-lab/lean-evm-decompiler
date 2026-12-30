@@ -202,12 +202,13 @@ private def flagExpr (id : Nat) : Expr := .apply "bool.word" [] [.var id]
 private def resumedLocals (n : Nat) (v : UInt256) (env : Locals) : Locals :=
   (n,.uint v)::(n+1,.boolean (v.toNat != 0))::env
 
-private theorem resumeCode {src pc rest n port cells} (tail : Framed src pc (.local n::rest) port cells)
+private theorem resumeCode {src pc rest n port cells arg} (tail : Framed src pc (arg::rest) port cells)
     (d : Document)
     (s : State) (env : Locals) (ks : List Kont) (remaining : List UInt256) (r : Ready src s)
     (h : arguments env rest = some remaining) (facts : HoldsCells cells s.memory)
     (fresh : Fresh n rest) (flagFresh : Fresh (n+1) rest) (safe : floor port ≤ n)
-    (v : UInt256) (flag : v = 0 ∨ v = 1) (sc : Scope src port d) (inside : sc.valid env ks) :
+    (v : UInt256) (flag : v = 0 ∨ v = 1) (head : arg.word (resumedLocals n v env) = some v)
+    (sc : Scope src port d) (inside : sc.valid env ks) :
     let convert := Expr.bind false [some n] (flagExpr (n+1)) tail.body
     let save := Kont.bind [some (n+1),none] convert
     Open d sc.cut (raw s pc (v::remaining)) (machine s env (save::ks) (.values (resultValues s v))) := by
@@ -241,8 +242,13 @@ private theorem resumeCode {src pc rest n port cells} (tail : Framed src pc (.lo
   have bind : d.step (machine s withFlag inner (.values [.uint v])) =
       some (machine s (resumedLocals n v env) (Kont.pop 1::outer) (.eval tail.body),[]) := liveStep r rfl
   have kept : arguments withFlag rest = some remaining := (arguments_extend flagFresh).trans h
-  have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r
-    (pushLocal fresh kept (v := v)) facts sc (sc.push (.uint v) (sc.push (n := n+1) (.boolean b) inside (Nat.le.step safe)) safe)
+  have readyArgs : arguments (resumedLocals n v env) (arg::rest) = some (v::remaining) := by
+    rw [arguments_cons,head]
+    unfold resumedLocals
+    rw [arguments_extend fresh,kept]
+    rfl
+  have linked := tail.closes d s (resumedLocals n v env) (Kont.pop 1::outer) _ r readyArgs facts sc
+    (sc.push (.uint v) (sc.push (n := n+1) (.boolean b) inside (Nat.le.step safe)) safe)
   have live := (r.raw pc (v::remaining)).live
   exact Open.before live a (Open.before live b1 (Open.before live c (Open.before live enter
     (Open.before live e (Open.before live f (Open.before live g (Open.before live bind linked)))))))
@@ -334,8 +340,9 @@ def FrameReply.numeric {src pc rest port n cells}
     (tail : Framed src pc (.local n::rest) port cells) : FrameReply src pc rest port cells where
   id := some (n+1)
   body := .bind false [some n] (flagExpr (n+1)) tail.body
-  resume d s env ks remaining live read facts :=
-    resumeCode tail d s env ks remaining live read facts free flagFree safe
+  resume d s env ks remaining live read facts v flag :=
+    resumeCode tail d s env ks remaining live read facts free flagFree safe v flag
+      (by simp [Arg.word,resumedLocals])
 
 /-- A POP of the success word needs no variable. The call still runs,
     including the child, returndata and buffer effects. POP can still
@@ -361,6 +368,19 @@ def Reply.numeric {src pc rest port n}
     (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
     (tail : Region src pc (.local n::rest) port) : Reply src pc rest port :=
   (FrameReply.numeric free flagFree safe (tail.frame [])).plain
+
+/-- A resumed CALL-family result is always a bit, even when converted
+    to the word consumed by ordinary arithmetic. -/
+def Reply.bounded {src pc rest port n}
+    (free : Fresh n rest) (flagFree : Fresh (n+1) rest) (safe : floor port ≤ n)
+    (tail : Region src pc (.bounded n 0 2::rest) port) : Reply src pc rest port where
+  id := some (n+1)
+  body := .bind false [some n] (flagExpr (n+1)) tail.body
+  resume d s env ks remaining live read v flag :=
+    resumeCode (tail.frame []) d s env ks remaining live read (emptyCells _) free flagFree safe v flag (by
+      apply Arg.bounded_word.mpr
+      refine ⟨by simp [resumedLocals],Nat.zero_le _,?_⟩
+      rcases flag with rfl | rfl <;> decide)
 
 def Reply.discard {src pc rest port} (site : Dispatcher.Valid src pc .POP none)
     (room : List.length rest ≤ 1024) (tail : Region src (pc+1) rest port) : Reply src pc rest port :=

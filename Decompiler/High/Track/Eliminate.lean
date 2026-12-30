@@ -1,4 +1,5 @@
 import Decompiler.High.Track.Effects
+import Decompiler.High.Track.LogWindowPlan
 import Decompiler.High.Track.EntryBytes
 import Decompiler.High.Track.Messages
 import Decompiler.High.Track.LoopScan
@@ -118,6 +119,11 @@ private def sequence (hint : Offset) (next : Visit) (two : Option Visit) (throug
     (e : EvmLang.High.Expr) : (u : EvmLang.High.Expr) → Option (Edit through post (.seq e u))
   | .seq f rest => do
     if let some more := two then
+      if let some window := LogWindow.parse? e f then
+        let tail ← more through post rest
+        if let some sent := LogWindow.use? window tail then return sent
+        let body ← standalone more f tail <|> fallback through post (.seq f rest)
+        return ← standalone next e body
       if let some (left,right) := pair? hint e f then
         let tail ← more through post rest
         if let some change := tail.combine? left right then return change
@@ -177,6 +183,11 @@ private def initial {u} (e : EvmLang.High.Expr) (tail : Edit false .free u)
     nonempty input would need it. Check that case before pairing. -/
 private def atEntry (e : EvmLang.High.Expr) : (u : EvmLang.High.Expr) → Option (Start (.seq e u))
   | .seq f rest => do
+    if let some window := LogWindow.parse? e f then
+      let tail ← visit 1022 none false .free rest
+      if let some sent := LogWindow.use? window tail then return start sent
+      let second ← standalone (visit 1022 none) f tail <|> fallback false .free (.seq f rest)
+      return ← initial e second
     if let some (left,right) := pair? none e f then
       let tail ← visit 1022 none false .free rest
       let second ← standalone (visit 1022 none) f tail <|> fallback false .free (.seq f rest)

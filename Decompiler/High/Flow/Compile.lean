@@ -47,6 +47,87 @@ private def errorExits (img : Graph.Image)
       if target != frame.entry then exits := exits.insert frame.entry target
   return exits
 
+/-- Arithmetic needs three references to one wide PUSH before the
+    naming pass can save a binding. Between block boundaries, only DUP
+    can increase the number of copies. This count is an upper bound for
+    scheduling and never authorizes a name or a value. -/
+private def sameBlock (i : Instr) : Bool :=
+  i.opcode != 0x5b && !IndexedSSA.boundaryAfter i
+
+private def widePush (i : Instr) : Bool :=
+  0x70 ≤ i.opcode && i.opcode ≤ 0x7f
+
+private def duplicate (i : Instr) : Bool :=
+  0x80 ≤ i.opcode && i.opcode ≤ 0x8f
+
+private def arithmetic (i : Instr) : Bool :=
+  1 ≤ i.opcode && i.opcode ≤ 9
+
+@[inline] private def advance (n : Nat) (i : Instr) :=
+  if sameBlock i then
+    if n == 0 then (widePush i).toNat else if duplicate i then n+1 else n
+  else 0
+
+private def reachesUse (n : Nat) : List Instr → Bool
+  | [] => false
+  | i::ops => (3 ≤ n && arithmetic i) || reachesUse (advance n i) ops
+
+private theorem reachesUse_before (a b : List Instr) (n : Nat)
+    (hit : reachesUse (a.foldl advance n) b = true) :
+    reachesUse n (a ++ b) = true := by
+  induction a generalizing n with
+  | nil => exact hit
+  | cons i a ih =>
+    rw [List.cons_append,reachesUse]
+    exact (Bool.or_eq_true ..).mpr (.inr (ih (advance n i) hit))
+
+private theorem across {a : List Instr} (same : a.all sameBlock = true) (n : Nat) :
+    n ≤ a.foldl advance n := by
+  induction a generalizing n with
+  | nil => exact Nat.le_refl _
+  | cons i a ih =>
+    simp only [List.all_cons,Bool.and_eq_true] at same
+    refine Nat.le_trans ?_ (ih same.2 (advance n i))
+    unfold advance
+    rw [ite_eq_left same.1]
+    split <;> (try split) <;> simp_all only [beq_iff_eq] <;> omega
+
+/-- Any wide producer followed by two duplications and arithmetic in
+    the same decoded block is considered, even with unrelated intervening
+    instructions. The graph still checks the actual operand provenance. -/
+private theorem reachesUse_of_window (pre a b c post : List Instr) (start d e op : Instr)
+    (wide : widePush start = true) (one : duplicate d = true) (two : duplicate e = true)
+    (use : arithmetic op = true)
+    (same : (start :: (a ++ d :: (b ++ e :: c))).all sameBlock = true) :
+    reachesUse 0 (pre ++ start :: (a ++ d :: (b ++ e :: (c ++ op :: post)))) = true := by
+  simp only [List.all_cons,List.all_append,Bool.and_eq_true] at same
+  obtain ⟨hs,ha,hd,hb,he,hc⟩ := same
+  let s := advance (pre.foldl advance 0) start
+  let p := a.foldl advance s
+  let q := b.foldl advance (advance p d)
+  have positive : 1 ≤ s := by
+    unfold s advance
+    rw [ite_eq_left hs]
+    split <;> (try split) <;> simp_all only [beq_iff_eq,Bool.toNat_true] <;> omega
+  have aEnough : 1 ≤ p := Nat.le_trans positive (across ha s)
+  have bumped : advance p d = p+1 := by simp [advance,hd,one,show p ≠ 0 by omega]
+  have bEnough : 2 ≤ q := Nat.le_trans (by rw [bumped]; omega) (across hb (advance p d))
+  have last : advance q e = q+1 := by simp [advance,he,two,show q ≠ 0 by omega]
+  have bound : 3 ≤ c.foldl advance (advance q e) :=
+    Nat.le_trans (by rw [last]; omega) (across hc (advance q e))
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  right
+  apply reachesUse_before
+  rw [reachesUse,Bool.or_eq_true]
+  exact .inl ((Bool.and_eq_true ..).mpr ⟨decide_eq_true bound,use⟩)
+
 /-- Check decoded instructions, including the possibility of a second
     cursor load in another block. A named wide word needs repeated uses
     of its SSA definition in arithmetic, and every frame needs both a
@@ -63,7 +144,7 @@ private def withFrames {src} (base : SourceInfo src) (parents : Std.HashMap Nat 
   let twoLoads := hasStores && ((ops.dropWhile (·.opcode != 0x51)).drop 1).any (·.opcode == 0x51)
   let calls := twoLoads && ops.any (fun i => (Graph.callOutputIndex? i.opcode).isSome)
   let reverts := twoLoads && ops.any (·.opcode == 0xfd)
-  unless wide || keyed || calls || reverts do return base
+  unless keyed || calls || reverts || (wide && reachesUse 0 ops) do return base
   let img := Graph.index src ops
   let nameWords := if wide then WordNames.analyze img else {}
   let errors := if reverts then MemoryPresentation.ErrorFrame.structured img else {}
@@ -197,8 +278,33 @@ theorem Block.comparePrepared_keeps {src} {α : Type} (first shared : Block src 
     · exact ⟨first,.inl rfl,rfl,fun _ h => h⟩
   · exact ⟨first,.inl rfl,rfl,fun _ h => h⟩
 
+/-- A scale may be followed by an immediate base before the addition.
+    This bounded lookback only schedules a retry on a failed transfer.
+    A byte inside an immediate cannot authorize the proposed step. -/
+private def scaledTransfer (src : ByteArray) (pc : Nat) : Bool :=
+  (pc > 0 && src[pc-1]? == some 0x1b) ||
+    (pc ≥ 2 && src[pc-1]? == some 0x01 &&
+      (src[pc-2]? == some 0x1b || (List.range' 1 32).any fun w =>
+        pc ≥ w+3 && src[pc-w-3]? == some 0x1b &&
+          pushWidth (src[pc-w-2]?.getD 0) == w))
+
+/-- Every complete PUSH1 through PUSH32 between a shift and the ADD
+    directly before the transfer is considered, irrespective of its data.
+    The step builder still has to check actual decoding and stack values. -/
+private theorem scaledTransfer_of_push {src : ByteArray} {j w : Nat}
+    (positive : 0 < w) (fits : w ≤ 32) (shift : src[j]? = some 0x1b)
+    (width : pushWidth (src[j+1]?.getD 0) = w) (add : src[j+w+2]? = some 0x01) :
+    scaledTransfer src (j+w+3) = true := by
+  simp only [scaledTransfer,Bool.or_eq_true,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq]
+  refine .inr ⟨⟨by omega,add⟩,.inr ?_⟩
+  apply List.any_eq_true.mpr
+  refine ⟨w,by rw [List.mem_range'_1]; omega,?_⟩
+  rw [show j+w+3-w-3 = j by omega,show j+w+3-w-2 = j+1 by omega]
+  simp [width,shift]
+
 def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
-    (prefer : α → α → Bool) : Except Failure α := Id.run do
+    (prefer : α → α → Bool) (upgrade : α → (Unit → α) → α := fun next _ => next) :
+    Except Failure α := Id.run do
   let targets := IR.Targets.compile src
   let (ratios,reloads) := Context.hints src
   -- On a large image the ordinary unrestricted destination set already
@@ -261,7 +367,7 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
     if w > 384 && (!compact || (2*n > 3*src.size && dense)) then
       -- Try the flat menu first. A local join can prevent its enclosing
       -- menu from closing, even when the flat search succeeds cheaply.
-      if let some regions := Routes.demand graph points (some w) compact then
+      if let some (regions,left) := Routes.demandWithin graph points (some w) compact false false then
         let cheaper := if compact then 10*regions.sites.weight ≤ 7*w
           else 3*regions.sites.weight < 2*w
         if cheaper then
@@ -270,6 +376,19 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           -- loop outlining. Use the finished readings in this case.
           if compact && 2*w ≤ 3*regions.sites.weight then
             return block.comparePrepared regions finish prefer
+          -- A shared decoder can hide argument evidence in a large
+          -- dispatch. Keep any successful first layout. If it loses
+          -- observations, spend only unused work on internal calls
+          -- with local joins. Defer the original tree only when both
+          -- occurrence measures shrink and the new layout covers it.
+          if w > 32768 && n > 4*src.size && points.states.size ≤ 4096 &&
+              (points.successors[0]?.getD [])[2]?.isSome then
+            if Layouts.covers regions.observations block.observations then return finish regions
+            if let some (nested,_) := Routes.demandWithin graph points (some w) false true true left then
+              if 5*nested.sites.weight < 4*w && 5*nested.sites.count < 4*n &&
+                  Layouts.covers nested.observations block.observations then
+                return upgrade (finish nested) (fun _ => finish block)
+            return finish block
           return finish (block.preferShared regions)
       -- A large flat menu can still duplicate a long successor at each
       -- branch. Only retry that case, retaining the same coverage gate.
@@ -326,6 +445,7 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           if let some block := Routes.tupleEntries graph points byteSwitch then return .ok (finish block)
     else if !staged && !continuations.isEmpty && e.reason == "structured instruction budget exhausted" then
       if let some block := compact work then return .ok (finish block)
+    let mut saturated := none
     if needsSharing e then
       -- The size of the hint graph schedules the two checked alternatives.
       -- Preserve the first successful layout. A truncated graph does not
@@ -337,11 +457,38 @@ def analyzeUsing {α : Type} (src : ByteArray) (finish : Block src 0 [] → α)
           shared () <|> regions ()
         else regions () <|> shared ()
       if let some block := candidate then return .ok (finish block)
-      if let some block := Routes.SharedReturns.extended graph points budget work then return .ok (finish block)
+      match Routes.SharedReturns.extended graph points budget work with
+      | some (.ok block) => return .ok (finish block)
+      | some (.error count) => saturated := some count
+      | none => pure ()
       if let some block := Routes.SharedReturns.series graph points budget work then return .ok (finish block)
     -- A signed re-entry can grow the tentative stack without bound
     -- when an intervening rounded quotient has lost its sign.
     if let some block := Routes.Scaled.recover graph withFrames then return .ok (finish block)
+    -- Only attempt a new menu after every earlier plan failed. Keep the
+    -- original diagnostic if the proposed transfers cannot all be proved.
+    if let some block := Routes.demandReturn graph points e then return .ok (finish block)
+    -- A schedule can come from an opcode-shaped byte in a PUSH.
+    -- The region producer validates the instructions and all targets.
+    if (e.lost.isSome || e.reason == "unresolved conditional destination") &&
+        scaledTransfer src e.pc then
+      let strided := {graph with allowIndirect := true, scaledTargets := true}
+      match refineJoins strided (min budget 65536) 2 (min work 196608) with
+      | .ok direct _ =>
+        -- Do not introduce a dispatch loop for a short, acyclic switch.
+        -- A larger tree can repeat whole tails. Compare final readings
+        -- and preserve every observed argument before sharing them.
+        if direct.sites.count > src.size then
+          if let some shared := Routes.dispatchEntries strided points then
+            return .ok (direct.comparePrepared shared finish prefer)
+        return .ok (finish direct)
+      | .error issue _ =>
+        if needsSharing issue then
+          if let some shared := Routes.dispatchEntries strided points then
+            return .ok (finish shared)
+    if let some count := saturated then
+      if let some block := Routes.SharedReturns.helpers graph count budget work then
+        return .ok (finish block)
     return .error e
 
 def analyze (src : ByteArray) : Except Failure (Block src 0 []) :=

@@ -68,6 +68,79 @@ private theorem bind {ns} (live : s.isDone = false) (stack : Stacks d'.functions
     rw [step_live live,bindStep]
     simp [fits,guard]
 
+private theorem simpleFlag (flag : Nat) : simple (flag+1) (flagWord flag) = true := by
+  simp [simple,admissible,admissibleList,flagWord,
+    show unaryOutput "bool.word" [] = true from rfl]
+
+private theorem readFlag (flag : Nat) (val : Scalar) (xs : Locals) :
+    compute ((flag,val)::xs) (flagWord flag) = oneValue "bool.word" [] [val] := by
+  simp [flagWord,compute,readTerm,readTerms,List.lookup]
+
+/-- The two source scopes contain the conversion and the flag. The
+    target has just the flag. Both names remain protected from mutation
+    and rebinding throughout the rewritten lexical continuation. -/
+private theorem flagExtension {flag n : Nat} {val word : Scalar}
+    (kept : q.limit ≤ flag) (fresh : q.limit ≤ n)
+    (result : oneValue "bool.word" [] [val] = some word) :
+    Extension q (q.withFlag flag n) [(n,word),(flag,val)] [(flag,val)] := by
+  refine ⟨Scope.extend_table ..,?_,?_,?_,by simp,?_⟩
+  · change q.limit ≤ max flag n + 1
+    omega
+  · intro k h
+    change k < max flag n + 1
+    simp at h
+    omega
+  · intro k h
+    change k < max flag n + 1
+    simp at h
+    omega
+  · intro old new agree
+    have prior : (q.extend [flag]).agree ((flag,val)::old) ((flag,val)::new) :=
+      agree.push [(flag,val)] (by simpa using kept)
+    exact prior.defineAt (by rw [Scope.extend_limit]; exact fresh)
+      (Nat.lt_succ_of_le (Nat.le_max_right ..)) (Nat.succ_le_succ (Nat.le_max_left ..))
+      (simpleFlag flag) ((readFlag ..).trans result)
+
+/-- Inspect the actual first result, with no typing or native-call
+    assumption. A failed conversion reaches the original stuck state
+    before the continuation can run. Success installs exactly one
+    Boolean-derived word and adds no payment or observation. -/
+private theorem converted {flag n} (live : s.isDone = false)
+    (stack : Stacks d'.functions q x y a b) (kept : q.limit ≤ flag) (fresh : q.limit ≤ n)
+    (body : Code (q.withFlag flag n) u v) (val : Scalar) :
+    ∃ i, Related d d' i
+      (machine s ((flag,val)::x) (.pop 1::a) (.eval (.bind false [some n] (flagWord flag) u)))
+      (machine s ((flag,val)::y) (.pop 1::b) (.eval v)) := by
+  let xs := (flag,val)::x
+  let ks := Kont.bind [some n] u:: .pop 1::a
+  have enter : d.step (machine s xs (.pop 1::a) (.eval (.bind false [some n] (flagWord flag) u))) =
+      some (machine s xs ks (.eval (flagWord flag)),[]) := by rw [step_live live]; rfl
+  have run := evaluate (d := d) xs ks live (flagWord flag) (simpleFlag flag)
+  rw [readFlag] at run
+  cases result : oneValue "bool.word" [] [val] with
+  | none =>
+    rw [result] at run
+    obtain ⟨_,⟨_,path⟩,ready,bad⟩ := run
+    exact ⟨_,.silent live (.cons enter path) (.nil _) (.closed (ready.trans live.symm) bad)⟩
+  | some word =>
+    rw [result] at run
+    have install : d.step (machine s xs ks (.values [word])) =
+        some (machine s ((n,word)::xs) (.pop 1:: .pop 1::a) (.eval u),[]) := by
+      rw [step_live live]; cases word <;> rfl
+    obtain ⟨_,path⟩ := Silent.then run (.one install)
+    have ext := flagExtension kept fresh result
+    exact ⟨_,.silent live (.cons enter path) (.nil _)
+      (.eval (.twoBlocks 1 1 stack ext rfl) body)⟩
+
+private theorem bindFlag {flag n} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
+    (kept : q.limit ≤ flag) (fresh : q.limit ≤ n) (body : Code (q.withFlag flag n) u v) :
+    Advances d d' k
+      (machine s x (.bind [some flag,none] (.bind false [some n] (flagWord flag) u)::a) (.values vs))
+      (machine s y (.bind [some flag,none] v::b) (.values vs)) := by
+  rcases vs with _|⟨val,_|⟨_,_|⟨_,_⟩⟩⟩ <;> try (apply Advances.stuck; rw [step_live live]; rfl)
+  obtain ⟨_,next⟩ := converted (d := d) live stack kept fresh body val
+  exact Advances.pair live rfl rfl next
+
 private theorem assign {n} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (safe : q.limit ≤ n) :
     Advances d d' k (machine s x (.assign n::a) (.values vs)) (machine s y (.assign n::b) (.values vs)) := by
@@ -91,6 +164,7 @@ private theorem deliver {l r} (live : s.isDone = false) (stack : Stacks d'.funct
     (frame : Frame q l r) : Advances d d' k (machine s x (l::a) (.values vs)) (machine s y (r::b) (.values vs)) := by
   cases frame with
   | bind safe body => exact bind live stack safe body
+  | bindFlag kept fresh body => exact bindFlag live stack kept fresh body
   | assign safe => exact assign live stack safe
   | next h => exact Advances.pair live rfl rfl (.eval stack h)
   | leave => exact Advances.pair live rfl rfl (.transfer stack)

@@ -3,8 +3,8 @@ import Decompiler.High.Flow.Bounds
 import Decompiler.High.Flow.LoopValues
 
 /-!
-A two-byte dispatch table addressed by base + (index << scale). Retain
-the dynamic CODECOPY and its memory effect. Decode just its two bytes
+A dispatch table addressed by base + (index << scale). Retain the
+entire CODECOPY and its memory effect. Decode the first two bytes
 instead of binding a 32-byte word and shifting away the old suffix.
 Only the subsequent JUMP needs alternatives, one per distinct label.
 -/
@@ -73,15 +73,15 @@ private theorem unpack (data : ByteArray) (len : data.size = 2) :
     return vs) = _
   rw [layout data len]; rfl
 
-private def part (base scale : UInt256) (index : Arg) : Expr :=
+private def part (base scale amount : UInt256) (index : Arg) : Expr :=
   let scaled := Expr.apply "<<" [] [index.expr,.literal (.uint scale)]
   let pos := Expr.apply "+" [] [.literal (.uint base),scaled]
-  .apply "slice_zero_padded" [] [.apply "evm.code" [] [],pos,.literal (.uint 2)]
+  .apply "slice_zero_padded" [] [.apply "evm.code" [] [],pos,.literal (.uint amount)]
 
-private theorem part_eval {d src s env index v} (r : Ready src s) (base scale : UInt256)
+private theorem part_eval {d src s env index v} (r : Ready src s) (base scale amount : UInt256)
     (read : Arg.word env index = some v) :
-    Bytes.Eval d s env (part base scale index)
-      (Bytes.snapshot (MachineState.readPadded src (offset base scale v).toNat 2)) := by
+    Bytes.Eval d s env (part base scale amount index)
+      (Bytes.snapshot (MachineState.readPadded src (offset base scale v).toNat amount.toNat)) := by
   have lit (n : UInt256) : Bytes.Eval d s env (.literal (.uint n)) (.uint n) :=
     Bytes.word r (show Arg.word env (.literal n) = some n from rfl)
   have scaled := Bytes.binary r (Bytes.word r read) (lit scale)
@@ -89,8 +89,8 @@ private theorem part_eval {d src s env index v} (r : Ready src s) (base scale : 
   have pos := Bytes.binary r (lit base) scaled
     (show pureValues "+" [] [.uint base,.uint (v.shiftLeft scale)] = some [.uint (offset base scale v)] from rfl)
   intro ks
-  apply Bytes.applyThree r r r (Bytes.code r) pos (lit 2)
-  change some [Scalar.bytes (Octets.padded s.executionEnv.code.data.toList (offset base scale v).toNat 2)] = _
+  apply Bytes.applyThree r r r (Bytes.code r) pos (lit amount)
+  change some [Scalar.bytes (Octets.padded s.executionEnv.code.data.toList (offset base scale v).toNat amount.toNat)] = _
   rw [r.code,Bytes.padded]; rfl
 
 /-- Apply a memory checkpoint before evaluating its operand. On success
@@ -187,31 +187,45 @@ private theorem loadShift {src pc port rest d s env ks ws n possible}
     (fun _ _ => rfl) (pc+1+UInt256.ofNat k.width+1) (word.shiftRight 240::ws) (fun _ _ => rfl) ?_
   exact bindTarget ((paid.deduct k.cost).deduct 3) kept free safe dst pos written mem tail sc inside
 
-private def copyBody (dst : UInt256) (bytes body : Expr) :=
-  meterFirst (.memory 3 (.const dst.toNat) (.const 2) 3)
+/-- A record can have a suffix after its two-byte label. Copy and charge
+    the entire record, including zero padding on a short final entry.
+    The label is determined by the prefix even if the original buffer was
+    not empty or the destination was unaligned. -/
+theorem prefix_after_copy (old src : ByteArray) (dst pos n : Nat) (wide : 2 ≤ n) :
+    MachineState.readPadded (MachineState.writeBytes old
+      (MachineState.readPadded src pos n) dst) dst 2 = MachineState.readPadded src pos 2 := by
+  rw [Proof.Memory.inside_slice _ _ _ _ _ (Nat.le_refl _) (by simpa using wide)]
+  apply Proof.Memory.bytes_ext (by simp)
+  intro i h
+  rw [Proof.Memory.read_size] at h
+  rw [Proof.Memory.read_byte _ _ _ _ h,Nat.sub_self,Nat.zero_add,
+    Proof.Memory.read_byte _ _ _ _ (Nat.lt_of_lt_of_le h wide),Proof.Memory.read_byte _ _ _ _ h]
+
+private def copyBody (dst amount : UInt256) (bytes body : Expr) :=
+  meterFirst (.memory 3 (.const dst.toNat) (.const amount.toNat) 3)
     (.seq (Bytes.put (.literal dst) bytes) body)
 
-private theorem copyStep {src pc port d s env ks ws bytes body} (dst pos : UInt256)
+private theorem copyStep {src pc port d s env ks ws bytes body} (dst pos amount : UInt256) (wide : 2 ≤ amount.toNat)
     (site : Valid src pc .CODECOPY none) (r : Ready src s) (room : List.length ws ≤ 1024)
     (get : ∀ {t}, Ready src t → Bytes.Eval d t env bytes
-      (Bytes.snapshot (MachineState.readPadded src pos.toNat 2)))
+      (Bytes.snapshot (MachineState.readPadded src pos.toNat amount.toNat)))
     (sc : Scope src port d)
     (resume : ∀ {t}, Ready src t →
       MachineState.readPadded t.memory dst.toNat 2 = MachineState.readPadded src pos.toNat 2 →
       Open d sc.cut (raw t (pc+1) ws) (machine t env ks (.eval body))) :
-    Open d sc.cut (raw s pc (dst::pos::2::ws))
-      (machine s env ks (.eval (copyBody dst bytes body))) := by
-  let data := MachineState.readPadded src pos.toNat 2
-  let cost := 3 + MachineState.memExpansionDelta s.activeWords.toNat dst.toNat 2 + Gas.copyWordCost 2
-  let words := MachineState.activeWordsAfter s.activeWords.toNat dst.toNat 2
+    Open d sc.cut (raw s pc (dst::pos::amount::ws))
+      (machine s env ks (.eval (copyBody dst amount bytes body))) := by
+  let data := MachineState.readPadded src pos.toNat amount.toNat
+  let cost := 3 + MachineState.memExpansionDelta s.activeWords.toNat dst.toNat amount.toNat + Gas.copyWordCost amount
+  let words := MachineState.activeWordsAfter s.activeWords.toNat dst.toNat amount.toNat
   let t := Bytes.paidRead s cost words
   let out := {t with memory := MachineState.writeBytes s.memory data dst.toNat}
   have paid : Ready src t := Bytes.paidReady r cost words
   have next : Ready src out := ⟨r.running,r.top,r.code,r.osaka,r.inactive⟩
-  have count : Arg.word env (.literal 2) = some 2 := rfl
+  have count : Arg.word env (.literal amount) = some amount := rfl
   have addr : Arg.word env (.literal dst) = some dst := rfl
-  have low := (instruction r site (vs := dst::pos::2::ws)
-    (by change ws.length+1+1+1+0 ≤ 1024+3; omega)).trans (Transfers.codeStep r pc dst pos 2 ws)
+  have low := (instruction r site (vs := dst::pos::amount::ws)
+    (by change ws.length+1+1+1+0 ≤ 1024+3; omega)).trans (Transfers.codeStep r pc dst pos amount ws)
   unfold copyBody
   refine memoryStep r site (fun _ _ => rfl) (Bytes.quoteRead s 3 3 addr count) next low sc ?_
   let write := Bytes.put (.literal dst) bytes
@@ -219,10 +233,9 @@ private theorem copyStep {src pc port d s env ks ws bytes body} (dst pos : UInt2
       some (machine t env (.next body::ks) (.eval write),[]) := liveStep paid rfl
   have save : d.step (machine out env (.next body::ks) (.values [.unit])) =
       some (machine out env ks (.eval body),[]) := liveStep next rfl
-  have written := read_written s.memory data dst.toNat
-  rw [show data.size = 2 from Proof.Memory.read_size ..] at written
-  have memEq : out.memory = MachineState.writeBytes s.memory data dst.toNat := rfl
-  rw [← memEq] at written
+  have written : MachineState.readPadded out.memory dst.toNat 2 =
+      MachineState.readPadded src pos.toNat 2 := by
+    exact prefix_after_copy s.memory src dst.toNat pos.toNat amount.toNat wide
   exact Loops.prepend (next.raw (pc+1) ws).live
     ((Silent.one enter).then ((Bytes.put_eval paid addr (get paid)).then (Silent.one save)))
     (resume (t := out) next written)
@@ -237,21 +250,21 @@ private structure Lookup (src : ByteArray) (pc dst : UInt256) where
 private def Lookup.loadPC {src pc dst} (x : Lookup src pc dst) := pc+1+UInt256.ofNat x.address.width
 private def Lookup.shiftPC {src pc dst} (x : Lookup src pc dst) := x.loadPC+1+UInt256.ofNat x.bits.width
 
-private def Lookup.body {src pc dst} (x : Lookup src pc dst) (base scale : UInt256) (index : Arg)
+private def Lookup.body {src pc dst} (x : Lookup src pc dst) (base scale amount : UInt256) (index : Arg)
     (n : Nat) (body : Expr) :=
-  copyBody dst (part base scale index)
+  copyBody dst amount (part base scale amount index)
     (meterFirst (.fixed x.address.cost) (loadShiftBody dst x.bits.cost n body))
 
 private theorem Lookup.run {src pc dst port rest d s env ks ws n index v}
-    (x : Lookup src pc dst) (base scale : UInt256)
-    (r : Ready src s) (read : Arg.word env index = some v) (kept : arguments env rest = some ws)
+    (x : Lookup src pc dst) (base scale amount : UInt256)
+    (wide : 2 ≤ amount.toNat) (r : Ready src s) (read : Arg.word env index = some v) (kept : arguments env rest = some ws)
     (room : ws.length+2 ≤ 1024) (free : Fresh n rest) (safe : floor port ≤ n)
     (tail : Region src (x.shiftPC+1) (.choices n (labels src base scale index)::rest) port)
     (sc : Scope src port d) (inside : sc.valid env ks) :
-    Open d sc.cut (raw s pc (dst::offset base scale v::2::ws))
-      (machine s env ks (.eval (x.body base scale index n tail.body))) := by
-  refine copyStep dst (offset base scale v) x.copy r (by omega)
-    (fun live => part_eval live base scale read) sc ?_
+    Open d sc.cut (raw s pc (dst::offset base scale v::amount::ws))
+      (machine s env ks (.eval (x.body base scale amount index n tail.body))) := by
+  refine copyStep dst (offset base scale v) amount wide x.copy r (by omega)
+    (fun live => part_eval live base scale amount read) sc ?_
   intro t live written
   refine enterValues live sc x.address.site (by change ws.length+1 ≤ 1024; omega)
     (fun _ _ => rfl) x.loadPC (dst::ws) (fun u => paidPush _ _ _ _ x.address.encoding u _ _) ?_
@@ -262,7 +275,9 @@ private structure Addressing (src : ByteArray) (pc base dst : UInt256) where
   scale : Valid src pc .SHL none
   start : PushStep src (pc+1) base
   add : Valid src (pc+1+UInt256.ofNat start.width) .ADD none
-  count : PushStep src (pc+1+UInt256.ofNat start.width+1) 2
+  amount : UInt256
+  wide : 2 ≤ amount.toNat
+  count : PushStep src (pc+1+UInt256.ofNat start.width+1) amount
   swap : Valid src (pc+1+UInt256.ofNat start.width+1+UInt256.ofNat count.width) (.Swap ⟨0⟩) none
   write : PushStep src (pc+1+UInt256.ofNat start.width+1+UInt256.ofNat count.width+1) dst
 
@@ -285,7 +300,7 @@ private def Addressing.lift {src pc base dst port n} (a : Addressing src pc base
   body := meterFirst (.fixed 3) (meterFirst (.fixed a.start.cost)
     (meterFirst (.fixed 3) (meterFirst (.fixed a.count.cost)
     (meterFirst (.fixed 3) (meterFirst (.fixed a.write.cost)
-      (x.body base scale index n tail.body))))))
+      (x.body base scale a.amount index n tail.body))))))
   closes := by
     intro d s env ks vs live vals sc inside
     rw [arguments_cons,arguments_cons] at vals
@@ -306,14 +321,14 @@ private def Addressing.lift {src pc base dst port n} (a : Addressing src pc base
       (fun _ _ => rfl) (a.addPC+1) (pos::ws) (fun _ _ => rfl) ?_
     have r := r.deduct 3
     refine enterValues r sc a.count.site (by change ws.length+1+1 ≤ 1024; omega)
-      (fun _ _ => rfl) a.swapPC (2::pos::ws) (fun t => paidPush _ _ _ _ a.count.encoding t _ _) ?_
+      (fun _ _ => rfl) a.swapPC (a.amount::pos::ws) (fun t => paidPush _ _ _ _ a.count.encoding t _ _) ?_
     have r := r.deduct a.count.cost
     refine enterValues r sc a.swap (by change ws.length+1+1+2 ≤ 1024+2; omega)
-      (fun _ _ => rfl) (a.swapPC+1) (pos::2::ws) (fun _ _ => rfl) ?_
+      (fun _ _ => rfl) (a.swapPC+1) (pos::a.amount::ws) (fun _ _ => rfl) ?_
     have r := r.deduct 3
-    refine enterValues r sc a.write.site cap (fun _ _ => rfl) a.copyPC (dst::pos::2::ws)
+    refine enterValues r sc a.write.site cap (fun _ _ => rfl) a.copyPC (dst::pos::a.amount::ws)
       (fun t => paidPush _ _ _ _ a.write.encoding t _ _) ?_
-    exact x.run base scale (r.deduct a.write.cost) read kept (by omega) free safe tail sc inside
+    exact x.run base scale a.amount a.wide (r.deduct a.write.cost) read kept (by omega) free safe tail sc inside
 
 private def literal? (src : ByteArray) (pc expected : UInt256) : Option (PushStep src pc expected) := do
   let ⟨value,step⟩ ← pushAt? src pc
@@ -344,7 +359,8 @@ structure ShiftPlan (src : ByteArray) (pc : UInt256) (slots : List Arg) (port : 
 
 /-- Start at SHL, while the index bound still describes table entries.
     Every PUSH is checked for completeness, value and physical width.
-    The read and the write must name the same buffer offset. -/
+    The read and the write must name the same buffer offset. The copied
+    record must contain both bytes, even if the source supplies only padding. -/
 def shifted? {src pc port} (site : Valid src pc .SHL none) (slots : List Arg)
     (n : Nat) (safe : floor port ≤ n) : Option (ShiftPlan src pc slots port) := do
   match hs : slots with
@@ -354,19 +370,19 @@ def shifted? {src pc port} (site : Valid src pc .SHL none) (slots : List Arg)
     guard (index.binding.isSome && 0 < entries && entries ≤ Context.indexLimit)
     let ⟨base,start⟩ ← pushAt? src (pc+1)
     let add := pc+1+UInt256.ofNat start.width
-    let count ← literal? src (add+1) 2
+    let ⟨amount,count⟩ ← pushAt? src (add+1)
     let swap := add+1+UInt256.ofNat count.width
     let ⟨dst,write⟩ ← pushAt? src (swap+1)
     if ok : Valid src add .ADD none ∧ Valid src swap (.Swap ⟨0⟩) none ∧
-        rest.length+3 ≤ 1024 ∧ Fresh n rest then
-      let a : Addressing src pc base dst := ⟨site,start,ok.1,count,ok.2.1,write⟩
+        rest.length+3 ≤ 1024 ∧ Fresh n rest ∧ 2 ≤ amount.toNat then
+      let a : Addressing src pc base dst := ⟨site,start,ok.1,amount,ok.2.2.2.2,count,ok.2.1,write⟩
       let x ← lookup? src a.copyPC dst
       let row := sourceRow src
       return ⟨x.shiftPC+1,.choices n (labels src base scale index)::rest,entries,
         [row pc .SHL,row (pc+1) (.Push start.op),row add .ADD,row (add+1) (.Push count.op),
           row swap (.Swap ⟨0⟩),row (swap+1) (.Push write.op)],row a.copyPC .CODECOPY,
         [row (a.copyPC+1) (.Push x.address.op),row x.loadPC .MLOAD,row (x.loadPC+1) (.Push x.bits.op)],
-        row x.shiftPC .SHR,fun tail => hs ▸ a.lift x scale index rest ok.2.2.1 ok.2.2.2 safe tail⟩
+        row x.shiftPC .SHR,fun tail => hs ▸ a.lift x scale index rest ok.2.2.1 ok.2.2.2.1 safe tail⟩
     else none
   | _ => none
 

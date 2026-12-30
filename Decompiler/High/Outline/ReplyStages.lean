@@ -37,18 +37,6 @@ private theorem readPaid (bills : Bills x y fs gs) {val : UInt256}
   rintro _ _ _ ⟨w,rfl,rfl,rfl,rfl⟩
   exact ⟨_,rfl,rfl,mem,reply,rfl⟩
 
-private theorem firstRead (c : Costs) (len : UInt256.ofNat s.returnData.size = n)
-    (arg : y.lookup 0 = some (.uint n)) :
-    Together s x y (.meter (fixed c.first) size) (.meter (fixed c.first ++ [.fixed 2]) (.var 0))
-      (Reads s n) := by
-  intro d d' buf pc a b R live top next
-  apply Bills.prepend (more := [.fixed 2]) (.fixed c.first) live top
-  intro t active clear mem data
-  have same : UInt256.ofNat t.returnData.size = n := by rw [data,len]
-  apply sizeLocal same arg active clear
-  rintro z _ _ h k ⟨w,rfl,rfl,kept,reply,rfl⟩
-  exact next h k ⟨_,rfl,rfl,kept.trans mem,reply.trans data,rfl⟩
-
 private theorem savePaid (bills : Bills x y fs gs)
     (save : ∀ {t : State}, t.memory = s.memory →
       Together t x y e f (Image fun z => z.returnData = t.returnData)) :
@@ -81,6 +69,12 @@ private theorem Frame.push {k : Nat} {w : Scalar} (h : Frame i n p s x y) (reply
   ⟨by rw [reply,h.len],keep (by omega) h.source,keep (by omega) h.fromAddr,
     keep (by omega) h.arg,keep (by omega) (by rw [reply,h.data]),keep (by omega) h.toAddr⟩
 
+/-- Repeated reads still install a fresh lexical value on the source
+    side. The corresponding helper keeps its original argument. -/
+private theorem Frame.sample (h : Frame i n p s x y) (left : i+3 < j) :
+    Frame i n p s ((j,.uint n)::x) y :=
+  ⟨h.len,keep (by omega) h.source,keep (by omega) h.fromAddr,h.arg,h.data,h.toAddr⟩
+
 private theorem Frame.commit {k : Nat} (h : Frame i n p s x y) (reply : t.returnData = s.returnData)
     (right : 3 < k) : Frame i n p t x ((k,contents t.memory)::y) :=
   ⟨by rw [reply,h.len],h.source,h.fromAddr,keep (by omega) h.arg,
@@ -97,19 +91,19 @@ private def sourceEnd (i : Nat) (c : Costs) :=
   .meter (fixed c.finish) (.tuple [.var i,.var (i+3)])
 
 private def targetEnd (c : Costs) :=
-  localBind 10 (.meter [copyFee 9 8] (copy (.var 7) (.var 2) 9 8)) <|
+  localBind 10 (.meter [copyFee 9 0] (copy (.var 7) (.var 2) 9 0)) <|
   .meter (fixed c.finish) (.tuple [.var 0,.var 3,.var 10])
 
 private theorem copyLast (c : Costs) (deliver : Deliver) (h : Frame i n p s x y)
     (base : y.lookup 7 = some (contents s.memory))
-    (source : x.lookup (i+9) = some (.uint n)) (actual : y.lookup 8 = some (.uint n))
+    (source : x.lookup (i+9) = some (.uint n))
     (addr : x.lookup (i+10) = some (.uint (p+32))) (dst : y.lookup 9 = some (.uint (p+32))) :
     Together s x y (sourceEnd i c) (targetEnd c) (Done n p) := by
   unfold sourceEnd targetEnd
   apply Together.store (P := fun _ => True)
-  · apply pay (.copy addr dst source actual)
+  · apply pay (.copy addr dst source h.arg)
     intro t mem reply
-    exact copyImage addr source dst actual (by rw [reply,h.data]) (by rw [mem,base])
+    exact copyImage addr source dst h.arg (by rw [reply,h.data]) (by rw [mem,base])
   · intro t _
     apply pay (.fixed c.finish)
     intro z mem _
@@ -121,46 +115,46 @@ private def sourceData (i : Nat) (c : Costs) :=
   localBind (i+10) (.meter (fixed c.offset) (nextWord (i+3))) (sourceEnd i c)
 
 private def targetData (c : Costs) :=
-  localBind 8 (.meter [.fixed 2] (.var 0)) <|
-  localBind 9 (.meter (fixed c.offset) (nextWord 3)) (targetEnd c)
+  localBind 9 (.meter [.fixed 2] (.meter (fixed c.offset) (nextWord 3))) (targetEnd c)
 
 private theorem writeData (c : Costs) (deliver : Deliver) (h : Frame i n p s x y)
     (base : y.lookup 7 = some (contents s.memory)) :
     Together s x y (sourceData i c) (targetData c) (Done n p) := by
   unfold sourceData targetData
-  apply Together.bind (sizeLocal h.len h.arg)
-  rintro t _ ⟨mem,reply,rfl⟩
-  have k := h.push (w := .uint n) (k := 8) (j := i+9) reply (by omega) (by decide)
-  apply Together.bind (readPaid (.fixed c.offset) (val := p+32)
-    (fun _ => offset k.fromAddr k.toAddr))
-  rintro z _ ⟨same,data,rfl⟩
-  have more := k.push (w := .uint (p+32)) (k := 9) (j := i+10) data (by omega) (by decide)
-  apply copyLast c deliver more
-  · rw [same,mem]; exact base
-  · exact keep (by omega) (newest ..)
-  · rfl
-  · exact newest ..
-  · rfl
+  have k := h.sample (j := i+9) (by omega)
+  apply Together.sampleBind (P := fun z w =>
+    z.memory = s.memory ∧ z.returnData = s.returnData ∧ w = .uint (p+32)) h.len
+  · intro t mem reply
+    apply weaken (readPaid (s := t) (.fixed c.offset) (val := p+32)
+      (fun _ => offset k.fromAddr k.toAddr))
+    rintro z _ _ ⟨w,rfl,rfl,kept,data,rfl⟩
+    exact ⟨_,rfl,rfl,kept.trans mem,data.trans reply,rfl⟩
+  · rintro z _ ⟨same,data,rfl⟩
+    have more := k.push (w := .uint (p+32)) (k := 9) (j := i+10) data (by omega) (by decide)
+    apply copyLast c deliver more
+    · rw [same]; exact base
+    · exact keep (by omega) (newest ..)
+    · exact newest ..
+    · rfl
 
 private def sourceHeader (i : Nat) (c : Costs) :=
   localBind (i+8) lengthRead <|
   commit (fixed c.header ++ [storeFee (i+3)]) (header .buffer (i+3) (i+8)) (sourceData i c)
 
 private def targetHeader (c : Costs) :=
-  localBind 6 (.meter [.fixed 2] (.var 0)) <|
-  localBind 7 (.meter (fixed c.header ++ [storeFee 3]) (header (.var 5) 3 6)) (targetData c)
+  localBind 7 (.meter [.fixed 2] <|
+    .meter (fixed c.header ++ [storeFee 3]) (header (.var 5) 3 0)) (targetData c)
 
 private theorem writeHeader (c : Costs) (deliver : Deliver) (h : Frame i n p s x y)
     (base : y.lookup 5 = some (contents s.memory)) :
     Together s x y (sourceHeader i c) (targetHeader c) (Done n p) := by
   unfold sourceHeader targetHeader
-  apply Together.bind (sizeLocal h.len h.arg)
-  rintro t _ ⟨mem,reply,rfl⟩
-  have k := h.push (w := .uint n) (k := 6) (j := i+8) reply (by omega) (by decide)
-  apply Together.store
-  · apply savePaid (.header c.header k.fromAddr k.toAddr)
+  have k := h.sample (j := i+8) (by omega)
+  apply Together.sampleStore none h.len
+  · intro t mem _
+    apply savePaid (.header c.header k.fromAddr k.toAddr)
     intro z same
-    exact headerImage (n := n) (by rw [same,mem]; exact base) k.fromAddr k.toAddr (newest ..) rfl
+    exact headerImage (n := n) (by rw [same,mem]; exact base) k.fromAddr k.toAddr (newest ..) k.arg
   · intro z data
     exact writeData c deliver (k.commit data (by decide)) (newest ..)
 
@@ -181,14 +175,13 @@ theorem produce (i : Nat) (c : Costs) (deliver : Deliver)
   rintro t _ ⟨same,data,rfl⟩
   have h : Frame i n (cursor s) t ((i+3,.uint (cursor s))::x) ((3,.uint (cursor s))::y) :=
     ⟨by rw [data,len],keep (by omega) source,newest ..,arg,by rw [data]; exact reply,rfl⟩
-  apply Together.bind (firstRead c h.len h.arg)
-  rintro z _ ⟨mem,returned,rfl⟩
-  have k := h.push (w := .uint n) (k := 4) (j := i+4) returned (by omega) (by decide)
-  apply Together.store
-  · apply savePaid (.cursor c.allocate)
+  have k := h.sample (j := i+4) (by omega)
+  apply Together.sampleStore (some c.first) h.len
+  · intro z mem _
+    apply savePaid (.cursor c.allocate)
     intro more original
     exact allocateImage (n := n) (by rw [original,mem,same]; exact base)
-      k.fromAddr k.toAddr (newest ..) rfl
+      k.fromAddr k.toAddr (newest ..) k.arg
   · intro final out
     exact writeHeader c deliver (k.commit out (by decide)) (newest ..)
 

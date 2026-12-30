@@ -17,6 +17,62 @@ abbrev Output := DecompilerBase.Structured.Output
 
 def rawHex (bytes : ByteArray) : String := "0x" ++ Hex.bytesToHex bytes
 
+private def hexDigit (n : Nat) :=
+  if n < 10 then Char.ofNat (n + '0'.toNat) else Char.ofNat (n - 10 + 'a'.toNat)
+
+/-- One step of the reference encoder. Its final array and character
+    list are needed only in the proof of the string fold below. -/
+private def collectHex (acc : Array Char) (b : UInt8) :=
+  (acc.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))
+
+@[inline] private def appendHex (s : String) (b : UInt8) :=
+  (s.push (hexDigit (b.toNat / 16))).push (hexDigit (b.toNat % 16))
+
+private theorem appendHex_eq (xs : List UInt8) (acc : Array Char) :
+    xs.foldl appendHex ("0x" ++ String.ofList acc.toList) =
+      "0x" ++ String.ofList (xs.foldl collectHex acc).toList := by
+  induction xs generalizing acc with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons,List.foldl_cons,← ih]
+    simp [appendHex,collectHex,String.push_eq_append,-String.append_singleton,String.append_assoc]
+
+private def listHex (xs : List UInt8) := xs.foldl appendHex "0x"
+
+private theorem listHex_exact (xs : List UInt8) :
+    listHex xs = "0x" ++ String.ofList (xs.foldl collectHex #[]).toList := by
+  simpa [listHex] using appendHex_eq xs #[]
+
+private theorem listHex_eq (xs : List UInt8) : listHex xs = hex xs := by
+  rw [listHex_exact,hex,Hex.bytesToHex,Proof.Memory.list_eq]
+  rfl
+
+private def encodedHex (bytes : ByteArray) := listHex bytes.toList
+
+@[csimp] private theorem rawHex_eq : rawHex = encodedHex := by
+  funext bytes
+  rw [encodedHex,listHex_exact]
+  rfl
+
+private def opcodeFields (i : Instr) :=
+  (toJson (instrName i), toJson (hex i.encode), toJson (hex i.immediate))
+
+/-- Share name, encoding and immediate only when the entire instruction
+    is determined by its byte. A truncated PUSH with no data is included.
+    PC and end offset are still computed separately at every occurrence. -/
+private def singleByteFields := Array.ofFn fun b : Fin 256 =>
+  Thunk.mk fun _ => opcodeFields ⟨UInt8.ofNat b.val,[]⟩
+
+@[inline] private def cachedFields : Instr → Json × Json × Json
+  | ⟨b,[]⟩ => (singleByteFields[b.toNat]'(by simpa [singleByteFields] using b.toNat_lt)).get
+  | i => (toJson (instrName i), toJson (listHex i.encode), toJson (listHex i.immediate))
+
+@[csimp] private theorem opcodeFields_eq : opcodeFields = cachedFields := by
+  funext i
+  rcases i with ⟨b, _ | ⟨x,xs⟩⟩
+  · simp [cachedFields,singleByteFields,Thunk.get]
+  · simp only [cachedFields,listHex_eq,opcodeFields]
+
 def source? (s : String) : Except String ByteArray := do
   unless s.startsWith "0x" do throw "source requires a 0x prefix"
   let digits := (s.drop 2).toString
@@ -50,9 +106,10 @@ private def disassembly (source : ByteArray) : Array Json := Id.run do
   let mut pc := 0
   let mut rows := #[]
   for op in decode source.data.toList do
-    rows := rows.push (Records.opcode (toJson pc) (toJson (pc+op.size)) (toJson (instrName op))
-      (toJson (hex op.encode)) (toJson (hex op.immediate)))
-    pc := pc+op.size
+    let (name,code,data) := opcodeFields op
+    let past := pc+op.size
+    rows := rows.push (Records.opcode (toJson pc) (toJson past) name code data)
+    pc := past
   return rows
 
 open Provenance
@@ -166,7 +223,134 @@ private structure RegionSite where
   body : Option Positions.Pair
   kept : Option Nat
 
+/-- An explicit charge on an operation that retained its value or write.
+    The candidate refers to a single occurrence, even when many callers
+    reuse the same source instruction. -/
+private structure ChargeSite where
+  index : Nat
+  step : Nat
+  meter : Nat
+  first : Nat
+  past : Nat
+  readingFirst : Nat
+  readingPast : Nat
+
+private abbrev ChargeSites := Std.HashMap Nat ChargeSite
+
+open private EvmLang.High.fee EvmLang.High.readFee EvmLang.High.tokenize from EvmLang.Codec
+
+private def wordOperand : EvmLang.High.Operand → Bool
+  | .const n => n < EvmSemantics.UInt256.size
+  | .var _ => true
+
+private def memoryFee (r : Row) : EvmLang.High.Fee → Bool
+  | .memory base offset size rate =>
+    r.width == 1 && r.cost == base && wordOperand offset &&
+      match r.opcode with
+      | 0x20 => base == 30 && rate == 6 && wordOperand size
+      | 0x51 | 0x52 => base == 3 && rate == 0 && size == .const 32
+      | 0x53 => base == 3 && rate == 0 && size == .const 1
+      | _ => false
+  | _ => false
+
+/-- The ordinary syntax index supplies the exact token. Validate that
+    token with the fixed codec before creating a supplementary link.
+    No scan for matching prices across neighboring statements. -/
+private def ChargeSite.checked (c : ChargeSite) (r : Row) (text : ByteArray) :
+    Option {fee : EvmLang.High.Fee // memoryFee r fee = true ∧
+      (EvmLang.High.fee fee).toUTF8 = text.extract c.first c.past} := do
+  guard (c.first < c.past && c.past ≤ text.size && c.readingFirst < c.readingPast &&
+    c.meter+5 ≤ c.first && text.extract c.meter (c.meter+5) == "@gas(".toUTF8)
+  let token ← String.fromUTF8? (text.extract c.first c.past)
+  let (fee,[]) ← EvmLang.High.readFee (EvmLang.High.tokenize token) | none
+  if ok : memoryFee r fee = true ∧ (EvmLang.High.fee fee).toUTF8 = text.extract c.first c.past then
+    return ⟨fee,ok⟩
+  none
+
+private def resourcePC (rows : Array Row) (loc : Json) : Option Nat := do
+  guard (loc.getObjValD "role" == .str "resource")
+  let step ← (loc.getObjValD "step").getNat?.toOption
+  return (← rows[step]?).pc
+
+private def uncovered (rows : Array Row) (prior : Array Json) (sites : ChargeSites) : ChargeSites :=
+  prior.foldl (init := sites) fun todo loc => match resourcePC rows loc with
+    | some pc => todo.erase pc
+    | none => todo
+
+/-- A later occurrence can already pay for a physical instruction.
+    Keep the proposed occurrence exactly when the original document has
+    no price for that PC, regardless of traversal order. -/
+private theorem uncovered_eq (rows : Array Row) (prior : Array Json) (sites : ChargeSites) (pc : Nat) :
+    (uncovered rows prior sites)[pc]? =
+      if prior.toList.any (fun loc => resourcePC rows loc == some pc) then none else sites[pc]? := by
+  rw [uncovered,← Array.foldl_toList]
+  induction prior.toList generalizing sites with
+  | nil => rfl
+  | cons loc rest ih =>
+    rw [List.foldl_cons,ih,List.any_cons]
+    cases hit : resourcePC rows loc with
+    | none => simp
+    | some q =>
+      by_cases same : q = pc
+      · subst q; simp
+      · simp [Std.HashMap.getElem?_erase,same]
+
+private def additional (rows : Array Row) (prior : Array Json) (text : ByteArray)
+    (sites : ChargeSites) :
+    List (Nat × Json) :=
+  (sites.toList.filterMap fun (pc,c) => do
+    let r ← rows[c.step]?
+    let owner ← prior[c.index]?
+    let role := if r.opcode == 0x52 || r.opcode == 0x53 then "statement" else "value"
+    guard (r.pc == pc && owner.getObjValD "step" == toJson c.step &&
+      owner.getObjValD "role" == .str role && owner.getObjValD "precision" == .str "direct")
+    let _ ← c.checked r text
+    return (c.index,location c.step "resource" "direct" c.first c.past c.readingFirst c.readingPast
+      [siteOrigin r "gas-checkpoint"])).mergeSort (fun a b => a.1 ≤ b.1)
+
+private structure ChargeMerge where
+  done : Array Json
+  left : List (Nat × Json)
+  index : Nat
+
+private def insertAfter (s : ChargeMerge) (entry : Json) : ChargeMerge :=
+  let out := s.done.push entry
+  match s.left with
+  | (index,extra)::rest =>
+    if s.index == index then ⟨out.push extra,rest,s.index+1⟩
+    else ⟨out,s.left,s.index+1⟩
+  | [] => ⟨out,[],s.index+1⟩
+
+private def includePrices (prior : Array Json) (more : List (Nat × Json)) : Array Json :=
+  if more.isEmpty then prior
+  else (prior.foldl insertAfter ⟨Array.emptyWithCapacity (prior.size + more.length),more,0⟩).done
+
+/-- The new price follows its own visible operation. Existing anchors
+    retain their JSON, multiplicities and relative order. -/
+private theorem includePrices_keeps (prior : Array Json) (more : List (Nat × Json)) :
+    prior.toList.Sublist (includePrices prior more).toList := by
+  unfold includePrices
+  split
+  · exact List.Sublist.refl _
+  let init : ChargeMerge := ⟨Array.emptyWithCapacity (prior.size + more.length),more,0⟩
+  have ordered : (prior.toList.take prior.size).Sublist (prior.foldl insertAfter init).done.toList := by
+    refine Array.foldl_induction (as := prior) (init := init) (f := insertAfter)
+      (fun i s => (prior.toList.take i).Sublist s.done.toList) (by simp) ?_
+    intro i s ih
+    rw [List.take_succ_eq_append_getElem (by simp),Array.getElem_toList]
+    have kept := ih.append_right [prior[i]]
+    unfold insertAfter
+    split
+    · split
+      · simp only [Array.toList_push]
+        exact kept.trans (List.sublist_append_left _ _)
+      · simpa using kept
+    · simpa using kept
+  rw [List.take_of_length_le (by simp)] at ordered
+  exact ordered
+
 private structure SiteMaps where
+  sites : Option ChargeSites := none
   links : Array Json := #[]
   masks : Layouts.Masks := {}
   regions : Array RegionSite := #[]
@@ -174,6 +358,24 @@ private structure SiteMaps where
 
 private def SiteMaps.push (a : SiteMaps) (loc : Json) : SiteMaps :=
   {a with links := a.links.push loc}
+
+/-- Keep one candidate per physical instruction. Existing prices on
+    moved values, deferred writes and later calls take priority. -/
+private def SiteMaps.nominate (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r : Row) :
+    SiteMaps := Id.run do
+  let some sites := a.sites | return a
+  unless r.opcode == 0x20 || r.opcode == 0x51 || r.opcode == 0x52 || r.opcode == 0x53 do return a
+  let .price f reading first past next := operand | return a
+  if next matches .moved _ then return a
+  let c := ChargeSite.mk a.links.size step f.first first past reading.first reading.past
+  return {a with sites := some (sites.insertIfNew r.pc c)}
+
+private def SiteMaps.completed (maps : SiteMaps) (rows : Array Row) (text : String) : Array Json :=
+  match maps.sites with
+  | none => maps.links
+  | some sites =>
+    if sites.isEmpty || maps.regions.isEmpty then maps.links
+    else includePrices maps.links (additional rows maps.links text.toUTF8 (uncovered rows maps.links sites))
 
 /-- A substituted scalar is mapped at its actual use. If the result
     was dead, only its original charge remains. Retain both locations
@@ -183,7 +385,15 @@ private def SiteMaps.value (a : SiteMaps) (operand : SpanIndex) (step : Nat) (r 
   let (links,atValue) := match operand.child 0 with
     | .moved use => ((immutableCharge operand step r).elim a a.push,use)
     | other => (if immediate then (fixedCharge operand step r).elim a a.push else a,other)
-  (mappedNode atValue step "value" "direct" origins).elim links links.push
+  -- For a by-value LOG the amount and cursor may have disappeared.
+  -- Keep the contributing source row, without asserting that the
+  -- payload is a literal rendering of either former coordinate.
+  match atValue with
+  | .window .. => (mappedNode atValue step "value" "conservative" origins).elim links links.push
+  | _ =>
+    match mappedNode atValue step "value" "direct" origins with
+    | some value => (links.nominate operand step r).push value
+    | none => links
 
 /-- Native reads originally implement their own gas test. If a repeat
     was forwarded, the explicit price owns the operation even when no
@@ -348,7 +558,10 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
     if atOperand then flowSites path rows links tail (operand.child 0)
     else flowSites (path.child 0) rows links tail
   | .bind r tail =>
-    flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail
+    -- Finish using the old row count before growing the checkpoint
+    -- array so the native push can reuse its storage.
+    let links := links.sample operand rows.size r
+    flowSites (path.child 1) (rows.push r) links tail
   | .buffer r tail =>
     let links := match operand.child 0 with
       | .wordStore _ _ _ field =>
@@ -358,8 +571,9 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
         value.elim paid paid.push
       | other =>
         let assignment := mappedNode other rows.size "statement" "direct" [siteOrigin r "operation"]
-        let site := assignment <|> immutableCharge operand rows.size r
-        site.elim links links.push
+        match assignment with
+        | some visible => (links.nominate operand rows.size r).push visible
+        | none => (immutableCharge operand rows.size r).elim links links.push
     flowSites (path.child 1) (rows.push r) links tail
   | .calculate r tail =>
     -- A named immediate has both a literal and its original PUSH fee.
@@ -371,7 +585,8 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       let cost := fixedCharge node rows.size op
       (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
     let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
-    flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail
+    let links := links.value node rows.size r origins
+    flowSites (path.child 1) (rows.push r) links tail
   | .firstInput r tail =>
     let direct := mappedNode (operand.child 0) rows.size "value" "direct" [siteOrigin r "operation"]
     flowSites path (rows.push r) (direct.elim links links.push) tail operand
@@ -404,6 +619,26 @@ private def flowSites (path : SpanIndex) (rows : Array Row) (links : SiteMaps) (
       let condition := mappedNode (test.child 0) rows.size "statement" "direct" origins
       let (rows,links) := flowSites (test.child 1) (rows.push r) (condition.elim links links.push) yes
       flowSites (test.child 2) rows links no
+
+/-- Both native traversals retain the original step number and the
+    complete mapping, including a retired subtree and any moved uses. -/
+private theorem flowSites_bind (path operand : SpanIndex) (rows : Array Row)
+    (links : SiteMaps) (r : Row) (tail : Flow.SiteTree) :
+    flowSites path rows links (.bind r tail) operand =
+      if path matches .retired then (rows,links) else
+        flowSites (path.child 1) (rows.push r) (links.sample operand rows.size r) tail := by
+  cases path <;> rfl
+
+private theorem flowSites_decoded (path operand : SpanIndex) (rows : Array Row)
+    (links : SiteMaps) (leading : List Row) (r : Row) (tail : Flow.SiteTree) :
+    flowSites path rows links (.decoded leading r tail) operand =
+      if path matches .retired then (rows,links) else
+        let (node,rows,links) := leading.foldl (fun (node,rows,links) op =>
+          let cost := fixedCharge node rows.size op
+          (node.child 0,rows.push op,cost.elim links links.push)) (operand,rows,links)
+        let origins := siteOrigin r "operation" :: leading.map (siteOrigin · "operation")
+        flowSites (path.child 1) (rows.push r) (links.value node rows.size r origins) tail := by
+  cases path <;> rfl
 
 /-- A lower bound on cost can rule out a successful continuation. This is
     an occurrence in the document, with no assertion it is ever reached.
@@ -542,7 +777,10 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
       | some (_,trace) => beforeChoices [0] index.root trace
     let beforeCleanup := sourceSites unshared cleanup
     let original := sourceSites (beforeMemory [0] beforeCleanup memory) edits
-    let (rows,maps) := flowSites (beforeDecisions [0] original decisions) #[] {} sites
+    -- Only multi-entry menus can fold distinct callers into a shared
+    -- body. Leave every other layout on the ordinary mapping path.
+    let seed : SiteMaps := if sites matches .multiEntry .. then {sites := some {}} else {}
+    let (rows,maps) := flowSites (beforeDecisions [0] original decisions) #[] seed sites
     -- A removed conversion can still be the only evidence for a width.
     -- A folded pointer can also hide the identity of a copied slice.
     -- The original shape supplies the layout facts. The positions
@@ -555,7 +793,7 @@ private def traceData (p : Reading.Profile) (src : ByteArray) (out : Output)
         let loc := findSyntax original (layoutInput.map (·,tracked))
         Layouts.analyzeOccurrences body maps.masks loc sites.routes e.document.entryGas
           (finalOperation e.document)
-    ("structured",rows.toList,maps.links,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
+    ("structured",rows.toList,maps.completed rows out.text,layouts,issuesIn p tree e.document,functionSites tree index,regionSites maps)
   | _ =>
     match DecompilerBase.Formal.analyze src with
     | .ok a => ("linear",a.rows,mapping p src a.rows out,Json.arr #[],#[],#[],#[])
@@ -590,8 +828,9 @@ def artifactWith (p : Reading.Profile) (source : ByteArray) : Json := Id.run do
   let image := Task.spawn fun _ =>
     let hir := (recoverProgram source).toHIR
     (hirImage hir,toJson (disassembly hir.source))
-  let plan := prepare p source
-  let program := Publication.outputUsing Plan.evidence Plan.typed plan source
+  let ready := published p source
+  let plan := ready.1
+  let program := ready.2
   let (high,locations,layouts) := match program with
     | .error err => (diagnostic source err,Json.arr #[],Json.arr #[])
     | .ok out => formalJson p source out plan.toOption
@@ -606,9 +845,7 @@ theorem artifactWith_correct (p : Reading.Profile) :
     DecompilerBase.Structured.WireCorrect (generateWith p) (artifactWith p) := by
   intro src
   dsimp only
-  have actual : Publication.outputUsing Plan.evidence Plan.typed (prepare p src) src =
-      (generateWith p src).high :=
-    Publication.outputUsing_eq Plan.evidence Plan.typed (prepare p src) src
+  have actual : (published p src).2 = (generateWith p src).high := rfl
   cases h : (generateWith p src).high with
   | error err =>
     simp only [artifactWith,Id.run,actual,h]

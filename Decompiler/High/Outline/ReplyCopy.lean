@@ -27,10 +27,10 @@ theorem copyArguments {d : Document} {s : State} {x : Locals} {ks : List Kont}
     installs the image here. The helper returns it as a byte value. -/
 theorem copyImage {s : State} {x y : Locals} {dst count : UInt256} {i j : Nat}
     (a : x.lookup i = some (.uint dst)) (b : x.lookup j = some (.uint count))
-    (addr : y.lookup 9 = some (.uint dst)) (sz : y.lookup 8 = some (.uint count))
+    (addr : y.lookup 9 = some (.uint dst)) (sz : y.lookup 0 = some (.uint count))
     (reply : y.lookup 2 = some (contents s.returnData)) (base : y.lookup 7 = some (contents s.memory)) :
     Together s x y (.setBuffer (copy .buffer dataRead i j))
-      (copy (.var 7) (.var 2) 9 8) (Image (fun _ => True)) := by
+      (copy (.var 7) (.var 2) 9 0) (Image (fun _ => True)) := by
   intro d d' buf pc ks ls R live top after
   have active : (held s buf pc).isDone = false := live
   have both {left right : List Kont} (op : String) (args : List Scalar)

@@ -319,6 +319,11 @@ private def walk {src} (g : SourceInfo src) (policy : FramePlan.Policy) (port : 
   | 0 => reject pc "frame instruction budget exhausted"
   | budget+1 => do
     spend pc args.length cells
+    -- Falling through the last instruction halts without fetching a
+    -- byte. The caller's memory facts remain available up to that point.
+    if done : src.size ≤ pc.toNat ∧ args.length ≤ 1024 then
+      let halt := Faults.implicitStop (port := port) args done.1 done.2
+      return ⟨FrameWords.asCode (halt.frame cells),.implicitStop⟩
     if g.targets.accepts pc.toNat && !policy.guards.contains pc.toNat &&
         !policy.inlineAt.contains (pc.toNat,args.length) then
       if FramePlan.shortExit src pc.toNat then return ← ordinary g port pc args cells n budget

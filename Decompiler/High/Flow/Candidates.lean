@@ -38,6 +38,7 @@ structure SourceInfo (src : ByteArray) where
   keys : StorageKeys.Schedule := {}
   nameWords : Std.HashSet Nat := {}
   allowIndirect : Bool := false
+  scaledTargets : Bool := false
   tableWindows : Std.HashMap Nat TableWindow := {}
   sharedReturns : Std.HashMap (Nat × Nat) (List Nat) := {}
   /-- Keep operand refinements from changing the syntax of a shared

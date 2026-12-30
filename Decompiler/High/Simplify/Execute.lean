@@ -30,7 +30,7 @@ private theorem readName (live : s.isDone = false) (stack : Stacks d'.functions 
       exact .one step (.values stack)
     | some expr =>
       rw [key] at same
-      obtain ⟨_,pure,read⟩ := same
+      obtain ⟨_,⟨_,_,pure⟩,read,_⟩ := same
       obtain ⟨j,steps⟩ := replay (d := d') live pure (read.symm.trans lookup) b
       rw [Scope.read,key]
       exact ⟨a.length,_,j+1,steps,.values stack,by omega⟩
@@ -96,6 +96,8 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | var n ok => exact readName live stack n ok
     | setBuffer h => exact Advances.pair live rfl rfl (.eval (.push stack .setBuffer) h)
     | bind safe first body => exact Advances.pair live rfl rfl (.eval (.push stack (.bind safe body)) first)
+    | bindFlag kept fresh first body =>
+      exact Advances.pair live rfl rfl (.eval (.push stack (.bindFlag kept fresh body)) first)
     | extract h body => exact Advances.fragment live stack h body false (by simp)
     | inlineLocal bill join => exact Advances.inlineLocal live stack bill join
     | «omit» fresh bill term term' h body => exact Advances.omit live stack fresh bill term term' h body
@@ -112,6 +114,12 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
     | nextIter => exact Advances.pair live rfl rfl (.transfer stack)
     | apply h => exact Advances.pair live rfl rfl (.args stack .prim h)
     | reduce input output same => exact reduced live stack input output (same stack.agree)
+    | @flagTest _ name fs es flag _ input known =>
+      obtain ⟨bit,value,read⟩ := known stack.agree
+      have simpleVar : simple (flag+1) (.var flag) = true := by simp [simple,admissible]
+      exact fun actual => Advances.segments (y' := machine s y b (.values [.boolean bit])) live
+        (replay live input value a)
+        (replay (env := y) live simpleVar read b) (.values stack) actual
     | @constant _ name fs es value _ input known =>
       exact fun actual => Advances.segments (y' := machine s y b (.values [value])) live
         (replay live input (known stack.agree) a)
@@ -141,6 +149,8 @@ theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u
   by_cases live : s.isDone = false
   · cases code <;> try contradiction
     case bind safe first body => exact Advances.idle live rfl (.eval (.push stack (.bind safe body)) first) (by decide)
+    case bindFlag kept fresh first body =>
+      exact Advances.idle live rfl (.eval (.push stack (.bindFlag kept fresh body)) first) (by decide)
     case discard first body => exact Advances.idle live rfl (.discard stack first body) (by decide)
     case «omit» => apply Advances.enteredOmit live stack <;> assumption
     case extract =>
@@ -152,7 +162,7 @@ theorem Advances.inside (stack : Stacks d'.functions q x y a b) (code : Code q u
       | none => simp [Scope.read,key,meterInOperand] at pre
       | some expr =>
         rw [key] at invariant
-        have simple := invariant.2.1
+        obtain ⟨_,_,simple⟩ := invariant.2.1
         simp only [Scope.read,key,Option.getD_some] at pre
         cases expr <;> contradiction
   · apply Advances.inactive; exact Bool.not_eq_false .. |>.mp live

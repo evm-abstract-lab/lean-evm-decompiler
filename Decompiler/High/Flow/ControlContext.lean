@@ -1,6 +1,6 @@
 import Decompiler.High.Flow.Fetch
 import Std.Data.HashMap.Lemmas
-import Decompiler.Graph.Flow
+import Decompiler.Graph.Dominators
 import Decompiler.High.Flow.Arithmetic
 
 namespace Decompiler.High.Flow.Context
@@ -96,6 +96,19 @@ def next (src : ByteArray) (targets : IR.Targets) (c : Cursor) (op : Operation)
     | some f => scalarNext pc c.stack f
     | none => []
   | .CompBit kind => scalarNext pc c.stack (IR.Scalar.compare kind)
+  -- The lookup below also checks the required height. SWAP replaces
+  -- the head and one element of the tail without traversing twice.
+  | .Dup k =>
+    match c.stack[k.idx.val]? with
+    | some value => [⟨pc,value::c.stack⟩]
+    | none => []
+  | .Swap k =>
+    match c.stack with
+    | [] => []
+    | top::tail =>
+      match tail[k.idx.val]? with
+      | some value => [⟨pc,value::tail.set k.idx.val top⟩]
+      | none => []
   | _ => nextWithWord src targets c op imm pc none
 
 /-- Reading scalar operands directly preserves the entire successor list,
@@ -113,6 +126,13 @@ private theorem next_eq (src : ByteArray) (targets : IR.Targets) (c : Cursor) (o
           return algebra.value values) := by
   obtain ⟨pc,stk⟩ := c
   cases op <;> try rfl
+  case Dup k =>
+    cases h : stk[k.idx.val]? <;> simp [next,nextWithWord,Operation.popArity,h]
+  case Swap k =>
+    cases stk with
+    | nil => rfl
+    | cons top tail =>
+      cases h : tail[k.idx.val]? <;> simp [next,nextWithWord,Operation.popArity,List.exchange,h]
   case StopArith kind | CompBit kind =>
     cases kind <;> try rfl
     all_goals rcases stk with _|⟨x,xs⟩ <;> try rfl
@@ -328,8 +348,11 @@ private def zeroLoad? (src : ByteArray) (push : Nat) : Option Nat := do
 def indexed (src : ByteArray) (pc : Nat) : Bool := Id.run do
   let mut pos := pc+2
   unless src[pc+1]? == some 0x02 do
-    unless src[pc+1]? == some 0x60 && src[pc+2]? == some 1 && src[pc+3]? == some 0x1b do
-      return false
+    -- Packed records can occupy any power of two bytes up to one
+    -- word. The checked copy and load determine the actual suffix.
+    unless src[pc+1]? == some 0x60 do return false
+    let shift := src[pc+2]?.getD 0
+    unless 1 ≤ shift && shift ≤ 5 && src[pc+3]? == some 0x1b do return false
     pos := pc+4
   for _ in [:12] do
     let some byte := src[pos]? | return false
@@ -387,82 +410,141 @@ private def dispatchHints (src : ByteArray) (targets : IR.Targets) (initial : Cu
       else pending := (child,remaining-1)::pending
   return selected
 
+/-- The state carried by the bounded instruction loop. An early
+    result includes both the outgoing edges and the untouched depth. -/
+private abbrev ScanState := Option (Edges × Nat) × Cursor × Nat × Nat × Nat × Nat ×
+  Bool × Bool × Bool × Bool × Bool
+
+@[inline] private def scanOp (src : ByteArray) (targets : IR.Targets) (ratios : Divisions)
+    (start : Cursor) (st : ScanState) : Id (ForInStep ScanState) := do
+  let (_,c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept) := st
+  if c.pc ≥ src.size then return .done (some (⟨[],none,false,untouched,none⟩,hidden),st.2)
+  if c.pc != start.pc && src[c.pc]? == some 0x5b then
+    return .done (some (⟨[c],none,false,untouched,none⟩,hidden),st.2)
+  let some (op,imm) := Fetch.decode src c.pc | return .done (some (⟨[],none,true,untouched,none⟩,hidden),st.2)
+  if start.pc == 0 && (op == .MOD || op == .AND) && indexed src c.pc then
+    let entries := dispatchHints src targets c
+    if !entries.isEmpty then return .done (some (⟨entries,none,false,0,none⟩,0),st.2)
+  let mut writes := writes
+  let mut selectorWord := selectorWord
+  let mut copiedReply := copiedReply
+  if op == .MSTORE || op == .MSTORE8 then writes := writes+1
+  if op == .MSTORE then
+    if let some tag := c.stack[1]?.join then
+      -- A left-aligned selector stored as a word followed by an
+      -- argument and REVERT is a common terminal error path.
+      if tag.toNat ≥ 2^224 && tag.toNat % 2^224 == 0 then selectorWord := true
+  if op == .RETURNDATACOPY then copiedReply := true
+  let branches := next src targets c op imm
+  let pops := op.popArity
+  -- JUMPI hints can inspect a retained status or pending return label.
+  -- DUP is a read even though its input stays at the same position.
+  let hidden := min hidden (height - if op == .JUMPI then 5 else pops)
+  -- A DUP reads through the stack but does not replace its source.
+  let mut untouched := untouched
+  unless (match op with | .Dup _ => true | _ => false) do
+    untouched := min untouched (height - pops)
+  let height := height - pops + op.pushArity
+  if op == .JUMPI then
+    -- Re-entering the same sign test with a pending negation return
+    -- should not create an unbounded chain of proposed call contexts.
+    let nested := c.stack[4]?.join.any fun ret => negatedReturn? src c.pc == some ret
+    let takenNested := c.stack[3]?.join.any fun ret =>
+      c.stack.head?.join.any fun addr => takenNegation? src c.pc addr.toNat == some ret
+    let branches := if nested then branches.filter (·.pc != c.pc+1)
+      else if takenNested then branches.filter (·.pc == c.pc+1) else branches
+    let branches := match ratios.branches[c.pc]? with
+      | none => branches
+      | some plan =>
+        let old := c.stack[if plan.taken then 3 else 4]?.join
+        if old.any (·.toNat == plan.label) then
+          branches.filter (fun edge => (edge.pc == c.pc+1) == plan.taken)
+        else branches
+    let status := if kept then
+        (branches.find? fun edge => edge.pc != c.pc+1 && splitStatus src c.pc edge.pc).map (·.pc)
+      else none
+    let branches := if let some dest := status then branches.map fun edge =>
+        if edge.pc == dest then {edge with stack := some 0 :: edge.stack.tail} else edge
+      else branches
+    return .done (some (⟨branches,some (key targets c),false,untouched,status⟩,hidden),
+      c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
+  if op == .JUMP then
+    return .done (some (⟨branches,none,false,untouched,none⟩,hidden),
+      c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
+  let [after] := branches | do
+    -- A dynamically sized revert can be a query result. In particular
+    -- the encoder may DUP2 the start address or finish a series of
+    -- word writes with the range already below them. A lone selector
+    -- write, fixed panic or forwarded reply is still a failure edge.
+    -- This changes only sharing proposals. The source still reverts.
+    let prev := src[c.pc-1]?.getD 0
+    let encoded := (prev == 0x81 && writes > 0) || (prev == 0x52 && writes > 1 && !selectorWord)
+    let payload := encoded && !copiedReply && c.stack[1]?.join.isNone
+    return .done (some (⟨[],none,(op == .REVERT && !payload) || op == .INVALID,untouched,none⟩,hidden),
+      c,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
+  let kept := zeroTest && (match op with | .Push _ => true | _ => false)
+  let zeroTest := duplicated && op == .ISZERO
+  let duplicated := match op with | .Dup d => d.idx.val == 0 | _ => false
+  return .yield (none,after,height,untouched,hidden,writes,selectorWord,copiedReply,duplicated,zeroTest,kept)
+
+@[inline] private def finishScan (st : ScanState) : Edges × Nat :=
+  let (answer,c,_,untouched,hidden,_) := st
+  match answer with
+  | some out => out
+  | none => (⟨[c],none,false,untouched,none⟩,hidden)
+
+/-- Pass the mutable fields directly around the loop. Inlining the
+    shared instruction step lets the compiler eliminate the nested
+    tuple on the ordinary fallthrough path. -/
+private def walkBlock (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) (start : Cursor) :
+    Nat → Option (Edges × Nat) → Cursor → Nat → Nat → Nat → Nat →
+      Bool → Bool → Bool → Bool → Bool → Edges × Nat
+  | 0,answer,c,height,untouched,hidden,writes,selector,copied,dup,zero,kept =>
+    finishScan (answer,c,height,untouched,hidden,writes,selector,copied,dup,zero,kept)
+  | n+1,answer,c,height,untouched,hidden,writes,selector,copied,dup,zero,kept =>
+    match scanOp src targets ratios start
+        (answer,c,height,untouched,hidden,writes,selector,copied,dup,zero,kept) with
+    | .done final => finishScan final
+    | .yield (ans,next,h,u,d,w,s,r,a,b,k) =>
+      walkBlock src targets ratios start n ans next h u d w s r a b k
+
+private def directBlock (src : ByteArray) (targets : IR.Targets) (ratios : Divisions)
+    (start : Cursor) (h : Nat) (_ : h = start.stack.length) : Edges × Nat :=
+  walkBlock src targets ratios start 512 none start h h h 0 false false false false false
+
+/-- Equivalence holds at any remaining step count and for every
+    intermediate state, including early termination. -/
+private theorem walkBlock_eq (src : ByteArray) (targets : IR.Targets) (ratios : Divisions)
+    (start : Cursor) (xs : List Nat) (ans : Option (Edges × Nat)) (c : Cursor) (h u d w : Nat)
+    (s r a b k : Bool) :
+    walkBlock src targets ratios start xs.length ans c h u d w s r a b k =
+      finishScan (forIn (m := Id) xs ((ans,c,h,u,d,w,s,r,a,b,k) : ScanState)
+        (fun _ => scanOp src targets ratios start)).run := by
+  induction xs generalizing ans c h u d w s r a b k with
+  | nil => rfl
+  | cons i xs ih =>
+    rw [List.length_cons,walkBlock,List.forIn_cons]
+    cases scanOp src targets ratios start (ans,c,h,u,d,w,s,r,a,b,k) with
+    | done => rfl
+    | yield st =>
+      rcases st with ⟨x,y,z,t,f,g,m,l,j,o,q⟩
+      exact ih ..
+
 /-- Also return the depth of the suffix that the block never inspected.
     This is separate from the count preserved across each outgoing edge:
     a DUP can read one of those preserved operands. -/
-private def block (src : ByteArray) (targets : IR.Targets) (ratios : Divisions) (start : Cursor)
-    (initialHeight : Nat) (_ : initialHeight = start.stack.length) : Edges × Nat := Id.run do
-  let mut c := start
-  let mut height := initialHeight
-  let mut untouched := height
-  let mut hidden := height
-  let mut writes := 0
-  let mut selectorWord := false
-  let mut copiedReply := false
-  let mut duplicated := false
-  let mut zeroTest := false
-  let mut kept := false
-  for _ in [:512] do
-    if c.pc ≥ src.size then return (⟨[],none,false,untouched,none⟩,hidden)
-    if c.pc != start.pc && src[c.pc]? == some 0x5b then return (⟨[c],none,false,untouched,none⟩,hidden)
-    let some (op,imm) := Fetch.decode src c.pc | return (⟨[],none,true,untouched,none⟩,hidden)
-    if start.pc == 0 && (op == .MOD || op == .AND) && indexed src c.pc then
-      let entries := dispatchHints src targets c
-      if !entries.isEmpty then return (⟨entries,none,false,0,none⟩,0)
-    if op == .MSTORE || op == .MSTORE8 then writes := writes+1
-    if op == .MSTORE then
-      if let some tag := c.stack[1]?.join then
-        -- A left-aligned selector stored as a word followed by an
-        -- argument and REVERT is a common terminal error path.
-        if tag.toNat ≥ 2^224 && tag.toNat % 2^224 == 0 then selectorWord := true
-    if op == .RETURNDATACOPY then copiedReply := true
-    let branches := next src targets c op imm
-    let pops := op.popArity
-    -- JUMPI hints can inspect a retained status or pending return label.
-    -- DUP is a read even though its input stays at the same position.
-    hidden := min hidden (height - if op == .JUMPI then 5 else pops)
-    -- A DUP reads through the stack but does not replace its source.
-    unless (match op with | .Dup _ => true | _ => false) do
-      untouched := min untouched (height - pops)
-    height := height - pops + op.pushArity
-    if op == .JUMPI then
-      -- Re-entering the same sign test with a pending negation return
-      -- should not create an unbounded chain of proposed call contexts.
-      let nested := c.stack[4]?.join.any fun ret => negatedReturn? src c.pc == some ret
-      let takenNested := c.stack[3]?.join.any fun ret =>
-        c.stack.head?.join.any fun addr => takenNegation? src c.pc addr.toNat == some ret
-      let branches := if nested then branches.filter (·.pc != c.pc+1)
-        else if takenNested then branches.filter (·.pc == c.pc+1) else branches
-      let branches := match ratios.branches[c.pc]? with
-        | none => branches
-        | some plan =>
-          let old := c.stack[if plan.taken then 3 else 4]?.join
-          if old.any (·.toNat == plan.label) then
-            branches.filter (fun edge => (edge.pc == c.pc+1) == plan.taken)
-          else branches
-      let status := if kept then
-          (branches.find? fun edge => edge.pc != c.pc+1 && splitStatus src c.pc edge.pc).map (·.pc)
-        else none
-      let branches := if let some dest := status then branches.map fun edge =>
-          if edge.pc == dest then {edge with stack := some 0 :: edge.stack.tail} else edge
-        else branches
-      return (⟨branches,some (key targets c),false,untouched,status⟩,hidden)
-    if op == .JUMP then return (⟨branches,none,false,untouched,none⟩,hidden)
-    let [after] := branches | do
-      -- A dynamically sized revert can be a query result. In particular
-      -- the encoder may DUP2 the start address or finish a series of
-      -- word writes with the range already below them. A lone selector
-      -- write, fixed panic or forwarded reply is still a failure edge.
-      -- This changes only sharing proposals. The source still reverts.
-      let prev := src[c.pc-1]?.getD 0
-      let encoded := (prev == 0x81 && writes > 0) || (prev == 0x52 && writes > 1 && !selectorWord)
-      let payload := encoded && !copiedReply && c.stack[1]?.join.isNone
-      return (⟨[],none,(op == .REVERT && !payload) || op == .INVALID,untouched,none⟩,hidden)
-    kept := zeroTest && (match op with | .Push _ => true | _ => false)
-    zeroTest := duplicated && op == .ISZERO
-    duplicated := match op with | .Dup d => d.idx.val == 0 | _ => false
-    c := after
-  return (⟨[c],none,false,untouched,none⟩,hidden)
+private def block (src : ByteArray) (targets : IR.Targets) (ratios : Divisions)
+    (start : Cursor) (h : Nat) (_ : h = start.stack.length) : Edges × Nat := Id.run do
+  let init : ScanState := (none,start,h,h,h,0,false,false,false,false,false)
+  let final ← forIn [:512] init (fun _ => scanOp src targets ratios start)
+  return finishScan final
+
+@[csimp] private theorem block_eq : block = directBlock := by
+  funext src targets ratios start h eq
+  have same := walkBlock_eq src targets ratios start (List.range' 0 512) none start h h h 0 false false false false false
+  rw [List.length_range'] at same
+  simp only [block,directBlock,same,Std.Legacy.Range.forIn_eq_forIn_range',Std.Legacy.Range.size]
+  rfl
 
 /-- Memoize the part of an abstract block above its caller's stack
     suffix. All proposals, including cached ones, still go through the

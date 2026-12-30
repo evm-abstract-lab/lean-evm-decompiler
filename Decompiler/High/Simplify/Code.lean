@@ -55,6 +55,12 @@ inductive Code : Scope → Expr → Expr → Prop where
   | setBuffer {q a b} : Code q a b → Code q (.setBuffer a) (.setBuffer b)
   | bind {q : Scope} {w ns a b u v} : q.clear ns = true → Code q a b → Code (q.extend (ns.filterMap id)) u v →
       Code q (.bind w ns a u) (.bind w ns b v)
+  /-- Preserve the pair-producing operand, but keep only the flag
+      in the target scope. The continuation must justify each use. -/
+  | bindFlag {q : Scope} {flag n a b u v} :
+      q.limit ≤ flag → q.limit ≤ n → Code q a b → Code (q.withFlag flag n) u v →
+      Code q (.bind false [some flag,none] a (.bind false [some n] (flagWord flag) u))
+        (.bind false [some flag,none] b v)
   | extract {q next src dst a b} : Fragment q next src dst a b → Code next a b → Code q src dst
   | omit {q : Scope} {n f fs g gs e e' a b} :
       q.limit ≤ n → Bill q (f::fs) (g::gs) →
@@ -80,6 +86,13 @@ inductive Code : Scope → Expr → Expr → Prop where
       simple limit (.apply name fs es) = true → simple limit (.apply op gs args) = true →
       (∀ {x y}, q.agree x y → compute x (.apply name fs es) = compute y (.apply op gs args)) →
       Code q (.apply name fs es) (.apply op gs args)
+  /-- A bare Boolean variable is only valid after proving that both
+      the whole predicate and the read succeed with the same flag. -/
+  | flagTest {q : Scope} {name fs es flag limit} :
+      simple limit (.apply name fs es) = true →
+      (∀ {x y}, q.agree x y → ∃ b, compute x (.apply name fs es) = some (.boolean b) ∧
+        y.lookup flag = some (.boolean b)) →
+      Code q (.apply name fs es) (.var flag)
   | constant {q : Scope} {name fs es value limit} :
       simple limit (.apply name fs es) = true →
       (∀ {x y}, q.agree x y → compute x (.apply name fs es) = some value) →
@@ -124,6 +137,9 @@ theorem Code.compute_eq {q : Scope} {old new : Locals} {limit a b}
     | apply h =>
       rw [readTerm,readTerm,Codes.compute_eq ok h ((Bool.and_eq_true _ _).mp pure).2]
     | reduce _ _ same => exact same ok
+    | flagTest _ known =>
+      obtain ⟨_,value,read⟩ := known ok
+      exact value.trans read.symm
     | constant _ known => exact known ok
 termination_by structural a
 

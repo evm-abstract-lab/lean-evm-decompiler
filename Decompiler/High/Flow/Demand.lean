@@ -244,15 +244,24 @@ private def leading (src : ByteArray) (points : Context.Points) : Std.HashSet (N
 /-- Initial cuts record the actual values reaching candidate joins.
     The exploratory region is never published. Rebuild every selected
     arm with the proposed interface and recheck every transfer. -/
-private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool) : List (Nat × Nat) := Id.run do
+private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional : Bool)
+    (byHeight := false) : List (Nat × Nat) := Id.run do
   let mut seen : Std.HashSet (Nat × Nat) := {}
+  let mut arrivals : Std.HashSet (Nat × Nat) := {}
   let mut out := []
   for c in points.states, i in [:points.states.size] do
     if c.pc == 0 || !g.targets.accepts c.pc then continue
-    if (points.predecessors[i]?.getD []).length < 2 then continue
+    let single : Bool := (points.predecessors[i]?.getD []).length < 2
+    if single && !byHeight then continue
     if (points.successors[i]?.getD []).all (· ≥ points.states.size) then continue
     let size := points.height i
     if seen.contains (c.pc,size) then continue
+    -- Different callers can reach the same label at the same height
+    -- while keeping separate context keys for their return words.
+    if single then
+      let (again,next) := arrivals.containsThenInsert (c.pc,size)
+      arrivals := next
+      unless again do continue
     if seen.size ≥ 4096 then break
     seen := seen.insert (c.pc,size)
     out := (c.pc,size)::out
@@ -262,6 +271,11 @@ private def stops {src} (g : SourceInfo src) (points : Context.Points) (optional
   -- selector, word and use evidence still applies to the entire plan.
   if optional && !out.isEmpty then
     let keep := leading src points
+    -- The backward walk can reach a callee through its caller's input
+    -- reads. Keep the shallow decoder in place and offer a deeper
+    -- entry if the same label is shared with one fewer operand.
+    if byHeight then
+      return out.filter fun (pc,h) => !keep.contains (pc,h) || (h > 0 && seen.contains (pc,h-1))
     let body := out.filter (fun k => !keep.contains k)
     let fraction := if points.states.size ≤ 4096 then 16 else 8
     if (seen.size - body.length) * fraction ≤ seen.size then out := body
@@ -320,15 +334,15 @@ private def discover {src} (g : SourceInfo src) (initial : List Route) (budget :
 /-- Limit optional speculation relative to the checked tree. A large
     number of small fragments rarely repays the transfers between them.
     A recovery attempt without an incumbent gets the full search budget. -/
-def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
-    (compact := false) (localJoins := false) :
-    Option (Block src 0 []) := do
+def demandWithin {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat)
+    (compact localJoins byHeight : Bool) (allowance := work) :
+    Option (Block src 0 [] × Nat) := do
   -- On a failed recovery the partial graph can still suggest useful
   -- cuts. Discovery and final construction independently check the
   -- transfers. Avoid the extra search when a complete tree exists.
   guard (incumbent.isNone || points.states.size < Context.graphLimit src)
   guard (points.within maxHeight)
-  let cuts := stops graph points incumbent.isSome
+  let cuts := stops graph points incumbent.isSome byHeight
   guard (!cuts.isEmpty)
   let overhead := if compact then maxHeight + maxHeight/2 else maxHeight
   guard (incumbent.all (fun size => cuts.length * overhead ≤ size))
@@ -340,7 +354,7 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   -- worklist can still revisit every incoming context. Reserve one
   -- extra work unit per context on large graphs within the same cap.
   let visits := max 4096 points.states.size
-  let effort := incumbent.elim work (fun size => min work (3*size + visits))
+  let effort := min allowance (incumbent.elim work (fun size => min work (3*size + visits)))
   -- On small graphs an early guard can keep the successful path flat.
   -- On large graphs bound the cost of repeatedly checking its other arm.
   let guards := if incumbent.isSome && (localJoins || points.states.size ≤ 4096) then graph.guards else {}
@@ -352,8 +366,14 @@ def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent :
   let .ok (g,successors,splitCallers) left := discover graph initial budget retry (ordinary graph) effort | none
   -- The more specific fallback pays for discovery and rebuilding
   -- out of a single work allowance.
-  let .ok block _ := build graph g successors budget (if splitCallers then left else effort) | none
-  return block
+  let .ok block rebuilt := build graph g successors budget (if splitCallers then left else effort) | none
+  -- A retry may spend only the remainder of each phase. A single
+  -- lower allowance suffices for both discovery and reconstruction.
+  return (block,min left rebuilt)
+
+def demand {src} (graph : SourceInfo src) (points : Context.Points) (incumbent : Option Nat := none)
+    (compact := false) (localJoins := false) : Option (Block src 0 []) :=
+  (demandWithin graph points incumbent compact localJoins false).map Prod.fst
 
 /-- Special arithmetic entries need cuts before the local operands
     would be widened. Add only observed heights, then run the same
@@ -456,6 +476,21 @@ private def risingSwitch {src} (g : SourceInfo src) : Attempt Bool := do
     if risingReturns r next (collect g.targets {} body.sites.tree).entries then return true
   return false
 
+/-- The source graph may omit edges of a computed branch. For a
+    compact target index, offer every physical label as a possible
+    cut. The list bounds discovery only. Each selected body is rebuilt
+    and must close for the actual operands of all incoming transfers. -/
+def dispatchEntries {src} (graph : SourceInfo src) (points : Context.Points) :
+    Option (Block src 0 []) := do
+  guard (points.within maxHeight)
+  let labels := graph.targets.pcs
+  guard (!labels.isEmpty && labels.length ≤ 128)
+  let initial := entriesAt labels 32
+  let g := {graph with contexts := {},guards := {},exits := {}}
+  let .ok (group,successors,_) _ := discover g initial.reverse cap false (ordinary g) work | none
+  let .ok block _ := build g group successors cap work | none
+  return block
+
 /-- When a computed transfer crosses a proposed continuation the
     context graph may be missing its incoming edges. Try the shared
     labels at several heights, within the same 4096-interface bound as
@@ -485,5 +520,71 @@ theorem tupleEntries_replay {src} (graph : SourceInfo src) (points : Context.Poi
   simp only [bind,Option.bind_eq_some_iff] at ok ⊢
   obtain ⟨x,hx,y,hy,_,_,rest⟩ := ok
   exact ⟨x,hx,y,hy,(),by simp [guard],rest⟩
+
+/-- A jump at the end of a stack shuffle can be a shared return whose
+    destination was lost at a merge. Stop at the first other byte. A
+    candidate marker inside PUSH data is rejected by the target index. -/
+private def shuffleEntry? (src : ByteArray) : Nat → Option Nat
+  | 0 => none
+  | pos+1 =>
+    let b := src[pos]?.getD 0
+    if b == 0x5b then some pos
+    else if b == 0x50 || (0x80 ≤ b && b ≤ 0x9f) then shuffleEntry? src pos
+    else none
+
+private theorem shuffleEntry_before {src : ByteArray} {pc start : Nat}
+    (found : shuffleEntry? src pc = some start) :
+    start < pc ∧ ∀ i, start < i → i < pc →
+      let b := src[i]?.getD 0
+      b = 0x50 ∨ (0x80 ≤ b ∧ b ≤ 0x9f) := by
+  induction pc with
+  | zero => contradiction
+  | succ pc ih =>
+    simp only [shuffleEntry?] at found
+    split at found
+    · cases found
+      exact ⟨Nat.lt_succ_self _, fun i lo hi => by omega⟩
+    split at found
+    · rename_i wire
+      obtain ⟨lt, moves⟩ := ih found
+      refine ⟨Nat.lt_succ_of_lt lt, fun i lo hi => ?_⟩
+      by_cases last : i = pc
+      · subst i
+        simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] using wire
+      exact moves i lo (by omega)
+    contradiction
+
+/-- Retry only a failed computed jump. The graph must have recorded two
+    distinct incoming stacks at the same physical entry. These stacks are
+    hints, never an enumeration of the possible destinations. -/
+def demandReturn {src} (graph : SourceInfo src) (points : Context.Points)
+    (issue : Failure) : Option (Block src 0 []) := do
+  guard (issue.lost.isSome && points.states.size < Context.graphLimit src && src[issue.pc]? == some 0x56)
+  let start ← shuffleEntry? src issue.pc
+  guard (graph.targets.accepts start)
+  let first ← points.states.find? (fun c => c.pc == start)
+  guard (points.states.any fun c => c.pc == start && c.stack != first.stack)
+  demand graph points
+
+/-- The retry cannot synthesize a target or bypass the checked builder.
+    The two stacks witness a difference in the context graph. -/
+theorem demandReturn_replay {src} (graph : SourceInfo src) (points : Context.Points)
+    (issue : Failure) {block : Block src 0 []} (ok : demandReturn graph points issue = some block) :
+    demand graph points = some block ∧ src[issue.pc]? = some 0x56 ∧
+    ∃ start < issue.pc, Decode.isValidJumpDest src start = true ∧
+      (∀ i, start < i → i < issue.pc →
+        let b := src[i]?.getD 0
+        b = 0x50 ∨ (0x80 ≤ b ∧ b ≤ 0x9f)) ∧
+      ∃ a ∈ points.states, ∃ b ∈ points.states,
+        a.pc = start ∧ b.pc = start ∧ a.stack ≠ b.stack := by
+  unfold demandReturn at ok
+  simp only [bind, Option.bind_eq_some_iff] at ok
+  obtain ⟨_, candidate, start, found, _, label, a, first, _, others, result⟩ := ok
+  obtain ⟨lt, moves⟩ := shuffleEntry_before found
+  have entry := Array.find?_some first
+  simp [guard] at candidate label others
+  obtain ⟨i, seen, extra⟩ := others
+  exact ⟨result, candidate.2.2, start, lt, graph.target label, moves, a, Array.mem_of_find?_eq_some first,
+    points.states[i], Array.getElem_mem seen, eq_of_beq entry, extra.1, Ne.symm extra.2⟩
 
 end Decompiler.High.Flow.Routes

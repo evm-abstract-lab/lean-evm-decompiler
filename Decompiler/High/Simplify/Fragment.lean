@@ -75,6 +75,17 @@ def Repeats (exit : Machine → Machine → Prop) (l r : Machine) : Prop :=
     ∀ (d d' : Document) (p t : Machine), R p t →
       Both d d' (fun p' t' => R p' t' ∨ exit p' t') p t
 
+/-- A checked fragment may evaluate a native operand before computing
+    its final value. A transition with events must be matched by a single
+    transition with exactly those events. Silent segments remain nonempty
+    on both sides. The invariant covers child activations of any length. -/
+def Together (exit : Machine → Machine → Prop) (l r : Machine) : Prop :=
+  ∃ R : Machine → Machine → Prop, R l r ∧
+    ∀ (d d' : Document) (p t : Machine), R p t →
+      (∀ z es, d.step p = some (z,es) → ∃ w, d'.step t = some (w,es) ∧
+        z.done = w.done ∧ (z.done = false → R z w)) ∨
+      Both d d' (fun p' t' => R p' t' ∨ exit p' t') p t
+
 /-- A fragment may hand control back at its lexical successor or just
     before the same primitive consumes its last argument. The latter
     still executes the primitive on both machines. -/
@@ -91,6 +102,15 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
   | hiddenBlock {s mid hidden xs ys} : Extension q mid hidden [] → Extension mid next xs ys →
       Resume q next x y a b u v
         (machine s (xs++(hidden++x)) (popMany xs (.pop hidden.length::a)) (.eval u))
+        (machine s (ys++y) (popBlock ys b) (.eval v))
+  /-- A private scalar block, a private tuple and a final block of
+      results become one call. The source retains its original pop
+      for each scalar and one grouped pop for the middle tuple. -/
+  | aroundTuple {s outer inner front hidden xs ys} : Extension q outer front [] →
+      Extension outer inner hidden [] → Extension inner next xs ys →
+      Resume q next x y a b u v
+        (machine s (xs++(hidden++(front++x)))
+          (popMany xs (.pop hidden.length::popMany front a)) (.eval u))
         (machine s (ys++y) (popBlock ys b) (.eval v))
   /-- Each tuple binding installs one pop, even when the tuple sizes differ. -/
   | grouped {s xs ys} : Extension q next xs ys →
@@ -119,6 +139,7 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
   | returned {s values} : Resume q next x y a b u v
         (machine s x a (.values values)) (machine s y b (.values values))
   | repeats {l r} : Repeats (LoopExit q next x y a b u v) l r → Resume q next x y a b u v l r
+  | together {l r} : Together (LoopExit q next x y a b u v) l r → Resume q next x y a b u v l r
   | hiddenTuple {s xs} : Extension q next xs [] →
       Resume q next x y a b u v
         (machine s (xs++x) (.pop xs.length::a) (.eval u))

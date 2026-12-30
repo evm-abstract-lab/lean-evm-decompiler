@@ -1,4 +1,8 @@
 import Decompiler.High.Outline.Fusion
+import Decompiler.High.Outline.NestedPlan
+import Decompiler.High.Outline.GuardedPlan
+import Decompiler.High.Outline.ImageChainPlan
+import Decompiler.High.Outline.ChoiceShare
 import Decompiler.High.Outline.WordShare
 import Decompiler.High.Outline.IndexShare
 import Decompiler.High.Outline.IndexImage
@@ -277,8 +281,172 @@ private def checkAt (q : Simplify.Scope) (e : Expr) : Option (Simplify.Step q e)
     return ⟨m.tail,m.site.next q,2,m.site.replacement,fun {v} h => .extract (m.share ok v) h⟩
   else none
 
+private def imageStep (q : Simplify.Scope) (site : Use) (out : ImageChoice.Destination)
+    (fees : List Fee) (e u : Expr) : Option (Simplify.Step q (out.source (Meters fees e) u)) := do
+  let ⟨p,same⟩ ← ImageChoice.parse? out.count e
+  let ns := site.inputs
+  let c ← ImageChoice.compile p ns
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  if ok : p.span = site.count ∧ q.table ≠ [] ∧ q.subst.isEmpty = true ∧
+      out.count = p.yes.values.length ∧ out.count = p.no.values.length ∧
+      (∀ n ∈ ns, q.visible n = true) ∧ fees.all q.keepFee = true ∧ f.name = site.function ∧
+      f.params.map Prod.fst = 0 :: List.range' 1 ns.length ∧ f.body = c.body then
+    return ⟨u,out.next q,site.count,out.install (call f.name fees .buffer ns),by
+      intro v tail
+      obtain ⟨_,active,clean,yes,no,known,bill,name,slots,body⟩ := ok
+      have lookup : q.table.find? (·.name == f.name) = some f := by rw [name]; exact found
+      rw [← same]
+      exact .extract (c.share out active clean yes no known bill lookup slots body u v) tail⟩
+  else none
+
+private def imageRhs (q : Simplify.Scope) (site : Use) (out : ImageChoice.Destination)
+    (u : Expr) : (e : Expr) → Option (Simplify.Step q (out.source e u))
+  | .meter (f::fs) e => imageStep q site out (f::fs) e u
+  | e => imageStep q site out [] e u
+
+/-- Keep the original binding around a private installation if no
+    free name is available below it. The extra slot cannot collide
+    with the results being reloaded. -/
+private def imageTuple (q : Simplify.Scope) (site : Use) (ns : List Nat) (rhs tail : Expr)
+    (nonempty : ns ≠ []) (distinct : ns.Nodup) :
+    Option (Simplify.Step q (.bind false (ns.map some) rhs tail)) := do
+  if let some tmp := available? q (ns.headD 0) then
+    if free : tmp ∉ ns then return ← imageRhs q site (.values ns tmp nonempty free) tail rhs
+  let tmp := ns.max nonempty + 1
+  have free : tmp ∉ ns := fun hit => Nat.not_succ_le_self _ (List.le_max_of_mem hit)
+  imageRhs q site (.nested ns tmp nonempty free distinct) tail rhs
+
+private def imageAt (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .seq e u => do
+    guard site.live.isEmpty
+    imageRhs q site .update u e
+  | .bind false names rhs tail => do
+    let ns := site.live
+    if ok : ns.map some = names ∧ ns ≠ [] ∧ ns.Nodup then
+      let step ← imageTuple q site ns rhs tail ok.2.1 ok.2.2
+      return ⟨step.input,step.next,step.count,step.wrap,by
+        intro v rest
+        exact Eq.mp (congrArg (fun names =>
+          Simplify.Code q (.bind false names rhs tail) (step.wrap v)) ok.1) (step.sound rest)⟩
+    else none
+  | _ => none
+
+private def readPair (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some n] (.meter (f::fs) rhs) (.bind false [some k] (.meter gs second) u) => do
+    let ⟨p,first⟩ ← WordRead.offset? rhs
+    let ⟨r,last⟩ ← WordRead.offset? second
+    let id := site.function
+    if ok : gs = ReadPair.fees (.const r.toNat) ∧ n ≠ k ∧ q.table ≠ [] ∧
+        q.subst.isEmpty = true ∧ (f::fs).all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (ReadPair.declaration id) then
+      return ⟨u,ScopeAfter q [k,n] [n,k],2,ReadPair.replacement n k id (f::fs) p r,by
+        intro v tail
+        obtain ⟨price,distinct,active,clean,bill,found⟩ := ok
+        rw [← first,← last,price]
+        exact .extract (ReadPair.share active clean bill found distinct p r u v) tail⟩
+    else none
+  | _ => none
+
+private def literalRead (q : Simplify.Scope) (site : Use) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .bind false [some n] (.meter (f::fs) rhs) u => do
+    let ⟨addr,same⟩ ← WordRead.offset? rhs
+    let id := site.function
+    if ok : q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (f::fs).all q.keepFee = true ∧
+        q.table.find? (·.name == id) = some (WordRead.declaration id) then
+      return ⟨u,ScopeAfter q [n] [n],1,WordRead.replacement n id (f::fs) addr,by
+        intro v tail
+        rw [← same]
+        exact .extract (WordRead.share ok.1 ok.2.1 ok.2.2.1 ok.2.2.2 n addr u v) tail⟩
+    else none
+  | _ => none
+
+private def guardedAt (q : Simplify.Scope) (site : Use) (err : Nat) :
+    (e : Expr) → Option (Simplify.Step q e)
+  | .seq a (.bind false names decision (.seq b u)) => do
+    let n::ns := site.inputs | none
+    let ⟨p,same⟩ ← Guarded.parse? a names decision b
+    let c ← Guarded.compile p (n::ns)
+    let gate := site.function
+    if ok : p.span = site.count ∧ (∀ i ∈ n::ns, i ∉ p.slots.ids) ∧
+        q.table ≠ [] ∧ q.subst.isEmpty = true ∧ (∀ i ∈ n::ns, q.visible i = true) ∧
+        p.prefixFees.all q.keepFee = true ∧
+        q.table.find? (·.name == gate) = some (c.gate gate) ∧
+        q.table.find? (·.name == err) = some (c.errors err) then
+      return ⟨u,p.slots.next q,site.count,p.use gate err n ns,by
+        intro v tail
+        obtain ⟨_,stable,active,clean,known,bill,test,error⟩ := ok
+        exact Eq.mp (congrArg (fun body =>
+          Simplify.Code q body (p.use gate err n ns v)) (same u))
+          (.extract (c.share active clean stable known bill test error u v) tail)⟩
+    else none
+  | _ => none
+
+private def imageChainAt (q : Simplify.Scope) (site : Use) (width : Nat)
+    (e : Expr) : Option (Simplify.Step q e) := do
+  let first ← readLine e
+  let head ← readLines first.tail (width-1)
+  match eq : head.tail with
+  | .bind false [some a,some b] (.meter (price::prices) raw) body =>
+    let ⟨choice,matched⟩ ← ImageChoice.parse? 2 raw
+    let rest ← readLines body (site.count-width-choice.span)
+    let p : ImageChain.Site := ⟨first.line,head.lines,a,b,price::prices,choice,rest.lines⟩
+    let c ← ImageChain.compile p site.inputs
+    let r ← ImageChain.results? q p c.join.tail.finalNames site.live
+    let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+    if ok : p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
+        p.first.fees.all q.keepFee = true ∧ f.name = site.function ∧
+        f.params.map Prod.fst = 0 :: List.range' 1 site.inputs.length ∧ f.body = c.body r.ids then
+      return ⟨rest.tail,r.next,site.count,r.use f.name site.inputs,by
+        intro out h
+        obtain ⟨_,known,bill,identity,params,same⟩ := ok
+        have original : p.source rest.tail = e := by
+          change first.line.wrap (block head.lines (.bind false [some a,some b]
+            (.meter (price::prices) choice.source) (block rest.lines rest.tail))) = e
+          rw [matched,rest.same,← eq,head.same,first.same]
+        exact Eq.mp (congrArg (fun input =>
+          Simplify.Code q input (r.use f.name site.inputs out)) original)
+          (.extract (c.share r known bill (by rw [identity]; exact found) params same rest.tail out) h)⟩
+    else none
+  | _ => none
+
+private def nestedAt (q : Simplify.Scope) (site : Use) (id count arity word : Nat)
+    (e : Expr) : Option (Simplify.Step q e) := do
+  let first ← readLine e
+  let rest ← readLines first.tail (count-1)
+  let tail ← readLines rest.tail (site.count-count)
+  let p : Nested.Site := ⟨first.line,rest.lines,tail.lines,
+    site.inputs.take arity,site.inputs.drop arity,word⟩
+  let c ← Nested.compile p
+  let r ← results? q p.lines c.last.finalNames site.live
+  let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
+  if ok : 0 < count ∧ count < site.count ∧ (∀ n ∈ p.inputs, q.visible n = true) ∧
+      p.first.fees.all q.keepFee = true ∧ f.name = site.function ∧
+      q.table.find? (·.name == id) = some (c.producer id) ∧
+      f.params.map Prod.fst = 0 :: List.range' 1 p.inputs.length ∧ f.body = c.body id r.selected then
+    return ⟨tail.tail,r.next,site.count,Nested.use p r f.name,by
+      intro out h
+      obtain ⟨_,_,known,bill,identity,prior,params,body⟩ := ok
+      have original : p.source tail.tail = e := by
+        change first.line.wrap (block rest.lines (block tail.lines tail.tail)) = e
+        rw [tail.same,rest.same,first.same]
+      exact Eq.mp (congrArg (fun input =>
+        Simplify.Code q input (Nested.use p r f.name out)) original)
+        (.extract (c.share r known bill prior (by rw [identity]; exact found) params body tail.tail out) h)⟩
+  else none
+
 def replace (plan : Plan) (q : Simplify.Scope) (i : Nat) (e : Expr) : Option (Simplify.Step q e) := do
   let site ← plan.sites[i]?
+  if let .nested id count arity word := site.form then
+    return ← nestedAt q site id count arity word e
+  if let .guarded err := site.form then return ← guardedAt q site err e
+  if let .imageChain width := site.form then return ← imageChainAt q site width e
+  if site.form == .imageChoice then return ← imageAt q site e
+  if site.form == .literalRead then
+    if site.count == 2 then return ← readPair q site e
+    return ← literalRead q site e
   if site.form == .replyBuffer then return ← replaceReply q site e
   if site.form == .indexImage then return ← directIndex q site e
   if site.form == .indexLoop then return ← directIndex q site e <|> selectAt q site e
@@ -378,8 +546,20 @@ def optimize? (e : Evidence) (share := true) : Option Result := do
     guard (hasAccountTest e.source)
     applyWith e plan true
   else
-    if let some fused := Fusion.merge? log plan then
-      if let some result := apply? e fused then return result
+    let fused := Fusion.merge? log plan
+    if let some paired := ImageChain.merge? log (fused.getD plan) then
+      let combined := (Guarded.merge? log paired).getD paired
+      if let some nested := Nested.merge? log combined then
+        if let some result := apply? e nested then return result
+      if let some result := apply? e combined then return result
+    let base := fused.getD plan
+    let guarded := Guarded.merge? log base
+    if let some paired := Nested.merge? log (guarded.getD base) then
+      if let some result := apply? e paired then return result
+    if let some joined := guarded then
+      if let some result := apply? e joined then return result
+    if let some compact := fused then
+      if let some result := apply? e compact then return result
     apply? e plan
 
 end Decompiler.High.Outline

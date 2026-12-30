@@ -72,15 +72,17 @@ theorem request_eq {α} (full : Bool) (select : String × String → α) (produc
     witness refers to the very same document being published. -/
 abbrev Typed (e : Evidence) := Option (PLift (e.document.valid = true))
 
-private def reuse (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
+/-- Validate an already emitted formal projection. The equality ties
+    the exact spelling to the document, including fees and entry gas. -/
+def admissibleText (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (_printed : e.document.pretty = text) : Bool :=
   decide (e.source = src) && Scanned.roundtrips e.document text &&
     (typed.isSome || FastCheck.valid e.document)
 
 private theorem reuse_eq (src : ByteArray) (e : Evidence) (typed : Typed e) (text : String)
     (printed : e.document.pretty = text) :
-    reuse src e typed text printed = bound src e text printed := by
-  rw [reuse,Scanned.roundtrips_eq _ _ printed,FastCheck.valid_eq]
+    admissibleText src e typed text printed = bound src e text printed := by
+  rw [admissibleText,Scanned.roundtrips_eq _ _ printed,FastCheck.valid_eq]
   cases typed with
   | none => rfl
   | some proof => simp [bound,proof.down]
@@ -91,7 +93,7 @@ variable {α β : Type} (evidence : α → Evidence) (typed : ∀ a, Typed (evid
 def outputUsing : Except Diagnostic Output := do
   let a ← plan
   let out := packet (evidence a).document
-  if reuse source (evidence a) (typed a) out.text (pretty_packet (evidence a).document) then
+  if admissibleText source (evidence a) (typed a) out.text (pretty_packet (evidence a).document) then
     return out
   else throw rejected
 
@@ -100,10 +102,24 @@ theorem outputUsing_eq : outputUsing evidence typed plan source =
   cases plan <;> simp only [outputUsing,output,Except.map,bind,Except.bind]
   erw [reuse_eq]
 
-def requestUsing (full : Bool) (select : String × String → β) : Except Diagnostic β := do
+/-- Candidate selection with an existing formal projection makes
+    exactly the same decision as constructing and checking both maps. -/
+theorem admissibleText_eq (a : α) (text : String) (printed : (evidence a).document.pretty = text) :
+    admissibleText source (evidence a) (typed a) text printed =
+      (outputUsing evidence typed (.ok a) source).toOption.isSome := by
+  simp only [outputUsing,bind,Except.bind,admissibleText,← printed,← pretty_packet]
+  split
+  · rename_i h; rw [h]; rfl
+  · rename_i h; rw [Bool.eq_false_iff.mpr h]; rfl
+
+/-- Extract the document and its static proof before rendering. A
+    text-only caller can release the remaining provenance at this point. -/
+@[inline] def requestUsing (full : Bool) (select : String × String → β) : Except Diagnostic β := do
   let a ← plan
-  let pair := Emission.texts (evidence a).document full
-  if reuse source (evidence a) (typed a) pair.1 (Emission.pretty_texts (evidence a).document full) then
+  let e := evidence a
+  let checked := typed a
+  let pair := Emission.texts e.document full
+  if admissibleText source e checked pair.1 (Emission.pretty_texts e.document full) then
     return select pair
   else throw rejected
 

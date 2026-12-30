@@ -72,8 +72,19 @@ theorem Scope.extend_visible (q : Scope) (ids : List Nat) (n : Nat) :
   split <;> simp_all
 
 
+/-- A suspended expression can read a name above the omitted local.
+    The limit protects both the local and every operand from later
+    assignments and rebinding. -/
+def Scope.defineAt (q : Scope) (n : Nat) (e : Expr) (bound : Nat) : Scope :=
+  {q with limit := bound, subst := q.subst.insert n e}
+
 def Scope.define (q : Scope) (n : Nat) (e : Expr) : Scope :=
-  {q with limit := n+1, subst := q.subst.insert n e}
+  q.defineAt n e (n+1)
+
+def flagWord (flag : Nat) : Expr := .apply "bool.word" [] [.var flag]
+
+def Scope.withFlag (q : Scope) (flag n : Nat) : Scope :=
+  (q.extend [flag]).defineAt n (flagWord flag) (max flag n + 1)
 
 def Scope.read (q : Scope) (n : Nat) : Expr := (q.subst.get? n).getD (.var n)
 
@@ -84,7 +95,8 @@ def Scope.clear (q : Scope) (names : List (Option Nat)) : Bool :=
 
 def Scope.agree (q : Scope) (old new : Locals) : Prop :=
   ∀ n, match (q.subst.get? n) with
-  | some e => n < q.limit ∧ simple n e = true ∧ old.lookup n = compute new e
+  | some e => n < q.limit ∧ (∃ m ≤ q.limit, simple m e = true) ∧
+      old.lookup n = compute new e ∧ old.lookup n ≠ none
   | none => q.visible n = true →
       old.lookup n = new.lookup n ∧ (q.tracks = true → old.lookup n ≠ none)
 
@@ -113,22 +125,32 @@ theorem agree.read (ok : q.agree old new) (n : Nat) (allowed : q.visible n = tru
     simpa [Scope.read,key,compute,readTerm] using (h allowed).1
   | some v =>
     rw [key] at h
-    simpa [Scope.read,key] using h.2.2
+    simpa [Scope.read,key] using h.2.2.1
 
-theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
-    (pure : simple n e = true) (value : compute new e = some v) :
-    (q.define n e).agree ((n,v)::old) new := by
+theorem agree.defineAt (ok : q.agree old new) {n v e bound m} (safe : q.limit ≤ n)
+    (above : n < bound) (low : m ≤ bound) (pure : simple m e = true)
+    (value : compute new e = some v) :
+    (q.defineAt n e bound).agree ((n,v)::old) new := by
   intro i
-  simp only [Scope.define,LocalTable.get?_insert]
+  simp only [Scope.defineAt,LocalTable.get?_insert]
   by_cases eq : n = i
-  · subst i; simp [List.lookup,pure,value]
+  · subst i
+    simp only [ite_true]
+    exact ⟨above,⟨m,low,pure⟩,by simp [List.lookup,value],by simp [List.lookup]⟩
   · have h := ok i
     cases key : (q.subst.get? i) with
     | none => simpa [visible,tracks,List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq),key] using h
     | some rhs =>
       rw [key] at h
-      simpa [List.lookup,eq,beq_eq_false_iff_ne.mpr (Ne.symm eq)] using
-        And.intro (Nat.lt_succ_of_le (Nat.le_trans (Nat.le_of_lt h.1) safe)) h.2
+      obtain ⟨below,⟨k,limit,term⟩,read,present⟩ := h
+      simp only [ite_eq_right eq]
+      refine ⟨by omega,⟨k,by omega,term⟩,?_⟩
+      simpa [List.lookup,beq_eq_false_iff_ne.mpr (Ne.symm eq)] using And.intro read present
+
+theorem agree.define (ok : q.agree old new) {n v e} (safe : q.limit ≤ n)
+    (pure : simple n e = true) (value : compute new e = some v) :
+    (q.define n e).agree ((n,v)::old) new :=
+  ok.defineAt safe (Nat.lt_succ_self n) (Nat.le_succ n) pure value
 
 theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.map Prod.fst, q.limit ≤ n) :
     (q.extend (add.map Prod.fst)).agree (add++old) (add++new) := by
@@ -152,15 +174,16 @@ theorem agree.push (ok : q.agree old new) (add : Locals) (safe : ∀ n ∈ add.m
     | some v => simp
   | some rhs =>
     rw [key] at read
-    obtain ⟨below,pure,eq⟩ := read
-    refine ⟨below,pure,?_⟩
+    obtain ⟨below,⟨m,bound,pure⟩,eq,present⟩ := read
+    refine ⟨below,⟨m,bound,pure⟩,?_⟩
     have drop (k : Nat) (env : Locals) (small : k < q.limit) :
         (add++env).lookup k = env.lookup k := by
       have miss : add.lookup k = none := List.lookup_eq_none_iff.mpr
         (fun x mem => bne_iff_ne.mpr (fun eq => (Nat.not_le.mpr small) (safe k (List.mem_map.mpr ⟨x,mem,eq.symm⟩))))
       simp [List.lookup_append,miss]
-    rw [drop i old below,eq]
-    exact compute_congr (fun k low => (drop k new (Nat.lt_trans low below)).symm) rhs pure
+    rw [drop i old below]
+    refine ⟨eq.trans ?_,present⟩
+    exact compute_congr (fun k low => (drop k new (Nat.lt_of_lt_of_le low bound)).symm) rhs pure
 
 def keep (q : Scope) : Operand → Bool
   | .const _ => true

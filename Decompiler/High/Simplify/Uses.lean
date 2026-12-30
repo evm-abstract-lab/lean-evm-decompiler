@@ -1,5 +1,6 @@
 import EvmLang.ErrorSyntax
 import Decompiler.High.LocalTable
+import Decompiler.High.Simplify.Reduction
 
 /-!
 A lexical use census. Siblings see the same enclosing dictionary,
@@ -16,6 +17,7 @@ structure Usage where
   reads : Nat := 0
   budget : Nat := 0
   priced : Bool := false
+  zeroTest : Option String := none
   literal : Option Nat := none
   deriving Inhabited
 
@@ -24,12 +26,13 @@ namespace Usage
 abbrev Census := Array Usage
 private abbrev Env := LocalTable Nat
 
-private def used (env : Env) (out : Census) (n budget : Nat) (price := false) : Census :=
+private def used (env : Env) (out : Census) (n budget : Nat) (price := false)
+    (zeroTest : Option String := none) : Census :=
   match (env.get? n) with
   | some i => out.modify i fun prev =>
     -- Mark a branch price, write or compact tuple even on a later
     -- use. Only replay a literal when every use can receive a value.
-    if prev.reads == 0 then {prev with reads := 1,budget,priced := price}
+    if prev.reads == 0 then {prev with reads := 1,budget,priced := price,zeroTest}
     else if prev.reads < 8 then {prev with reads := prev.reads+1, budget := min prev.budget budget, priced := price || prev.priced}
     else if budget == 0 then {reads := 8} else if price then {prev with priced := true} else prev
   | none => out
@@ -49,6 +52,7 @@ private def fee (env : Env) (out : Census) : Fee → Census
 /-- Do not destroy a checked compact message or a compact tuple range.
     Immediate cursor samples also read the mutable buffer. -/
 private def possible : Expr → Bool
+  | .apply "bool.word" [] [.var _] => true
   | .meter (_::_) (.apply _ _ args) => !args.any (fun a => match a with
       | .buffer | .apply "slice_zero_padded" .. => true
       | _ => false)
@@ -120,12 +124,19 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .forIn n a b | .builder n a b => scan (env.erase n) (scan env out budget a) budget b
   | .tuple xs => scanList env out (tupleBudget false xs) xs
   | .invoke _ xs => scanList env out budget xs
+  | .apply "==" [] [.literal (.uint k),.var n]
+  | .apply "==" [] [.var n,.literal (.uint k)] =>
+    used env out n (budget-2) false (if k == 0 then some "==" else none)
+  | .apply "!=" [] [.literal (.uint k),.var n]
+  | .apply "!=" [] [.var n,.literal (.uint k)] =>
+    used env out n (budget-2) false (if k == 0 then some "!=" else none)
   | .apply op fs xs =>
     let left := budget - (fs.length + xs.length)
     -- One event topic can already take 66 columns. Preserve its
     -- surrounding expressions small. A register alias or a short
     -- constant can replace its name without adding another operation.
     let remaining := match op with
+      | "evm.log1" | "evm.log2" | "evm.log3" | "evm.log4"
       | "evm.emit1" | "evm.emit2" | "evm.emit3" | "evm.emit4" | "evm.delegatecall_into"
       | "evm.callcode_into" | "evm.call_into" | "evm.staticcall_into" => 1
       -- Retain the identity of a decoded base even when the value
@@ -189,15 +200,69 @@ def specialize (uses : Census) : Bool := Id.run do
       once := shape::once
   return once.isEmpty
 
-def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) : Bool :=
+private def compares (n : Nat) : Expr → Bool
+  | .apply _ [] [.var k,.literal _] | .apply _ [] [.literal _,.var k] => n == k
+  | _ => false
+
+/-- A direct result or a word being packed after literal setup can
+    consume the comparison locally. Only inspect the next expression,
+    never a later statement or a control-flow arm. -/
+private def atHead (n : Nat) : Expr → Bool
+  | .var k => n == k
+  | .bind false _ (.meter _ (.literal _)) tail => atHead n tail
+  | .meter _ e | .seq e _ | .bind _ _ e _ | .setBuffer e => atHead n e
+  | .branch c _ _ | .andThen c _ | .orElse c _ => atHead n c
+  | .apply _ _ xs | .tuple xs => any xs
+  | _ => false
+where
+  any : List Expr → Bool
+    | [] => false
+    | h::t => atHead n h || any t
+
+/-- A paid RHS leaves 12 - 3 - 2 units inside bool.word(x == 0).
+    A branch leaves 10 - 2. When eliminating the first conversion
+    would let the next pass push the whole word through intervening
+    statements, keep a variable for the shared suffix instead. -/
+private def keepParameter (n cost : Nat) (next : Option Usage) : Expr → Bool
+  | .bind false [some k] (.meter _ (.apply "bool.word" [] [c])) tail =>
+    cost ≤ 10 - 2 && compares n c && !(next.any (·.reads == 1) && atHead k tail)
+  | _ => false
+
+/-- Grant the extra room only at a full comparison. A smaller position
+    inside another operator keeps the usual expression limit. -/
+private def fits (value : Expr) (budget : Nat) (zeroTest : Option String)
+    (n : Nat) (body : Expr) (next : Option Usage) : Bool :=
+  budget > 0 &&
+    (size value ≤ budget || (budget ≥ 12 - 3 - 2 && zeroTest.any fun op =>
+      (Reduction.zeroPredicate? op value).any fun p =>
+        size p.val ≤ budget && !keepParameter n (size value) next body))
+
+/-- Extra room is available only for a specific, shorter comparison
+    whose value, including failure, agrees under every local environment.
+    This holds in either operand order. -/
+private theorem fits_larger {value : Expr} {budget : Nat} {test : Option String}
+    {n : Nat} {body : Expr} {next : Option Usage} (ok : fits value budget test n body next = true) (large : budget < size value) :
+    ∃ op p, test = some op ∧ 7 ≤ budget ∧ size p ≤ budget ∧
+      ∀ env, compute env (.apply op [] [value,.literal (.uint 0)]) = compute env p ∧
+        compute env (.apply op [] [.literal (.uint 0),value]) = compute env p := by
+  simp only [fits,Bool.and_eq_true,Bool.or_eq_true,decide_eq_true_eq,Option.any_eq_true] at ok
+  obtain ⟨_,small | ⟨room,op,key,r,_,bound,_⟩⟩ := ok
+  · omega
+  exact ⟨op,r.val,key,room,bound,r.property⟩
+
+def allows (uses : Census) (specialize : Bool) (i : Nat) (value : Expr) (n : Nat) (body : Expr) : Bool :=
   match uses[i]? with
-  | some ⟨0,_,_,_⟩ => true
-  | some ⟨reads,budget,true,_⟩ => budget > 0 && match value with
+  | some ⟨0,_,_,_,_⟩ => true
+  | some ⟨reads,budget,true,_,_⟩ => budget > 0 && match value with
     | .var _ => true
-    | .literal (.uint v) => specialize && reads < 8 && v.toNat ≤ 255
+    -- A saturated zero stays one character in both the expressions
+    -- and the price lists. Never override a zero budget or a shared
+    -- procedure's decision to keep a priced parameter.
+    | .literal (.uint v) => specialize && (reads < 8 || v == 0) && v.toNat ≤ 255
     | _ => false
-  | some ⟨1,budget,_,_⟩ => budget > 0 && size value ≤ budget
-  | some ⟨reads,budget,_,_⟩ =>
+  | some ⟨1,budget,_,zeroTest,_⟩ =>
+    fits value budget zeroTest n body uses[i+1]?
+  | some ⟨reads,budget,_,_,_⟩ =>
     match value with
     -- Keep a heavily shared word base as one name. Substituting the
     -- address at every use can hide a repeated field or copy sequence.

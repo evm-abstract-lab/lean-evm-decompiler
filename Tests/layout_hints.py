@@ -40,6 +40,121 @@ def excerpts(doc, record):
         yield data[record[lo]:record[hi]].decode()
 
 
+def check_memory_dispatch(target):
+    # Cover both text projections, the selected arm and replay. The Lean
+    # store and load lemmas apply to any first word, including a padded one.
+    load = "5f51"
+    save = "5f35601c52"
+    compare = "631234567814"
+    fail = "5f5ffd"
+    handler = "600435" + RETURN
+    for test in (save + load, save + "5f602052" + load, save + load + "5f601f52"):
+        source = branch(test + compare, fail, handler)
+        packet = artifact(source)
+        [entry] = packet["layouts"]
+        assert entry["selector"] == "0x12345678"
+        assert all("0x12345678" in text for text in excerpts(packet, entry))
+        [param] = entry["params"]
+        assert (param["word"], param["offset"]) == (0, 4)
+        assert all("return" in text for text in excerpts(packet, entry["branch"]))
+        assert verify(target, packet, source=source)["layouts"] == "replayed"
+        entry["selector"] = "0x12345679"
+        assert "layouts" in verify(target, packet, code=1, source=source)["mismatches"]
+
+    # A stale word, unrelated calldata and untracked aliases must not
+    # become dispatch evidence just by matching a four-byte constant.
+    for prefix in (
+        "60015f53" + save, "600435601c52", "5f35601d52",
+        save + "5f601f52", save + "5f3452", save + "6001601f5f5f5f60045af150",
+    ):
+        packet = artifact(branch(prefix + load + compare, fail, handler))
+        assert packet["formal"]["status"] == "certified" and packet["layouts"] == []
+
+    # Exercise an actual multi-entry loop. The first comparison can
+    # forward its already loaded word, or the next case can reload it.
+    def dispatch(carry, write):
+        r = LabeledRuntime()
+        r.emit("6004361015")
+        r.target("begin")
+        r.emit("57")
+        r.jump("other")
+        r.label("begin")
+        r.emit(save + (load if carry else ""))
+        for i, key in enumerate([0x12345678, 0x87654321]):
+            if i:
+                r.label("second")
+                r.emit(write)
+            r.emit("80" if carry else load)
+            r.push(key, 4)
+            r.emit("1415")
+            r.target("other" if i else "second")
+            r.emit("5750" if carry else "57")
+            r.push(4 + 32 * i, 1)
+            r.emit("35")
+            r.target("return")
+            r.emit("610160526101605156")
+        r.label("other")
+        r.emit(fail)
+        r.label("return")
+        r.emit(RETURN + "5b00" * 33)
+        return r.finish()
+
+    for profile in ("evm64", "unrestricted"):
+        for carry, shift in ((False, 32), (False, 31), (True, 31)):
+            source = dispatch(carry, "5f" + push(shift) + "52")
+            packet = artifact(source, profile)
+            expected = ["0x12345678", "0x87654321"] if carry or shift == 32 else ["0x12345678"]
+            assert [e["selector"] for e in packet["layouts"]] == expected
+            for i, entry in enumerate(packet["layouts"]):
+                [param] = entry["params"]
+                assert param["word"] == i
+                assert all(expected[i] in text for text in excerpts(packet, entry))
+                assert all("calldataload" in text for text in excerpts(packet, entry["branch"]))
+            assert verify(target, packet, source=source)["behavior"] == "certified"
+
+    # The initialization may already compare a selector, before entering
+    # the loop. In a later arm x1 can instead be an untouched size and a
+    # shortened return (tag, head) writes only x2. Distinguish which of
+    # these slots the shared handler stores, in both sets of coordinates.
+    def menu(seed, store):
+        r = LabeledRuntime()
+        if not seed:
+            r.emit("36")  # x1 = calldatasize
+            r.jump("begin")
+            r.label("begin")
+        r.emit(save + load + compare + "15")
+        r.target("other")
+        r.emit("57600435")
+        r.target("handler")
+        r.emit("610160526101605156")
+        r.label("other")
+        r.target("reject")
+        r.emit("610160526101605156")
+        r.label("reject")
+        r.emit("5f5f52" + fail)
+        r.label("handler")
+        r.emit(store + "5b00" * 33)
+        return r.finish()
+
+    for profile in ("evm64", "unrestricted"):
+        for seed, store, register in ((True, "5f5500", 1), (False, "5f5500", 2),
+                                      (False, "905f5500", None)):
+            source = menu(seed, store)
+            packet = artifact(source, profile)
+            [entry] = packet["layouts"]
+            assert entry["selector"] == "0x12345678"
+            [param] = entry["params"]
+            assert param["offset"] == 4
+            if register is None:
+                assert not param.get("uses")
+                assert "evm.sstore(0, x1)" in packet["formal"]["reading"]
+            else:
+                [use] = param["uses"]
+                assert use["role"] == "stored"
+                assert all(f"evm.sstore(0, x{register})" in text for text in excerpts(packet, use))
+            assert verify(target, packet, source=source)["layouts"] == "replayed"
+
+
 def check_loop_inputs(target):
     # Keep the comparison outside the loop and the quotient on entry.
     # They have distinct paired ranges despite sharing an unsigned role.
@@ -612,6 +727,7 @@ if __name__ == "__main__":
     check_zero_tests()
     check_padding()
     with tempfile.TemporaryDirectory() as folder:
+        check_memory_dispatch(Path(folder) / "dispatch.json")
         check_loop_inputs(Path(folder) / "loop.json")
         check_masked_operands(Path(folder) / "masked.json")
         check_shared_elements(Path(folder) / "shared.json")

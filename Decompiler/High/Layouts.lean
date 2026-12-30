@@ -1,4 +1,5 @@
 import Decompiler.High.WordGuard
+import Decompiler.High.Layouts.SelectorWord
 import Decompiler.High.Layouts.Copies
 import Lean.Data.Json
 import Std.Data.HashMap
@@ -170,6 +171,9 @@ private structure Arm where
   path : Path
   shared : Bool := false
   ready : Bool := false
+  /-- The seed returns the full bank. A menu arm returns only a tag
+      and the changed slots, or terminates without a transfer. -/
+  kept : Option Nat := some 0
 
 private structure Entry extends Arm where
   key : Nat
@@ -1281,6 +1285,37 @@ private def captured : Value → Value
   | .shared | .edit .. | .edits .. | .cursorSlot | .memSlice .. => .unknown
   | v => v
 
+/-- The initial decoder scan and the later use scan both see a
+    transferred value at its register after the preserved prefix.
+    Register zero is the tag. The two scans retain different evidence. -/
+private theorem carried_slot {checked reload signBranch tag args jump i v} (kept : List Value)
+    (ok : link checked reload signBranch (carried kept (.num tag::args)) = some jump)
+    (seen : args[i]? = some v) :
+    (bindSlots captured 0 {} (carried kept (.num tag::args)))[kept.length+i+1]? =
+      some (captured v) ∧
+    jump.environment[kept.length+i+1]? = some (save v).value := by
+  have slot : (kept ++ args)[kept.length+i]? = some v := by
+    simpa [List.getElem?_append_right (by omega : kept.length ≤ kept.length+i)] using seen
+  refine ⟨?_,link_slot ok slot⟩
+  rw [← Nat.zero_add (kept.length+i+1)]
+  apply slots_at
+  exact slot
+
+/-- If dispatch established no parameter identity for the retained
+    slots, neither scan can attribute an outgoing head to one of them. -/
+private theorem carried_unknown {checked reload signBranch tag args jump i k}
+    (ok : link checked reload signBranch
+      (carried (List.replicate k .unknown) (.num tag::args)) = some jump)
+    (inside : i < k) :
+    (bindSlots captured 0 {} (carried (List.replicate k .unknown) (.num tag::args)))[i+1]? =
+      some .unknown ∧ jump.environment[i+1]? = some .unknown := by
+  have slot : (List.replicate k Value.unknown ++ args)[i]? = some .unknown := by
+    rw [List.getElem?_append_left (by simpa using inside), List.getElem?_replicate, ite_eq_left inside]
+  refine ⟨?_,link_slot ok slot⟩
+  rw [← Nat.zero_add (i+1)]
+  exact slots_at captured {} 0 (xs := carried (List.replicate k .unknown) (.num tag::args))
+    (i := i+1) (v := .unknown) slot
+
 private def assign (env : Env Value) (ns : List (Option Nat)) (vs : List Value) : Env Value :=
   match ns,vs with
   | [some k],[.unknown] | [some k],[] => env.erase k
@@ -2212,9 +2247,11 @@ private abbrev Menu := Std.HashMap Nat Continuation
     Paths stay in the syntax of the same emitted program. -/
 private def menu (e : Expr) (routes : List RegionPath) : Menu := Id.run do
   if routes.isEmpty then return {}
-  let .bind true _ _ (.loop [] (.seq (.meter _ choices) .nextIter)) := e | return {}
+  let .bind true names _ (.loop [] (.seq (.meter _ choices) .nextIter)) := e | return {}
+  let slots := names.length
   let mut result : Menu := {}
   for ⟨tag,kept,path⟩ in routes do
+    if kept.any (· ≥ slots) then return {}
     let mut term := choices
     for i in path.reverse do
       let .branch _ yes no := term | return {}
@@ -2227,6 +2264,156 @@ private def menu (e : Expr) (routes : List RegionPath) : Menu := Id.run do
       here := 0::here
     result := result.insert tag ⟨term,here,kept⟩
   return result
+
+namespace MemoryDispatch
+
+open SelectorWord (Header)
+
+private structure Transfer where
+  tag : Nat
+  args : List Route
+  header : Header
+
+private abbrev Step := List Entry × Option Transfer
+
+private def word? (env : Env Route) (rhs : Expr) : Option (Nat × Bool) := do
+  let .apply "overlay" [] [.buffer, off, value] := bare rhs | none
+  let .apply "pack_bytes" [.uint 256] [v] := bare value | none
+  return (← literal? off, route env [] v matches .firstWord)
+
+/-- An untracked store invalidates future loads. An immutable selector
+    captured before it can still be passed to another menu entry. -/
+private def update (env : Env Route) (header : Header) (rhs : Expr) : Option Header := do
+  guard (untouched rhs)
+  let some (p, first) := word? env rhs | return ← SelectorWord.forget header
+  SelectorWord.store header p first
+
+private def load (header : Header) (rhs : Expr) : Bool := Id.run do
+  if header != .inMemory then return false
+  let .apply "unpack_bytes" [.uint 256] [v] := bare rhs | return false
+  let .apply "slice_zero_padded" [] [.buffer, off, len] := bare v | return false
+  return literal? off == some 0 && literal? len == some 32
+
+private def transfer (env : Env Route) (header : Header) (e : Expr) : Option Transfer := do
+  let xs := match e with | .tuple xs => xs | _ => [e]
+  let tag::args := xs | none
+  let id ← literal? tag
+  guard (args.all untouched)
+  let values := args.map fun a =>
+    match route env [] a with
+    | .selector => Route.selector
+    | .firstWord => .firstWord
+    | _ => .other
+  return ⟨id, values, header⟩
+
+/-- Record the matched branch and continue along the non-match only.
+    Follow a guard only when its other arm terminates. -/
+private def walk (env : Env Route) (p : Path) (header : Header) : Expr → Step
+  | .meter _ e => walk env (0::p) header e
+  | .bind false [some id] v body =>
+    if untouched v then
+      let r := if load header v then Route.selector else route env (0::p) v
+      walk (env.insert id r) (1::p) header body
+    else ([],none)
+  | .seq g body =>
+    match bare g with
+    | .setBuffer rhs =>
+      match update env header rhs with
+      | none => ([],none)
+      | some r => walk env (1::p) r body
+    | _ =>
+      if header != .initial && exclusive env (0::p) g then
+        (dispatch env (0::p) (some (selected body (1::p) none false)) false g,none)
+      else if untouched g then walk env (1::p) header body
+      else ([],none)
+  | .branch c yes no =>
+    if !untouched c then ([],none) else
+    match route env (0::p) c with
+    | .test k true loc =>
+      if header == .initial then ([],none) else
+      let rest := walk env (2::p) header no
+      (⟨selected yes (1::p) none false,k,loc⟩ :: rest.1,rest.2)
+    | .test k false loc =>
+      if header == .initial then ([],none) else
+      let rest := walk env (1::p) header yes
+      (⟨selected no (2::p) none false,k,loc⟩ :: rest.1,rest.2)
+    | _ =>
+      if ends yes then walk env (2::p) header no
+      else if ends no then walk env (1::p) header yes
+      else ([],none)
+  | .tuple xs => ([],transfer env header (.tuple xs))
+  | .literal v => ([],transfer env header (.literal v))
+  | _ => ([],none)
+
+private def input (xs : List Route) : Env Route := Id.run do
+  let mut env := {}
+  for x in xs, i in [1:xs.length+1] do
+    if !(x matches .other) then env := env.insert i x
+  return env
+
+/-- Some initial dispatchers send short calldata to a separate handler.
+    If both arms just transfer, inspect each literal target with fresh
+    registers. Neither arm contributes facts to the other one. -/
+private def alternatives : Expr → List Transfer
+  | .meter _ e => alternatives e
+  | .bind false _ v body => if untouched v then alternatives body else []
+  | .branch c a b =>
+    if untouched c then [a,b].filterMap fun v => transfer {} .initial (bare v)
+    else []
+  | _ => []
+
+/-- A single numeric transfer is a region tag. Use the destination's
+    actual body and mark the shared source range for navigation. -/
+private def redirect (table : Menu) (e : Entry) : Entry := Id.run do
+  let some tag := literal? e.body | return e
+  let some dest := table[tag]? | return e
+  return {e with body := dest.term, path := dest.path, shared := true, kept := dest.kept}
+
+/-- Walk the actual menu indices. The slots preserved by the producing
+    arm precede its explicitly sent arguments. Only a non-match edge
+    can continue a chain of selector tests. -/
+private def follow (initial : Transfer) (table : Menu) : List Entry := Id.run do
+  let mut current := initial
+  let mut visited : Std.HashSet Nat := {}
+  let mut found := []
+  for _ in [:table.size] do
+    if visited.contains current.tag then break
+    visited := visited.insert current.tag
+    let some arm := table[current.tag]? | break
+    let (hits,hop) := walk (input current.args) arm.path current.header arm.term
+    for hit in hits do
+      let hit := {hit with kept := arm.kept}
+      found := (if arm.kept.isSome then redirect table hit else hit) :: found
+    let some next := hop | break
+    let some keep := arm.kept | break
+    if keep > current.args.length then break
+    current := {next with args := current.args.take keep ++ next.args}
+  return found.reverse
+
+private def candidates (body : Expr) (table : Menu) : List Entry := Id.run do
+  if table.isEmpty then return (walk {} [0] .initial body).1
+  let .bind true names seed _ := body | return []
+  unless names == (List.range names.length).map some do return []
+  -- The first comparison can precede the loop, in the initializer
+  -- that returns the complete register bank for a matched handler.
+  let (hits,hop) := walk {} [0,0] .initial seed
+  if !hits.isEmpty || hop.isSome then
+    return hits.map (redirect table) ++ hop.toList.flatMap (follow · table)
+  let [answers] := ((alternatives seed).map (follow · table)).filter (!·.isEmpty) | return []
+  return answers
+
+/-- Once a selector comparison fails, testing the same key on that path
+    cannot select a second handler for the unchanged calldata word. -/
+private def entries (body : Expr) (table : Menu) : List Entry := Id.run do
+  let mut seen : Std.HashSet Nat := {}
+  let mut out := []
+  for entry in candidates body table do
+    if seen.contains entry.key then continue
+    seen := seen.insert entry.key
+    out := entry :: out
+  return out.reverse
+
+end MemoryDispatch
 
 /-- A transfer alone does not make every literal a symbolic index.
     In particular a constant field selector in a changing tuple must
@@ -2439,6 +2626,7 @@ private def propagate (table : Menu) (args : List Value) (initial : Facts) :
     let some t := table[tag]? | break
     seen := seen.insert tag
     let env := bindSlots captured 0 {} values
+    if t.kept.any (· > values.tail.length) then break
     let preserved := values.tail.take (t.kept.getD 0)
     let incoming := link state.checked true state.signBranch values
     let (out,more) := (scan env t.path none t.term t.kept.isSome).run
@@ -2555,10 +2743,14 @@ private def parameters (body : Expr) (masks : Masks) (table : Menu) (e : Entry) 
   let read : List Nat → Bool → Std.HashMap Nat Param × Option Path := fun capped checkCharges =>
     -- Alternate scans can refine an array element, never a use site.
     let resolveUses := if capped.isEmpty && !checkCharges then resolve else none
-    let (xs,initial) := (scan {} e.path none e.body !table.isEmpty).run
-      {masks,branchUses,resolveUses,memory := {arena,capped,checkCharges}}
+    -- The incoming dispatcher values are not parameter evidence. Keep
+    -- their slots unknown so a new head cannot move into an older slot.
+    let handoff := !table.isEmpty && e.kept.isSome
+    let preserved := List.replicate (e.kept.getD 0) Value.unknown
+    let (xs,initial) := (scan {} e.path none e.body handoff).run
+      {masks,branchUses,resolveUses,preserved,memory := {arena,capped,checkCharges}}
     let initial := if table.isEmpty then receivedFields body e.path xs initial else initial
-    let (first,decoder) := propagate table xs initial
+    let (first,decoder) := propagate table (if handoff then carried preserved xs else []) initial
     let s := followUses table first
     (s.conditional.fold (fun (m : Std.HashMap Nat Param) i a => m.insertIfNew i a) s.params,decoder)
   let (actual,decoder) := read [] false
@@ -2590,11 +2782,12 @@ private def parameters (body : Expr) (masks : Masks) (table : Menu) (e : Entry) 
 
 /-- Analyze a shared continuation once, using its actual syntax path
     as the key. The selector comparisons keep their own positions. -/
-private def functions (masks : Masks) (table : Menu) (body : Expr) (branchUses := false)
+private def functions (masks : Masks) (table : Menu) (body : Expr) (entries : List Entry)
+    (branchUses := false)
     (profile : EntryGas := .unrestricted) (resolve : Option Resolve := none) : List FunctionLayout := Id.run do
   let mut cached : Std.HashMap Path (List Param × Option Path) := {}
   let mut out := []
-  for entry in dispatch {} [0] none false body do
+  for entry in entries do
     let previous := if entry.shared then cached[entry.path]? else none
     let found := match previous with
       | some seen => seen
@@ -2648,7 +2841,7 @@ private def requirements (k : Nat) (p : Param) : List Observation := Id.run do
 /-- Computed from the checked source expressions, without printer-only
     offsets or the optional instruction-level notes about elided masks. -/
 def observations (body : Expr) (routes : List RegionPath) : List Observation :=
-  (functions {} (menu body routes) body).flatMap fun f =>
+  (functions {} (menu body routes) body (dispatch {} [0] none false body)).flatMap fun f =>
     .selector f.selector :: f.params.flatMap (requirements f.selector)
 
 def covers (current prior : List Observation) : Bool :=
@@ -2694,7 +2887,9 @@ private def positions (requests : List Path) (formal reading : List Span) : Loca
     Direct document spans are still indexed in one batch. -/
 private def publish (body : Expr) (masks : Masks) (table : Menu) (profile : EntryGas)
     (resolve : Option Resolve := none) : List FunctionLayout :=
-  (functions masks table body true profile resolve).map fun f =>
+  let direct := dispatch {} [0] none false body
+  let entries := if direct.isEmpty then MemoryDispatch.entries body table else direct
+  (functions masks table body entries true profile resolve).map fun f =>
     {f with params := f.params.map (observed · resolve)}
 
 /-- Project candidate layouts onto an existing pair of checked projections.

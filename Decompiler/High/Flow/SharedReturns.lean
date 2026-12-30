@@ -1,4 +1,4 @@
-import Decompiler.High.Flow.Series
+import Decompiler.High.Flow.Suffix
 import Decompiler.High.Flow.ReturnPlan
 
 /-!
@@ -55,19 +55,23 @@ private structure Cached (g : Group) where
 private def cached {g} (w : Window g) : Cached g := ⟨w,w.port,rfl⟩
 
 private def checkCode {src} (memo : Std.HashMap Nat (Series.Entry src)) (graph : SourceInfo src) (g : Group) (r : Route)
-    (w : Option (Cached g)) (left : Nat) : Attempt (Code src g r × Sites) := do
+    (w : Option (Cached g)) (left : Nat) (cache : List (Suffix.Entry src)) (share : Bool) :
+    Attempt (Code src g r × Sites × List (Suffix.Entry src)) := do
   let fresh := 2*(g.width+1)
   match w with
   | some window =>
-    let t ← if memo.isEmpty then
-        compileAt graph {} (some window.port) [] (r.pc+1) (parameters r) fresh left
-      else Series.compile graph memo window.port (r.pc+1) (parameters r) fresh left
+    let (t,updated) ← if share then
+        Suffix.compile graph cache window.port (r.pc+1) (parameters r) fresh left
+      else if memo.isEmpty then do
+        pure (← compileAt graph {} (some window.port) [] (r.pc+1) (parameters r) fresh left,cache)
+      else do
+        pure (← Series.compile graph memo window.port (r.pc+1) (parameters r) fresh left,cache)
     unless t.sites.returns do throw {pc := r.pc.toNat, reason := "no visible successor"}
     let info := {t.sites with tree := .shared t.sites.tree .returnedWords}
-    return (.dispatch window.window (window.exactPort ▸ t.region.frame _),info)
+    return (.dispatch window.window (window.exactPort ▸ t.region.frame _),info,updated)
   | none =>
     let t ← compileAt graph {} none [] (r.pc+1) (parameters r) fresh left
-    return (.terminal (t.region.frame _),t.sites)
+    return (.terminal (t.region.frame _),t.sites,cache)
 
 /-- Retain the original expression once, plus a proposition for each
     separately checked calling context. Duplicate ASTs can be released. -/
@@ -88,17 +92,24 @@ private def check {src} (graph : SourceInfo src) (g : Group) (p : Plan) (budget 
     fun prior => some (r::prior.getD [])) ({} : Std.HashMap Nat (List {r : Route // r ∈ g.entries}))
   let mut rev : List (Arm src g × Sites) := []
   let mut evidence : List (Checked src g) := []
+  let mut cache := []
+  let mut share := false
   let mut window : Option (Cached g) := none
   let mut limit := left
   for r in g.entries do
     let tag := r.tag.toNat
     let same := evidence.head?.any (·.entry.tag == r.tag)
     unless same do
+      -- The same tag fixes the physical address, register bank and
+      -- instruction allowance. Drop the cache before changing any of them.
+      cache := []
+      share := !graph.exits.isEmpty && (index.getD tag []).length ≥ 3
       let (k,dests) := p.edges.getD tag (0,[])
       let neighbors := dests.flatMap (fun t => index.getD t [])
       window := (Window.select neighbors k).map cached
       limit := left
-    let (code,sites) ← checkCode memo graph g r window limit
+    let (code,sites,updated) ← checkCode memo graph g r window limit cache share
+    cache := updated
     let body := code.body
     if same then
       let some prev := evidence.head? | throw {pc := r.pc.toNat,reason := "no checked body"}
@@ -165,11 +176,13 @@ def recover {src} (graph : SourceInfo src) (points : Context.Points) : Option (B
     budget on an observed growing stack. Even with the larger set of
     proposed cuts, every interface is checked by the same builder. -/
 def extended {src} (graph : SourceInfo src) (points : Context.Points)
-    (budget work : Nat) : Option (Block src 0 []) := do
+    (budget work : Nat) : Option (Except (ReturnPlan.Saturation src) (Block src 0 [])) := do
   guard (budget > 131072 && points.within 128)
-  let plan ← ReturnPlan.propose src graph.targets true
-  let .ok block _ := attempt graph plan budget work | none
-  return block
+  match ← ReturnPlan.extended src graph.targets with
+  | .error count => return .error count
+  | .ok plan =>
+    let .ok block _ := attempt graph plan budget work | none
+    return .ok block
 
 /-- A signed normalization can return through a long run of balanced
     arithmetic branches. Keep their local joins separate from the
@@ -186,6 +199,23 @@ def series {src} (graph : SourceInfo src) (points : Context.Points)
     sharedReturns := plan.calls,uniformReturns := true
     excluded := ({} : Std.HashSet Nat).insertMany (graph.targets.pcs.filter (!joins.contains ·))}
   let .ok block _ := check input g plan budget (some hint) work | none
+  return block
+
+/-- Try a smaller set of call contexts only after all other recovery
+    attempts have failed on a saturated graph. Reuse the extended
+    builder and the same limits for work and output. -/
+def helpers {src} (graph : SourceInfo src) (count : ReturnPlan.Saturation src)
+    (budget work : Nat) : Option (Block src 0 []) := do
+  guard (graph.targets.index.size ≤ 4096)
+  if let some plan := ReturnPlan.proposeHelpers src graph.targets count then
+    let .ok block _ := attempt graph plan budget work | none
+    return block
+  let (plan,exits) ← ReturnPlan.proposeLoops src graph.targets count
+  let g ← group? plan
+  let input : SourceInfo src := {
+    targets := graph.targets,compiled := graph.compiled,contexts := {},exits,
+    allowIndirect := true,sharedReturns := plan.calls,uniformReturns := plan.uniform}
+  let .ok block _ := check input g plan budget none work | none
   return block
 
 end Decompiler.High.Flow.Routes.SharedReturns

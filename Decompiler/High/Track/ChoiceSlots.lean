@@ -73,17 +73,17 @@ theorem extend : Extension {} r.next (r.orig w z) (r.current w z flag) where
     have xy := r.distinct
     have later := r.later
     have upper := r.upper
-    simp only [next,Scope.define,LocalTable.get?_insert,LocalTable.get?_empty]
+    simp only [next,Scope.define,Scope.defineAt,LocalTable.get?_insert,LocalTable.get?_empty]
     by_cases last : r.last = i
     · subst i
-      simp [compute,readTerm,admissible,orig,current,List.lookup,Nat.lt_trans later upper,
+      simp [compute,readTerm,admissible,orig,current,List.lookup,
         beq_eq_false_iff_ne.mpr (Ne.symm (Nat.ne_of_lt xy)),
         beq_eq_false_iff_ne.mpr (Ne.symm (Nat.ne_of_lt upper))]
+      exact ⟨r.last,Nat.le_succ _,Nat.lt_trans later upper⟩
     by_cases bit : r.bit = i
     · subst i
-      simp [compute,readTerm,admissible,orig,current,Nat.lt_trans xy later,
-        Ne.symm (Nat.ne_of_lt upper)]
-      omega
+      simp [compute,readTerm,admissible,orig,current,Ne.symm (Nat.ne_of_lt upper)]
+      exact ⟨by omega,r.bit,by omega,Nat.lt_trans xy later⟩
     simp only [ite_eq_right last, ite_eq_right bit]
     intro _
     refine ⟨?_, by intro h; contradiction⟩

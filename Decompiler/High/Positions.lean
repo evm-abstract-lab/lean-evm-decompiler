@@ -10,6 +10,9 @@ inductive SpanIndex where
   /-- A checked earlier exit prevents entry into this continuation. -/
   | retired
   | moved (use : SpanIndex)
+  /-- A window coordinate that is no longer an operand. Its last
+      consumer is the packed payload, never a hidden gas digit. -/
+  | window (formal reading : EvmLang.High.Span)
   /-- Preserve each packed field in the declaration. A removed binding
       that supplies the field still owns its actual caller argument. -/
   | field (formal reading : EvmLang.High.Span) (argument : SpanIndex)
@@ -137,6 +140,10 @@ private def useSite (names : Aliases) (n : Nat) (pos : SpanIndex) (st : Changes)
     -- visible occurrence and never overwrite it with a deleted operand.
     let pos := usePosition pos
     match pos with
+    | .window f r =>
+      -- Any surviving direct reference has priority over this link.
+      if f.first ≥ f.past || r.first ≥ r.past || st.uses.contains id then st
+      else {st with uses := st.uses.insert id (pos,throughCopy)}
     | .node f r _ | .price f r .. =>
       if f.first ≥ f.past || r.first ≥ r.past then st
       else
@@ -173,11 +180,12 @@ private def atUse (path : EvmLang.High.Path) (pos : SpanIndex) (use : SpanIndex)
 
 def firstSpan (index : SpanIndex) : Option (EvmLang.High.Span × EvmLang.High.Span) :=
   match index with
-  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. | .replayed f r _ => some (f,r)
+  | .node f r _ | .price f r .. | .field f r _ | .wordStore f r .. | .window f r | .replayed f r _ => some (f,r)
   | _ => none
 
 def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
   match pos, children with
+  | .window ..,_ => pos
   | .replayed f r _,[c,a,b] => .replayed f r [c,a,b]
   | .wordStore f r _ field, [rhs] => .wordStore f r rhs field
   | _, _ =>
@@ -192,6 +200,12 @@ def group (pos : SpanIndex) (children : List SpanIndex) : SpanIndex :=
 private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
     (name : String) (args : List EvmLang.High.Expr) : SpanIndex := Id.run do
   if st.reductions.isEmpty then return pos
+  if name == "cast" then
+    -- Both old masks own the surviving cast. The numeric input
+    -- still belongs to its original child, including after a move.
+    let [.var i] := args | return pos
+    let some .narrow := st.reductions[(cursor,i)]? | return pos
+    return group pos [pos]
   let [a,b] := args | return pos
   if name == "+" || name == "-" then
     -- A folded offset is shared by both former literals. The inner
@@ -215,12 +229,16 @@ private def beforeReduction (st : Changes) (cursor : Nat) (pos : SpanIndex)
       let mask := group pos [.missing]
       return group pos (if sumFirst then [sum,mask] else [mask,sum])
     return pos
-  let (.var i,.literal _) := (a,b) | return pos
+  let some (i,first) := (match a,b with
+    | .var i,.literal _ => some (i,true)
+    | .literal _,.var i => some (i,false)
+    | _,_ => none) | return pos
   let some edit := st.reductions[(cursor,i)]? | return pos
+  let flag := fun t => group pos (if first then [group pos [t],.missing] else [.missing,group pos [t]])
   match edit with
-  | .predicate => return group pos [group pos [pos],.missing]
-  | .negation => return group pos [group pos [pos.child 0],.missing]
-  | .aligned .. | .offset .. => return pos
+  | .predicate => return flag pos
+  | .negation => return flag (pos.child 0)
+  | .narrow | .aligned .. | .offset .. => return pos
 
 /-- Pure right sides have no bindings. Once the user's span is known,
     propagate its children backwards through earlier substitutions. -/
@@ -248,11 +266,37 @@ private def repeated (p : SpanIndex) (yes no : SpanIndex) : SpanIndex :=
   | some (f,r) => .replayed f r [p.child 0,yes,no]
   | none => .missing
 
+/-- A short-circuit test still has two physical comparisons. Put the
+    bypassed zero on the deciding condition, the materialized bit on its
+    comparison and the final zero test on the one remaining flag read. -/
+private def beforeCondition (path : EvmLang.High.Path) (pos : SpanIndex)
+    (site : Track.Condition.Site) : SpanIndex :=
+  let value := pos.child 0
+  let choice := value.afterMeter site.first
+  let right := choice.child 1
+  let rhs := if site.nested then right.child 1 else right
+  let payload := rhs.afterMeter site.right
+  let oldArm := 2::0::0::path
+  let atWord := if site.nested then 1::oldArm else oldArm
+  let packed := replaceAfter atWord rhs (group payload [payload]) site.right.length
+  let restored := if site.nested then group right [right.child 0,packed] else packed
+  let first := choice.child 0
+  let select := group choice [first,first,restored]
+  let next := pos.child 1
+  let use := next.child 0
+  let cond := use.afterMeter site.use
+  let bit := cond.child 0
+  let test := group cond [group bit [bit,bit],cond.child 1,cond.child 2]
+  group pos [replaceAfter (0::path) value select site.first.length,
+    group next [replaceAfter (0::1::path) use test site.use.length,next.child 1]]
+
 /-- Restore the lexical shape of both result pairs after expanding the
     actual helper calls. Only the price prefix is split off the next
     operand. Each inactive alternative has a separate conditional price. -/
 def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Trace → SpanIndex
   | .same => pos
+  | .series first last => beforeChoices path (beforeChoices path pos last) first
+  | .condition site => beforeCondition path pos site
   | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
   | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
   | .pair a b =>
@@ -273,10 +317,25 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     let near := group later [rhs,tail]
     group pos [pos.child 0,if guarded then group middle [middle.child 0,near] else near]
 
+/-- If both the repeated load and its conversion were substituted, the
+    raw word can have no remaining use. Its value is still computed by
+    the first load. Only the value link is shared, never its price. -/
+private def capturedValue (value : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r a b next => .price f r a b (capturedValue value next)
+  | .moved .missing => .moved value
+  | other => other
+
+private def capturedAt (value : SpanIndex) (pos : SpanIndex) : Nat → SpanIndex
+  | 0 => group pos [capturedValue value (pos.child 0),pos.child 1]
+  | n+1 => group pos [pos.child 0,capturedAt value (pos.child 1) n]
+
 /-- Only the physical site walker needs the pre-decision shape. The
     layout pass follows the actual arm and keeps its projected paths. -/
 def beforeDecisions (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Decisions.History → SpanIndex
   | .same | .alias => pos
+  | .captured first distance h =>
+    let original := beforeDecisions path pos h
+    capturedAt ((original.child 0).afterMeter first) original distance
   | .closed first => group pos [beforeDecisions (0::path) pos first,.retired]
   | .inside child => group pos [beforeDecisions (0::path) (pos.child 0) child]
   | .reused =>
@@ -344,6 +403,25 @@ def beforeMemory (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Erase.Hist
     let lhs := replaceAfter (0::path) head (formerStore setter 1) first.length
     let rhs := replaceAfter (0::1::path) mid (formerStore setter 3) second.length
     group pos [lhs,group pos [rhs,beforeMemory (1::1::path) (pos.child 1) body]]
+  | .logged first second body =>
+    -- The store still owns its expansion checkpoint and its packed
+    -- field. The second price list precedes the actual LOG and topics.
+    let head := pos.child 0
+    let mid := head.afterMeter first
+    let event := mid.afterMeter second
+    let value := event.child 0
+    let (setter,view) := match firstSpan value with
+      | some (f,r) =>
+        let used := SpanIndex.window f r
+        let overlay := group value [.missing,used,value]
+        (SpanIndex.wordStore f r overlay value,group value [used,used])
+      | none => (.missing,.missing)
+    let original := match event with
+      | .node f r (_::topics) => SpanIndex.node f r (view::topics)
+      | _ => .missing
+    let lhs := replaceAfter (0::path) head setter first.length
+    let rhs := replaceAfter (0::1::path) mid original second.length
+    group pos [lhs,group pos [rhs,beforeMemory (1::1::path) (pos.child 1) body]]
   | .forward before after =>
     let (prices,tail) := splitPrices pos before
     let payload := (tail.afterMeter after).child 0
@@ -372,6 +450,14 @@ private def restore (names : Aliases) (path : EvmLang.High.Path) (pos : SpanInde
           | .var source => useSite names source use pending true
           | _ => observeTerm names (id+1) use pending e
         (group pos [atUse (0::path) prices use fees.length,tail],next)
+      | [some n], e@(.apply "bool.word" [] [.var _]) =>
+        -- The call still owns its original statement. Restore the
+        -- numeric binding for its two-level continuation without
+        -- splitting any charges from the following statement.
+        let (tail,after) := restore (names.insert n id) (1::path) pos {st with todo := st.todo.tail} body
+        let use := (after.uses.getD id (.missing,false)).1
+        let pending := {after with uses := after.uses.erase id}
+        (group pos [.moved use,tail],observeTerm names (id+1) use pending e)
       | _, _ => (.missing,st)
     else
       let (first,st) := restore names (0::path) (pos.child 0) st rhs

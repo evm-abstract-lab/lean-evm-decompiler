@@ -163,12 +163,12 @@ private theorem simulation (d : Document) : Simulation (language d) (language d)
 private theorem body (d : Document) (e : Expr) :
     language {d with body := e} = language d := rfl
 
-/-- Only the entry of a complete message supplies an empty byte buffer.
-    Internal regions, including those reached at a loop backedge, may be
-    entered with arbitrary memory. Keep the precompile path intact. -/
-def fromEntry {src d v} (valid : Certificate src d)
+/-- Input.start supplies empty memory and empty return data only at
+    message entry. Internal regions may have either input populated.
+    The precompile dispatch has no transformed continuation. -/
+def fromFresh {src d v} (valid : Certificate src d)
     (sound : ∀ s, Ready ⟨d.code.toArray⟩ s → s.memory = .empty → s.activeWords = 0 →
-      Run d (machine s [] [] (.eval d.body)) (machine s [] [] (.eval v))) :
+      s.returnData = .empty → Run d (machine s [] [] (.eval d.body)) (machine s [] [] (.eval v))) :
     Certificate src {d with body := v} := by
   have sim : Simulation (language d) (language {d with body := v}) (Walk d) := by
     rw [body]; exact simulation d
@@ -189,7 +189,7 @@ def fromEntry {src d v} (valid : Certificate src d)
   | false =>
     have h (e) := enter e
     simp only [active,Bool.false_eq_true,ite_false] at h
-    exact step (h _) (h _) (sound s ⟨rfl,rfl,rfl,rfl,active⟩ rfl rfl)
+    exact step (h _) (h _) (sound s ⟨rfl,rfl,rfl,rfl,active⟩ rfl rfl rfl)
   | true =>
     have eq : d.step (machine s [] [] (.start d.body)) = d.step (machine s [] [] (.start v)) := by
       rw [enter,enter,active]; rfl
@@ -198,6 +198,12 @@ def fromEntry {src d v} (valid : Certificate src d)
     | some stepResult =>
       obtain ⟨m,es⟩ := stepResult
       exact step out (eq.symm.trans out) (same m)
+
+def fromEntry {src d v} (valid : Certificate src d)
+    (sound : ∀ s, Ready ⟨d.code.toArray⟩ s → s.memory = .empty → s.activeWords = 0 →
+      Run d (machine s [] [] (.eval d.body)) (machine s [] [] (.eval v))) :
+    Certificate src {d with body := v} :=
+  fromFresh valid (fun s live empty words _ => sound s live empty words)
 
 def fromStart {src d v} (valid : Certificate src d)
     (sound : ∀ s, Ready ⟨d.code.toArray⟩ s → s.memory = .empty →

@@ -89,3 +89,25 @@ private def inspect (src : String) (condition : String → Bool) : Bool := Id.ru
   text.contains "evm.caller()" && !(text.contains "cast<address>")
 
 end Regression.ScalarReuse
+
+namespace Regression.ReturnChunks
+open Decompiler Decompiler.High.Flow
+-- The slot theorem covers arbitrary stack values. Here we check actual
+-- decoding and menu construction at the scan boundary. The two callers
+-- pass return addresses 9 and 17 to the same JUMPDEST at 19.
+private def check (pairs : Nat) : Bool := Id.run do
+  let initial : List UInt8 :=
+    [0x34,0x60,11,0x57,0x60,9,0x60,19,0x56,0x5b,0,0x5b,0x60,17,0x60,19,0x56,0x5b,0,0x5b]
+  let src : ByteArray := ⟨(initial ++ (List.replicate pairs [0x5f,0x50]).flatten ++ [0x56]).toArray⟩
+  let targets := IR.Targets.compile src
+  let some plan := ReturnPlan.propose src targets true | return false
+  let expected := [9,17]
+  let site := 20+2*pairs
+  return plan.calls[(site,0)]? == some expected &&
+    plan.shapes.all (fun r => targets.accepts r.pc.toNat)
+
+-- The first return is exactly the last instruction of a chunk.
+-- The next two span one and two cuts, including a live stack word
+-- between PUSH0 and POP. Only genuine labels may enter the menu.
+#guard check 255 && check 256 && check 512
+end Regression.ReturnChunks

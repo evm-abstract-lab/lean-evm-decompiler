@@ -5,6 +5,7 @@ import Decompiler.High.Outline.Forwarded
 import Decompiler.High.Outline.ReplyParse
 import Decompiler.High.Outline.WordEntry
 import Decompiler.High.Outline.IndexParse
+import Decompiler.High.Outline.ChoiceArm
 import EvmLang.ErrorSyntax
 import EvmLang.Inline
 import Std.Data.HashMap.Basic
@@ -239,6 +240,12 @@ private def terminal? (next : Expr) : Option Terminal := do
   let code := exit.fees.foldl feeHash term.code
   return ⟨exit,code,(exit.fees.foldl feeReads []).reverse ++ term.reads.reverse,term.weight⟩
 
+/-- Keep the full operands of a guard only when another guard
+    follows a three-way binding. Do not retain the caller's tail. -/
+structure GuardInfo where
+  width : Nat
+  triple : Option (Expr × List (Option Nat) × Expr × Expr)
+
 structure Site where
   line : Line
   term : UInt64
@@ -253,6 +260,9 @@ structure Site where
   packed : Option Octets := none
   forwarded : Option Forwarded.Costs := none
   selection : Bool := false
+  /-- A conditional returning a new image and these original tuple slots.
+      An empty list means a discarded branch result. -/
+  imageChoice : Option (List Nat) := none
   /-- A selection with an empty-data revert on a failure path. -/
   checked : Bool := false
   indexed : Bool := false
@@ -266,7 +276,9 @@ structure Site where
   /-- Count expression reads independently of the fee-only last use. -/
   visible : Nat := 0
   /-- Present only for an error frame in the failing arm of a guard. -/
-  guardMessageBytes : Option Nat := none
+  guarded : Option GuardInfo := none
+
+def Site.guardMessageBytes (s : Site) := s.guarded.map (·.width)
 
 abbrev Log := Array (Option Site)
 private abbrev Symbols := Std.HashMap Nat Nat
@@ -381,6 +393,32 @@ private def selection? (v : Expr) : Option Site := do
     line := ⟨none,fees,value⟩,term := last.code,full := last.code,operands := args,
     charges := fees.foldl feeReads [],weight := last.weight,next := false,
     selection := true,checked := last.checked,span := last.locals+1}
+
+private def imageArm (tag : UInt64) (prior : Choice) (arm : ImageChoice.Arm) : Option Choice := do
+  let mut current := {prior with code := mixHash prior.code tag}
+  let mut bound := []
+  for line in arm.lines do
+    let frame := armFrame line.fees (if line.name.isSome then 1039 else 1049)
+    current ← captureNames bound current (← shape frame line.value)
+    if let some n := line.name then bound := n::bound
+  let values ← shapes (armFrame arm.fees (hash arm.values.length)) arm.values
+  captureNames bound current values
+
+/-- Probe a conditional update only after ordinary expressions and
+    pure selections have failed. The original recursive traversal
+    counts all reads, including fees, exactly once. -/
+private def imageChoice? (names : List (Option Nat)) (rhs : Expr) : Option Site := do
+  let (fees,value) := unmeter rhs
+  let p ← ImageChoice.propose? names.length value
+  let outputs := names.filterMap id
+  guard (outputs.length == names.length)
+  let seed ← captureNames [] {} (← shape {code := 1051} p.test)
+  let yes ← imageArm 1061 seed p.yes
+  let no ← imageArm 1063 yes p.no
+  return {
+    line := ⟨none,fees,value⟩,term := no.code,full := no.code,
+    operands := no.inputs.reverse.map Prod.fst,charges := fees.foldl feeReads [],
+    weight := no.weight,next := false,selection := true,imageChoice := some outputs,span := p.span}
 
 /-- Normalize local references in loop order. Include all guard and
     body prices, leaving just the caller's prefix outside the key.
@@ -520,15 +558,19 @@ private theorem appendFrame_eq (log : Log) (f : ErrorSyntax.Frame) (e : Expr) (n
 /-- A discarded branch with one empty arm may turn into a short-circuit
     expression when its other arm becomes a payload call. That frame is
     the last run of bindings in the statement, in either orientation. -/
-private def markGuard (log : Log) : Expr → Log
-  | .meter _ e => markGuard log e
+private def markGuard (log : Log) (front tail : Expr) : Expr → Log
+  | .meter _ e => markGuard log front tail e
   | .branch _ (.literal .unit) fail | .branch _ fail (.literal .unit) =>
     match ErrorSyntax.recognize fail with
     | none => log
     | some frame =>
       let count := (ErrorSyntax.roles frame.val.copied).length
       log.modify (log.size-count) fun entry => entry.map fun s =>
-        {s with guardMessageBytes := some frame.val.message.length}
+        let triple := match tail with
+          | .bind false [some a,some b,k] rhs (.seq back _) =>
+            some (front,[some a,some b,k],rhs,back)
+          | _ => none
+        {s with guarded := some ⟨frame.val.message.length,triple⟩}
   | _ => log
 
 mutual
@@ -563,6 +605,9 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
           | [some n,some k,some l] =>
             if s.wordLoop.isSome && k == n+1 && l == n+2 then {s with cursors := some n} else s
           | _ => s
+        -- Keep only the index alive across insertion. Holding the
+        -- entire old array would force a copy at every decision.
+        let index := log.size
         let group := insert env s log
         -- An unprofitable outer decision must not hide opportunities
         -- in an individual arm. The outer candidate reserves this
@@ -571,10 +616,10 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
           else if s.span == 1 then group else visit env group rhs
         let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
         let env' := match s.cursors with
-          | some n => ((env.insert n log.size).insert (n+1) log.size).insert (n+2) log.size
+          | some n => ((env.insert n index).insert (n+1) index).insert (n+2) index
           | none => env'
         let env' := match s.line.name with
-          | some n => if s.indexed then env.insert n log.size else env'
+          | some n => if s.indexed then env.insert n index else env'
           | none => env'
         visit env' group body
       | none =>
@@ -586,13 +631,19 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
             visit env' next body
           else next
         | none =>
-          let seen := visit env (log.push none) rhs
-          let env' := ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
+          let point := if w then none else imageChoice? ns rhs
+          -- Both words must be dead beyond a proposed common suffix.
+          -- Include their price-only uses in the same last-use bound.
+          let env' := match point.bind (·.imageChoice) with
+            | some [a,b] => (env.insert a log.size).insert b log.size
+            | _ => ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
+          -- Finish reading the old index before transferring the log.
+          let seen := visit env (log.push point) rhs
           visit env' seen body
   | .seq e tail =>
     match site none e tail with
     | some s => visit env (insert env s log) tail
-    | none => visit env (markGuard (visit env (log.push none) e) e) tail
+    | none => visit env (markGuard (visit env (log.push (imageChoice? [] e)) e) e tail e) tail
   | .branch c a b => visit env (visit env (visit env log c) a) b
   | .andThen a b | .orElse a b | .whileDo a b => visit env (visit env log a) b
   | .forIn i a b | .builder i a b => visit (env.erase i) (visit env log a) b

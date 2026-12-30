@@ -38,6 +38,7 @@ private structure Inside where
   changesBuffer : Bool
   direct : Bool
   terminal : Bool
+  choiceAt : Nat
 
 /-- The final primitive stays at its call site. The argument and the
     prices immediately before it now occupy the function's last term. -/
@@ -140,9 +141,46 @@ private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Ex
     let set := group update [update.child 0,update.down [1,1]]
     group head [head.down [0,1],group loop [group body [check,set]]]
 
+/-- Each source byte write has become a private binding in its
+    original arm. Rebuild the setter node for the physical site walker.
+    The appended image has no source operation or charge of its own. -/
+private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → SpanIndex
+  | .bind _ _ rhs tail | .seq rhs tail =>
+    let (fees,body) := Outline.Occurrences.unmeter rhs
+    let price := pos.child 0
+    let value := if fees.isEmpty then price else price.afterMeter fees
+    let moved := match body with | .setBuffer _ => group value [value] | _ => value
+    let first := attach (0::path) price moved fees.length
+    group pos [first,imageArm (1::path) (pos.child 1) tail]
+  | .meter fees last =>
+    attach path pos (imageArm (0::path) (pos.afterMeter fees) last) fees.length
+  | _ => pos
+
+/-- The source was one straight-line block. Visit each original
+    expression at its owning declaration and omit the private return
+    tuple inserted between them. -/
+private def splice (tail : SpanIndex) : Nat → SpanIndex → SpanIndex
+  | 0,_ => tail
+  | n+1,head => group head [head.child 0,splice tail n (head.child 1)]
+
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
-  if let some within := st.active then return line path pos within none st e writes
+  if let some within := st.active then
+    if within.choiceAt == st.pos then
+      -- Both original arms and the single join price belong to this
+      -- declaration. Skip the arm-local sites exactly once.
+      let (fees,raw) := Outline.Occurrences.unmeter e
+      let .branch _ yes no := raw | none
+      let p ← Outline.ImageChoice.propose? 2 raw
+      let price := pos.child 0
+      let head := price.afterMeter fees
+      let branch := 0::0::path
+      let choice := group head [head.child 0,imageArm (1::branch) (head.child 1) yes,
+        imageArm (2::branch) (head.child 2) no]
+      let rest := {within with remaining := within.remaining-p.span,changesBuffer := true,choiceAt := 0}
+      return ⟨attach (0::path) price choice fees.length,pos.child 1,
+        {st with pos := st.pos+p.span-1,active := some rest}⟩
+    return line path pos within none st e writes
   let edit::pending := st.pending | none
   if let .account i := edit then
     guard (i+1 == st.pos)
@@ -159,6 +197,32 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   guard (site.first + 1 == st.pos)
   let helper ← defs[site.function]?
   let head := helper.root
+  if let .nested id count _ _ := site.form then
+    let caller := pos.child 0
+    let loc ← firstSpan caller
+    let earlier ← defs[id]?
+    let callee := helper.atCall caller
+    let nested := earlier.atCall (callee.child 0)
+    let source := splice (callee.child 1) count nested
+    let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
+    return line path source ⟨site.count,pos.child 1,false,false,false,0⟩ (some (caller.child 0)) next e writes
+  if site.form == .imageChoice then
+    let (fees,.branch _ yes no) := Outline.Occurrences.unmeter e | none
+    -- With a scoped installation the first child is a binding, whose
+    -- RHS is the invocation. A direct tuple call instead starts with a
+    -- buffer leaf or a meter on that leaf.
+    let inner := site.live.isEmpty || (pos.down [0,0] matches .node _ _ (_::_))
+    let call := if inner then pos.down [0,0] else pos.child 0
+    let loc ← firstSpan call
+    let root := helper.atCall call
+    let atChoice := if fees.isEmpty then 0::path else 0::0::path
+    let choice := group root [root.child 0,imageArm (1::atChoice) (root.child 1) yes,
+      imageArm (2::atChoice) (root.child 2) no]
+    let next := {st with
+      pending,pos := site.first + site.count,
+      links := st.links.push ⟨site.function,loc,site.count⟩}
+    let tail := if inner then pos.child 1 else pos.down [1,1]
+    return ⟨attach (0::path) (call.child 0) choice fees.length,tail,next⟩
   if site.form == .forwarded then
     -- The actual size read and any prefix prices stay on argument zero.
     -- The strict copy and terminal prices are inside the declaration.
@@ -183,7 +247,7 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
       links := st.links.push ⟨site.function,loc,site.count⟩}
     let start := attach (0::path) prices source amount
     if imageOnly then return ⟨start,pos.child 1,next⟩
-    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false⟩}⟩
+    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
   if site.form == .selection || site.form == .checked ||
       site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
     let imageOnly := site.form == .indexImage
@@ -222,8 +286,13 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
   let endAt := if site.form == .payload then pos else pos.child 1
   let loc ← firstSpan call
   let next := {st with pending, links := st.links.push ⟨site.function,loc,site.count⟩}
-  let head := if site.inputs.isEmpty then head else helper.atCall call
-  return line path head ⟨site.count,endAt,false,direct,site.form == .payload⟩ (some (call.child 0)) next e writes
+  -- Literal offsets have no free local names, but their argument
+  -- spans belong to this caller just like those of captured words.
+  let head := if site.inputs.isEmpty && site.form != .literalRead then head else helper.atCall call
+  let atChoice := match site.form with
+    | .imageChain width => st.pos + width
+    | _ => 0
+  return line path head ⟨site.count,endAt,false,direct,site.form == .payload,atChoice⟩ (some (call.child 0)) next e writes
 
 /-- A single word argument introduces no bindings. Its primitive, the
     word itself, and all charges remain in the caller's projection. -/
@@ -244,23 +313,55 @@ private def branchArms (pos : SpanIndex) (yes no : EvmLang.High.Expr) : SpanInde
   | .node _ _ [_,failure],_,.literal .unit => (failure,.missing)
   | _,_,_ => (pos.child 1,pos.child 2)
 
-/-- A cached length still owns the last price in its original meter.
-    The three image expressions used to be assignments to the buffer. -/
-private def replyOperand (path : Path) (sample store : Bool) : SpanIndex → SpanIndex
-  | .price f r first past rest =>
-    let child := match rest with
-      | .price .. => replyOperand path sample store rest
-      | last => if sample then .moved last else if store then group last [last] else last
-    .price {f with reversePath := path} {r with reversePath := path} first past child
-  | pos => pos
+private def afterGroup (first : Nat) : SpanIndex → SpanIndex
+  | .price f r a b next =>
+    if f.first == first then afterGroup first next else .price f r a b next
+  | other => other
 
+private def replyValue : SpanIndex → SpanIndex
+  | p@(.price f ..) => afterGroup f.first p
+  | p => p
+
+/-- The former length binding owns its outer price group. The actual
+    use of the captured length supplies its value and reading locations.
+    Stop before the separate meter of the next operation. -/
+private def replySample (path : Path) (start : Nat) (use : SpanIndex) : SpanIndex → SpanIndex
+  | .price f r first past rest =>
+    if f.first != start then .moved use else
+      let reading := ((firstSpan use).map Prod.snd).getD r
+      .price {f with reversePath := path} {reading with reversePath := path}
+        first past (replySample path start use rest)
+  | _ => .moved use
+
+/-- Restore the assignment around each of the three image expressions. -/
+private def replyOperand (path : Path) (store : Bool) : SpanIndex → SpanIndex
+  | .price f r first past rest =>
+    .price {f with reversePath := path} {r with reversePath := path}
+      first past (replyOperand path store rest)
+  | pos => if store then group pos [pos] else pos
+
+/-- Each removed size read precedes a surviving binding. Its length
+    operand is in the allocation's dynamic size, the packed header or
+    the strict slice after the destination has been computed. -/
 private def replyStatements (path : Path) (pos : SpanIndex) : Nat → SpanIndex
   | 0 => pos
   | i+1 =>
-    let sample := i == 6 || i == 4 || i == 2
-    let write := i == 5 || i == 3 || i == 0
-    let value := replyOperand (0::path) sample write (pos.child 0)
-    group pos [value,replyStatements (1::path) (pos.child 1) i]
+    let head := pos.child 0
+    if i == 6 || i == 4 || i == 2 then
+      match head with
+      | .price f .. =>
+        let next := replyValue head
+        let use := if i == 6 then (replyValue next).down [2,0,1,0]
+          else if i == 4 then (replyValue next).down [2,0]
+          else (replyValue (pos.down [1,0])).down [2,2]
+        let sample := replySample (0::path) f.first use head
+        let tail := group pos [next,pos.child 1]
+        group pos [sample,replyStatements (1::path) tail i]
+      | _ => .missing
+    else
+      let write := i == 5 || i == 3 || i == 0
+      let value := replyOperand (0::path) write head
+      group pos [value,replyStatements (1::path) (pos.child 1) i]
 
 private def replyDecision (path : Path) : SpanIndex → SpanIndex
   | .price f r first past next => .price {f with reversePath := path} {r with reversePath := path}
@@ -281,6 +382,47 @@ private def replyCall? (defs : Array Helper) (path : Path) (pos : SpanIndex) (st
     links := st.links.push ⟨site.function,loc,site.count⟩}
   return (call.child 0,replyDecision (0::1::path) defPos.root,next)
 
+/-- The native exit is shared by both failures in the caller. The
+    selected payload's own bindings and prices stay in its arm. -/
+private def guardedFailure (path : Path) (exit pos : SpanIndex) : EvmLang.High.Expr → SpanIndex
+  | .bind _ _ rhs tail =>
+    let fees := (Outline.Occurrences.unmeter rhs).1
+    let head := pos.child 0
+    let value := if fees.isEmpty then head else head.afterMeter fees
+    group pos [attach (0::path) head value fees.length,guardedFailure (1::path) exit (pos.child 1) tail]
+  | .meter fs _ => attach path pos (group exit [pos.afterMeter fs]) fs.length
+  | _ => group exit [pos]
+
+private def guardedCall? (defs : Array Helper) (path : Path) (pos : SpanIndex)
+    (st : State) (first last : EvmLang.High.Expr) :
+    Option (SpanIndex × SpanIndex × SpanIndex × State) := do
+  let .call site::pending := st.pending | none
+  let .guarded err := site.form | none
+  guard (st.active.isNone && site.first == st.pos)
+  let (pre,.branch _ _ fail) := Outline.Occurrences.unmeter first | none
+  let (post,.branch _ _ other) := Outline.Occurrences.unmeter last | none
+  let gate ← defs[site.function]?
+  let errors ← defs[err]?
+  let call := pos.child 0
+  let abort := pos.down [1,0,1]
+  let bytes := abort.child 0
+  let loc ← firstSpan call
+  let payload ← firstSpan bytes
+  let checked := gate.atCall call
+  let test := checked.child 0
+  let decision := checked.down [1,0]
+  let out := checked.down [1,1]
+  let result := pos.down [1,0,0]
+  let onFirst := if pre.isEmpty then 2::0::path else 2::0::0::path
+  let later := 0::1::1::path
+  let onLast := if post.isEmpty then 2::later else 2::0::later
+  let one := group checked [test,.missing,guardedFailure onFirst abort (errors.root.child 2) fail]
+  let two := group result [result,.missing,guardedFailure onLast abort (errors.root.child 1) other]
+  let next := {st with
+    pending,pos := site.first + site.count,
+    links := (st.links.push ⟨site.function,loc,site.count⟩).push ⟨err,payload,site.count⟩}
+  return (attach (0::path) (call.child 0) one pre.length,decision,attach later out two post.length,next)
+
 mutual
 private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
     EvmLang.High.Expr → SpanIndex × State
@@ -297,7 +439,15 @@ private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : S
       let (tail,after) := expand defs (1::path) parts.tail parts.state b
       (group pos [parts.value,tail],after)
     match replyCall? defs path pos st with
-    | none => ordinary ()
+    | none =>
+      match b with
+      | .bind false _ _ (.seq last more) =>
+        match guardedCall? defs path pos st a last with
+        | none => ordinary ()
+        | some (first,middle,after,next) =>
+          let (tail,state) := expand defs (1::1::1::path) (pos.down [1,1]) next more
+          (group pos [first,group pos [middle,group (pos.child 1) [after,tail]]],state)
+      | _ => ordinary ()
     | some (first,choice,afterCall) =>
       match b with
       | .bind _ _ _ rest =>
@@ -340,17 +490,28 @@ private def expandList (defs : Array Helper) (path : Path) (pos : SpanIndex) (i 
 termination_by structural es => es
 end
 
+/-- A nested call occurs once in the text, before every message
+    caller. Its operand spans are instantiated afresh per occurrence
+    by relocated, so the first caller cannot capture later inputs. -/
+private def innerCalls (defs : Array Helper) : Array Call := Id.run do
+  let mut calls := #[]
+  for defn in defs do
+    let .bind false [_,_] (.invoke id _) _ := defn.fn.body | continue
+    let some inner := defs[id]? | continue
+    let some loc := firstSpan (defn.root.child 0) | continue
+    calls := calls.push ⟨id,loc,count inner.fn.body⟩
+  return calls
+where
+  count : EvmLang.High.Expr → Nat
+    | .bind false [_] _ body => count body + 1
+    | _ => 0
+
 def expandCalls (tree : Forest) (functions : List Func) : Option (EvmLang.High.Expr × List Outline.Replacement) → Index
   | none => ⟨tree.main,#[]⟩
   | some (body,sites) =>
     let defs := tree.functions.zipWith Helper.mk functions.toArray
-    let (root,st) := expand defs [0] tree.main {pending := sites} body
+    let (root,st) := expand defs [0] tree.main {pending := sites,links := innerCalls defs} body
     ⟨root,st.links⟩
-
-private def afterGroup (first : Nat) : SpanIndex → SpanIndex
-  | .price f r a b next =>
-    if f.first == first then afterGroup first next else .price f r a b next
-  | other => other
 
 private def consumer : SpanIndex → SpanIndex
   | .moved use => consumer use

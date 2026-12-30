@@ -2,6 +2,8 @@ import EvmLang.Inline
 import Std.Data.TreeMap.Basic
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Outline.Verified
+import Decompiler.High.Outline.WordRead
+import Decompiler.High.Outline.ReadPair
 import Decompiler.High.Outline.CheckedShare
 import Decompiler.High.Outline.WordImage
 import Decompiler.High.FastCheck
@@ -19,8 +21,11 @@ open EvmLang EvmLang.High EvmSemantics Occurrences
     and how to map each original step into its declaration. -/
 inductive Form where
   | linear
+  | literalRead
   | payload
   | selection
+  | imageChoice
+  | imageChain (head : Nat)
   | checked
   | indexLoop
   | indexImage
@@ -30,6 +35,8 @@ inductive Form where
   | replyBuffer
   | packing
   | forwarded
+  | guarded (errors : Nat)
+  | nested (callee count arity result : Nat)
   deriving BEq, Inhabited
 
 structure Proposal where
@@ -131,6 +138,13 @@ private def wideDecode (s : Site) : Bool :=
     !s.mayInline && s.line.value != ErrorSyntax.cursor && !s.line.fees.isEmpty
   | _,_ => false
 
+/-- Keep short cursor reads at the site. Cap the extra argument at
+    five decimal digits and exclude unmetered or already dead results. -/
+private def literalOffset? (s : Site) : Option Nat := do
+  let ⟨addr,_⟩ ← WordRead.offset? s.line.value
+  guard (addr != 64 && addr.toNat < 65536)
+  return addr.toNat
+
 private def shortWindows (log : Log) (p : Site) (i : Nat) (table : Windows) : Windows := Id.run do
   let table := if pair p then note table p.term 1 p.weight i
     else if wideDecode p then note table p.term 1 p.weight i
@@ -173,6 +187,7 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
   let mut images : Std.HashMap ReplyBuffer.Costs (List Nat) := {}
   let mut words : Std.HashMap Octets (List Nat) := {}
   let mut short : Windows := {}
+  let mut literals := []
   for back in [:log.size] do
     let last := log.size-1-back
     let some point := log[last]?.join | continue
@@ -196,6 +211,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       continue
     short := shortWindows log point last short
     if point.line.name.isNone then continue
+    if point.operands.isEmpty && point.last > last && !point.line.fees.isEmpty &&
+        (literalOffset? point).isSome then
+      literals := last::literals
     let some exit := point.ending | continue
     let mut code := exit.code
     let mut weight := exit.weight
@@ -213,6 +231,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
     let some step := log[i]?.join | continue
     let weight := step.weight
     let score := (starts.length-1)*weight
+    if step.imageChoice.isSome then
+      if starts.length ≥ 4 then result := result.push ⟨starts,step.span,weight,score,.imageChoice⟩
+      continue
     if step.indexed then
       if step.span ≥ 7 || starts.length ≥ 3 then
         result := result.push ⟨starts,step.span,weight,score,.indexLoop⟩
@@ -267,7 +288,9 @@ private def completeGroups (log : Log) (groups : Array Group) : Array Group := I
       else if count == 2 && (log[starts.headD 0]?.join).any (·.line.name.isSome) then
         pairs := pairs.push g
       else tiny := tiny.push g
-  return result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred ++ singles.qsort preferred
+  let mut sorted := result.qsort preferred ++ tiny.qsort preferred ++ pairs.qsort preferred
+  if literals.length ≥ 20 then sorted := sorted.push ⟨literals,1,7,0,.literalRead⟩
+  return sorted ++ singles.qsort preferred
 where
   preferred (a b : Group) :=
     a.score > b.score || (a.score == b.score && (a.starts.headD 0 < b.starts.headD 0 ||
@@ -319,6 +342,68 @@ private def candidate (log : Log) (first count : Nat) (terminal : Bool) : Option
   else guard (!live.isEmpty)
   return (key,⟨first,count,(free.reverse.map Prod.fst),live.reverse,if terminal then .payload else .linear⟩)
 
+/- A flag can reach a branch directly, through a negation or through
+    a conversion back to a word. A branch fee also needs a boolean.
+    This is a proposal only. Check the entire body again, including
+    every ordinary use of the same parameter and all hidden prices. -/
+mutual
+private def usedAsFlag (n : Nat) (expected : Bool) : Expr → Bool
+  | .var k => expected && n == k
+  | .meter fs e => fs.any (fun f => match f with
+      | .branch k .. => n == k
+      | _ => false) || usedAsFlag n expected e
+  | .bind _ names v e =>
+    usedAsFlag n false v || (!names.contains (some n) && usedAsFlag n expected e)
+  | .seq v e => usedAsFlag n false v || usedAsFlag n expected e
+  | .branch c a b =>
+    usedAsFlag n true c || usedAsFlag n expected a || usedAsFlag n expected b
+  | .apply op _ args => flagArguments n (op == "!" || op == "bool.word") args
+  | .tuple args => flagArguments n false args
+  | _ => false
+termination_by structural e => e
+
+private def flagArguments (n : Nat) (expected : Bool) : List Expr → Bool
+  | [] => false
+  | e::es => usedAsFlag n expected e || flagArguments n expected es
+termination_by structural es => es
+end
+
+/-- Changing a scalar type preserves its capture position. The fixed
+    language infers the advertised results in the exact pure context
+    of the proposed declaration. Callers are checked on publication. -/
+private structure Inferred (args : List (Nat × Ty)) (body : Expr) where
+  params : List (Nat × Ty)
+  results : List Ty
+  same : params.map Prod.fst = args.map Prod.fst
+  typed : EvmLang.High.infer {vars := params.map fun (n,t) => (n,(t,false))} body = some results
+
+private def inferBody? (args : List (Nat × Ty)) (body : Expr) :
+    Option (Inferred args body) := do
+  if let some checked := attempt args rfl then return checked
+  let revised := args.map fun (n,t) =>
+    (n,if t == .number && usedAsFlag n false body then .boolean else t)
+  guard (revised != args)
+  attempt revised (by simp [revised, List.map_map, Function.comp_def])
+where
+  attempt (params : List (Nat × Ty)) (same : params.map Prod.fst = args.map Prod.fst) :
+      Option (Inferred args body) := do
+    let ⟨ts,ok⟩ ← (FastCheck.infer {vars := params.map fun (n,t) => (n,(t,false))} body).attach
+    return ⟨params,ts,same,by rw [← FastCheck.infer_eq]; exact ok⟩
+
+/-- If the original signature worked, both the signature and the
+    entire result tuple are unchanged. -/
+private theorem inferBody?_original (args : List (Nat × Ty)) (body : Expr) (ts : List Ty)
+    (ok : EvmLang.High.infer {vars := args.map fun (n,t) => (n,(t,false))} body = some ts) :
+    (inferBody? args body).map (fun r => (r.params,r.results)) = some (args,ts) := by
+  let plain : Inferred args body := ⟨args,ts,rfl,ok⟩
+  have hit : FastCheck.infer {vars := args.map fun (n,t) => (n,(t,false))} body = some ts :=
+    (FastCheck.infer_eq _ _).trans ok
+  have chosen : inferBody?.attempt args body args rfl = some plain := by
+    unfold inferBody?.attempt
+    exact Option.bind_eq_some_iff.mpr ⟨⟨ts,hit⟩,by simpa using hit,rfl⟩
+  rw [inferBody?,chosen]
+  rfl
+
 private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
     (first : Line) (rest : List Line) : Option Func := do
   let fn ← lower args.root (stripped first rest)
@@ -329,10 +414,10 @@ private def build? (log : Log) (id : Nat) (p : Proposal) (args : Parameters)
       let result ← Payload.prepare fn.finalNames goal.exit
       pure (block fn.lines result.term)
     else some (block fn.lines (yieldValues outputs))
-  let params := args.signature
-  let ty ← FastCheck.infer {vars := params.map fun (n,k) => (n,(k,false))} body
-  guard (if p.form == .payload then ty == [.bytes] else ty.length == outputs.length)
-  return ⟨id,params,ty,body⟩
+  let checked ← inferBody? args.signature body
+  guard (if p.form == .payload then checked.results == [.bytes]
+    else checked.results.length == outputs.length)
+  return ⟨id,checked.params,checked.results,body⟩
 
 private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
   let first::rest ← (log.extract p.first (p.first+p.count)).toList.mapM (Option.map Site.line) | none
@@ -341,7 +426,13 @@ private def function? (log : Log) (id : Nat) (p : Proposal) : Option Func := do
   build? log id p (.buffered p.inputs) first rest
 
 private def selection? (id : Nat) (s : Site) (imageOnly : Bool) : Option Func :=
-  if s.indexed then do
+  if let some slots := s.imageChoice then do
+    let p ← ImageChoice.propose? slots.length s.line.value
+    let c ← ImageChoice.compile p s.operands
+    let checked ← inferBody? (Parameters.buffered s.operands).signature c.body
+    guard (checked.results.length == slots.length+1 && checked.results.getLast? == some .bytes)
+    return ⟨id,checked.params,checked.results,c.body⟩
+  else if s.indexed then do
     let ⟨p,_⟩ ← IndexLoop.parse? s.line.value
     let t ← IndexLoop.lower? p s.operands
     let f := t.declaration id (!imageOnly)
@@ -356,9 +447,9 @@ where
       else (Selection.lower image names s.line.value).map Subtype.val
     let params : List (Nat × Ty) := (Selection.indices image s.operands).map fun k =>
       (k,if image && k == 0 then .bytes else .number)
-    let ty ← FastCheck.infer {vars := params.map fun (k,t) => (k,(t,false))} body
-    guard (!ty.isEmpty && ty.length ≤ 6)
-    return ⟨id,params,ty,body⟩
+    let checked ← inferBody? params body
+    guard (!checked.results.isEmpty && checked.results.length ≤ 6)
+    return ⟨id,checked.params,checked.results,body⟩
 
 private def freeAt (busy : Array Bool) (first count : Nat) : Bool := Id.run do
   for i in [first:first+count] do if busy[i]?.getD true then return false
@@ -424,7 +515,11 @@ private def pairedRead (log : Log) (p : Proposal) : Bool := Id.run do
   let some index := a.line.name | return false
   let .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
       [.buffer,.var addr,.literal (.uint n)]] := b.line.value | return false
-  return index == addr && n == 32 && !b.mayInline && b.charges.contains index
+  let followsPointer := match a.line.value with
+    | .apply "unpack_bytes" [.uint 256] [.apply "slice_zero_padded" []
+        [.buffer,.var _,.literal (.uint width)]] => width == 32
+    | _ => false
+  return index == addr && n == 32 && (!b.mayInline || followsPointer) && b.charges.contains index
 
 /-- Once the next statement is a linear or payload call, the fixed
     codec no longer joins the preceding binding into its arguments. -/
@@ -450,6 +545,59 @@ private def separateRead (log : Log) (sites : Std.HashMap Nat Use) (s : Site)
   -- distinct, connected statement with the word in its value.
   return s.last > next && (log[s.last-1]?.join).any (·.next) &&
     (log[s.last]?.join).any (fun t => ordinary t && t.operands.contains result)
+
+/-- Keep the multi-line candidates first. Estimate how many of the
+    remaining reads the fixed-address families could already claim.
+    An extra argument costs at most seven columns. Replacing a full
+    decode saves over thirty. Require at least a quarter new sites.
+    Only open a new family without an existing frequent address when
+    enough distinct reads justify a separate declaration. -/
+private def literalReads? (log : Log) (busy : Array Bool) (sites : Std.HashMap Nat Use)
+    (starts : List Nat) : Option (List (Nat × Nat)) := do
+  let mut addresses : Std.HashMap Nat Nat := {}
+  let mut available := []
+  for pos in starts do
+    if busy[pos]?.getD true then continue
+    let some s := log[pos]?.join | continue
+    let some n := s.line.name | continue
+    if !separateRead log sites s n (pos+1) then continue
+    let addr ← literalOffset? s
+    addresses := addresses.alter addr fun old => some (old.getD 0 + (!s.mayInline).toNat)
+    available := (pos,n)::available
+  let n := available.length
+  guard (n ≥ 20 && addresses.size ≥ 2)
+  let mut extra := n
+  let mut peak := 0
+  for (_,count) in addresses do
+    if count ≥ 16 then extra := extra - count
+    peak := max peak count
+  guard ((peak ≥ 20 || n ≥ 64) && extra * 4 ≥ n)
+  return available
+
+/-- Pair only independently selected readers. The first line must
+    lead directly to the second, with its exact word price. The second
+    address may differ at every invocation. Keep enough separate sites
+    to pay for both declarations, and never overlap two calls. -/
+private def readPairs? (log : Log) (available : List (Nat × Nat)) :
+    Option (List (Nat × Nat) × List (Nat × Nat × Nat)) := do
+  guard (available.length ≥ 2*16 + 12)
+  let mut pending : Option (Nat × Nat) := none
+  let mut singles := []
+  let mut pairs := []
+  for (i,k) in available.reverse do
+    if let some (j,n) := pending then
+      if i == j+1 && n != k && (log[j]?.join).any (·.next) then
+        let line ← log[i]?.join
+        let addr ← literalOffset? line
+        if line.line.fees == ReadPair.fees (.const addr) then
+          pairs := (j,n,k)::pairs
+          pending := none
+          continue
+      singles := (j,n)::singles
+    pending := some (i,k)
+  if let some item := pending then singles := item::singles
+  guard (pairs.length ≥ 16 && singles.length ≥ 12)
+  return (singles,pairs)
 
 /-- Require a metered address more costly than the decoder itself,
     such as a base plus a header and a scaled index. Keep that address
@@ -505,6 +653,34 @@ private def Agenda.pop (q : Agenda) (all : Array Group) : Option (Group × Nat �
   let group ← raw
   return (group,all.size-q.pos,{q with pos := q.pos+1})
 
+/-- These terminal families run after the competing prefixes. Their
+    sites cannot be swallowed by those prefixes. A forwarded reply is
+    a separate terminal and a complete error frame was marked during
+    scanning. Count actual guard sites, not standalone one-line exits. -/
+private def frequentExit (log : Log) (g : Group) : Bool :=
+  g.score == 0 && match g.form with
+    | .forwarded => g.starts.length ≥ 16
+    | .payload => (g.starts.countP fun i =>
+        (log[i]?.join).any (·.guardMessageBytes.isSome)) ≥ 16
+    | _ => false
+
+/-- A frequent exit may use the extra four slots also available to a
+    frequent short reader. If an earlier shared branch can already pay
+    for eight copies of its arm, let it use the full ordinary quota.
+    Its space saving can exceed that of a complete guard family. -/
+private def capacity (frequent branch : Bool) (held : Nat) : Nat :=
+  if frequent then 132 else if branch then 128 else 128 - held
+
+/-- Ordinary work leaves the requested margin at the bottom of the
+    shared table. A recurring branch can use part of that margin but
+    still leaves the four slots for frequent readers and exits. -/
+private theorem capacity_le (frequent branch : Bool) (held : Nat) :
+    capacity frequent branch held ≤ 132 ∧
+      (frequent = false → capacity frequent branch held + 4 ≤ 132) ∧
+      (frequent = false → branch = false → held ≤ 16 →
+        capacity frequent branch held + held = 128) := by
+  cases frequent <;> cases branch <;> simp [capacity] <;> omega
+
 def collect (log : Log) : Plan := Id.run do
   let mut table := #[]
   let mut sites : Std.HashMap Nat Use := {}
@@ -516,6 +692,7 @@ def collect (log : Log) : Plan := Id.run do
   -- than a much longer body with few callers. Reserve a few slots
   -- after the main table fills and require actual reuse per family.
   let all := groups log
+  let mut held := if all.size < 128 then 0 else min 16 (all.countP (frequentExit log))
   let mut agenda : Agenda := {}
   -- A deferral removes at least one start and can happen again only
   -- after a new declaration was installed. Bound even that worst case.
@@ -526,13 +703,17 @@ def collect (log : Log) : Plan := Id.run do
     let frequent := family.form == .linear && (family.count == 1 || family.count == 2) &&
       family.starts.length ≥ (if family.count == 1 then 128 else 32) &&
       (log[family.starts.headD 0]?.join).any (·.line.name.isSome)
-    let slots := if frequent then 132 else 128
+    let late := held > 0 && frequentExit log family
+    if late then held := held - 1
+    let recurring := held > 0 && family.form == .selection && family.starts.length ≥ 8
+    let slots := capacity (frequent || late) recurring held
     if table.size ≥ slots then continue
     if family.form == .selection || family.form == .checked || family.form == .indexLoop ||
-        family.form == .wordLoop || family.form == .replyBuffer then
+        family.form == .wordLoop || family.form == .replyBuffer || family.form == .imageChoice then
       let available := family.starts.filter (fun i => freeAt busy i family.count)
       let i::_::_ := available | continue
       let some step := log[i]?.join | continue
+      if family.form == .imageChoice && available.length < 4 then continue
       if available.length < 3 && (family.form != .indexLoop || family.count < 7) &&
           (family.form != .selection || !returnsChoice step.line.value) then continue
       let id := table.size
@@ -553,14 +734,35 @@ def collect (log : Log) : Plan := Id.run do
       table := table.push f
       for pos in available do
         if let some hit := log[pos]?.join then
-          let live := if hit.indexed && hit.last > pos then hit.line.name.toList else []
+          let live := if hit.indexed && hit.last > pos then hit.line.name.toList
+            else hit.imageChoice.getD []
           sites := sites.insert pos ⟨⟨pos,hit.span,hit.operands,live,form⟩,id⟩
           for i in [pos:pos+hit.span] do busy := busy.set! i true
       saved := saved + (available.length-1)*family.weight
-      lines := if step.checked then lines
+      lines := if step.checked || step.imageChoice.isSome then lines
         else if step.indexed then lines + (6*available.length - 12)
         else if step.wordLoop.isSome || step.replyBuffer.isSome then lines + 8*available.length - 15
         else lines + 4*available.length - 8
+      continue
+    if family.form == .literalRead then
+      if lines < 5 then continue
+      let some available := literalReads? log busy sites family.starts | continue
+      let id := table.size
+      table := table.push (WordRead.declaration id)
+      let (singles,pairs) := if table.size < slots then
+          (readPairs? log available).getD (available,[])
+        else (available,[])
+      if !pairs.isEmpty then
+        let pair := table.size
+        table := table.push (ReadPair.declaration pair)
+        for (pos,n,k) in pairs do
+          sites := sites.insert pos ⟨⟨pos,2,[],[n,k],.literalRead⟩,pair⟩
+          busy := (busy.set! pos true).set! (pos+1) true
+      for (pos,result) in singles do
+        sites := sites.insert pos ⟨⟨pos,1,[],[result],.literalRead⟩,id⟩
+        busy := busy.set! pos true
+      saved := saved + 3*available.length
+      lines := lines-4
       continue
     if family.form == .forwarded then
       let i::_ := family.starts | continue
@@ -648,7 +850,19 @@ def collect (log : Log) : Plan := Id.run do
       if gain ≤ overhead + 6 then continue
       let id := table.size
       let some f := function? log id p | continue
-      table := table.push f
+      -- A flag conversion may have been inlined into a buffer update.
+      -- Converting that update to a call can add an argument binding.
+      -- Require the same reuse as a short run before making a new
+      -- straight-line declaration with boolean parameters.
+      if n < minimumUses 3 && f.params.any (·.2 == .boolean) then continue
+      -- A variable-address read has exactly the two-argument body already
+      -- installed for literals. Its ordinary linear recipe checks that
+      -- same declaration at every use, including the actual table lookup.
+      let prior := if p.count == 1 && p.inputs.length == 1 && f == WordRead.declaration id then
+          table.find? fun g => g == WordRead.declaration g.name
+        else none
+      let id := prior.map (·.name) |>.getD id
+      if prior.isNone then table := table.push f
       saved := saved + (gain-overhead)
       guardLines := if reader then guardLines-4 else guardLines+credit
       lines := if reader then lines-(3+p.count) else if p.count == 1 then lines-4

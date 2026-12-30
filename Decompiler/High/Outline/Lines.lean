@@ -1,4 +1,4 @@
-import Decompiler.High.Outline.Payments
+import Decompiler.High.Outline.OffsetChain
 
 /-!
 Move linear, private computations to an explicit function body. Every
@@ -40,19 +40,36 @@ def translate (ρ : Names) (line : Line) : Option (Translation ρ line) := do
 def Translation.localLine {ρ line} (t : Translation ρ line) : Line :=
   ⟨some ρ.next,t.fees,t.value.term⟩
 
+/-- The helper saves exactly the same local at the same position.
+    After a buffer write, forget the preceding scalar expression. -/
+private def Translation.previous {ρ line} (t : Translation ρ line) : Option Expr :=
+  line.name.map (fun _ => t.value.term)
+
+private def free (next : Nat) (rest : List Line) (_ : Unit) : Bool :=
+  rest.all (fun line => OffsetChain.independent (next-1) line.value)
+
+private def Translation.afterLocal {ρ line} (t : Translation ρ line) (prev : Option Expr)
+    (rest : List Line) : Line :=
+  match line.name with
+  | none => t.localLine
+  | some _ => {t.localLine with value := OffsetChain.advance prev ρ.next t.fees t.value.term (free ρ.next rest)}
+
 variable {d d' : Document} {s : State} {ρ : Names} {x y : Locals} {m : ByteArray}
     {resume : Machine → Machine → Prop} {a b : List Kont} {u v e : Expr}
 
 /-- A moved pure computation returns the same scalar or the original
     machine gets stuck after a finite, event-free prefix. -/
-theorem termValue {image} (live : s.isDone = false) (reads : Reads ρ x y)
+private theorem termValueAs {image} (live : s.isDone = false) (reads : Reads ρ x y)
     (buf : image = true → y.lookup ρ.current = some (contents m))
-    (t : Term image ρ e) (after : ∀ val, Pair d d' resume
+    (t : Term image ρ e) (out : Expr) (pure : simple ρ.next out = true)
+    (same : compute y out = compute y t.term)
+    (after : ∀ val, compute y t.term = some val → Pair d d' resume
       (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
-    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) := by
+    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval out)) := by
   have left := evaluateWith (d := d) true x a
     (show (withMemory s m).isDone = false from live) e t.source
-  have right := evaluate (d := d') y b live t.term t.pure
+  have right := evaluate (d := d') y b live out pure
+  rw [same] at right
   change Arrives _ _ ((readTerm (some (contents m)) x e).map _) at left
   rw [t.equal reads buf] at left
   cases result : compute y t.term with
@@ -62,7 +79,14 @@ theorem termValue {image} (live : s.isDone = false) (reads : Reads ρ x y)
     exact ⟨u,_,path,⟨0,.nil _⟩,active,live,.stuck bad⟩
   | some val =>
     rw [result] at left right
-    exact before left right (after val)
+    exact before left right (after val result)
+
+theorem termValue {image} (live : s.isDone = false) (reads : Reads ρ x y)
+    (buf : image = true → y.lookup ρ.current = some (contents m))
+    (t : Term image ρ e) (after : ∀ val, Pair d d' resume
+      (machine (withMemory s m) x a (.values [val])) (machine s y b (.values [val]))) :
+    Pair d d' resume (machine (withMemory s m) x a (.eval e)) (machine s y b (.eval t.term)) :=
+  termValueAs live reads buf t t.term t.pure rfl (fun val _ => after val)
 
 theorem value (live : s.isDone = false) (agreement : Matches ρ x y m)
     (t : Value ρ e) (after : ∀ val, Pair d d' resume
@@ -84,22 +108,26 @@ private theorem enter (live : s.isDone = false) (env : Locals) (ks : List Kont) 
     simp only [Prepared,Bool.false_eq_true,ite_false]
     cases e <;> first | exact ⟨0,.nil _⟩ | (apply Silent.one; rw [step_live live]; rfl)
 
-private theorem save {n fs} (t : Translation ρ ⟨some n,fs,e⟩)
+private theorem save {n fs prev} (rest : List Line) (t : Translation ρ ⟨some n,fs,e⟩)
+    (seen : OffsetChain.Available prev ρ.next y)
     (live : s.isDone = false) (agreement : Matches ρ x y m) (pre : Bool)
-    (after : ∀ z : State, z.isDone = false → z.memory = s.memory → ∀ val, Pair d d' resume
+    (after : ∀ z : State, z.isDone = false → z.memory = s.memory → ∀ val, compute y t.value.term = some val →
+      Pair d d' resume
       (machine (withMemory z m) ((n,val)::x) (.pop 1::a) (.eval u))
       (machine z ((ρ.next,val)::y) (.pop 1::b) (.eval v))) :
     Pair d d' resume (Prepared (withMemory s m) x a (Line.wrap ⟨some n,fs,e⟩ u) pre)
-      (machine s y b (.eval (t.localLine.wrap v))) := by
+      (machine s y b (.eval ((t.afterLocal prev rest).wrap v))) := by
   apply before (enter (show (withMemory s m).isDone = false from live) _ _ _ pre)
-    (enter live y b (t.localLine.wrap v) false)
+    (enter live y b ((t.afterLocal prev rest).wrap v) false)
   change Pair _ _ _ (machine _ x (.bind [some n] u::a) (.eval (Meters fs e)))
-      (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees t.value.term)))
+      (machine _ y (.bind [some ρ.next] v::b) (.eval (Meters t.fees
+        (OffsetChain.advance prev ρ.next t.fees t.value.term (free ρ.next rest)))))
   apply t.prices.run agreement.lookup live
   intro z active preserved
-  apply value active agreement t.value
-  intro val
-  exact before (.one (letStep (s := withMemory z m) active val)) (.one (letStep active val)) (after z active preserved val)
+  obtain ⟨pure,same⟩ := OffsetChain.advance_eq seen t.fees t.value.pure (free ρ.next rest)
+  apply termValueAs active agreement.lookup agreement.buffer t.value _ pure same
+  intro val hit
+  exact before (.one (letStep (s := withMemory z m) active val)) (.one (letStep active val)) (after z active preserved val hit)
 
 private theorem store {fs} (t : Translation ρ ⟨none,fs,e⟩)
     (live : s.isDone = false) (agreement : Matches ρ x y m) (pre : Bool)
@@ -135,22 +163,30 @@ private theorem store {fs} (t : Translation ρ ⟨none,fs,e⟩)
   exact before ((Silent.one put).then (.one follow)) (.one (letStep active (.bytes bytes))) (after z active preserved bytes)
 
 
-inductive Lowers : Names → List Line → Names → List Line → Prop where
-  | nil {ρ : Names} : Lowers ρ [] ρ []
-  | cons {ρ : Names} {out line ls rs} (t : Translation ρ line) :
-      Lowers (Line.after ρ line) ls out rs → Lowers ρ (line::ls) out (t.localLine::rs)
+inductive Lowering : Option Expr → Names → List Line → Names → List Line → Prop where
+  | nil {prev ρ} : Lowering prev ρ [] ρ []
+  | cons {prev ρ out line ls rs} (t : Translation ρ line) :
+      Lowering t.previous (Line.after ρ line) ls out rs →
+      Lowering prev ρ (line::ls) out (t.afterLocal prev rs::rs)
 
-structure Body (ρ : Names) (input : List Line) where
+abbrev Lowers (ρ : Names) (ls : List Line) (out : Names) (rs : List Line)
+    (prev : Option Expr := none) := Lowering prev ρ ls out rs
+
+structure Body (ρ : Names) (input : List Line) (prev : Option Expr := none) where
   finalNames : Names
   lines : List Line
-  lowered : Lowers ρ input finalNames lines
+  lowered : Lowers ρ input finalNames lines prev
 
-def lower (ρ : Names) : (ls : List Line) → Option (Body ρ ls)
+private def lowerAfter (prev : Option Expr) (ρ : Names) :
+    (ls : List Line) → Option (Body ρ ls prev)
   | [] => some ⟨ρ,[],.nil⟩
   | a::as => do
     let line ← translate ρ a
-    let rest ← lower (a.after ρ) as
-    return ⟨rest.finalNames,line.localLine::rest.lines,.cons line rest.lowered⟩
+    let rest ← lowerAfter line.previous (a.after ρ) as
+    return ⟨rest.finalNames,line.afterLocal prev rest.lines::rest.lines,.cons line rest.lowered⟩
+
+def lower (ρ : Names) (ls : List Line) : Option (Body ρ ls) :=
+  lowerAfter none ρ ls
 
 def boundNames (ls : List Line) := (ls.filterMap Line.name).reverse
 def writes (ls : List Line) := ls.any (fun l => l.name.isNone)
@@ -168,7 +204,8 @@ private theorem popCons (n : Nat) (v : Scalar) (xs : Locals) (ks : List Kont) :
 /-- Returning to a loop also requires the previous local environment.
     Each translated line contributes exactly one slot, including a
     line that replaced the byte image and bound no source name. -/
-theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
+private theorem framesAfter {ls rs out prev} (code : Lowering prev ρ ls out rs)
+    (seen : OffsetChain.Available prev ρ.next y)
     (live : s.isDone = false) (h : Matches ρ x y m)
     (pre : Bool) (canEnter : pre = true → ls ≠ [])
     (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
@@ -182,13 +219,13 @@ theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
     cases pre with
     | true => exact (canEnter rfl rfl).elim
     | false => exact done s live rfl [] y m (by simp) rfl (fun _ => rfl) h
-  | @cons names finalNames line ls rs t _ ih =>
+  | @cons prior names finalNames line ls rs t _ ih =>
     obtain ⟨name,fees,e⟩ := line
     cases name with
     | some n =>
-      apply save t live h pre
-      intro z active preserved val
-      apply ih active (h.save n val) false (by simp)
+      apply save rs t seen live h pre
+      intro z active preserved val hit
+      apply ih (OffsetChain.saved t.value.pure hit) active (h.save n val) false (by simp)
       intro w active' kept xs zs mem restore bound same matched
       have add : (xs++[(n,val)]).map Prod.fst = boundNames (⟨some n,fees,e⟩::ls) := by
         simp [boundNames,show xs.map Prod.fst = (ls.filterMap Line.name).reverse from bound]
@@ -201,13 +238,24 @@ theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
     | none =>
       apply store t live h pre
       intro z active preserved bytes
-      apply ih active (h.write bytes) false (by simp)
+      apply ih (OffsetChain.empty _ _) active (h.write bytes) false (by simp)
       intro w active' kept xs zs mem restore bound same matched
       have add : xs.map Prod.fst = boundNames (⟨none,fees,e⟩::ls) := bound
       have next := done w active' (kept.trans preserved) xs zs mem
         (by rw [List.length_cons,← List.drop_drop,restore]; rfl) add (by simp [writes]) matched
       rw [popStep]
       exact next
+
+theorem Lowers.frames {ls rs out} (code : Lowers ρ ls out rs)
+    (live : s.isDone = false) (h : Matches ρ x y m)
+    (pre : Bool) (canEnter : pre = true → ls ≠ [])
+    (done : ∀ t : State, t.isDone = false → t.memory = s.memory → ∀ (xs z : Locals) (mem : ByteArray),
+      z.drop rs.length = y → xs.map Prod.fst = boundNames ls → (writes ls = false → mem = m) → Matches out (xs++x) z mem →
+      Pair d d' resume (machine (withMemory t mem) (xs++x) (popMany xs a) (.eval u))
+        (machine t z (List.replicate rs.length (.pop 1) ++ b) (.eval v))) :
+    Pair d d' resume (Prepared (withMemory s m) x a (block ls u) pre)
+      (machine s y b (.eval (block rs v))) := by
+  exact framesAfter code (OffsetChain.empty _ _) live h pre canEnter done
 
 /-- The caller's continuation receives just the results that were
     bound, in reverse execution order. All function-local bindings are

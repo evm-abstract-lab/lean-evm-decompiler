@@ -1,4 +1,5 @@
-import Decompiler.High.Track.CachedField
+import Decompiler.High.Track.CalldataPair
+import Decompiler.High.Track.ReplyRead
 import Decompiler.High.Track.EnvOffset
 import Decompiler.High.Track.ExternalCopy
 import Decompiler.High.Track.EnvWrite
@@ -20,6 +21,7 @@ open DecompilerBase.Structured EvmLang EvmLang.High EvmSemantics EVM Flow Simpli
 inductive History where
   | same
   | reused
+  | captured (start : List Fee) (distance : Nat) (body : History)
   | «alias»
   | closed (first : History)
   | inside (body : History)
@@ -39,7 +41,7 @@ def History.changed : History → Bool
 def History.pruned : History → Bool
   | .selected .. | .prepay .. | .closed .. => true
   | .pair a b | .branch a b => a.pruned || b.pruned
-  | .meter _ body | .inside body => body.pruned
+  | .meter _ body | .inside body | .captured _ _ body => body.pruned
   | .same | .reused | .alias => false
 
 /-- Apply just the proven control decisions to the pre-tracking tree
@@ -47,6 +49,7 @@ def History.pruned : History → Bool
     on every retained path. A mismatch rejects this optional pass. -/
 def History.project (e : EvmLang.High.Expr) : History → Option EvmLang.High.Expr
   | .same | .reused | .alias => some e
+  | .captured _ _ body => body.project e
   | .closed first => do
     let .seq a _ := e | none
     first.project a
@@ -86,6 +89,7 @@ termination_by structural h => h
 def History.compose? : History → History → Option History
   | .same,b => some b
   | a,.same => some a
+  | .captured fs n part,b => do return .captured fs n (← part.compose? b)
   | .selected choice part,b => do return .selected choice (← part.compose? b)
   | .closed first,b => do return .closed (← first.compose? b)
   | .pair first _,.closed b => do return .closed (← first.compose? b)
@@ -359,6 +363,40 @@ private def enter? (q : Names) (ns : List (Option Nat)) (e : EvmLang.High.Expr) 
 private def original (q : Names) (e : EvmLang.High.Expr) : Edit q e :=
   ⟨e,.same,fun _ _ => Run.same _⟩
 
+private structure Alias (i : Nat) (e : EvmLang.High.Expr) where
+  term : EvmLang.High.Expr
+  history : History
+  valid : ReplyRead.Alias i e term
+
+private def laterSize? (i : Nat) : (e : EvmLang.High.Expr) → Option (Alias i e)
+  | .bind false [some j] (.apply "evm.returndatasize" [] []) tail =>
+    some ⟨.bind false [some j] (.meter [.fixed 2] (.var i)) tail,
+      .pair .reused .same,ReplyRead.Alias.bind .here⟩
+  | .bind false [some j] (.meter fs (.apply "evm.returndatasize" [] [])) tail => do
+    guard (fs.length < 128)
+    return ⟨.bind false [some j] (.meter (fs ++ [.fixed 2]) (.var i)) tail,
+      .pair (.meter fs .reused) .same,ReplyRead.Alias.bind .priced⟩
+  | _ => none
+
+private def sizeUse? (i : Nat) : (e : EvmLang.High.Expr) → Option (Alias i e)
+  | .seq (.meter fs (.setBuffer rhs)) body => do
+    let last ← laterSize? i body
+    let copy ← ReplyRead.copy? rhs
+    return ⟨.seq (.meter fs (.setBuffer rhs)) last.term,
+      .pair .same last.history,ReplyRead.Alias.copy copy.down last.valid⟩
+  | e => laterSize? i e
+
+/-- Mutable reads cannot enter the environment table. Reuse the reply
+    size only after checking the entire interval between two samples. -/
+private def repeatSize (q : Names) (ns : List (Option Nat)) (e u : EvmLang.High.Expr) :
+    Edit q (.bind false ns e u) :=
+  match (generalizing := true) ns with
+  | [some i] => Id.run do
+    let some read := ReplyRead.first? e | return original q _
+    let some next := sizeUse? i u | return original q _
+    return ⟨.bind false [some i] e next.term,.pair .same next.history,ReplyRead.Alias.use read.down next.valid⟩
+  | _ => original q _
+
 private def walk : Nat → (q : Names) → Bool → (e : EvmLang.High.Expr) → Edit q e
   | 0,q,_,e => original q e
   | fuel+1,q,_,.meter fs e =>
@@ -366,13 +404,19 @@ private def walk : Nat → (q : Names) → Bool → (e : EvmLang.High.Expr) → 
     if t.history.changed then ⟨.meter fs t.term,.meter fs t.history,Safe.priced t.correct⟩
     else original q _
   | fuel+1,q,_,.bind false ns e u =>
-    match enter? q ns e with
-    | some v =>
-      let t := walk fuel v.next false u
-      if v.history.changed || t.history.changed then
-        ⟨.bind false ns v.term t.term,.pair v.history t.history,v.correct t.correct⟩
-      else original q _
-    | none => original q _
+    if let some pair := CalldataRead.plan? q ns e u then
+      let rest := walk fuel pair.next false pair.tail
+      let last := History.pair (.meter pair.later .reused) (.pair .same rest.history)
+      let history := History.captured pair.start pair.distance (last.after pair.distance)
+      ⟨pair.wrap rest.term,history,pair.valid rest.correct⟩
+    else
+      match enter? q ns e with
+      | some v =>
+        let t := walk fuel v.next false u
+        if v.history.changed || t.history.changed then
+          ⟨.bind false ns v.term t.term,.pair v.history t.history,v.correct t.correct⟩
+        else original q _
+      | none => repeatSize q ns e u
   | fuel+1,q,_,.seq e u =>
     let first := (input? q 32 false e).map fun v =>
       (⟨v.term,v.history,Gives.yields v.correct⟩ : Group q e)

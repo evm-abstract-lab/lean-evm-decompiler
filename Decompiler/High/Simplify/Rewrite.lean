@@ -35,11 +35,11 @@ private structure Move (q : Scope) (w : Bool) (ns : List (Option Nat)) (rhs : Ex
   valid : ∀ {a b}, Code env a b → Code q (.bind w ns rhs a) (payFirst fees b)
 
 private def move? (uses : Usage.Census) (specialize : Bool) (i : Nat) (q : Scope) (w : Bool)
-    (ns : List (Option Nat)) (rhs : Expr) (v : Expr) (checked : Code q rhs v) :
+    (ns : List (Option Nat)) (rhs : Expr) (v : Expr) (checked : Code q rhs v) (body : Expr) :
     Option (Move q w ns rhs) :=
   match (generalizing := true) w,ns,rhs,v with
   | false,[some n],.meter (f::fs) e,.meter (g::gs) e' => do
-    guard (Usage.allows uses specialize i e')
+    guard (Usage.allows uses specialize i e' n body)
     if ok : q.limit ≤ n ∧ simple n e = true ∧ simple n e' = true then
       return ⟨q.define n e',g::gs,by
         intro a b h
@@ -48,6 +48,28 @@ private def move? (uses : Usage.Census) (specialize : Bool) (i : Nat) (q : Scope
         | priced paid term => exact .omit ok.1 paid ok.2.1 ok.2.2 term h⟩
     else none
   | _,_,_,_ => none
+
+private structure FlagMove (q : Scope) (w : Bool) (ns : List (Option Nat)) (body : Expr) where
+  env : Scope
+  rest : Expr
+  valid : ∀ {a b out}, Code q a b → Code env rest out →
+    Code q (.bind w ns a body) (.bind w ns b out)
+
+/-- Keep the pair-producing operand and discard only the unpriced
+    conversion used once in a zero test. The census controls size.
+    The scope and execution checks establish correctness independently. -/
+private def flagMove? (uses : Usage.Census) (i : Nat) (q : Scope) :
+    (w : Bool) → (ns : List (Option Nat)) → (body : Expr) → Option (FlagMove q w ns body)
+  | false,[some flag,none],.bind false [some n] (.apply "bool.word" [] [.var k]) rest => do
+    let info ← uses[i]?
+    guard (info.reads == 1 && !info.priced && info.budget > 0 && info.zeroTest.isSome)
+    if ok : flag = k ∧ q.limit ≤ flag ∧ q.limit ≤ n then
+      return ⟨q.withFlag flag n,rest,by
+        intro a b out first body
+        rw [← ok.1]
+        exact .bindFlag ok.2.1 ok.2.2 first body⟩
+    else none
+  | _,_,_ => none
 
 /-- A hook can replace a whole prefix, provided the remaining source
     and every admissible rewrite of its tail are accounted for. -/
@@ -152,7 +174,13 @@ private def rewrite (plan : Strategy) :
         if let some ⟨joined,proof⟩ := Tuple.combine? q w ns rhs body then
           return ⟨joined,{st with cursor := i+1, removed := i::st.removed},proof⟩
       let v ← rewrite plan fuel q {st with cursor := i+1} rhs
-      if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid then
+      if !plan.outlining then
+        let j := v.edits.cursor
+        if let some flag := flagMove? plan.uses j q w ns body then
+          let advanced := {v.edits with cursor := j+1,removed := j::v.edits.removed}
+          let t ← rewrite plan fuel flag.env advanced flag.rest
+          return ⟨.bind w ns v.value t.value,t.edits,flag.valid v.valid t.valid⟩
+      if let some move := move? plan.uses plan.specialize i q w ns rhs v.value v.valid body then
         let t ← rewrite plan fuel move.env {v.edits with removed := i::v.edits.removed} body
         return ⟨payFirst move.fees t.value,t.edits,move.valid t.valid⟩
       if ok : q.clear ns then
@@ -176,7 +204,7 @@ private def rewrite (plan : Strategy) :
         if let some ⟨v,ok⟩ := Reduction.constant? (fs := fs) name args.valid allWords then
           return ⟨v,args.edits,ok⟩
       if !plan.outlining && q.limit > 0 && (name == "==" || name == "!=" || name == "&" ||
-            name == "+" || name == "-") then
+            name == "+" || name == "-" || name == "cast") then
         if let some r := Reduction.apply? (name := name) (fs := fs) args.valid then
           let edits := {args.edits with
             reductions := args.edits.reductions.insert (st.cursor,r.source) r.shape}

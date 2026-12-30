@@ -81,6 +81,19 @@ private def sweep? (src : ByteArray) (head : Nat) : Option (Nat × Nat) := do
     exit == jump+1 && src[exit]? == some 0x5b)
   return (q,exit)
 
+/-- A short constant payload may be copied by a message. After storing
+    its length and the following data word, the builder pushes the base
+    and length again. Retain the length cell as a candidate through the
+    copy. No particular destination account or call outcome is assumed. -/
+private def payloadLength (src : ByteArray) (store base len : Nat) : Bool := Id.run do
+  if len == 0 || len > 32 then return false
+  let some (_,pos) := pushed src (store+1) | return false
+  let some (word,write) := pushed src pos | return false
+  unless word == base+32 && src[write]? == some 0x52 do return false
+  let some (addr,amount) := pushed src (write+1) | return false
+  let some (size,dup) := pushed src amount | return false
+  return addr == base && size == len && src[dup]? == some 0x80
+
 /-- Read addresses used as jump targets, plus the cursor and extent
     words read together in any block containing an indirect memory
     access. Without co-read fields, look for a stored positive size
@@ -96,6 +109,7 @@ private def policies (src : ByteArray) (lost : Nat) (extents : Bool) : Option (L
   let mut groupReads : List (List Nat) := []
   let mut lengths : Std.HashSet Nat := {}
   let mut initialized : Std.HashSet Nat := {}
+  let mut payloads : Std.HashSet Nat := {}
   let mut indices : Std.HashSet Nat := {}
   let mut copies := []
   let mut sweeps : Std.HashMap Nat Nat := {}
@@ -149,8 +163,10 @@ private def policies (src : ByteArray) (lost : Nat) (extents : Bool) : Option (L
     else if pushWidth b > 0 then
       if let some (.Push _,some (v,_)) := Fetch.decode src pc then last := some v.toNat
     pc := pc+1+pushWidth b
-    if extents && src[pc]? == some 0x52 && value.any (fun n => 0 < n && n ≤ src.size) then
-      if let some q := last then initialized := initialized.insert q
+    if extents && src[pc]? == some 0x52 then
+      if let (some n, some q) := (value,last) then
+        if 0 < n && n ≤ src.size then initialized := initialized.insert q
+        if payloadLength src pc q n then payloads := payloads.insert q
   let seeds := policy.cursors
   for block in groupReads do
     if block.any seeds.contains then
@@ -184,6 +200,13 @@ private def policies (src : ByteArray) (lost : Nat) (extents : Bool) : Option (L
     [first] else [first,second]
   let alternatives := if sweeps.isEmpty then alternatives else
     alternatives ++ [finish {policy with sweeps,cursors := slots}]
+  -- A duplicated length may be loaded through a stack alias. Keep its
+  -- word, the direct cursor reads and both ends of copies into a loop
+  -- header. This optional plan comes after all existing proposals.
+  let alternatives := if payloads.isEmpty && copies.isEmpty then alternatives else
+    let selected := payloads.fold (fun keep q => keep.insert q) seeds
+    let linked := copies.foldl (fun keep (q,d) => (keep.insert q).insert d) selected
+    alternatives ++ [finish {returns := policy.returns, cursors := linked, guards := policy.guards}]
   return alternatives.filter (fun p => p.returns.size+p.cursors.size ≤ 32)
 
 /-- A fixed array initialized along different branches can be read
@@ -253,6 +276,12 @@ def Plan.bundle (p : Plan) : Plan := Id.run do
       width := max width (Route.arity r.fixed)
     else
       inlineAt := inlineAt.insert (key r)
+  -- A single remaining terminal entry needs no dispatch register or
+  -- loop. Let the checked walker rebuild it in the caller's scope.
+  if let [last] := entries then
+    if (edges.getD last.tag.toNat []).isEmpty then
+      inlineAt := inlineAt.insert (key last)
+      return {p with policy := {p.policy with inlineAt}, edges, held, width := 0, entries := []}
   let padded := entries.map fun r => {r with padding := width-Route.arity r.fixed}
   return {p with policy := {p.policy with inlineAt},edges,held,width,entries := padded}
 
@@ -354,12 +383,12 @@ private def widen (targets : IR.Targets) (prior incoming : Context.Words) : Cont
     if x == y || x.any (fun v => targets.accepts v.toNat) then x else none) incoming prior
 
 /-- Avoid dispatching through a padded tuple to a very short terminal
-    block. The ordinary builder still verifies the terminal and all
-    preceding operations at every occurrence. -/
+    block. Falling off the end is an implicit STOP. The ordinary builder
+    checks the terminal and all preceding operations at each occurrence. -/
 def shortExit (src : ByteArray) (dest : Nat) : Bool := Id.run do
   let mut pc := dest+1
   for _ in [:4] do
-    let some b := src[pc]? | return false
+    let some b := src[pc]? | return true
     if b == 0 || b == 0xfd || b == 0xfe then return true
     unless b == 0x50 || (0x5f ≤ b && b ≤ 0x8f) do return false
     pc := pc+1+pushWidth b

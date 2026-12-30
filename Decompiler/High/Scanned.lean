@@ -340,6 +340,18 @@ private theorem items_iff {α : Type} [DecidableEq α] (xs ys : List α) :
     items xs ys = true ↔ xs = ys :=
   sameList_iff _ (fun _ _ => decide_eq_true_iff) xs ys
 
+/-- Fixed charges dominate long runs of stack instructions. Compare
+    their prices directly and retain the complete test for every other
+    pair, including mismatched fee kinds and dynamic operands. -/
+@[inline] private def sameFee (a b : @& Fee) : Bool :=
+  match a,b with
+  | .fixed p,.fixed q => p == q
+  | _,_ => decide (a = b)
+
+private theorem sameFee_iff (a b : Fee) : sameFee a b = true ↔ a = b := by
+  unfold sameFee
+  split <;> simp
+
 /- Borrow both trees and visit the continuation last. In particular a
    binding checks its header and value before descending into the body. -/
 mutual
@@ -365,7 +377,7 @@ private def sameExpr (x y : @& Expr) : Bool :=
   | .builder i a b, .builder j a' b' => i == j && sameExpr a a' && sameExpr b b'
   | .apply n fs xs, .apply n' fs' ys => n == n' && items fs fs' && sameArgs xs ys
   | .invoke i xs, .invoke j ys => i == j && sameArgs xs ys
-  | .meter fs a, .meter fs' b => items fs fs' && sameExpr a b
+  | .meter fs a, .meter fs' b => sameList sameFee fs fs' && sameExpr a b
   | _, _ => false
 termination_by structural x
 
@@ -382,7 +394,7 @@ mutual
 private theorem sameExpr_iff (x y : Expr) : sameExpr x y = true ↔ x = y := by
   cases x <;> cases y <;> first
     | exact iff_of_false (by intro h; contradiction) (by intro h; contradiction)
-    | simp [sameExpr,sameExpr_iff,sameArgs_iff,items_iff,and_assoc]
+    | simp [sameExpr,sameExpr_iff,sameArgs_iff,items_iff,sameList_iff sameFee sameFee_iff,and_assoc]
 termination_by structural x
 
 private theorem sameArgs_iff (xs ys : List Expr) : sameArgs xs ys = true ↔ xs = ys := by
@@ -397,10 +409,16 @@ private theorem sameFunc_iff (a b : Func) : sameFunc a b = true ↔ a = b := by
   cases a; cases b
   simp [sameFunc,items_iff,sameExpr_iff,and_assoc]
 
+/-- The successful known-hex path returns the producer's code. Reuse
+    it without a second walk. Separate allocations, including fallback
+    parses of noncanonical text, still compare every byte. -/
+@[inline] private def sameCode (a b : @& EvmLang.Octets) : Bool :=
+  withPtrEq a b (fun _ => items a b) ((items_iff a b).mpr)
+
 private def matchesDocument (decoded : Option Document) (d : @& Document) : Bool :=
   match decoded with
   | none => false
-  | some a => decide (a.entryGas = d.entryGas) && items a.code d.code &&
+  | some a => decide (a.entryGas = d.entryGas) && sameCode a.code d.code &&
     sameList sameFunc a.functions d.functions && sameExpr a.body d.body
 
 /-- Keep the kernel's original comparison and specialize only the compiled
@@ -416,7 +434,7 @@ private def equal (decoded : Option Document) (d : Document) : Bool :=
   | none => simp [matchesDocument]
   | some a =>
     cases a; cases d
-    simp [matchesDocument,items_iff,sameList_iff sameFunc sameFunc_iff,sameExpr_iff,
+    simp [matchesDocument,sameCode,withPtrEq,items_iff,sameList_iff sameFunc sameFunc_iff,sameExpr_iff,
       and_assoc,and_left_comm,and_comm]
 
 def roundtrips (d : Document) (text : String) : Bool :=
