@@ -1,0 +1,223 @@
+{
+  "baseline": "533a72dcb6e79caa551424c5cc18930bcf50f68c",
+  "candidate": "6e9e46619730ec9a9bd1fff9f512107e89ec8c64",
+  "lean": "leanprover/lean4:v4.37.1",
+  "language": "050fb3ef0174407a33b3856eabb0d8e1a8663f04",
+  "base": "8746fcbd7f7506ef710d729a4108df5e3eca828e",
+  "binariesSha256": {
+    "before": "c8abd8a78d30dcb7dbef95c9a924e30243385e371933dbc99d3ef3f198a395e4",
+    "after": "be559531557e464b465fc9429514ec6aef3ed4670c651a7ba08ee39054dacb5d"
+  },
+  "command": "batch-lang --jobs 1",
+  "profile": "evm64",
+  "method": "Each distinct runtime counts once per cohort. Size comparisons use programs certified in both runs. All byte lengths are UTF-8. Line counts and occurrences of let followed by a space use reading text. Occurrences of fn followed by a space use formal text. This comparison includes the optimization commits in the same branch.",
+  "rosterSha256": "SHA-256 of lexicographically sorted lowercase runtime Keccak-256 digests as hex, joined by LF without a final LF.",
+  "formalAndReadingDigests": "SHA-256 of rows sorted by runtime digest. Each row contains the runtime digest, status, SHA-256 of formal text and SHA-256 of reading text as lowercase hex separated by single spaces and followed by LF. Missing text hashes are rendered as hyphens.",
+  "primary": {
+    "inputs": 44800,
+    "rosterSha256": "f47dd7cf517fd1921c6cc5107aebfe539f102adf04e39b4380ff1f3bf31b7812",
+    "formalAndReadingDigests": {
+      "before": "20c37ad24e6272c73eac756ff2a9381632fc4c8877dbdd0c5c1ef40695e76e01",
+      "after": "06e475dff6a0268fdfcef2ad0cd32a9fc3bd7911e4224ac0574c6380a867e845"
+    },
+    "certifiedBoth": 44500,
+    "hirOnlyBoth": 300,
+    "gained": 0,
+    "lost": 0,
+    "commonPrograms": {
+      "readingBytes": {
+        "before": 1962955992,
+        "after": 1939566901,
+        "difference": -23389091,
+        "changePct": -1.1915,
+        "decreased": 41923,
+        "increased": 5,
+        "same": 2572
+      },
+      "formalBytes": {
+        "before": 4137892032,
+        "after": 4111676854,
+        "difference": -26215178,
+        "changePct": -0.6335,
+        "decreased": 41922,
+        "increased": 6,
+        "same": 2572
+      },
+      "readingLines": {
+        "before": 45262358,
+        "after": 45097405,
+        "difference": -164953,
+        "changePct": -0.3644,
+        "decreased": 17374,
+        "increased": 1784,
+        "same": 25342
+      },
+      "linesOver180Characters": {
+        "before": 54617,
+        "after": 54590,
+        "difference": -27,
+        "changePct": -0.0494,
+        "decreased": 14,
+        "increased": 0,
+        "same": 44486
+      },
+      "letOccurrences": {
+        "before": 17943687,
+        "after": 17793334,
+        "difference": -150353,
+        "changePct": -0.8379,
+        "decreased": 18616,
+        "increased": 39,
+        "same": 25845
+      },
+      "fnOccurrences": {
+        "before": 431304,
+        "after": 436251,
+        "difference": 4947,
+        "changePct": 1.147,
+        "decreased": 22,
+        "increased": 3528,
+        "same": 40950
+      }
+    }
+  },
+  "additional": {
+    "inputs": 4096,
+    "rosterSha256": "af095d8d78a751426a75ce3740f7f1a4184e8b66f35ad18e7b7a078854181a44",
+    "formalAndReadingDigests": {
+      "before": "99123181ffe51d3536782cc8d29952dec4aff303d0b0741e1506c3e945a74a76",
+      "after": "e11a0d4b4896ad2ded848fe74d20928f99b2e5137240c61ce198194b8591c3ce"
+    },
+    "certifiedBoth": 4066,
+    "hirOnlyBoth": 30,
+    "gained": 0,
+    "lost": 0,
+    "commonPrograms": {
+      "readingBytes": {
+        "before": 188287988,
+        "after": 186158184,
+        "difference": -2129804,
+        "changePct": -1.1311,
+        "decreased": 3833,
+        "increased": 0,
+        "same": 233
+      },
+      "formalBytes": {
+        "before": 392574167,
+        "after": 390207384,
+        "difference": -2366783,
+        "changePct": -0.6029,
+        "decreased": 3833,
+        "increased": 0,
+        "same": 233
+      },
+      "readingLines": {
+        "before": 4322571,
+        "after": 4307714,
+        "difference": -14857,
+        "changePct": -0.3437,
+        "decreased": 1548,
+        "increased": 166,
+        "same": 2352
+      },
+      "linesOver180Characters": {
+        "before": 6137,
+        "after": 6135,
+        "difference": -2,
+        "changePct": -0.0326,
+        "decreased": 1,
+        "increased": 0,
+        "same": 4065
+      },
+      "letOccurrences": {
+        "before": 1718701,
+        "after": 1704772,
+        "difference": -13929,
+        "changePct": -0.8104,
+        "decreased": 1660,
+        "increased": 7,
+        "same": 2399
+      },
+      "fnOccurrences": {
+        "before": 40614,
+        "after": 41074,
+        "difference": 460,
+        "changePct": 1.1326,
+        "decreased": 1,
+        "increased": 328,
+        "same": 3737
+      }
+    }
+  },
+  "postFreeze": {
+    "inputs": 4096,
+    "rosterSha256": "41ff40c80175887b1f18dce19c4cac4c4d42efd707ef12eeb0c7acbb85ccbe85",
+    "formalAndReadingDigests": {
+      "before": "32cf11ab6324daa6ad919df0696a6a2b47fcdb43e1f3ee81d835d08144ad21c4",
+      "after": "76a4dbfcc0be81c491de33ff8f67bab37f4a661d3f04e0b62607b3da2f270b83"
+    },
+    "certifiedBoth": 4070,
+    "hirOnlyBoth": 26,
+    "gained": 0,
+    "lost": 0,
+    "commonPrograms": {
+      "readingBytes": {
+        "before": 177502157,
+        "after": 175319396,
+        "difference": -2182761,
+        "changePct": -1.2297,
+        "decreased": 3829,
+        "increased": 0,
+        "same": 241
+      },
+      "formalBytes": {
+        "before": 374803482,
+        "after": 372387108,
+        "difference": -2416374,
+        "changePct": -0.6447,
+        "decreased": 3828,
+        "increased": 1,
+        "same": 241
+      },
+      "readingLines": {
+        "before": 4098099,
+        "after": 4080966,
+        "difference": -17133,
+        "changePct": -0.4181,
+        "decreased": 1601,
+        "increased": 127,
+        "same": 2342
+      },
+      "linesOver180Characters": {
+        "before": 4502,
+        "after": 4502,
+        "difference": 0,
+        "changePct": 0.0,
+        "decreased": 0,
+        "increased": 0,
+        "same": 4070
+      },
+      "letOccurrences": {
+        "before": 1617536,
+        "after": 1602395,
+        "difference": -15141,
+        "changePct": -0.9361,
+        "decreased": 1684,
+        "increased": 5,
+        "same": 2381
+      },
+      "fnOccurrences": {
+        "before": 37621,
+        "after": 38033,
+        "difference": 412,
+        "changePct": 1.0951,
+        "decreased": 2,
+        "increased": 284,
+        "same": 3784
+      }
+    },
+    "seed": "verified-if-branches-6e9e46619730",
+    "previouslyExcludedHashes": 77568,
+    "excludedHashesSha256": "1530adec1aa576e92f78bdd36b36bacb34ec503ae441f07c309b1ba1ba6cc630"
+  }
+}

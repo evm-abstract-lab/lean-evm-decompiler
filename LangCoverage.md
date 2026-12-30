@@ -134,7 +134,7 @@ let x8 = abi.cursor(buffer);
 
 The length calculation checks the low bit even for malformed words. The padding calculation preserves both wrapping additions. The second storage observation still occurs in the program. Reusing its value would require a storage-version invariant and preservation of the warm read and its failure point. WETH9 keeps 28 SLOAD occurrences and 1,953 certificate rows.
 
-[The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/a2d5b7b6a9ae8a824dc66bc31f1dab4834099c1c/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
+[The language codec](https://github.com/evm-abstract-lab/lean-evm-lang/blob/050fb3ef0174407a33b3856eabb0d8e1a8663f04/LANG.md#compact-programs) joins adjacent single-use expressions, compacts loop transfers and reconstructs complete error templates. It preserves an independent span for the moved expression. Its definition remains at the original point in the executable file. The [publication theorem](Decompiler/High/Publication.lean) permits validating an already printed document by decoding the entire file and checking equality to the input tree, saving a second print. The HIR export and the structured compiler can run concurrently.
 
 ## Input and artifact bytes
 
