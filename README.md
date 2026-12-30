@@ -543,7 +543,8 @@ Rust 版对一般不可约图的复制、跨循环的仿射内存不变量、任
 
 当前证明针对固定版本的 Osaka 执行帧模型。组织内的 fork 将 powdr-labs 的实现移植到
 [Lean 4.37.1](SoundnessBase.md#lean-4371-的依赖和复核)。[与 EthLib 的比较](benchmarks/EthLib.md)
-单独证明了内存、截断指令和调用异常的若干性质。它只在复核时引入第二套模型。
+覆盖内存、截断的 `PUSH`、调用异常，以及从 `RETURN` 或 `REVERT` 到父帧恢复时的
+栈、PC、Gas、返回数据和内存。它只在复核时引入第二套模型。
 例如物理字节 `61 7f` 是只有一个立即数字节的 PUSH2，成功执行时应压入 `0x7f00`，代码长度仍为 2。本地适配与 Ethereum 执行规范的右侧补零规则对齐。模型与真实客户端的一致性仍是单独的验证问题。交易封装、手续费结算和整块验证处于这个定理的执行帧范围之外。[固定的 Lean 模型](https://github.com/evm-abstract-lab/evm-semantics/tree/65cdf23fd6287db4f0b8d6bcac3b6d6e0994d90c) · [本地适配](Decompiler/Osaka.lean) · [Osaka PUSH 规范](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/instructions/stack.py) · [字节读取规则](https://github.com/ethereum/execution-specs/blob/2d92885e23f40070289dbc69a4720d207850428f/src/ethereum/forks/osaka/vm/memory.py)
 
 `lake test` 检查两种策略、非法与未列出目标、子调用回滚、源字节不匹配的副本、gas 和栈错误、完整回退数据、128 份确定性生成输入、所有单字节输入及长字节码。纯字运算与 Osaka 单步执行作差分检查。构建会审计主定理、单步等价、有限集合转移、表达式化简、失败路径及字节投影等声明的传递公理依赖，仅允许 Lean 的 `propext`、`Classical.choice` 和 `Quot.sound`。[执行回归](Tests.lean) · [阅读版与真实执行路径的对照](Regression/Reading.lean) · [算法回归与公理检查](Regression/Analysis.lean)
