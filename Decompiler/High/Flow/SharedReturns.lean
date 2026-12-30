@@ -218,4 +218,20 @@ def helpers {src} (graph : SourceInfo src) (count : ReturnPlan.Saturation src)
   let .ok block _ := check input g plan budget none work | none
   return block
 
+/-- Retain the same reciprocal tests in the proposal and in compileAt.
+    Each passing guard, arithmetic range and forwarded stack is proved
+    by the original region builder under the usual extended limits. -/
+def reentry {src} (graph : SourceInfo src) (points : Context.Points) (budget work : Nat) :
+    Option (Block src 0 []) := do
+  guard (!graph.ratios.tests.isEmpty && budget > 131072 && points.within 128 &&
+    graph.targets.index.size ≤ 4096)
+  let plan ← ReturnPlan.proposeReentry src graph.targets graph.ratios
+  let g ← group? plan
+  let input : SourceInfo src := {
+    targets := graph.targets, compiled := graph.compiled, contexts := {}, ratios := graph.ratios
+    allowIndirect := true, sharedReturns := plan.calls, uniformReturns := plan.uniform
+    excluded := ({} : Std.HashSet Nat).insertMany graph.targets.pcs}
+  let .ok block _ := check input g plan budget none work | none
+  return block
+
 end Decompiler.High.Flow.Routes.SharedReturns

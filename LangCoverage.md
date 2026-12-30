@@ -8,6 +8,44 @@ Memory, storage, log and call rules reuse the world and call kernels from the HI
 
 A terminal instruction can precede an immutable payload or compiler metadata. The physical image and HIR remain complete in the artifact. Certified source rows are occurrences on recovered paths, and branches can have distinct occurrences of the same PC. Structured rows record the **Osaka base fee**. Ordered resource annotations and typed effects compute expansion, cold accesses and call costs at runtime. The CLI's `verify-text` binds the entire document to external source bytes and `verify` also replays the navigation fields.
 
+## When even the first event cannot be reproduced
+
+A program that starts with `ff` tries to execute SELFDESTRUCT with an empty
+stack. At 5,000 gas the reference reports stack underflow. Below that threshold
+it runs out of gas. In both cases its first observation is a destruction event
+with a missing beneficiary. An explicit stack fault can reproduce the entire
+successor state and the exit event while omitting this earlier observation.
+[The two contrasts](Decompiler/High/ObservationLimits/FaultContrast.lean)
+also cover CALL with a base price of 100.
+
+[The prefix theorem](Decompiler/High/ObservationLimits/Prefixes.lean)
+establishes a restriction on every document in the current language. Up to
+and including its first attempted call or creation, each observable operation
+has its required operands. A child can execute arbitrary bytecode, but reaching
+that child has already exposed a complete attempt in the parent.
+
+| First byte in hex | Operation family | Missing input in the reference event |
+| --- | --- | --- |
+| `54 55 5c 5d` | Storage or transient storage | Key |
+| `f0 f5` | Creation | Value |
+| `f1 f2 f4 fa` | Message call | Gas argument |
+| `ff` | Destruction | Beneficiary |
+
+For any of these eleven first bytes and every possible suffix,
+[`no_text`](Decompiler/High/ObservationLimits/Boundary.lean) rules out
+`FinalTextCorrect`. The per-invocation theorem requires an ordinary bytecode
+entry. A single such invocation suffices to refute a specification quantified
+over all invocations. Precompile dispatch may ignore the code entirely.
+
+[The entry check](Decompiler/High/ObservationLimits/Entry.lean) recognizes
+exactly this sufficient obstruction. [`entry_filter_preserves`](Decompiler/High.lean)
+proves equality of the successful output projection with the full search.
+The diagnostic stays at PC zero. [`hir_only`](Decompiler/High/ObservationLimits.lean)
+connects the fallback to the stored HIR, source identity, admission and the
+execution theorem for every invocation. An internal occurrence of such an
+opcode, after its operands have been prepared, can still be certified normally.
+Other incomplete programs can have unrelated causes, including search limits.
+
 ## Loops and shared continuations
 
 The [recurrence index](Decompiler/High/Flow/Recurrence.lean) groups active visits by PC and stack height. The first visit stores the live stack. A second visit to the same bucket computes the full shapes, preserving label values and the equality of aliases. `record_spec` proves the exact membership test and insertion law for the normalized keys. The [context planner](Decompiler/High/Flow/ControlContext.lean) also avoids constructing a stack key when the exit index has no bucket at that position and height. `slotKey_eq` and `Index.lookupSlots_eq` prove the direct construction and the early miss agree with the original queries.
