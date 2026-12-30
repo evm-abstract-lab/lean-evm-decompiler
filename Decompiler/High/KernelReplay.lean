@@ -236,6 +236,15 @@ def build (port : Option Port) (src : ByteArray) (pc : UInt256) (slots : List Ar
           | _ => Decompiler.High.Flow.reject pc "revert"
         | .StackMemFlow .MSTORE,none,site,_ => Decompiler.High.Flow.write? false site fresh (fuel+1) next
         | o,none,site,space => do
+          -- A transfer may be part of the failure arm of a guard.
+          -- Reuse the full two-range MCOPY proof and the distinct
+          -- source rules for other copies, including zero-length ones.
+          if o ∈ [Operation.MCOPY,.CALLDATACOPY,.CODECOPY,.RETURNDATACOPY,.EXTCODECOPY] then
+            if slots.length < o.popArity then Decompiler.High.Flow.reject pc "copy depth"
+            let tail ← next (slots.drop o.popArity) fresh
+            let some region := Transfers.compile? o site space tail.region
+              | Decompiler.High.Flow.reject pc "copy"
+            return ⟨region,.buffer row tail.sites⟩
           if let some f := operator? o then
             if eq : f.op = o then
               return ← Decompiler.High.Flow.scalar? f (eq ▸ site) fresh safe (eq ▸ space) next

@@ -109,6 +109,9 @@ theorem Advances.eval (stack : Stacks d'.functions q x y a b) (code : Code q u v
       exact Advances.pair live rfl rfl (.eval (.push stack (.choose t (.literal (.boolean false)))) c)
     | orElse c f =>
       exact Advances.pair live rfl rfl (.eval (.push stack (.choose (.literal (.boolean true)) f)) c)
+    | counter init gate body tail => exact Advances.startCounter live stack init gate body tail
+    | whileLoop cond body =>
+      exact Advances.pair live rfl rfl (.run stack (.branch cond body (.exitLoop (.literal .unit))))
     | loop body => exact Advances.pair live rfl rfl (.run stack body)
     | exitLoop h => exact Advances.pair live rfl rfl (.eval (.push stack .leave) h)
     | nextIter => exact Advances.pair live rfl rfl (.transfer stack)

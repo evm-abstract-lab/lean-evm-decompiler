@@ -1,4 +1,4 @@
-import Decompiler.High.Simplify.Stack
+import Decompiler.High.Simplify.CounterStep
 import Decompiler.High.Track.Registers
 
 /-!
@@ -37,6 +37,12 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' a.length (machine s x a (.values vs)) (machine s y b (.values vs))
   | transfer {q s x y a b vs} : Stacks d'.functions q x y a b →
       Related d d' a.length (machine s x a (.transfer vs)) (machine s y b (.transfer vs))
+  | counter {p : Counter} {n s x y a b u v} (w : Scalar) :
+      Stacks d'.functions {} x y a b → p.Checked → Code p.scope p.body p.body →
+      Code (Scope.hide n) u v →
+      Related d d' 0
+        (machine s ((p.index,w)::x) (.pop 1::.bind [some n] u::a) (.runLoop (.repeatBody p.original)))
+        (machine s ((p.index,w)::y) (.pop 1::.next v::b) (.runLoop (.repeatBody p.iterationBody)))
   | run {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 0 (machine s x a (.runLoop (.repeatBody u))) (machine s y b (.runLoop (.repeatBody v)))
   | repeats {q next x y a b u v} {l r : Machine} : Stacks d'.functions q x y a b → Code next u v →
@@ -231,6 +237,22 @@ theorem entered {q : Scope} {s : State} {x y : Locals} {a b : List Kont} {u v : 
     ∃ k, Related d d' k (machine s x a (.eval u)) (machine s y (feeStack v b) (.eval (feeOperand v))) := by
   cases v <;> first | exact ⟨1,.eval stack body⟩ | exact ⟨2,.inside stack body rfl prior⟩
 
+/-- A tuple is neither a fragment boundary nor a reduction. Its code
+    proof checks each suspended expression in the same scope. -/
+private theorem Stacks.choose {decls q x y a b yes no yes' no'} {tail tail' : Option Expr}
+    (stack : Stacks decls q x y a b)
+    (code : Code q (.tuple (yes::no::tail.toList)) (.tuple (yes'::no'::tail'.toList))) :
+    Stacks decls q x y (.choose yes no::afterChoice tail a) (.choose yes' no'::afterChoice tail' b) := by
+  cases code with
+  | extract h _ => have bad := h.statement; contradiction
+  | tuple args =>
+    cases args with | cons left rest =>
+    cases rest with | cons right more =>
+    apply Stacks.push _ (.choose left right)
+    cases tail <;> cases tail' <;> cases more
+    · exact stack
+    · exact .push stack (.next (by assumption))
+
 theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s : State}
     {u v src dst} (live : s.isDone = false) (stack : Stacks d'.functions q x y a b)
     (h : Fragment q next src dst u v) (body : Code next u v) (pre : Bool) (prior : pre = true → 0 < q.limit) :
@@ -248,6 +270,9 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     cases ext with
     | same => exact ⟨_,.eval stack body⟩
     | frame ext => exact ⟨_,.eval (.fragment stack ext) body⟩
+  | choose ext left right =>
+    rw [left,right] at body
+    exact ⟨_,.values ((Stacks.fragment stack ext).choose body)⟩
   | hiddenBlock hidden suffix => exact ⟨_,.eval (.fragment (.hidden stack hidden) suffix) body⟩
   | aroundTuple front hidden suffix =>
     exact ⟨_,.eval (.fragment (.hidden (.fragment stack front) hidden) suffix) body⟩
@@ -260,5 +285,72 @@ theorem Advances.fragment {q next : Scope} {x y : Locals} {a b : List Kont} {s :
     cases ext with
     | same => exact ⟨_,.values (.push stack (.collect .prim .nil))⟩
     | frame ext => exact ⟨_,.values (.push (.fragment stack ext) (.collect .prim .nil))⟩
+
+/-- Enter the control relation only after both initializers have
+    produced the same counter, including the price of the entry edge. -/
+theorem Advances.startCounter {p : Counter} {n src dst u v s x y a b}
+    (live : State.isDone s = false) (stack : Stacks d'.functions {} x y a b)
+    (init : p.Starts n src dst) (check : p.Checked) (body : Code p.scope p.body p.body)
+    (tail : Code (Scope.hide n) u v) :
+    Advances d d' k (machine s x a (.eval (.bind false [some n] src u)))
+      (machine s y b (.eval (.seq dst v))) := by
+  refine Advances.both (init live stack.agree a b u v) ?_
+  intro l r _ _ atLoop
+  cases atLoop with
+  | start => exact ⟨_,.counter _ stack check body tail⟩
+
+theorem Advances.updateCounter {p : Counter} {n s x y a b u v vs} (w : Scalar)
+    (live : State.isDone s = false) (stack : Stacks d'.functions {} x y a b) (check : p.Checked)
+    (body : Code p.scope p.body p.body) (tail : Code (Scope.hide n) u v) :
+    Advances d d' k
+      (machine s ((p.index,w)::x) (p.frame p.original (.pop 1::.bind [some n] u::a)) (.values vs))
+      (machine s ((p.index,w)::y) (p.advanceFrame (.pop 1::.next v::b)) (.values vs)) := by
+  rcases p.advance (d := d) (d' := d') (x := x) (y := y) (a := .pop 1::.bind [some n] u::a)
+      (b := .pop 1::.next v::b) (w := w) (vs := vs) live with bad | run
+  · exact fun {_ _} step => Advances.stuck bad step
+  refine Advances.both run ?_
+  intro l r _ _ hit
+  cases hit with
+  | @start _ z => exact ⟨_,.counter z stack check body tail⟩
+
+private theorem Stacks.privateTest {decls x y a b next xs}
+    (base : Stacks decls {} x y a b) (add : Completion {} next xs []) :
+    Stacks decls next (xs++x) y (popMany xs a) b := by
+  cases add with
+  | same => exact base
+  | frame h => exact .fragment base h
+
+/-- A successful test resumes in the same body. Both back edges lead to
+    this relation again. An exit pops the private register and masks the
+    ignored result, even when the test introduced a temporary. -/
+theorem Advances.counter {p : Counter} {n s x y a b u v} (w : Scalar)
+    (stack : Stacks d'.functions {} x y a b) (check : p.Checked)
+    (body : Code p.scope p.body p.body) (tail : Code (Scope.hide n) u v) :
+    Advances d d' k
+      (machine s ((p.index,w)::x) (.pop 1::.bind [some n] u::a) (.runLoop (.repeatBody p.original)))
+      (machine s ((p.index,w)::y) (.pop 1::.next v::b) (.runLoop (.repeatBody p.iterationBody))) := by
+  by_cases live : s.isDone = false
+  · refine Advances.both (check live stack.agree _ _ w) ?_
+    intro l r _ ready hit
+    cases hit with
+    | @stop t =>
+      have active : t.isDone = false := ready
+      have left : Steps (language d) 2
+          (machine t ((p.index,w)::x) (.pop 1::.bind [some n] u::a) (.values [w])) []
+          (machine t ((n,w)::x) (.pop 1::a) (.eval u)) := by
+        refine Steps.cons (a := []) (y := machine t x (.bind [some n] u::a) (.values [w])) ?_ (Steps.one ?_)
+        all_goals change Document.step _ _ = _; rw [step_live active]; cases w <;> rfl
+      have right : Steps (language d') 2
+          (machine t ((p.index,w)::y) (.pop 1::.next v::b) (.values [.unit])) []
+          (machine t y b (.eval v)) := by
+        refine Steps.cons (a := []) (y := machine t y (.next v::b) (.values [.unit])) ?_ (Steps.one ?_)
+        all_goals change Document.step _ _ = _; rw [step_live active]; rfl
+      exact ⟨_,.silent (n := 1) ready left right (.eval (.fragment stack (Extension.hide n w)) tail)⟩
+    | enter ext =>
+      have again := Stacks.counter w stack check body tail
+      exact ⟨_,.eval (again.privateTest ext) body⟩
+  · have halt : s.isDone = true := Bool.not_eq_false .. |>.mp live
+    apply Advances.inactive
+    exact halt
 
 end Decompiler.High.Simplify

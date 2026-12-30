@@ -251,6 +251,29 @@ def check_padding():
     assert separate["candidate"] == "unknown" and "conflict" in separate["evidence"]
 
 
+def check_field_order(path):
+    # The comparison proof permits operand exchange. The exported ABI
+    # use must describe the actual outer operator at both byte ranges.
+    for test, op, stale in (("10", ">", "<"), ("1015", "<=", ">="),
+                            ("11", "<", ">"), ("1115", ">=", "<=")):
+        for swap, expected in (("", op), ("90", stale)):
+            source = branch(HEAD + "4281" + swap + test, "5f5ffd", "5f5500")
+            doc = artifact(source)
+            [p] = doc["layouts"][0]["params"]
+            assert p["candidate"] == "uint256" and "byUse" in p["evidence"]
+            use, stored = p["uses"]
+            assert (use["role"], use["operation"]) == ("unsigned", expected)
+            assert (stored["role"], stored["operation"]) == ("stored", "evm.sstore")
+            priced, reading = excerpts(doc, use)
+            assert reading == f"(evm.timestamp() {expected} x2)"
+            assert priced.startswith(f"(evm.timestamp() {expected} @gas(") and priced.endswith(" x2)")
+            if not swap:
+                assert verify(path, doc, source=source)["layouts"] == "replayed"
+                use["operation"] = stale
+                result = verify(path, doc, code=1, source=source)
+                assert result["mismatches"] == ["layouts"] and result["behavior"] == "certified"
+
+
 def check_product(path):
     def scaled(k, factor, delta=0):
         limit = (2**256 - 1) // k + delta
@@ -731,6 +754,7 @@ if __name__ == "__main__":
         check_loop_inputs(Path(folder) / "loop.json")
         check_masked_operands(Path(folder) / "masked.json")
         check_shared_elements(Path(folder) / "shared.json")
+        check_field_order(Path(folder) / "order.json")
         check_product(Path(folder) / "product.json")
         check_copy_origins(Path(folder) / "copies.json")
     check_arms()

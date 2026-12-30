@@ -1,4 +1,5 @@
-import Decompiler.High.Simplify.Fragment
+import Decompiler.High.Simplify.Counter
+import Decompiler.High.Simplify.Hidden
 import Decompiler.High.Simplify.Bill
 
 /-!
@@ -78,6 +79,14 @@ inductive Code : Scope → Expr → Expr → Prop where
       Code q (.branch e a u) (.branch e' b v)
   | andThen {q a b u v} : Code q a b → Code q u v → Code q (.andThen a u) (.andThen b v)
   | orElse {q a b u v} : Code q a b → Code q u v → Code q (.orElse a u) (.orElse b v)
+  /-- The source still pushes a result. Check every use in the
+      continuation with its name hidden, even for dynamic charges. -/
+  | counter {p : Counter} {n src dst u v} :
+      p.Starts n src dst → p.Checked → Code p.scope p.body p.body →
+      Code (Scope.hide n) u v →
+      Code {} (.bind false [some n] src u) (.seq dst v)
+  | whileLoop {q c c' a b} : Code q c c' → Code q a b →
+      Code q (.whileDo c a) (.whileDo c' b)
   | loop {q ks a b} : Code q a b → Code q (.loop ks a) (.loop ks b)
   | exitLoop {q a b} : Code q a b → Code q (.exitLoop a) (.exitLoop b)
   | nextIter {q} : Code q .nextIter .nextIter

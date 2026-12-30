@@ -259,6 +259,33 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
     | .node f r _ => .node f r [next]
     | _ => .missing
 
+/-- Recover the operand of the old temporary and the exact assignment
+    that consumed it. Prices on the spine are still at their own tokens. -/
+private def resultSpans (path : EvmLang.High.Path) (pos : SpanIndex) :
+    Track.TailAssign.Spine → SpanIndex × SpanIndex
+  | .here => (pos.child 0,pos)
+  | .right rest =>
+    let (old,write) := resultSpans (1::path) (pos.child 1) rest
+    (group pos [pos.child 0,old],write)
+  | .price fees rest =>
+    let (old,write) := resultSpans (0::path) (pos.afterMeter fees) rest
+    (replaceAfter path pos old fees.length,write)
+
+def beforeUpdates (path : EvmLang.High.Path) (pos : SpanIndex) :
+    Track.TailAssign.Trace → SpanIndex
+  | .same => pos
+  | .assignment spine =>
+    let (old,write) := resultSpans (0::path) pos spine
+    group pos [old,group write [write]]
+  | .one t => group pos [beforeUpdates (0::path) (pos.child 0) t]
+  | .price fees t =>
+    replaceAfter path pos (beforeUpdates (0::path) (pos.afterMeter fees) t) fees.length
+  | .pair l r =>
+    group pos [beforeUpdates (0::path) (pos.child 0) l,beforeUpdates (1::path) (pos.child 1) r]
+  | .branch c a b =>
+    group pos [beforeUpdates (0::path) (pos.child 0) c,beforeUpdates (1::path) (pos.child 1) a,
+      beforeUpdates (2::path) (pos.child 2) b]
+
 /-- The second predicate was computed at the first site, while its
     jump and the charge for each arm remain on the second site. -/
 private def repeated (p : SpanIndex) (yes no : SpanIndex) : SpanIndex :=
@@ -311,6 +338,47 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     let back := group arm [cond,arm.child 1,arm.child 2]
     let old := replaceAfter (0::1::path) fee back prices.length
     group pos [field,group pos [old,pos.child 1]]
+  | .counter prices site =>
+    -- A loop test still owns the original branch. Only the order of
+    -- the exit and body has changed. Restore the separate prices of
+    -- the entry, optional load and comparison at their original paths.
+    let init := pos.child 0
+    let block := init.afterMeter prices
+    let loop := block.child 1
+    let cond := loop.child 0
+    let step := loop.child 1
+    let inner := cond.afterMeter site.first
+    let head := 0::0::1::0::0::path
+    let branch := fun test => group test [test,group test [test.child 0],step.child 0]
+    let old := match site.inlined with
+      | some load =>
+        let paid := inner.afterMeter load.fees
+        let test := paid.afterMeter site.gate
+        let value := replaceAfter (0::0::head) inner (test.down load.path) load.fees.length
+        let check := replaceAfter (1::0::head) paid (branch test) site.gate.length
+        group inner [value,check]
+      | none =>
+        if !site.nested then branch inner else
+        let paid := inner.child 1
+        let check := replaceAfter (1::0::head) paid (branch (paid.afterMeter site.gate)) site.gate.length
+        group inner [inner.child 0,check]
+    let write := step.child 1
+    let body := group step [replaceAfter head cond old site.first.length,group write [write,write]]
+    let before := group block [block.child 0,group loop [body]]
+    group pos [replaceAfter (0::path) init before prices.length,pos.child 1]
+  | .compare prices reverse sequenced =>
+    -- The environment access still precedes all comparison charges.
+    -- Recreate the original operand order and the scope of the test.
+    let arm := if sequenced then pos.child 0 else pos
+    let cmp := arm.child 0
+    let field := cmp.child 0
+    let fee := cmp.child 1
+    let value := fee.afterMeter prices
+    let old := group cmp (if reverse then [value,field] else [field,value])
+    let test := group arm [old,arm.child 1,arm.child 2]
+    let wherePaid := if sequenced then 0::1::path else 1::path
+    let before := replaceAfter wherePaid fee test prices.length
+    group pos [field,if sequenced then group pos [before,pos.child 1] else before]
   | .guards first second more =>
     -- One arm closes both failed tests. Keep each JUMPI on its own
     -- comparison, with the second price list on the right operand.

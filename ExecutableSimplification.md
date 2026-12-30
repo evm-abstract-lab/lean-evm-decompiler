@@ -547,19 +547,66 @@ stop
 [费用证明](Decompiler/High/Simplify/Prices.lean)分别处理付得起和付不起的情况。
 遇到依赖局部值的费用、重复使用、长寄存器段或过宽的元组，保留原绑定。
 
-## 怎样从一个调用点读懂复制循环
+## 什么时候能把 `loop` 写成 `while`
 
-在 [Router02](Tests/Fixtures/router02.hex) 的 `0x38ed1739` 分支中，找到下面五行。
+从 22 字节的例子开始。它把调用金额当作循环上界，退出时丢弃计数器。
+
+```sh
+code=345f5b8181101561001257600101610002565b505000
+.lake/build/bin/decompile "$code"
+.lake/build/bin/decompile --formal "$code"
+```
+
+第一条命令输出的正文如下。
 
 ```text
-let (x109, x107) = f8(buffer, x90, x94, x95);
+let x0 = evm.callvalue();
+{
+  mut x2 = 0;
+  while (x2 < x0) {
+    x2 = (1 + x2)
+  }
+};
+stop
+```
+
+第二条命令中，条件前仍有 `@gas(1, 3, 3, 3, 3, 3, 10)`，更新前有
+`@gas(3, 3, 3, 8)`。金额为 1 时要判断两次，只更新一次。算上入口的 4 gas
+和退出的 5 gas，共需 `4 + 26 + 17 + 26 + 5 = 78`。给 77 gas 时，
+程序能跳出循环，但在 PC 20 执行第二条 POP 前只剩 1 gas，此处仍会失败。
+[条件求值](Decompiler/High/Track/WhileTest.lean)和[末尾赋值](Decompiler/High/Track/TailAssign.lean)
+分别对应这些步骤。两份文本来自同一份可执行程序。
+
+把输入换成 `345f5b8181101561001a578060051461001a57600101610002565b505000`。
+金额为 7 时，计数器到 5 就走第二个 `break x2`。原循环返回一个字，
+`while` 的退出结果是 `unit`，直接保留第二个带值的 `break` 会导致类型错误。
+[退出检查](Decompiler/High/Track/WhileExit.lean)区分当前循环的退出和内层循环的退出。
+外层仍有这种出口，或后续还要使用循环结果时，编译器保留带结果的循环。
+[选择阶段](Decompiler/High.lean)还会检查改写后的程序能否通过固定语言的类型检查。
+
+在 Router02 的 `0x38ed1739` 中查找 `mut x40 = 0`。这次循环条件还会从缓冲区读取
+路径长度。即使后面的循环体没有执行，该次读取也发生了。正式文本把内存费用留在
+条件中。沿着 `x40 = (1 + x40)` 回到开头，下一轮会读取当时的缓冲区。
+
+## 怎样从一个调用点读懂复制循环
+
+在 [Router02](Tests/Fixtures/router02.hex) 的 `0x38ed1739` 分支中，找到下面六行。
+
+```text
+let (x90, x94, x95, x93) = f39(buffer, x74, x48, x77, x80);
+let (x109, x107) = f8(x93, x90, x94, x95);
 buffer = x107;
 let x110 = ((x95 + x94) - x109);
 let (x112, _) = evm.call_into(evm.gas(), x47, 0, buffer.view(x109, x110), buffer.view(x109, 0));
 let x111 = bool.word(x112);
 ```
 
-`f8` 的四个实参依次是原始缓冲区、源游标、目标游标和剩余长度。函数体先复制整字，
+注意 `f39` 返回的 `x93`。下一句直接把这份字节串交给 `f8`，省去了
+`buffer = x93`。[传递条件](Decompiler/High/Images.lean)要求两者之间的安装操作不收费，
+且传入的值与这次安装对应。[执行证明](Decompiler/High/Images/Preserve.lean)还检查了
+进入下一次调用前的费用。后面的 `buffer = x107` 仍然必要，外部调用会读这份新缓冲区。
+
+`f8` 的四个实参依次是刚得到的字节串、源游标、目标游标和剩余长度。函数体先复制整字，
 再掩码合并尾字，最后从更新后的偏移 64 处读取一个字。调用方把返回的两个结果
 分别当作调用输入的起点和新缓冲区。从输出末尾 `x95 + x94` 减去起点得到
 输入长度 `x110`。其后的外部调用和成功标记仍在调用方。
@@ -609,14 +656,14 @@ fn f3(x0: bytes, x1: uint256, x2: uint256) -> uint256 {
 只把值得提取的部分交给已有的函数替换证明。阅读器说明实参和地址如何对应，
 正式文件还保留每处地址计算与读取的费用。
 
-同一份程序中，`f15` 的第二个结果是检查是否通过。下面三行有两个不同的失败出口。
+同一份程序中，`f14` 的第二个结果是检查是否通过。下面三行有两个不同的失败出口。
 `x108` 为假时回滚空数据，检查通过且 `x116` 为零时才取另一段回滚数据。
 同一个检查函数用于 13 个调用点，每个回滚仍保留在原来的调用点。
 
 ```text
-let (x116, x108) = f15(buffer, x111, x115);
+let (x116, x108) = f14(buffer, x111, x115);
 unless x108 { revert hex"" };
-((x116 != 0) || revert f29(buffer));
+((x116 != 0) || revert f28(buffer));
 ```
 
 这几类函数都出现在可执行程序里。阅读器根据形参、主体和调用位置补充说明。
@@ -629,18 +676,23 @@ unless x108 { revert hex"" };
 
 ```text
 let (x59, x60, x66) = f5(x48, x54);
-((cast<address>(x60) != 0) || revert f2(buffer));
+((cast<address>(x60) != 0) || revert f1(buffer, (cast<address>(x48) != cast<address>(x54))));
 let (x91, x90) = f6(buffer, x60, x59);
 ```
 
-`f5` 比较两个字的低 160 位，把地址较小的那个原始字放在第二位。两个字都保留全部 256 位。第三个结果记录哪条分支被选中。
+`f5` 比较两个字的低 160 位。地址不同时，它把地址较小的那个原始字放在第二位。两个字都保留全部 256 位。第三个结果记录排序时选择的分支。地址相同时返回两个零和 `false`，调用方进入 `f1` 的 `IDENTICAL_ADDRESSES` 分支。地址不同但较小的地址为零时，`f1` 选择 `ZERO_ADDRESS`。
 
 ```text
 fn f5(x0: uint256, x1: uint256) -> (uint256, uint256, bool) {
-  if (cast<address>(x0) < cast<address>(x1)) {
-    (x1, x0, true)
+  if (cast<address>(x0) != cast<address>(x1)) {
+    let (x2..x4) = if (cast<address>(x0) < cast<address>(x1)) {
+      (x1, x0, true)
+    } else {
+      (x0, x1, false)
+    };
+    (x2..x4)
   } else {
-    (x0, x1, false)
+    (0, 0, false)
   }
 }
 ```
@@ -681,6 +733,8 @@ gas，这两个执行过程也不同。遇到中间回滚时，连第二次比�
 
 ## 哪个条件会触发回滚
 
+先看时间戳仍绑定在 `x22` 上时的条件。
+
 ```text
 unless (x21 >= x22) {
   revert f9(buffer)
@@ -693,6 +747,13 @@ unless (x21 >= x22) {
 ```text
 ((x21 >= x22) || revert f9(buffer));
 ```
+
+如果时间戳只用这一次，[比较改写](Decompiler/High/Track/FieldCompare.lean)
+会把读取移到比较的左边。`0x38ed1739` 的最终正文是
+`((evm.timestamp() <= x21) || revert f9(buffer));`。正式文本在时间戳之前
+保留第一组费用，在 `x21` 之前保留读取之后的费用。
+[参数用途](Decompiler/High/Layouts.lean)从这处最终表达式取出 `<=`，
+所以第 5 个头部字在两个视图中都能跳转到这次比较。
 
 `||` 左边为假才回滚。`&&` 左边为真才回滚。完整文件中的右侧费用也只在进入
 该分支时支付。原来的成功分支返回 unit，短路表达式会产生布尔值。

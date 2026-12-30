@@ -1,3 +1,4 @@
+import Decompiler.High.ExactMatch
 import Decompiler.High.Track.Identities
 import Decompiler.High.Track.BoundJoin
 import Decompiler.High.Track.CopyLimits
@@ -550,7 +551,7 @@ private def advance (allow dead : Bool) (q : Context) (next : Continue) :
     -- A compact error frame owns its whole binding sequence, including
     -- the initial cursor. Specializing that cursor alone would undo the
     -- checked abbreviation on a terminal arm of an ordinary branch.
-    guard (input.edits == 0 || (ErrorSyntax.recognize (.bind false [some n] e u)).isNone)
+    guard (input.edits == 0 || (ExactMatch.frame (.bind false [some n] e u)).isNone)
     let t ← next dead input.next u
     return ⟨.bind false [some n] input.output t.body,input.edits+t.edits,
       Decisions.joined false history t.history,input.enter t.correct⟩

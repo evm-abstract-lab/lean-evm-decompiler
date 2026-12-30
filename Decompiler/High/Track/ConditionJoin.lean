@@ -85,6 +85,7 @@ private def keep (q : Scope) (off : q.tracks = false) :
   | .tuple es => do return ⟨.tuple (← keepArgs q off es).down⟩
   | .exitLoop e => do return ⟨.exitLoop (← keep q off e).down⟩
   | .setBuffer e => do return ⟨.setBuffer (← keep q off e).down⟩
+  | .whileDo c e => do return ⟨.whileLoop (← keep q off c).down (← keep q off e).down⟩
   | .loop _ e => do return ⟨.loop (← keep q off e).down⟩
   | .assign i e => do
     if le : q.limit ≤ i then return ⟨.assign le (← keep q off e).down⟩ else none

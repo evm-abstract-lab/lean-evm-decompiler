@@ -1,3 +1,4 @@
+import Decompiler.High.ExactMatch
 import EvmLang.ErrorSyntax
 import Decompiler.High.LocalTable
 import Decompiler.High.Simplify.Reduction
@@ -85,7 +86,7 @@ private def scan (env : Env) (out : Census) (budget : Nat) : Expr → Census
   | .loop _ e => scan env out 10 e
   | .bind w ns v body =>
     let frame : Option Nat := if let .meter _ (.apply "unpack_bytes" _ _) := v then
-        match ErrorSyntax.recognize (.bind w ns v body) with
+        match ExactMatch.frame (.bind w ns v body) with
         | some f => some (ErrorSyntax.roles f.val.copied).length
         | none => none
       else none

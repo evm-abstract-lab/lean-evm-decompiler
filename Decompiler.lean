@@ -1,5 +1,6 @@
 import Decompiler.High.Artifact
 import Decompiler.High.KernelReplay
+import Decompiler.High.Track.WhileInlineFacts
 import Decompiler.High.ObservationLimits
 import Decompiler.High.Flow.WordNameFacts
 import Decompiler.Contract

@@ -86,6 +86,11 @@ def Together (exit : Machine → Machine → Prop) (l r : Machine) : Prop :=
         z.done = w.done ∧ (z.done = false → R z w)) ∨
       Both d d' (fun p' t' => R p' t' ∨ exit p' t') p t
 
+def afterChoice (tail : Option Expr) (ks : List Kont) : List Kont :=
+  match tail with
+  | none => ks
+  | some u => .next u::ks
+
 /-- A fragment may hand control back at its lexical successor or just
     before the same primitive consumes its last argument. The latter
     still executes the primitive on both machines. -/
@@ -97,6 +102,15 @@ inductive Resume (q next : Scope) (x y : Locals) (a b : List Kont) (u v : Expr) 
   | nextExpr {s xs ys} : Completion q next xs ys →
       Resume q next x y a b u v (machine s (xs++x) (popMany xs a) (.eval u))
         (machine s (ys++y) (popBlock ys b) (.eval v))
+  /-- Both tests have finished. Resume at the actual choice frames.
+      The tuple packages the two arms and the optional successor for
+      the code proof only. Neither machine evaluates a tuple here. -/
+  | choose {s xs ys vs yes no yes' no'} {tail tail' : Option Expr} :
+      Extension q next xs ys →
+      u = .tuple (yes::no::tail.toList) → v = .tuple (yes'::no'::tail'.toList) →
+      Resume q next x y a b u v
+        (machine s (xs++x) (.choose yes no::afterChoice tail (popMany xs a)) (.values vs))
+        (machine s (ys++y) (.choose yes' no'::afterChoice tail' (popBlock ys b)) (.values vs))
   /-- The source keeps the loop's tuple below the suffix bindings.
       The fused call returns only the suffix results. -/
   | hiddenBlock {s mid hidden xs ys} : Extension q mid hidden [] → Extension mid next xs ys →

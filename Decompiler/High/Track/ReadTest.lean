@@ -4,7 +4,7 @@ import Decompiler.High.Track.RepeatField
 
 /-!
 An environment field compared with a literal can be consumed by the
-first test of a conjunction. The field is still evaluated first. Put
+first test of a conjunction or disjunction. The field is still evaluated first. Put
 the exact intervening prices on the literal argument, before comparison.
 The continuation is available only when the field equals the literal.
 -/
@@ -21,6 +21,7 @@ structure Plan where
   id : Nat
   field : EvmLang.High.Expr
   first : List Fee
+  pass : Bool
   reverse : Bool
   value : UInt256
   second : List Fee
@@ -35,46 +36,56 @@ structure Plan where
 variable {d d' : Document} {s : State} {x y : Locals} {a b : List Kont}
   {u v e f : EvmLang.High.Expr} {w k : UInt256} {n : Nat} {R : Machine → Machine → Prop}
 
-private def comparison (e f : EvmLang.High.Expr) : EvmLang.High.Expr := .apply "==" [] [e,f]
-private def original (reverse : Bool) (n : Nat) (k : UInt256) :=
-  if reverse then comparison (.literal (.uint k)) (.var n)
-  else comparison (.var n) (.literal (.uint k))
+variable {pass : Bool}
 
-private def lhs (f : EvmLang.High.Expr) : Kont := .collect (.prim "==" []) [] [f]
-private def rhs (w : UInt256) : Kont := .collect (.prim "==" []) [.uint w] []
-private def observed (w k : UInt256) := Control.values [.boolean (w == k)]
+private def operator (pass : Bool) : String := if pass then "==" else "!="
+
+private def comparison (pass : Bool) (e f : EvmLang.High.Expr) : EvmLang.High.Expr := .apply (operator pass) [] [e,f]
+private def original (pass reverse : Bool) (n : Nat) (k : UInt256) :=
+  if reverse then comparison pass (.literal (.uint k)) (.var n)
+  else comparison pass (.var n) (.literal (.uint k))
+
+private def lhs (pass : Bool) (f : EvmLang.High.Expr) : Kont := .collect (.prim (operator pass) []) [] [f]
+private def rhs (pass : Bool) (w : UInt256) : Kont := .collect (.prim (operator pass) []) [.uint w] []
+private def bit (pass : Bool) (w k : UInt256) : Bool :=
+  if pass then w == k else !(w == k)
+
+private def observed (pass : Bool) (w k : UInt256) := Control.values [.boolean (bit pass w k)]
 
 private theorem beginComparison (live : s.isDone = false) :
-    Silent d (machine s x a (.eval (comparison e f))) (machine s x (lhs f::a) (.eval e)) := by
-  let first := Control.args (.prim "==" []) [] [e,f]
+    Silent d (machine s x a (.eval (comparison pass e f))) (machine s x (lhs pass f::a) (.eval e)) := by
+  let first := Control.args (.prim (operator pass) []) [] [e,f]
   refine (Silent.one (b := machine s x a first) ?_).then (.one ?_)
   all_goals rw [step_live live]; rfl
 
 private theorem nextArg (live : s.isDone = false) :
-    Silent d (machine s x (lhs f::a) (.values [.uint w])) (machine s x (rhs w::a) (.eval f)) := by
-  let next := Control.args (.prim "==" []) [.uint w] [f]
+    Silent d (machine s x (lhs pass f::a) (.values [.uint w])) (machine s x (rhs pass w::a) (.eval f)) := by
+  let next := Control.args (.prim (operator pass) []) [.uint w] [f]
   refine (Silent.one (b := machine s x a next) ?_).then (.one ?_)
   all_goals rw [step_live live]; rfl
 
 private theorem compare (live : s.isDone = false) :
-    Silent d (machine s x (rhs w::a) (.eval (.literal (.uint k))))
-      (machine s x a (observed w k)) := by
-  let last := Control.args (.prim "==" []) [.uint k,.uint w] []
-  refine (Silent.one (b := machine s x (rhs w::a) (.values [.uint k])) ?_).then
+    Silent d (machine s x (rhs pass w::a) (.eval (.literal (.uint k))))
+      (machine s x a (observed pass w k)) := by
+  let last := Control.args (.prim (operator pass) []) [.uint k,.uint w] []
+  refine (Silent.one (b := machine s x (rhs pass w::a) (.values [.uint k])) ?_).then
     ((Silent.one (b := machine s x a last) ?_).then (.one ?_))
-  all_goals rw [step_live live]; rfl
+  all_goals rw [step_live live]; cases pass <;> rfl
 
 private theorem variableTest (reverse : Bool) (live : s.isDone = false) :
-    Silent d (machine s ((n,.uint w)::x) a (.eval (original reverse n k)))
-      (machine s ((n,.uint w)::x) a (observed w k)) := by
-  have read : compute ((n,.uint w)::x) (original reverse n k) = some (.boolean (w == k)) := by
-    cases reverse <;> simp only [original,comparison,ite_true,Bool.false_eq_true,ite_false,
-      compute,readTerm,readTerms,List.lookup,beq_self_eq_true]
+    Silent d (machine s ((n,.uint w)::x) a (.eval (original pass reverse n k)))
+      (machine s ((n,.uint w)::x) a (observed pass w k)) := by
+  have read : compute ((n,.uint w)::x) (original pass reverse n k) = some (.boolean (bit pass w k)) := by
+    cases pass <;> cases reverse <;>
+      simp only [original,comparison,operator,ite_true,Bool.false_eq_true,ite_false,
+        compute,readTerm,readTerms,List.lookup,beq_self_eq_true,bit]
     · rfl
     · rw [BEq.comm (a := w) (b := k)]; rfl
-  have simpleTest : simple (n+1) (original reverse n k) = true := by
-    cases reverse <;> simp [original,comparison,simple,admissible,admissibleList,
-      show unaryOutput "==" [] = true from rfl]
+    · rfl
+    · rw [BEq.comm (a := w) (b := k)]; rfl
+  have simpleTest : simple (n+1) (original pass reverse n k) = true := by
+    cases pass <;> cases reverse <;> simp [original,comparison,operator,simple,admissible,admissibleList,
+      show unaryOutput "==" [] = true from rfl,show unaryOutput "!=" [] = true from rfl]
   have run := evaluate (d := d) ((n,.uint w)::x) a live _ simpleTest
   rw [read] at run
   exact run
@@ -110,19 +121,19 @@ variable (p : Plan)
 
 private def rest := EvmLang.High.Expr.meter p.second p.right
 private def check (l r : EvmLang.High.Expr) :=
-  guardArm (GuardPair.test true (comparison l r) p.rest) true p.fail
+  guardArm (GuardPair.test p.pass (comparison p.pass l r) p.rest) p.pass p.fail
 def earlier := EvmLang.High.Expr.meter p.first
-  (guardArm (original p.reverse p.id p.value) true p.fail)
-def laterGuard := EvmLang.High.Expr.meter p.second (guardArm p.right true p.fail)
+  (guardArm (original p.pass p.reverse p.id p.value) p.pass p.fail)
+def laterGuard := EvmLang.High.Expr.meter p.second (guardArm p.right p.pass p.fail)
 def later := p.check p.field (.meter p.first (.literal (.uint p.value)))
 def scope := known p.id p.value
 
-private def branch (a : List Kont) := passFrame p.fail true :: a
-private def wait (a : List Kont) := GuardPair.saved true p.rest :: p.branch a
+private def branch (a : List Kont) := passFrame p.fail p.pass :: a
+private def wait (a : List Kont) := GuardPair.saved p.pass p.rest :: p.branch a
 
 private theorem enter (live : s.isDone = false) :
     Silent d (machine s x a (.eval (p.check e f)))
-      (machine s x (p.wait a) (.eval (comparison e f))) :=
+      (machine s x (p.wait a) (.eval (comparison p.pass e f))) :=
   (beginTest live).then (GuardPair.openTest live)
 
 private theorem finish (live : s.isDone = false) (eq : Scope.agree {} x y) :
@@ -137,31 +148,35 @@ private theorem finish (live : s.isDone = false) (eq : Scope.agree {} x y) :
   intro val _
   cases val with
   | boolean bit =>
-    cases bit
-    · exact before (reject (flag := true) active) (reject (flag := true) active)
-        (p.closed active same)
-    · apply before ((accept active).then (GuardPair.advance active))
+    by_cases hit : bit = p.pass
+    · subst bit
+      apply before ((accept active).then (GuardPair.advance active))
         ((accept active).then (GuardPair.advance active))
       exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,active,active,.success (.nextExpr (.frame (ext _ _)))⟩
-  | _ => exact stuck active active (by rw [step_live active];rfl)
+    · have other : bit = !p.pass := by cases hp : p.pass <;> cases bit <;> simp_all
+      subst bit
+      exact before (reject active) (reject active) (p.closed active same)
+  | _ => exact stuck active active (by rw [step_live active]; cases p.pass <;> rfl)
 
 private theorem result (live : s.isDone = false) (eq : Scope.agree {} x y) :
     Pair d d' (Resume {} p.scope x y a b u v)
       (machine s ((p.id,.uint w)::x) (p.branch (.next (.seq p.laterGuard u)::.pop 1::a))
-        (observed w p.value))
-      (machine s y (p.wait (.next v::b)) (observed w p.value)) := by
+        (observed p.pass w p.value))
+      (machine s y (p.wait (.next v::b)) (observed p.pass w p.value)) := by
   by_cases hit : w == p.value
   · have same := eq_of_beq hit
     subst w
-    simp only [observed,beq_self_eq_true]
+    have passed : bit p.pass p.value p.value = p.pass := by cases p.pass <;> simp [bit]
+    simp only [observed,passed]
     apply before ((accept live).then
       (GuardPair.advance live))
-      (GuardPair.proceed (flag := true) live)
+      (GuardPair.proceed (flag := p.pass) live)
     exact before (.one ((step_live live).trans rfl)) ⟨0,.nil _⟩ (p.finish live eq)
   · have miss : (w == p.value) = false := Bool.eq_false_iff.mpr hit
-    simp only [observed,miss]
-    exact before (reject (flag := true) live)
-      ((GuardPair.stop (flag := true) live).then (reject (flag := true) live))
+    have failed : bit p.pass w p.value = !p.pass := by cases p.pass <;> simp [bit,miss]
+    simp only [observed,failed]
+    exact before (reject (flag := p.pass) live)
+      ((GuardPair.stop (flag := p.pass) live).then (reject (flag := p.pass) live))
       (p.closed live (apart eq))
 
 theorem fragment (u v : EvmLang.High.Expr) : Fragment {} p.scope
@@ -193,37 +208,45 @@ structure Result (e : EvmLang.High.Expr) where
   reverse : Bool
   valid : Code {} e term
 
-private structure Test (n : Nat) (e : EvmLang.High.Expr) where
+private structure Test (pass : Bool) (n : Nat) (e : EvmLang.High.Expr) where
   reverse : Bool
   value : UInt256
-  exact : e = original reverse n value
+  exact : e = original pass reverse n value
 
-private def test? (n : Nat) : (e : EvmLang.High.Expr) → Option (Test n e)
-  | .apply "==" [] [.var i,.literal (.uint k)] =>
-    if same : i = n then some ⟨false,k,by rw [same]; rfl⟩ else none
-  | .apply "==" [] [.literal (.uint k),.var i] =>
-    if same : i = n then some ⟨true,k,by rw [same]; rfl⟩ else none
+private def test? (pass : Bool) (n : Nat) : (e : EvmLang.High.Expr) → Option (Test pass n e)
+  | .apply op [] [.var i,.literal (.uint k)] =>
+    if ok : i = n ∧ op = operator pass then some ⟨false,k,by rw [ok.1,ok.2]; rfl⟩ else none
+  | .apply op [] [.literal (.uint k),.var i] =>
+    if ok : i = n ∧ op = operator pass then some ⟨true,k,by rw [ok.1,ok.2]; rfl⟩ else none
   | _ => none
 
-/-- Match two consecutive guards, after earlier edits to their
-    continuation. Prices between the field and its comparison may not
-    depend on the removed name. -/
+private def select? (pass : Bool) (n : Nat) (field : EvmLang.High.Expr) (fs gs : List Fee)
+    (c right fail exit u : EvmLang.High.Expr) :
+    Option (Result (.bind false [some n] field (.seq (.meter fs (guardArm c pass fail))
+      (.seq (.meter gs (guardArm right pass exit)) u)))) := do
+  guard (GuardPair.shortExit fail)
+  let ⟨rev,k,start⟩ ← test? pass n c
+  if ok : fail = exit ∧ isField field = true ∧
+      fs.all (independent n) = true ∧ gs.all (independent n) = true ∧
+      admissible true n right = true then
+    let close ← closed? n 32 fail
+    let p : Plan := ⟨n,field,fs,pass,rev,k,gs,right,fail,ok.2.1,ok.2.2.1,
+      ok.2.2.2.1,ok.2.2.2.2,close.down⟩
+    let more ← Condition.keep p.scope rfl u
+    return ⟨.seq p.later u,fs,gs,rev,by
+      rw [start,← ok.1]
+      exact .extract (p.fragment _ _) more.down⟩
+  else none
+
+/-- Either polarity can establish equality on the path to the next test.
+    All intervening charges must be independent of the removed name. -/
 def candidate? : (e : EvmLang.High.Expr) → Option (Result e)
   | .bind false [some n] field (.seq (.meter fs (.branch c (.literal .unit) fail))
-      (.seq (.meter gs (.branch right (.literal .unit) exit)) u)) => do
-    guard (GuardPair.shortExit fail)
-    let ⟨rev,k,start⟩ ← test? n c
-    if ok : fail = exit ∧ isField field = true ∧
-        fs.all (independent n) = true ∧ gs.all (independent n) = true ∧
-        admissible true n right = true then
-      let close ← closed? n 32 fail
-      let p : Plan := ⟨n,field,fs,rev,k,gs,right,fail,ok.2.1,ok.2.2.1,
-        ok.2.2.2.1,ok.2.2.2.2,close.down⟩
-      let more ← Condition.keep p.scope rfl u
-      return ⟨.seq p.later u,fs,gs,rev,by
-        rw [start,← ok.1]
-        exact .extract (p.fragment _ _) more.down⟩
-    else none
+      (.seq (.meter gs (.branch right (.literal .unit) exit)) u)) =>
+    select? true n field fs gs c right fail exit u
+  | .bind false [some n] field (.seq (.meter fs (.branch c fail (.literal .unit)))
+      (.seq (.meter gs (.branch right exit (.literal .unit))) u)) =>
+    select? false n field fs gs c right fail exit u
   | _ => none
 
 end Decompiler.High.Track.Choice.ReadTest

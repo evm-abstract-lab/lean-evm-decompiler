@@ -57,4 +57,41 @@ theorem interchangeable (e : Evidence) (a b : List UInt64) (m n : Nat) (inv : De
 #guard_msgs in
 #print axioms interchangeable
 
+namespace Counter
+
+open EvmLang EvmLang.High Decompiler.High.Track
+
+/- The execution and location theorems hold for arbitrary source terms.
+   This additionally checks kernel reduction of the actual matcher, with
+   an outer counter read and a hidden memory read in the same scope. -/
+private def entry := [Fee.fixed 1]
+private def load := [Fee.fixed 3,.fixed 3,.memory 3 (.var 0) (.const 32) 0]
+private def test := [Fee.fixed 3,.fixed 3,.fixed 3,.fixed 3,.fixed 3,.fixed 10]
+private def sample := Expr.apply "unpack_bytes" [.uint 256]
+  [.apply "slice_zero_padded" [] [.buffer,.var 0,.literal (.uint 32)]]
+private def limit (e : Expr) := Expr.apply "-" [] [e,.literal (.uint 1)]
+private def increment := Expr.apply "+" [] [.literal (.uint 1),.var 1]
+
+private def original (body after : Expr) :=
+  let bound := Expr.apply ">=" [] [.var 1,limit (.var 3)]
+  let head := Expr.meter entry (.bind false [some 3] (.meter load sample)
+    (.meter test (.branch bound (.exitLoop (.var 1)) body)))
+  Expr.bind false [some 8] (.meter [.fixed 2] (.bind true [some 1] (.literal (.uint 0))
+    (.loop [.number] (.bind false [some 2] head (.seq (.assign 1 (.var 2)) .nextIter))))) after
+
+private def compact :=
+  let target := Expr.meter entry (.meter load (.meter test (.apply "<" [] [.var 1,limit sample])))
+  Expr.seq (.meter [.fixed 2] (.bind true [some 1] (.literal (.uint 0))
+    (.whileDo target (.bind false [some 2] increment (.assign 1 (.var 2)))))) (.literal .unit)
+
+theorem reduction :
+    (WhileTest.candidate? (original increment (.literal .unit))).map (·.term) = some compact ∧
+    (WhileTest.candidate? (original (.var 3) (.literal .unit))).isNone = true ∧
+    (WhileTest.candidate? (original increment (.var 8))).isNone = true ∧
+    (WhileTest.candidate? (original increment
+      (.meter [.memory 3 (.var 8) (.const 32) 0] (.literal .unit)))).isNone = true := by
+  decide +kernel
+
+end Counter
+
 end Regression.ChoiceSchedule

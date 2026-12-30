@@ -1,6 +1,8 @@
 import Decompiler.High.Track.ChoiceUnused
 import Decompiler.High.Track.ConditionJoin
 import Decompiler.High.Track.ReadTest
+import Decompiler.High.Track.FieldCompare
+import Decompiler.High.Track.WhileEdit
 import Decompiler.High.Outline.Occurrences
 import Decompiler.High.Track.Repeat
 
@@ -20,6 +22,8 @@ inductive Trace where
   | condition (site : Condition.Site)
   | guards (first second : List Fee) (body : Trace)
   | field (prices : List Fee) (reverse : Bool)
+  | compare (prices : List Fee) (reverse sequenced : Bool)
+  | counter (prices : List Fee) (site : WhileTest.Site)
   | series (first last : Trace)
   | pair (first rest : Trace)
   | arms (yes no : Trace)
@@ -31,6 +35,14 @@ inductive Trace where
 def Trace.changed : Trace → Bool
   | .same => false
   | _ => true
+
+/-- Only a transformed counter loop can leave a scalar result followed
+    by a bare assignment. Keep the other programs off this traversal. -/
+def Trace.hasCounter : Trace → Bool
+  | .counter .. => true
+  | .price _ t | .inside t | .guards _ _ t => t.hasCounter
+  | .pair a b | .series a b | .arms a b => a.hasCounter || b.hasCounter
+  | _ => false
 
 private def fixed? : List Fee → Option (List Nat)
   | [] => some []
@@ -138,6 +150,8 @@ private inductive Pass where
   | flags
   | both
   | guards
+  | fields
+  | counters
   deriving BEq
 
 /-- Check for conditional words, repeated pairs and adjacent guards before traversing a whole body. -/
@@ -150,7 +164,7 @@ private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
     pair || possibleFor mode a || possibleFor mode b
   | .branch _ a b => possibleFor mode a || possibleFor mode b
   | .bind w ns value body =>
-    let found := if mode == .guards then false else match w, ns, value with
+    let found := if mode == .guards || mode == .fields || mode == .counters then false else match w, ns, value with
       | false, [some n], .meter _ (.branch _ (.literal (.uint z)) other) =>
         if mode == .pairs then false else
         let tail := match other with | .bind false [some _] _ t => t | e => e
@@ -169,7 +183,9 @@ private def possibleFor (mode : Pass) : EvmLang.High.Expr → Bool
         | .bind false [some _,some _] (.meter _ (.branch test ..)) _ => c == test
         | _ => false
       | _,_,_ => false
-    found || possibleFor mode value || possibleFor mode body
+    found || ((mode == .counters || mode == .both) && WhileTest.possible value) ||
+      ((mode == .fields || mode == .both) && FieldCompare.possible (.bind w ns value body)) ||
+      possibleFor mode value || possibleFor mode body
   | _ => false
 
 private def possible := possibleFor .both
@@ -177,7 +193,7 @@ private def possible := possibleFor .both
 /-- Only a successful elimination can propose a new helper signature.
     Derive the keys here so a non-sharing plan never needs a hash. -/
 private def families (keys : List UInt64) : Trace → List UInt64
-  | .same | .field .. | .condition _ => keys
+  | .same | .field .. | .compare .. | .counter .. | .condition _ => keys
   | .inside t | .price _ t | .guards _ _ t => families keys t
   | .pair a b | .arms a b | .series a b => families (families keys a) b
   | .reused value .. => family value :: keys
@@ -212,6 +228,20 @@ private def guards? (go : (e : EvmLang.High.Expr) → Option (Edit e)) :
         exact .extract (p.fragment _ _) rest.valid⟩
   | _ => none
 
+/-- A carried word-copy loop can already be shared. Leave the original
+    tree available for that extraction when helper sharing is enabled. -/
+private def preserveIndexed : EvmLang.High.Expr → Bool
+  | .bind false [some _] (.meter (_::_) raw@(.bind true [some _] _ (.loop [.number] _))) _ =>
+    (Decompiler.High.Outline.IndexLoop.parse? raw).isSome
+  | _ => false
+
+/-- In a single traversal, consuming the field first can separate
+    two guards that would otherwise share an exit. Let the pair matcher
+    see those guards together. -/
+private def followedByPair : EvmLang.High.Expr → Bool
+  | .bind false [some _] _ (.seq first (.seq second _)) => GuardPair.possible first second
+  | _ => false
+
 private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.High.Expr) → Option (Edit e)
   | 0,e => do return ⟨e,.same,0,(← Decompiler.High.Track.Repeat.unchanged e).down⟩
   | fuel+1,e => do
@@ -226,6 +256,12 @@ private def visitFor (mode : Pass) (keys : List UInt64) : Nat → (e : EvmLang.H
           let first := Trace.pair .same (.guards out.first out.second .same)
           return ⟨out.term,.series first (.field out.first out.reverse),0,out.valid⟩
         if let some out := guards? (visitFor mode keys fuel) e then return out
+      if mode == .both || (mode == .counters && !preserveIndexed e) then
+        if let some out := WhileTest.candidate? e then
+          return ⟨out.term,.counter out.prices out.site,0,out.valid⟩
+      if mode == .fields || (mode == .both && !followedByPair e) then
+        if let some out := FieldCompare.candidate? e then
+          return ⟨out.term,.compare out.prices out.reverse out.sequenced,0,out.valid⟩
     else if let some promoted := promote? keys (visitFor mode keys fuel) e then return promoted
     match (dependent := true) e with
     | .bind w ns a b =>
@@ -299,7 +335,11 @@ private def continueWith (mode : Pass) (e : DecompilerBase.Structured.Evidence)
   return (publish base fresh,trace)
 
 private def shared? (e : DecompilerBase.Structured.Evidence) :=
-  continueWith .guards e (continueWith .flags e (pairs? e))
+  let tests := continueWith .fields e (continueWith .guards e (continueWith .flags e (pairs? e)))
+  -- A later loop may be in a continuation checked unchanged by the first.
+  let first := continueWith .counters e tests
+  if first.any (fun r => r.2.hasCounter) then continueWith .counters e first
+  else first
 
 def optimize? (e : DecompilerBase.Structured.Evidence) (share : Bool) :
     Option (DecompilerBase.Structured.Evidence × Trace) :=

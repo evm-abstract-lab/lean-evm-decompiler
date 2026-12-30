@@ -103,11 +103,11 @@ theorem restored {xs ys : Locals} {bound live : List Nat} (active : q.tracks = t
   intro ok
   have visible : (n ∈ q.names ∧ n ∉ bound) ∨ n ∈ live := by
     simp only [Scope.visible] at ok
-    change (!q.tracks || _) = true at ok
+    change (if q.tracks then _ else _) = true at ok
     simpa [active,mem_hide] using ok
   rcases visible with ⟨here,miss⟩|used
   · have before := h n
-    have free : q.visible n = true := by simp [Scope.visible,here]
+    have free : q.visible n = true := by simp [Scope.visible,active,here]
     have missOld : n ∉ xs.map Prod.fst := left ▸ miss
     have missNew : n ∉ ys.map Prod.fst := fun mem => miss (subset n mem)
     rw [outside missOld,outside missNew]

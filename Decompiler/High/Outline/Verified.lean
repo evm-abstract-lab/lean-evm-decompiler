@@ -1,3 +1,4 @@
+import Decompiler.High.ExactMatch
 import Decompiler.High.Outline.Payload
 
 /-!
@@ -155,6 +156,8 @@ theorem share (r : Recipe q first tail) (ok : Declared r f) (u v : Expr) :
     obtain ⟨p,t,⟨_,a1⟩,⟨n,a2⟩,final⟩ := after
     obtain ⟨m,pace⟩ := steps
     exact ⟨_,_,⟨_,Steps.cons one a1⟩,⟨n+m,by simpa only [Nat.add_succ,List.nil_append] using pace.append a2⟩,final⟩
+
+local instance : DecidableEq Expr := ExactMatch.expression
 
 def declared? (r : Recipe q first tail) (id : Nat) (f : Func)
     (found : q.table.find? (·.name == id) = some f) : Option (PLift (Declared r f)) := do
