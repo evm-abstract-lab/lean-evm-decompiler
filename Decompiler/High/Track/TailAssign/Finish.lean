@@ -98,30 +98,30 @@ theorem escape {jump : Option (List Scalar)} (live : s.isDone = false)
   exact Moves.segments (followed first ((drop _).then (.one skip))) (followed other (drop _))
     live (.transfer stack)
 
-private theorem installed (live : s.isDone = false) :
+private theorem installed {i t : Nat} (job : p.job = .one i t) (live : s.isDone = false) :
     Silent d (machine s x (p.saved::a) (.values [v]))
-      (machine s ((p.temp,v)::x) (.assign p.index::.pop 1::a) (.values [v])) := by
-  let entry := machine s ((p.temp,v)::x) (.pop 1::a) (.eval (.assign p.index (.var p.temp)))
-  let load := machine s ((p.temp,v)::x) (.assign p.index::.pop 1::a) (.eval (.var p.temp))
+      (machine s ((t,v)::x) (.assign i::.pop 1::a) (.values [v])) := by
+  let entry := machine s ((t,v)::x) (.pop 1::a) (.eval (.assign i (.var t)))
+  let load := machine s ((t,v)::x) (.assign i::.pop 1::a) (.eval (.var t))
   refine (Silent.one (b := entry) ?_).then ((Silent.one (b := load) ?_).then (.one ?_))
-  · rw [step_live live,saved,bindStep]
+  · rw [step_live live,saved,job,Action.temps,Action.emit,bindStep]
     cases v <;> rfl
   · rw [step_live live]; rfl
   · rw [step_live live]
-    change (do let z ← List.lookup p.temp ((p.temp,v)::x)
-               some (machine s ((p.temp,v)::x) (.assign p.index::.pop 1::a) (.values [z]),[])) = _
-    rw [show List.lookup p.temp ((p.temp,v)::x) = some v by simp]
+    change (do let z ← List.lookup t ((t,v)::x)
+               some (machine s ((t,v)::x) (.assign i::.pop 1::a) (.values [z]),[])) = _
+    rw [show List.lookup t ((t,v)::x) = some v by simp]
     rfl
 
 /-- Evaluate the actual final expression before attempting either
     assignment. A lookup failure or ill-typed primitive is still stuck. -/
-theorem terminal (live : s.isDone = false) (stack : Frames ks a b)
+theorem terminal {i t : Nat} (job : p.job = .one i t) (diff : i ≠ t) (live : s.isDone = false) (stack : Frames ks a b)
     (shape : names x = p.keys ++ ks) (ok : admissible true 65536 e = true) :
-    Moves d k (machine s x (p.left a) (.eval e)) (machine s x (p.right b) (.eval (.assign p.index e))) := by
-  have openAssign : d.step (machine s x (p.right b) (.eval (.assign p.index e))) =
-      some (machine s x (.assign p.index::p.right b) (.eval e),[]) := by rw [step_live live]; rfl
+    Moves d k (machine s x (p.left a) (.eval e)) (machine s x (p.right b) (.eval (.assign i e))) := by
+  have openAssign : d.step (machine s x (p.right b) (.eval (.assign i e))) =
+      some (machine s x (.assign i::p.right b) (.eval e),[]) := by rw [step_live live]; rfl
   have source := evaluateWith (d := d) true x (p.left a) live e ok
-  have target := evaluateWith (d := d) true x (.assign p.index::p.right b) live e ok
+  have target := evaluateWith (d := d) true x (.assign i::p.right b) live e ok
   cases val : readTerm (image s true) x e with
   | none =>
     rw [val] at source
@@ -132,18 +132,18 @@ theorem terminal (live : s.isDone = false) (stack : Frames ks a b)
     obtain ⟨front,rest,rfl,head,tail⟩ := splitNames shape
     have drop := p.release (d := d) (a := p.saved::a) (x := rest)
       (c := .values [z]) live front head (fun _ _ _ => rfl)
-    have endLeft := drop.then (p.installed live)
-    have old := Simplify.Stacks.untouched p.index z [(p.temp,z)] rest
-      (by simp [p.distinct])
+    have endLeft := drop.then (p.installed job live)
+    have old := Simplify.Stacks.untouched i z [(t,z)] rest
+      (by simp [diff])
     simp only [List.cons_append,List.nil_append] at old
-    cases write : update.run p.index z rest with
+    cases write : update.run i z rest with
     | none =>
       rw [write] at old
       refine blocked openAssign live (Silent.then source endLeft) live ?_
       rw [step_live live,update.step,old]; rfl
     | some result =>
-      have new := Simplify.Stacks.untouched p.index z front rest
-        (by change p.index ∉ names front; rw [head]; exact p.clear)
+      have new := Simplify.Stacks.untouched i z front rest
+        (by change i ∉ names front; rw [head]; simpa [job,Action.clear] using p.clear)
       rw [write] at old new
       have left : Silent d (machine s (front++rest) (p.left a) (.values [z]))
           (machine s result a (.values [.unit])) := by

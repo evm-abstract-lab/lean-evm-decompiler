@@ -48,10 +48,10 @@ private theorem readIndex {i : Nat} (live : s.isDone = false) (read : x.lookup i
              some (machine s x a (.values [val]),[])) = _
   rw [read]; rfl
 
-private theorem exitIndex (live : s.isDone = false)
+private theorem exitIndex {body : Expr} (live : s.isDone = false)
     (hit : (xs++(p.index,w)::x).lookup p.index = some w) :
     Silent d (machine s (xs++(p.index,w)::x)
-      (.choose (.exitLoop (.var p.index)) p.body :: popMany xs (p.frame p.original a))
+      (.choose (.exitLoop (.var p.index)) body :: popMany xs (p.frame p.original a))
       (.values [.boolean true]))
       (machine s ((p.index,w)::x) a (.values [w])) := by
   apply Silent.then (now live rfl)
@@ -71,10 +71,10 @@ private theorem exitUnit (p : Counter) (live : s.isDone = false) :
 
 private theorem enter (p : Counter) (live : s.isDone = false) :
     Silent d (machine s y (testFrame p b) (.values [.boolean true]))
-      (machine s y (p.advanceFrame b) (.eval p.body)) :=
+      (machine s y (p.advanceFrame b) (.eval (p.charged.getD p.body))) :=
   (now live rfl).then (now live rfl)
 
-private theorem finishGate (p : Counter) (xs : Locals) (live : s.isDone = false)
+private theorem finishGate (p : Counter) (plain : p.charged = none) (xs : Locals) (live : s.isDone = false)
     (complete : Completion {} p.scope xs [])
     (hit : (xs++(p.index,w)::x).lookup p.index = some w) (bit : Bool) :
     Pair d d' (p.After x y a b w)
@@ -84,13 +84,15 @@ private theorem finishGate (p : Counter) (xs : Locals) (live : s.isDone = false)
       (machine s ((p.index,w)::y) (testFrame p b) (.values [.boolean (Condition.sense true bit)])) := by
   cases bit with
   | true =>
-    apply before (exitIndex live hit) (exitUnit p live)
+    apply before (exitIndex (body := p.body) live hit) (exitUnit p live)
     exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,live,live,.success .stop⟩
   | false =>
-    apply before (now live rfl) (enter p live)
+    have first := enter (d := d') (y := (p.index,w)::y) (b := b) p live
+    rw [plain,Option.getD_none] at first
+    apply before (now live rfl) first
     exact ⟨_,_,⟨0,.nil _⟩,⟨0,.nil _⟩,live,live,.success (.enter complete)⟩
 
-private theorem decideGate (p : Counter) (c : Condition.Comparison true) (xs : Locals)
+private theorem decideGate (p : Counter) (plain : p.charged = none) (c : Condition.Comparison true) (xs : Locals)
     (live : s.isDone = false)
     (eq : Scope.agree {} (xs++(p.index,w)::x) (xs++(p.index,w)::y))
     (complete : Completion {} p.scope xs [])
@@ -103,7 +105,7 @@ private theorem decideGate (p : Counter) (c : Condition.Comparison true) (xs : L
   apply c.test live eq
   intro bit
   apply before ⟨0,.nil _⟩ (restore xs live)
-  exact finishGate p xs live complete hit bit
+  exact finishGate p plain xs live complete hit bit
 
 private theorem checked (p : Counter)
     (start : ∀ {d d' : Document} {s : State} {x y : Locals} {a b : List Kont} {w : Scalar},
@@ -118,7 +120,7 @@ private theorem checked (p : Counter)
 
 private def direct (index temp : Nat) (fees : List Fee) (c : Condition.Comparison true)
     (body : Expr) : Counter :=
-  ⟨index,temp,.meter fees (branch index c.original body),.meter fees c.changed,body,{}⟩
+  ⟨index,temp,.meter fees (branch index c.original body),.meter fees c.changed,body,{},none⟩
 
 private theorem direct_checked (index temp : Nat) (fees : List Fee)
     (c : Condition.Comparison true) (body : Expr) :
@@ -127,13 +129,13 @@ private theorem direct_checked (index temp : Nat) (fees : List Fee)
   intro d d' s x y a b w live eq
   apply Repeat.priced live eq
   intro t active _
-  exact decideGate (direct index temp fees c body) c [] active eq (.same {})
+  exact decideGate (direct index temp fees c body) rfl c [] active eq (.same {})
     (by simp)
 
 private def withRead (index temp n : Nat) (head gate : List Fee) (load : Expr)
     (c : Condition.Comparison true) (body : Expr) : Counter :=
   let wrap := fun e => Expr.meter head (.bind false [some n] load (.meter gate e))
-  ⟨index,temp,wrap (branch index c.original body),wrap c.changed,body,Scope.hide n⟩
+  ⟨index,temp,wrap (branch index c.original body),wrap c.changed,body,Scope.hide n,none⟩
 
 private theorem install {n : Nat} {e : Expr} (live : s.isDone = false) :
     Silent d (machine s x (.bind [some n] e::a) (.values [v]))
@@ -160,7 +162,7 @@ private theorem read_checked (index temp n : Nat) (head gate : List Fee) (load :
   have both := Condition.push eq n v
   apply Repeat.priced ready both
   intro u running _
-  exact decideGate (withRead index temp n head gate load c body) c [(n,v)] running both
+  exact decideGate (withRead index temp n head gate load c body) rfl c [(n,v)] running both
     (.frame (Extension.hide n v)) (by
       simp [withRead,List.lookup,beq_eq_false_iff_ne.mpr fresh])
 
@@ -208,8 +210,15 @@ private theorem inlined_checked (index temp n : Nat) (head fees gate : List Fee)
     apply before (now running rfl) ⟨0,.nil _⟩
     apply Inline.test c running eq allowed still
     intro bit
-    exact finishGate counter [(n,v)] running (.frame (Extension.hide n v)) (by
+    exact finishGate counter rfl [(n,v)] running (.frame (Extension.hide n v)) (by
       simp [counter,inlinedRead,withRead,List.lookup,beq_eq_false_iff_ne.mpr fresh]) bit
+
+/-- Positions of a redundant initial guard in the original loop body.
+    Each group of prices still has its own physical instruction range. -/
+structure Rechecked where
+  read : List Fee
+  test : List Fee
+  inOperand : Bool
 
 /-- The source has a private binding exactly when nested is true. For
     an inlined read, the target stores its prices between first and gate. -/
@@ -218,6 +227,7 @@ structure Site where
   nested : Bool
   gate : List Fee
   inlined : Option Inlined := none
+  rechecked : Option Rechecked := none
 
 structure Header (index temp : Nat) (e : Expr) where
   counter : Counter
@@ -235,7 +245,7 @@ def header? (index temp : Nat) : (e : Expr) → Option (Header index temp e)
   | .meter first (.branch test (.exitLoop (.var i)) body) => do
     let c ← Condition.comparison? true test
     if ok : i = index ∧ test = c.original then
-      return ⟨direct index temp first c body,⟨first,false,[],none⟩,
+      return ⟨direct index temp first c body,⟨first,false,[],none,none⟩,
         direct_checked index temp first c body,rfl,rfl,by rw [ok.1,ok.2]; rfl,rfl⟩
     else none
   | .meter first (.bind false [some n] load
@@ -248,11 +258,11 @@ def header? (index temp : Nat) : (e : Expr) → Option (Header index temp e)
         if safe : admissible true 65536 term = true ∧ gate.all (Choice.independent n) = true then
           if let [path] := (Inline.insert n term c.changed).2 then
             return ⟨inlinedRead index temp n first fees gate term c body,
-              ⟨first,true,gate,some ⟨fees,path⟩⟩,
+              ⟨first,true,gate,some ⟨fees,path⟩,none⟩,
               inlined_checked index temp n first fees gate term c body ok.2.2 safe.1 safe.2,
               rfl,rfl,by rw [ok.1,ok.2.1,shape]; rfl,rfl⟩
       | _ => pure ()
-      return ⟨withRead index temp n first gate load c body,⟨first,true,gate,none⟩,
+      return ⟨withRead index temp n first gate load c body,⟨first,true,gate,none,none⟩,
         read_checked index temp n first gate load c body ok.2.2 value.down,
         rfl,rfl,by rw [ok.1,ok.2.1]; rfl,rfl⟩
     else none

@@ -264,6 +264,16 @@ private def replaceAfter (path : EvmLang.High.Path) (index next : SpanIndex) : N
 private def resultSpans (path : EvmLang.High.Path) (pos : SpanIndex) :
     Track.TailAssign.Spine → SpanIndex × SpanIndex
   | .here => (pos.child 0,pos)
+  | .choice yes fees =>
+    -- The original pair was the result of this arm. Its two operands
+    -- are now the right sides of the two consecutive assignments.
+    let i := if yes then 1 else 2
+    let priced := pos.child i
+    let arm := if fees.isEmpty then priced else priced.afterMeter fees
+    let args := group arm [(arm.child 0).child 0,((arm.child 1).child 0).child 0]
+    let values := replaceAfter (i::path) priced args fees.length
+    (group pos [pos.child 0,if yes then values else pos.child 1,
+      if yes then pos.child 2 else values],arm)
   | .right rest =>
     let (old,write) := resultSpans (1::path) (pos.child 1) rest
     (group pos [pos.child 0,old],write)
@@ -277,6 +287,11 @@ def beforeUpdates (path : EvmLang.High.Path) (pos : SpanIndex) :
   | .assignment spine =>
     let (old,write) := resultSpans (0::path) pos spine
     group pos [old,group write [write]]
+  | .parallel header spine =>
+    let (tail,writes) := resultSpans (1::0::0::path) (pos.child 1) spine
+    let paid := pos.child 0
+    let body := group pos [paid.afterMeter header,tail]
+    group pos [replaceAfter (0::path) paid body header.length,writes]
   | .one t => group pos [beforeUpdates (0::path) (pos.child 0) t]
   | .price fees t =>
     replaceAfter path pos (beforeUpdates (0::path) (pos.afterMeter fees) t) fees.length
@@ -317,6 +332,22 @@ private def beforeCondition (path : EvmLang.High.Path) (pos : SpanIndex)
   group pos [replaceAfter (0::path) value select site.first.length,
     group next [replaceAfter (0::1::path) use test site.use.length,next.child 1]]
 
+/-- The original read and second jump still have separate payments.
+    Both physical reads share the predicate's retained operand. The
+    discarded failure arm has no reachable instruction in this loop. -/
+private def repeatedHeader (path : EvmLang.High.Path) (step test : SpanIndex)
+    (load : Track.WhileTest.Inlined) (r : Track.WhileTest.Rechecked) : SpanIndex :=
+  let paid := if r.inOperand then step.child 0 else step
+  let read := atUse (0::path) paid (test.down load.path) r.read.length
+  let gate := paid.afterMeter r.read
+  let cond := match firstSpan test with
+    | some (f,v) => SpanIndex.replayed f v [test,.missing,.retired]
+    | none => .missing
+  let check := replaceAfter (0::1::path) gate cond r.test.length
+  let first := gate.afterMeter r.test
+  let tail := if r.inOperand then group step [first,step.child 1] else first
+  group step [read,group step [check,tail]]
+
 /-- Restore the lexical shape of both result pairs after expanding the
     actual helper calls. Only the price prefix is split off the next
     operand. Each inactive alternative has a separate conditional price. -/
@@ -356,8 +387,18 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
       | some load =>
         let paid := inner.afterMeter load.fees
         let test := paid.afterMeter site.gate
-        let value := replaceAfter (0::0::head) inner (test.down load.path) load.fees.length
-        let check := replaceAfter (1::0::head) paid (branch test) site.gate.length
+        -- Keep both physical read prices when the predicate is shared.
+        let value := if site.rechecked.isSome then
+            atUse (0::0::head) inner (test.down load.path) load.fees.length
+          else replaceAfter (0::0::head) inner (test.down load.path) load.fees.length
+        let body := match site.rechecked with
+          | some r => repeatedHeader (2::0::1::0::head) (step.child 0) test load r
+          | none => step.child 0
+        let children := [test,group test [test.child 0],body]
+        let entered := match site.rechecked, firstSpan test with
+          | some _, some (f,r) => SpanIndex.replayed f r children
+          | _, _ => group test children
+        let check := replaceAfter (1::0::head) paid entered site.gate.length
         group inner [value,check]
       | none =>
         if !site.nested then branch inner else

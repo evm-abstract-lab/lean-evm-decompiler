@@ -362,6 +362,9 @@ theorem Advances.counter {p : Counter} {n s x y a b u v} (w : Scalar)
     | enter ext =>
       have again := Stacks.counter w stack check body tail
       exact ⟨_,.eval (again.privateTest ext) body⟩
+    | prepaid ext pos =>
+      have again := Stacks.counter w stack check body tail
+      exact entered (again.privateTest ext) body pos
   · have halt : s.isDone = true := Bool.not_eq_false .. |>.mp live
     apply Advances.inactive
     exact halt

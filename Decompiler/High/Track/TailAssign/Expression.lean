@@ -1,4 +1,4 @@
-import Decompiler.High.Track.TailAssign.Finish
+import Decompiler.High.Track.TailAssign.Parallel
 
 /-!
 While the two continuations differ, the machine still evaluates all
@@ -63,19 +63,62 @@ theorem Moves.eval (live : s.isDone = false) (stack : Frames (names x) a b)
   | branch left right => exact .pair live rfl rfl (.eval (.push stack (.choose left right)) (.same _))
   | loop body => exact .pair live rfl rfl (.run stack (.body body))
   | whileDo body => exact .pair live rfl rfl (.run stack (.body (.branch body (.same _))))
-  | @assignment i t old new diff tail =>
+  | ignore fs body => exact .pair live rfl rfl (.eval (.push stack (.ignore fs)) body)
+  | prepaid clear tail => exact .pair live rfl rfl (.prepaid _ stack clear tail)
+  | @assignment job old new tail =>
     intro z es step
-    have enter : d.step (machine s x a (.eval (.bind false [some t] old (.assign i (.var t))))) =
-        some (machine s x (.bind [some t] (.assign i (.var t))::a) (.eval old),[]) := by
+    have enter : d.step (machine s x a (.eval (.bind false job.temps old job.emit))) =
+        some (machine s x (.bind job.temps job.emit::a) (.eval old),[]) := by
       rw [step_live live]; rfl
     cases Option.some.inj (enter.symm.trans step)
-    exact ⟨0,_,0,.nil _,.tail (.root i t diff) stack rfl tail,fun _ => Nat.zero_lt_one⟩
+    exact ⟨0,_,0,.nil _,.tail (.root job) stack rfl tail,fun _ => Nat.zero_lt_one⟩
+
+/-- The target installs the inner binding frame one silent step earlier.
+    The fee lists are concatenated in execution order. Only after the
+    entire leading list succeeds does the source enter that binding. -/
+theorem Moves.prepaid {w ns fs gs} (live : s.isDone = false) (job : Action)
+    (stack : Frames (names x) a b) (clear : job.clear (List.filterMap id ns)) (tail : Finish job u v) :
+    Moves d 3
+      (machine s x (.bind job.temps job.emit::a) (.eval (.meter fs (.bind w ns (.meter gs e) u))))
+      (machine s x (.bind ns v::b) (.eval (.meter (fs ++ gs) e))) := by
+  cases fs with
+  | nil =>
+    let mid := machine s x (.bind job.temps job.emit::a) (.eval (.bind w ns (.meter gs e) u))
+    have frame := Frames.pendingBind (.root job) stack clear tail
+    have enter : d.step (machine s x (.bind job.temps job.emit::a)
+        (.eval (.meter [] (.bind w ns (.meter gs e) u)))) = some (mid,[]) := by
+      rw [step_live live]; rfl
+    have bind : d.step mid = some (machine s x (.bind ns u::.bind job.temps job.emit::a)
+        (.eval (.meter gs e)),[]) := by
+      unfold mid
+      rw [step_live live]; rfl
+    exact Moves.silent (n := 1) (k := 1) live
+      (.cons (a := []) (b := []) (y := mid) enter (Steps.one bind)) (.eval frame (.same _))
+  | cons g rest =>
+    have bill (ks : List Kont) (es : List Fee) (term : Expr) :
+        transition d (machine s x ks (.eval (.meter (g::es) term))) = (do
+          let t ← charge x s g
+          some (machine t x ks (.eval (.meter es term)),observeExit t)) := rfl
+    cases got : charge x s g with
+    | none => apply Moves.stuck; rw [step_live live,bill,got]; rfl
+    | some t =>
+      exact .pair live (by rw [bill,got]; rfl)
+        (by rw [List.cons_append,bill,got]; rfl) (.prepaid job stack clear tail)
 
 theorem Moves.tail (live : s.isDone = false) (p : Pending) (stack : Frames ks a b)
-    (shape : names x = p.keys ++ ks) (code : Finish p.index e f) :
+    (shape : names x = p.keys ++ ks) (code : Finish p.job e f) :
     Moves d 0 (machine s x (p.left a) (.eval e)) (machine s x (p.right b) (.eval f)) := by
   cases code with
-  | scalar scalar => exact p.terminal live stack shape scalar
+  | scalar job diff scalar => exact p.terminal job diff live stack shape scalar
+  | pair job clear => exact p.parallel job clear live stack shape
+  | exit =>
+    have frames := Frames.pendingLeave p stack
+    rw [← shape] at frames
+    exact .pair live rfl rfl (.eval frames (.same _))
+  | branch yes no =>
+    have frames := Frames.pendingChoose p stack yes no
+    rw [← shape] at frames
+    exact .pair live rfl rfl (.eval frames (.same _))
   | price sub => exact paid live (.tail p stack shape sub) (.tail p stack shape (.price sub))
   | seq rest =>
     have frames := Frames.pendingNext p stack rest

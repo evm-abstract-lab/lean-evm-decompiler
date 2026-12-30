@@ -165,8 +165,8 @@ private def carriedLoops : Flow.SiteTree → Nat
     function table is fixed. The new document goes through the same
     type checker as the other proposals. -/
 private def directUpdates (p : Plan) : Plan := Id.run do
-  let some (_,changed) := p.choices | return p
-  unless changed.hasCounter do return p
+  let counter := p.choices.any (fun edit => edit.2.hasCounter)
+  unless counter || p.sites.any (fun tree => carriedLoops tree > 0) do return p
   let some edit := Track.TailAssign.optimize? p.evidence.document.body | return p
   let out := Track.TailAssign.publish p.evidence edit
   if h : FastCheck.valid out.document then
@@ -221,7 +221,7 @@ private def simplifyPlan (initial : Plan) (original : EvmLang.High.Expr) (count 
     else scalar
   if count > 65536 then outlined plan share else
   match Track.Choice.optimize? plan.evidence share with
-  | none => outlined plan share
+  | none => directUpdates (outlined plan share)
   | some (fresh,trace) =>
     let candidate := {plan with
       evidence := fresh
