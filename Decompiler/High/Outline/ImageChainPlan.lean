@@ -14,11 +14,11 @@ private def combined? (log : Occurrences.Log) (plan : Plan) (busy : Array Bool)
   guard (pick.first ≥ width)
   let start := pick.first-width
   let step ← log[pick.first]?.join
-  let [a,b] ← step.imageChoice | none
-  guard (!step.line.fees.isEmpty)
+  let ids@(a::more) ← step.imageChoice | none
+  guard (more.length ≤ 1 && !step.line.fees.isEmpty)
   let tail ← plan.sites[pick.first+pick.count]?
   guard (tail.form == .linear && !tail.live.isEmpty && tail.count ≤ 6 &&
-    tail.inputs.all (fun n => n == a || n == b) && step.last < tail.first+tail.count)
+    tail.inputs.all ids.contains && step.last < tail.first+tail.count)
   let mut free := []
   let mut bound := []
   let mut front := []
@@ -37,9 +37,9 @@ private def combined? (log : Occurrences.Log) (plan : Plan) (busy : Array Bool)
   -- the choice to consume a value introduced in the prep itself.
   guard (visible ≥ 2 && step.operands.any bound.contains && free.length ≤ 5)
   let first::head := front.reverse | none
-  let raw ← ImageChoice.propose? 2 step.line.value
+  let raw ← ImageChoice.propose? ids.length step.line.value
   let rest ← (log.extract tail.first (tail.first+tail.count)).toList.mapM (Option.map (·.line))
-  let p : Site := ⟨first,head,a,b,step.line.fees,raw,rest⟩
+  let p : Site := ⟨first,head,a,more.head?,step.line.fees,raw,rest⟩
   guard (p.span == width+pick.count+tail.count && !tail.live.contains a)
   let args := free.reverse
   let c ← compile p args
@@ -79,24 +79,24 @@ private def family? (log : Occurrences.Log) (plan : Plan) (busy : Array Bool)
   guard (sites.size + picks.length == plan.sites.size)
   return ⟨table.toList,sites,plan.saved⟩
 
-/-- At most one complete pair of families. Each occurrence consumes
-    a prep of two to four statements and one old suffix call. -/
+/-- Each occurrence consumes a prefix of two to four statements and a
+    complete suffix call. The image-choice planner needs four calls,
+    giving at least eight sites before the two families are merged. -/
 def merge? (log : Occurrences.Log) (plan : Plan) : Option Plan := do
-  guard (plan.sites.size ≥ 10 && plan.functions.any fun f =>
-    f.result == [.number,.number,.bytes] && (f.body matches .branch ..))
+  guard (plan.sites.size ≥ 8 && plan.functions.any fun f =>
+    (f.result == [.number,.bytes] || f.result == [.number,.number,.bytes]) && (f.body matches .branch ..))
   let mut groups : Std.HashMap Nat (List Use) := {}
   let mut counts := Array.replicate plan.functions.length 0
   for (_,site) in plan.sites do
     counts := counts.modify site.function (·+1)
-    if site.form == .imageChoice && site.live.length == 2 then
+    if site.form == .imageChoice && (site.live.length == 1 || site.live.length == 2) then
       groups := groups.alter site.function fun prior => some (site::prior.getD [])
   guard (!groups.isEmpty)
   let mut busy := Array.replicate log.size false
   for (_,site) in plan.sites do
     for i in [site.first:site.first+site.count] do busy := busy.set! i true
   for (id,picks) in groups do
-    guard (counts[id]? == some picks.length)
-    if picks.length < 5 then continue
+    if picks.length < 4 || counts[id]? != some picks.length then continue
     for width in [4,3,2] do
       if let some next := family? log plan busy counts picks width then return next
   none

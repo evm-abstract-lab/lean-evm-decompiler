@@ -394,23 +394,24 @@ private def imageChainAt (q : Simplify.Scope) (site : Use) (width : Nat)
   let first ← readLine e
   let head ← readLines first.tail (width-1)
   match eq : head.tail with
-  | .bind false [some a,some b] (.meter (price::prices) raw) body =>
-    let ⟨choice,matched⟩ ← ImageChoice.parse? 2 raw
+  | .bind false names (.meter (price::prices) raw) body =>
+    let some a::more := names | none
+    let ⟨choice,matched⟩ ← ImageChoice.parse? names.length raw
     let rest ← readLines body (site.count-width-choice.span)
-    let p : ImageChain.Site := ⟨first.line,head.lines,a,b,price::prices,choice,rest.lines⟩
+    let p : ImageChain.Site := ⟨first.line,head.lines,a,more.head?.join,price::prices,choice,rest.lines⟩
     let c ← ImageChain.compile p site.inputs
     let r ← ImageChain.results? q p c.join.tail.finalNames site.live
     let ⟨f,found⟩ ← (q.table.find? (·.name == site.function)).attach
-    if ok : p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
+    if ok : p.slots = names ∧ p.span = site.count ∧ (∀ n ∈ site.inputs, q.visible n = true) ∧
         p.first.fees.all q.keepFee = true ∧ f.name = site.function ∧
         f.params.map Prod.fst = 0 :: List.range' 1 site.inputs.length ∧ f.body = c.body r.ids then
       return ⟨rest.tail,r.next,site.count,r.use f.name site.inputs,by
         intro out h
-        obtain ⟨_,known,bill,identity,params,same⟩ := ok
+        obtain ⟨slots,_,known,bill,identity,params,same⟩ := ok
         have original : p.source rest.tail = e := by
-          change first.line.wrap (block head.lines (.bind false [some a,some b]
+          change first.line.wrap (block head.lines (.bind false p.slots
             (.meter (price::prices) choice.source) (block rest.lines rest.tail))) = e
-          rw [matched,rest.same,← eq,head.same,first.same]
+          rw [slots,matched,rest.same,← eq,head.same,first.same]
         exact Eq.mp (congrArg (fun input =>
           Simplify.Code q input (r.use f.name site.inputs out)) original)
           (.extract (c.share r known bill (by rw [identity]; exact found) params same rest.tail out) h)⟩

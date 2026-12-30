@@ -633,9 +633,10 @@ private def visit (env : Symbols) (log : Log) : Expr → Log
           else next
         | none =>
           let point := if w then none else imageChoice? ns rhs
-          -- Both words must be dead beyond a proposed common suffix.
-          -- Include their price-only uses in the same last-use bound.
+          -- Every result must be dead beyond a proposed common suffix.
+          -- Include price-only uses in the same last-use bound.
           let env' := match point.bind (·.imageChoice) with
+            | some [a] => env.insert a log.size
             | some [a,b] => (env.insert a log.size).insert b log.size
             | _ => ns.foldl (fun (m : Symbols) (n : Option Nat) => n.elim m m.erase) env
           -- Finish reading the old index before transferring the log.

@@ -42,23 +42,22 @@ structure Scope where
   reserved : Std.HashSet Nat := {}
   /-- A fragment can hide a binding without introducing a helper. -/
   checkNames : Bool := false
-  /-- Before outlining a fragment can remove one local whose value
-      depends on execution. Its number alone is enough to prevent reuse. -/
-  omitted : Option Nat := none
+  /-- Private results may be absent from a continuation. Keep these
+      names separate from the substitution table. -/
+  omitted : List Nat := []
 
 def Scope.tracks (q : Scope) : Bool := q.checkNames || !q.table.isEmpty
 
 theorem Scope.tracks_table {q : Scope} (active : q.table ≠ []) : q.tracks = true := by
   simp [tracks,active]
 
-/-- Outside a function table, the omitted name is a single natural
-    number. Testing it needs no hash operation in the kernel. Outlining
-    uses the full census of available parameters and locals as before. -/
+/-- A short list of omitted names is enough before outlining.
+    No hashed membership test is needed during kernel replay. -/
 def Scope.visible (q : Scope) (n : Nat) : Bool :=
   if q.tracks then q.names.contains n else q.omitted.all (· != n)
 
 def Scope.hide (n : Nat) : Scope :=
-  {limit := n+1, omitted := some n}
+  {limit := n+1, omitted := [n]}
 
 theorem Scope.visible_hide (n i : Nat) :
     (Scope.hide n).visible i = true ↔ i ≠ n := by

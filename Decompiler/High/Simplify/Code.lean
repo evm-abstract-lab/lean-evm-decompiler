@@ -46,6 +46,29 @@ def LocalEvaluation (q : Scope) (n : Nat) (e u v : Expr) : Prop :=
     Pair d d' (SameValues x y a b)
       (machine s x (.bind [some n] u::a) (.eval e)) (machine s y b (.eval v))
 
+/-- Select either one live component or no result at all. -/
+inductive Kept where
+  | neither
+  | one (first : Bool)
+  deriving Inhabited
+
+def Kept.select {α : Type} (first : Bool) (x y : α) : α :=
+  if first then x else y
+
+/- A projected value may only read names that survived earlier
+    projections. Pure operands discarded by this projection still run
+    on the source machine, including when a lookup would fail. -/
+mutual
+def Kept.available (q : Scope) : Expr → Bool
+  | .var n => q.retains n
+  | .apply _ _ args => Kept.allAvailable q args
+  | _ => true
+
+def Kept.allAvailable (q : Scope) : List Expr → Bool
+  | [] => true
+  | e::es => Kept.available q e && Kept.allAvailable q es
+end
+
 mutual
 /-- The successful output is related to the actual input tree. No
     hypothesis about the accuracy of the liveness or cost estimate. -/
@@ -79,6 +102,14 @@ inductive Code : Scope → Expr → Expr → Prop where
       Code q (.branch e a u) (.branch e' b v)
   | andThen {q a b u v} : Code q a b → Code q u v → Code q (.andThen a u) (.andThen b v)
   | orElse {q a b u v} : Code q a b → Code q u v → Code q (.orElse a u) (.orElse b v)
+  /-- Hide the entire output tuple, including from price operands. -/
+  | ignored {o : Omissions} {ns : List (Option Nat)} {fs a b u v} :
+      ns.filterMap id ≠ [] → Finish o.scope .neither (.meter fs a) b →
+      Code (o.hide (ns.filterMap id)).scope u v →
+      Code o.scope (.bind false ns (.meter fs a) u) (.seq b v)
+  | component {o : Omissions} {n m : Nat} {first fs a b u v} :
+      Finish o.scope (.one first) (.meter fs a) b → Code (o.single n m first).scope u v →
+      Code o.scope (.bind false [some n,some m] (.meter fs a) u) (.bind false [some (Kept.select first n m)] b v)
   /-- The source still pushes a result. Check every use in the
       continuation with its name hidden, even for dynamic charges. -/
   | counter {p : Counter} {n src dst u v} :
@@ -107,6 +138,20 @@ inductive Code : Scope → Expr → Expr → Prop where
       (∀ {x y}, q.agree x y → compute x (.apply name fs es) = some value) →
       Code q (.apply name fs es) (.literal value)
   | priced {q fs gs a b} : Bill q fs gs → Code q a b → Code q (.meter fs a) (.meter gs b)
+/-- The prefix of each branch still evaluates all its original
+    statements. Only pure terminal values may be removed. -/
+inductive Finish : Scope → Kept → Expr → Expr → Prop where
+  | tuple {q xs} : admissibleList true 65536 xs = true →
+      Finish q .neither (.tuple xs) (.literal .unit)
+  | part {q first a b} : admissible true 65536 a = true → admissible true 65536 b = true →
+      Kept.available q (Kept.select first a b) = true →
+      Finish q (.one first) (.tuple [a,b]) (Kept.select first a b)
+  | price {q keep fs gs a b} : Bill q fs gs → Finish q keep a b → Finish q keep (.meter fs a) (.meter gs b)
+  | seq {q keep e f a b} : Code q e f → Finish q keep a b → Finish q keep (.seq e a) (.seq f b)
+  | bind {q keep w names e f a b} : Code q e f → Finish q keep a b →
+      Finish q keep (.bind w names e a) (.bind w names f b)
+  | branch {q keep c c' a b e f} : Code q c c' → Finish q keep a b → Finish q keep e f →
+      Finish q keep (.branch c a e) (.branch c' b f)
 inductive Codes : Scope → List Expr → List Expr → Prop where
   | nil {q} : Codes q [] []
   | cons {q a b xs ys} : Code q a b → Codes q xs ys → Codes q (a::xs) (b::ys)

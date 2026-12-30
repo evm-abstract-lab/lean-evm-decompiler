@@ -29,6 +29,16 @@ inductive Related (d d' : Document) : Nat → Machine → Machine → Prop where
       Related d d' 0 (machine s x a (.start u)) (machine s y b (.start v))
   | eval {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v →
       Related d d' 1 (machine s x a (.eval u)) (machine s y b (.eval v))
+  /-- Until the selected value is delivered, both machines keep
+      the same locals above the pending result binder. -/
+  | finish {s x y a b u v} (p : Pending) (front : Locals) :
+      Stacks d'.functions p.outer.scope x y a b → front.length = p.pops.sum → Finish p.outer.scope p.kind u v →
+      (∀ items, u = .tuple items → readTerms (image s true) (front++x) items ≠ none) →
+      Related d d' 1 (machine s (front++x) (p.left a) (.eval u))
+        (machine s (front++y) (p.right b) (.eval v))
+  | landing {s x y a b c t} (p : Pending) (front : Locals) :
+      Stacks d'.functions p.outer.scope x y a b → front.length = p.pops.sum → Landing p.kind c t →
+      Related d d' 0 (machine s (front++x) (p.left a) c) (machine s (front++y) (p.right b) t)
   | discard {q s x y a b e e' u v} : Stacks d'.functions q x y a b → Discard q e e' → Code q u v →
       Related d d' 1 (machine s x (.next u::a) (.eval e)) (machine s y (.next v::b) (.eval e'))
   | inside {q s x y a b u v} : Stacks d'.functions q x y a b → Code q u v → meterInOperand v = true → 0 < q.limit →

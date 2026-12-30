@@ -322,6 +322,8 @@ private def beforeCondition (path : EvmLang.High.Path) (pos : SpanIndex)
     operand. Each inactive alternative has a separate conditional price. -/
 def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Trace → SpanIndex
   | .same => pos
+  | .withoutResults => .missing
+  | .component first => group pos (if first then [pos,.missing] else [.missing,pos])
   | .series first last => beforeChoices path (beforeChoices path pos last) first
   | .condition site => beforeCondition path pos site
   | .field prices reverse =>
@@ -394,7 +396,7 @@ def beforeChoices (path : EvmLang.High.Path) (pos : SpanIndex) : Track.Choice.Tr
     group pos [one,group pos [two,beforeChoices (1::1::path) (pos.child 1) more]]
   | .inside t => group pos [beforeChoices (0::path) (pos.child 0) t]
   | .price fs t => replaceAfter path pos (beforeChoices (0::path) (pos.afterMeter fs) t) fs.length
-  | .pair a b =>
+  | .pair a b | .nestedPair a b =>
     group pos [beforeChoices (0::path) (pos.child 0) a,beforeChoices (1::path) (pos.child 1) b]
   | .arms a b =>
     group pos [pos.child 0,beforeChoices (1::path) (pos.child 1) a,beforeChoices (2::path) (pos.child 2) b]

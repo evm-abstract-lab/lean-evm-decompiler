@@ -4614,16 +4614,16 @@ def check_padded_range(data, fn):
     write, joined = rest.split("};")
     assert hold.strip() == ("let x3 = (x1 + x2);\n"
                             "  let x4 = @gas(3, 3, 3) (31 & x1);\n"
-                            "  let (_, x11, x12) = @gas(3, 3, 3, 10) if (x4 == 0) {\n"
-                            "    (x4, x3, x0)")
+                            "  let (x10, x11) = @gas(3, 3, 3, 10) if (x4 == 0) {\n"
+                            "    (x3, x0)")
     price = "memory(3, x5, 32, 0)"
     assert write.count(price) == 2 and write.index(price) < write.index("exponent(10, x7)") < write.rindex(price)
-    assert "@gas(3, 3, 3, 2) (x4, (32 + x5), x9)" in write
+    assert "@gas(3, 3, 3, 2) ((32 + x5), x9)" in write
     assert joined.strip() == (
-        "let x13 = @gas(1, 2, 3, 2, 2, 2, 2, 2, 2, 3, 3, memory(3, 64, 32, 0)) "
-        "unpack_bytes<uint256>(slice_zero_padded(x12, 64, 32));\n"
-        "  let x14 = @gas(3, 3, 3) (x11 - x13);\n"
-        "  (x13, x14, x12)")
+        "let x12 = @gas(1, 2, 3, 2, 2, 2, 2, 2, 2, 3, 3, memory(3, 64, 32, 0)) "
+        "unpack_bytes<uint256>(slice_zero_padded(x11, 64, 32));\n"
+        "  let x13 = @gas(3, 3, 3) (x10 - x12);\n"
+        "  (x12, x13, x11)")
     inside = [m for m in data["mapping"] if body["start"] <= m["start"] < body["end"]]
     jumps = set()
     for opcode, role, term in [(0x01, "value", "(x1 + x2)"),
@@ -4632,8 +4632,8 @@ def check_padded_range(data, fn):
                                (0x51, "value", "slice_zero_padded(x0, x5, 32)"),
                                (0x0a, "value", "evm.exp(256, "),
                                (0x52, "statement", "overlay(x0, x5,"),
-                               (0x51, "value", "slice_zero_padded(x12, 64, 32)"),
-                               (0x03, "value", "(x11 - x13)")]:
+                               (0x51, "value", "slice_zero_padded(x11, 64, 32)"),
+                               (0x03, "value", "(x10 - x12)")]:
         hits = [m for m in inside if rows[m["step"]]["opcode"] == opcode and m["role"] == role
                 and term in text[m["start"]:m["end"]]]
         assert len(hits) == len({m["step"] for m in hits}) == len(calls), term

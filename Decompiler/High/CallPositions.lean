@@ -162,7 +162,10 @@ private def imageArm (path : Path) (pos : SpanIndex) : EvmLang.High.Expr → Spa
     group pos [first,imageArm (1::path) (pos.child 1) tail]
   | .meter fees last =>
     attach path pos (imageArm (0::path) (pos.afterMeter fees) last) fees.length
-  | _ => pos
+  | .tuple _ | .literal .unit => pos
+  -- A bare word is the first result. The appended byte image is
+  -- private to the helper and must not receive that word's source.
+  | _ => pos.child 0
 
 /-- The source was one straight-line block. Visit each original
     expression at its owning declaration and omit the private return
@@ -172,14 +175,18 @@ private def splice (tail : SpanIndex) : Nat → SpanIndex → SpanIndex
   | n+1,head => group head [head.child 0,splice tail n (head.child 1)]
 
 private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
-    (st : State) (e : EvmLang.High.Expr) (writes : Bool) : Option Line := do
+    (st : State) (statement : @& EvmLang.High.Expr) (e : EvmLang.High.Expr) (writes : Bool) :
+    Option Line := do
   if let some within := st.active then
     if within.choiceAt == st.pos then
       -- Both original arms and the single join price belong to this
       -- declaration. Skip the arm-local sites exactly once.
       let (fees,raw) := Outline.Occurrences.unmeter e
       let .branch _ yes no := raw | none
-      let p ← Outline.ImageChoice.propose? 2 raw
+      -- The enclosing binding counts the source words. The helper's
+      -- extra byte result has no physical operation of its own.
+      let .bind false names .. := statement | none
+      let p ← Outline.ImageChoice.propose? names.length raw
       let price := pos.child 0
       let head := price.afterMeter fees
       let branch := 0::0::path
@@ -435,11 +442,11 @@ mutual
 private def expand (defs : Array Helper) (path : Path) (pos : SpanIndex) (st : State) :
     EvmLang.High.Expr → SpanIndex × State
   | .literal _ | .var _ | .buffer | .nextIter => (pos,st)
-  | .bind _ _ a b | .seq a b =>
+  | statement@(.bind _ _ a b) | statement@(.seq a b) =>
     let ordinary := fun _ : Unit =>
       let state := {st with pos := st.pos+1}
       let writes := match (Outline.Occurrences.unmeter a).2 with | .setBuffer _ => true | _ => false
-      let parts := match relocated defs path pos state a writes with
+      let parts := match relocated defs path pos state statement a writes with
         | some entry => entry
         | none =>
           let (first,state) := expand defs (0::path) (pos.child 0) state a

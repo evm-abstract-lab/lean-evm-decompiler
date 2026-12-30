@@ -5,7 +5,7 @@ import Decompiler.High.Outline.Selection
 /-!
 A conditional byte update may leave the image unchanged or carry out
 a sequence of writes. Each arm returns its own final image, optionally
-after the entire result tuple consumed by the enclosing binding.
+after the scalar or tuple consumed by the enclosing binding.
 -/
 namespace Decompiler.High.Outline.ImageChoice
 open EvmLang EvmLang.High EvmSemantics EVM Flow DecompilerBase.Structured Simplify
@@ -15,11 +15,18 @@ structure Arm where
   lines : List Line
   fees : List Fee
   values : List Expr
+  scalar : Bool
 
-def ending (es : List Expr) : Expr :=
-  if es.isEmpty then .literal .unit else .tuple es
+/-- A scalar and a one-element tuple produce the same values but
+    have different source syntax and different evaluation steps. -/
+def result : Bool → List Expr → Expr
+  | true, [e] => e
+  | _, es => .tuple es
 
-def Arm.source (a : Arm) := block a.lines (Meters a.fees (ending a.values))
+def ending (scalar : Bool) (es : List Expr) : Expr :=
+  if es.isEmpty then .literal .unit else result scalar es
+
+def Arm.source (a : Arm) := block a.lines (Meters a.fees (ending a.scalar a.values))
 
 structure Site where
   test : Expr
@@ -38,9 +45,11 @@ private def changes : Nat → Expr → Bool
 private def proposal (count : Nat) (arm : Expr) : Option Arm := do
   let (ls,fs,value) ← IndexLoop.statements 13 arm
   match value with
-  | .literal .unit => guard (count == 0); return ⟨ls,fs,[]⟩
-  | .tuple vs => guard (count > 0 && vs.length == count); return ⟨ls,fs,vs⟩
-  | _ => none
+  | .literal .unit => guard (count == 0); return ⟨ls,fs,[],false⟩
+  | .tuple vs => guard (count > 0 && vs.length == count); return ⟨ls,fs,vs,false⟩
+  | e =>
+    guard (count == 1 && admissible true limit e)
+    return ⟨ls,fs,[e],true⟩
 
 /-- Bound discovery and stop before examining either arm in detail if
     neither has a leading sequence of bindings ending at a write. -/
