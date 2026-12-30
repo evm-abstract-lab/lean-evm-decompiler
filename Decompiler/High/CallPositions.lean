@@ -149,6 +149,34 @@ private def indexHead (path : Path) (head : SpanIndex) (source : EvmLang.High.Ex
     let check := attach atTest meter (group test (condition::arms)) p.checks.length
     group head [head.down [0,1],group loop [group loop [check,update]]]
 
+/-- Restore the source loop tree without manufacturing a second
+    tuple. The grouped advance prices stay before the first assignment,
+    but each ADD or SUB links to its own right-hand side. Only a
+    standalone helper still materializes the three returned words. -/
+private def wordHead (path : Path) (head call : SpanIndex) (source : EvmLang.High.Expr)
+    (standalone : Bool) : SpanIndex :=
+  match Outline.WordLoop.parse? source with
+  | none => .missing
+  | some p =>
+    let seed := group call [call.child 1,call.child 2,call.child 3]
+    let loop := head.down [1,0]
+    let meter := loop.child 0
+    let test := meter.afterMeter (p.template.guard.map Fee.fixed)
+    let atTest := 0::0::1::path
+    let payload := loop.child 1
+    let write := payload.child 1
+    let moves := write.child 1
+    let first := (moves.child 0).afterMeter (p.template.advance.map Fee.fixed)
+    let second := moves.down [1,0]
+    let third := moves.down [1,1]
+    let terms := group moves [first.child 0,second.child 0,third.child 0]
+    let step := attach (1::1::2::0::atTest) (moves.child 0) terms p.template.advance.length
+    let copy := group payload [payload.child 0,group write [write.child 0,step]]
+    let result := if standalone then head.down [1,1] else .missing
+    let gate := attach atTest meter (group test [test,group result [result],copy]) p.template.guard.length
+    let update := group moves [first,group second [second,group third [third,.missing]]]
+    group head [seed,group loop [group loop [gate,update]]]
+
 /-- Each source byte write has become a private binding in its
     original arm. Rebuild the setter node for the physical site walker.
     The appended image has no source operation or charge of its own. -/
@@ -253,16 +281,15 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     let loc ← firstSpan call
     let prices := call.child 0
     let head := if imageOnly then head else helper.atCall call
-    let loop := head.child 0
-    let seed := group call [call.child 1,call.child 2,call.child 3]
-    let source := group loop [seed,loop.child 1]
-    let amount := (Outline.Occurrences.unmeter e).1.length
+    let (fs,old) := Outline.Occurrences.unmeter e
+    let source := wordHead (0::0::path) head call old false
+    let amount := fs.length
     let next := {st with
       pending, pos := site.first+8,
       links := st.links.push ⟨site.function,loc,site.count⟩}
     let start := attach (0::path) prices source amount
     if imageOnly then return ⟨start,pos.child 1,next⟩
-    return ⟨start,head.child 1,{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
+    return ⟨start,head.down [1,1],{next with active := some ⟨site.count-8,pos.child 1,true,false,false,0⟩}⟩
   if site.form == .selection || site.form == .checked ||
       site.form == .wordLoop || site.form == .indexLoop || site.form == .indexImage then
     let imageOnly := site.form == .indexImage
@@ -282,7 +309,8 @@ private def relocated (defs : Array Helper) (path : Path) (pos : SpanIndex)
     -- resides in the function. Argument zero captures the byte image.
     let head := if site.inputs.isEmpty then head else helper.atCall call
     let head := if site.form == .wordLoop then
-        group head [group call [call.child 1,call.child 2,call.child 3],head.child 1]
+        wordHead (if fees.isEmpty then 0::path else 0::0::path) head call
+          (Outline.Occurrences.unmeter e).2 true
       else if site.form == .indexLoop || imageOnly then
         indexHead (0::0::path) head (Outline.Occurrences.unmeter e).2 imageOnly
       else if site.form == .checked then

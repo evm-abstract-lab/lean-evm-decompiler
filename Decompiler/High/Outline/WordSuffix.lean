@@ -41,7 +41,7 @@ def Suffix.tail (p : Suffix q j args ls) :=
   blockWithEnd (endOperand p.window args) p.generated.lines (yieldValues p.results.selected)
 
 private def saved (w : Words) (m : ByteArray) (z : Locals) :=
-  w.locals 12 ((15,contents m)::z)
+  w.captured m z
 
 /-- The initial arguments remain below the loop results. The additions
     use the original machine word operation, including wraparound. -/
@@ -70,18 +70,13 @@ theorem Suffix.run {im : Option Scalar} {input : Words} (p : Suffix q j args ls)
     (read : readTerms im x args = some input.values) :
     Pair d d' (Resume q p.results.next x y a b u v)
       (machine (withMemory s m) x (.bind (names j) (block ls u)::a) (.values w.values))
-      (machine s (params input initial) (.bind slots p.tail::.restore y::continuation p.results v::b)
-        (.values (w.values ++ [contents m]))) := by
+      (machine s (saved w m (params input initial)) (.pop 4::.restore y::continuation p.results v::b)
+        (.eval p.tail)) := by
   let old := w.locals j x
-  let new := saved w m (params input initial)
   have left : d.step (machine (withMemory s m) x (.bind (names j) (block ls u)::a) (.values w.values)) =
       some (machine (withMemory s m) old (.pop 3::a) (.eval (block ls u)),[]) := by
     rw [step_live (show (withMemory s m).isDone = false from live)]; rfl
-  have right : d'.step (machine s (params input initial) (.bind slots p.tail::.restore y::continuation p.results v::b)
-      (.values (w.values ++ [contents m]))) = some
-        (machine s new (.pop 4::.restore y::continuation p.results v::b) (.eval p.tail),[]) := by
-    rw [step_live live]; rfl
-  apply before (.one left) (.one right)
+  apply before (.one left) ⟨0,.nil _⟩
   have ext : Extension q (hidden q j) (w.locals j []) [] :=
     restored (Scope.tracks_table active) clean rfl (by simp) (by simp) (by simp)
   apply p.generated.lowered.runWithEnd (capturedEnd p.window j w m initial read) live

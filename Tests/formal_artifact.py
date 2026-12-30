@@ -663,13 +663,13 @@ def check_copy_window(temp):
         helper = text[node["start"]:node["end"]]
         assert "memory(3, 64, 32, 0)" in helper
         if different:
-            assert helper.endswith("(x21, x20)")
+            assert helper.endswith("(x17, x16)")
             assert "@gas(3, 3, 3) (182 - x22)" in text
             assert "@gas(3, 2, 3, 3, 3) ((x26 + x27) - x36)" in text
         else:
-            assert helper.endswith("let x22 = @gas(3, 3, 3) ((x3 + x2) - x21);\n  (x21, x22, x20)")
+            assert helper.endswith("let x18 = @gas(3, 3, 3) ((x3 + x2) - x17);\n  (x17, x18, x16)")
             assert "f0(buffer, x15, 131, 51)" in doc["reading"]
-            wrong = text.replace("((x3 + x2) - x21)", "((x3 + x1) - x21)", 1)
+            wrong = text.replace("((x3 + x2) - x17)", "((x3 + x1) - x17)", 1)
             verify_text(temp / "copy-window.evm", code, wrong, 1)
         verify_text(temp / "copy-window.evm", code, text)
 
@@ -698,15 +698,16 @@ def check_word_loops(temp):
         doc = data["formal"]
         assert doc["status"] == "certified"
         [copy] = [item for item in doc["certificate"]["functions"]
-                  if "break (x4, x5, x6, x11)" in doc["reading"][
+                  if "while (x6 >= 32)" in doc["reading"][
                       item["body"]["readingStart"]:item["body"]["readingEnd"]]]
         assert len(copy["calls"]) == 8
         view = doc["reading"]
         assert view.count("evm.sstore(") == 9
-        assert view.count("loop ->") == 2
+        assert view.count("loop ->") == view.count("while (x6 >= 32)") == 1
         first = "x4 + 32" if a else "32 + x4"
         second = "x5 + 32" if b else "32 + x5"
-        assert f"(({first}), ({second}), (x6 - 32))" in view
+        assert f"x4 = ({first});\n    x5 = ({second});\n    x6 = (x6 - 32)" in view
+        assert "  };\n  (x4, x5, x6, x11)\n}" in view
         assert f'f{copy["id"]}(buffer, (x2 + 32), 16, x1)' in view
         assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
         verify_text(temp / "copy-order.evm", source, doc["text"])
@@ -723,11 +724,11 @@ def check_word_loops(temp):
     assert doc["reading"].count("buffer = f0(buffer, ") == 9
     assert doc["reading"].startswith(
         "fn f0(x0: bytes, x1: uint256, x2: uint256, x3: uint256) -> bytes {")
-    assert "((x4 + 32), (32 + x5), (x6 - 32))" in doc["reading"]
-    assert "  x15\n}" in doc["reading"]
+    assert "x4 = (x4 + 32);\n    x5 = (32 + x5);\n    x6 = (x6 - 32)" in doc["reading"]
+    assert "  x11\n}" in doc["reading"]
     assert set(range(len(doc["certificate"]["rows"]))) == {m["step"] for m in data["mapping"]}
     verify_text(temp / "copy-image.evm", source, doc["text"])
-    verify_text(temp / "copy-image.evm", source, doc["text"].replace("  x15\n}", "  x0\n}"), 1)
+    verify_text(temp / "copy-image.evm", source, doc["text"].replace("  x11\n}", "  x0\n}"), 1)
 
 
 def check_overlapping_loop(temp):
@@ -4818,7 +4819,7 @@ def router_roundtrip(temp):
     data = artifact(source)
     formal = data["formal"]
     assert formal["status"] == "certified", formal.get("reason")
-    for word in ("loop ", "continue", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
+    for word in ("while ", "x6 = (x6 - 32)", "unless ", "evm.staticcall_into(", "evm.call_into(", "evm.keccak256("):
         assert word in formal["reading"], word
     assert "@gas(" not in formal["reading"]
     assert "@inline" not in formal["reading"] and "@use(" not in formal["reading"]
@@ -4861,12 +4862,12 @@ def router_roundtrip(temp):
         if paired:
             paired_errors.append(fn)
         pure_choice = value.startswith("if ") and not (reply_buffer or checked or image_choice or paired)
-        copy_loop = value.startswith("let (x12..x15) = {") and "loop -> (uint256, uint256, uint256, bytes)" in value
+        copy_loop = value.startswith("mut (x4, x5, x6, x11) = (x1, x2, x3, x0);\n  while (x6 >= 32) {")
         if copy_loop:
             word_copies.append(fn)
             assert "buffer" not in value
-            assert "break (x4, x5, x6, x11)" in value and "(x6 - 32)" in value
-            assert "evm.exp(256, (32 - x14))" in value and value.endswith("(x22, x23, x21)")
+            assert "x4 = (32 + x4);\n    x5 = (32 + x5);\n    x6 = (x6 - 32)" in value
+            assert "evm.exp(256, (32 - x6))" in value and value.endswith("(x18, x19, x17)")
         forwarded = value == "slice(x1, 0, x0)"
         # Linear scalar calls carry the original prices on their first word.
         # Determine the form from actual operands, independently of the header.
@@ -4981,16 +4982,20 @@ def router_roundtrip(temp):
     loop = formal["text"][node["start"]:node["end"]]
     load = "memory(3, x4, 32, 0)"
     store = "memory(3, x5, 32, 0)"
-    assert loop.index(load) < loop.index(store) < loop.index("exponent(10, x16)")
-    assert loop.index("memory(3, x12, 32, 0)") < loop.index("memory(3, x13, 32, 0)")
-    assert loop.count("memory(3, x13, 32, 0)") == 2
+    # Both parts read x11. Identical spelling must still target the
+    # correct load on either side of the while boundary.
+    before, after = loop.split("\n  };\n  ", 1)
+    boundary = node["start"] + len(before)
+    assert before.index(load) < before.index(store)
+    assert after.index("exponent(10, x12)") < after.index(load) < after.index(store)
+    assert after.count(store) == 2
     rows = formal["certificate"]["rows"]
     # Each paid length now has the same physical spelling. Keep the
     # ADD charge before MLOAD and the final two DUPs and SUB after it.
     text, reading = formal["text"], formal["reading"]
-    term = "((x3 + x2) - x22)"
-    start = text.index(f"let x23 = @gas(3, 3, 3) {term};", node["start"], node["end"])
-    load_at = text.index("memory(3, 64, 32, 0)", text.index("let x22 =", node["start"], start), start)
+    term = "((x3 + x2) - x18)"
+    start = text.index(f"let x19 = @gas(3, 3, 3) {term};", node["start"], node["end"])
+    load_at = text.index("memory(3, 64, 32, 0)", text.index("let x18 =", node["start"], start), start)
     end = text.index(";", start)
     positions = [m for m in data["mapping"] if start <= m["start"] < end]
     add_prices = {m["step"]: m for m in data["mapping"] if m["role"] == "resource"
@@ -5200,24 +5205,37 @@ def router_roundtrip(temp):
     # Each physical copy keeps the complete word loop, then computes
     # the mask and reads both partial words from the loop's last image.
     for opcode, role, terms in [
-        (0x51, "value", ["slice_zero_padded(x11, x4, 32)", "slice_zero_padded(x15, x12, 32)",
-                         "slice_zero_padded(x15, x13, 32)", "slice_zero_padded(x21, 64, 32)"]),
-        (0x52, "statement", ["x11 = overlay(x11, x5,", "overlay(x15, x13,"]),
-        (0x0a, "value", ["evm.exp(256, "]),
+        (0x51, "value", [(True, "slice_zero_padded(x11, x4, 32)"), (False, "slice_zero_padded(x11, x4, 32)"),
+                         (False, "slice_zero_padded(x11, x5, 32)"), (False, "slice_zero_padded(x17, 64, 32)")]),
+        (0x52, "statement", [(True, "x11 = overlay(x11, x5,"), (False, "overlay(x11, x5,")]),
+        (0x0a, "value", [(False, "evm.exp(256, ")]),
     ]:
         uses = [m for m in inside if m["role"] == role and rows[m["step"]]["opcode"] == opcode]
         assert len({m["step"] for m in uses}) == len(terms) * len(copy_fn["calls"])
-        for term in terms:
-            linked = [m for m in uses if term in formal["text"][m["start"]:m["end"]]]
+        for earlier, term in terms:
+            linked = [m for m in uses if (m["start"] < boundary) == earlier and
+                      term in formal["text"][m["start"]:m["end"]]]
             assert len(linked) == len({m["step"] for m in linked}) == len(copy_fn["calls"])
             for m in linked:
                 assert term in formal["reading"][m["readingStart"]:m["readingEnd"]]
-    for old, new in [(store, load), ("exponent(10, x16)", "exponent(10, x14)"),
-                     ("slice_zero_padded(x15, x12", "slice_zero_padded(x0, x12")]:
+    # These three values used to be elements of one tuple. The prices
+    # stay together before the first update, including the final JUMP.
+    # This source decrements the length by adding a negative word.
+    for opcode, role, term in [(0x57, "statement", "(x6 >= 32)"), (0x01, "value", "(32 + x4)"),
+                               (0x01, "value", "(32 + x5)"), (0x01, "value", "(x6 - 32)"),
+                               (0x56, "resource", "x4 = (32 + x4)")]:
+        hits = [m for m in inside if m["start"] < boundary and m["role"] == role and
+                rows[m["step"]]["opcode"] == opcode and formal["reading"][m["readingStart"]:m["readingEnd"]] == term]
+        assert len(hits) == len({m["step"] for m in hits}) == len(copy_fn["calls"])
+        assert all(formal["text"][m["start"]:m["end"]] == ("8" if opcode == 0x56 else term) for m in hits)
+    for old, new in [(store, load), ("exponent(10, x12)", "exponent(10, x6)"),
+                     ("slice_zero_padded(x11, x4", "slice_zero_padded(x0, x4")]:
         assert old in loop
-        verify_text(temp / "word-loop.evm", source,
-                    formal["text"].replace(loop, loop.replace(old, new, 1), 1), code=1)
-    assert "set x" in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
+        # The last of the two source reads is the masked tail.
+        at = loop.rindex(old) if old.startswith("slice") else loop.index(old)
+        altered = loop[:at] + new + loop[at+len(old):]
+        verify_text(temp / "word-loop.evm", source, formal["text"].replace(loop, altered, 1), code=1)
+    assert "x11 = overlay(x11, x5," in formal["reading"] and "abi.cursor(buffer)" in formal["reading"]
     # The same address ordering decision is used under different prices.
     # Check both taken paths, their independent gas lists and actual callers.
     token = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
